@@ -174,6 +174,60 @@ export interface RunGenerativeAgentInput {
   size?: string;
 }
 
+export type ToolPermission = "allow" | "ask" | "deny";
+
+export interface PermissionSummary {
+  allow: number;
+  ask: number;
+  deny: number;
+}
+
+export interface McpServerSummary {
+  id: string;
+  label: string;
+  description: string;
+  enabled: boolean;
+  synthetic: boolean;
+  command: string | null;
+  args: string[];
+  env: Record<string, string>;
+  permissions: Record<string, ToolPermission>;
+  defaultPermission: ToolPermission;
+  status: "connected" | "disabled" | "unconfigured" | string;
+  permissionSummary: PermissionSummary;
+}
+
+export interface McpTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  permission: ToolPermission;
+}
+
+export interface McpConnectionTestResult {
+  serverId: string;
+  ok: boolean;
+  mode: string;
+  latencyMs: number;
+  protocolVersion: string | null;
+  serverInfo: string | null;
+  toolCount: number;
+  message: string;
+}
+
+export interface UpdateMcpServerInput {
+  serverId: string;
+  label: string | null;
+  description: string | null;
+  enabled: boolean;
+  synthetic: boolean;
+  command: string | null;
+  args: string[];
+  env: Record<string, string>;
+  permissions: Record<string, ToolPermission>;
+  defaultPermission: ToolPermission;
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -252,4 +306,24 @@ export async function runGenerativeAgent(
   input: RunGenerativeAgentInput,
 ): Promise<AgentRunOutput> {
   return invoke<AgentRunOutput>("run_generative_agent", { input });
+}
+
+export async function listMcpServers(): Promise<McpServerSummary[]> {
+  return invoke<McpServerSummary[]>("list_mcp_servers");
+}
+
+export async function testMcpConnection(
+  serverId: string,
+): Promise<McpConnectionTestResult> {
+  return invoke<McpConnectionTestResult>("test_mcp_connection", { serverId });
+}
+
+export async function listMcpTools(serverId: string): Promise<McpTool[]> {
+  return invoke<McpTool[]>("list_mcp_tools", { serverId });
+}
+
+export async function updateMcpServerConfig(
+  input: UpdateMcpServerInput,
+): Promise<McpServerSummary> {
+  return invoke<McpServerSummary>("update_mcp_server_config", { input });
 }

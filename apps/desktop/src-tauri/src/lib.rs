@@ -95,6 +95,10 @@ pub fn run() {
             commands::chat,
             commands::run_agent,
             commands::run_generative_agent,
+            commands::list_mcp_servers,
+            commands::test_mcp_connection,
+            commands::list_mcp_tools,
+            commands::update_mcp_server_config,
         ]);
 
     if let Err(err) = builder.run(tauri::generate_context!()) {

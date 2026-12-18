@@ -24,6 +24,40 @@
         "pauseThreshold": 0.9
       }
     },
+    "mcpServers": {
+      "description": "Configured MCP servers keyed by server id (`gmail`, `google-sheets`, ...).",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/McpServerConfig"
+      },
+      "default": {
+        "gmail": {
+          "defaultPermission": "ask",
+          "description": "Search and read receipt emails for subscription tracking and summaries.",
+          "enabled": true,
+          "label": "Gmail",
+          "permissions": {
+            "create_draft": "ask",
+            "delete_email": "deny",
+            "read_message": "allow",
+            "search_messages": "allow",
+            "send_email": "deny"
+          },
+          "synthetic": true
+        },
+        "google-sheets": {
+          "defaultPermission": "ask",
+          "description": "Append structured rows and update spreadsheets for reports and audits.",
+          "enabled": true,
+          "label": "Google Sheets",
+          "permissions": {
+            "append_rows": "ask",
+            "update_sheet": "ask"
+          },
+          "synthetic": true
+        }
+      }
+    },
     "models": {
       "description": "Model assignment per routing tier.",
       "$ref": "#/$defs/ModelTiers",
@@ -98,6 +132,71 @@
           "type": "number",
           "format": "double",
           "default": 0.9
+        }
+      },
+      "additionalProperties": false
+    },
+    "McpServerConfig": {
+      "description": "Configuration for a single MCP server (`mcpServers.<id>` in `config.jsonc`).",
+      "type": "object",
+      "properties": {
+        "args": {
+          "description": "Command-line arguments passed to `command`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "command": {
+          "description": "Executable command for stdio JSON-RPC 2.0 transport.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "defaultPermission": {
+          "description": "Fallback permission for tools not listed in `permissions`.",
+          "$ref": "#/$defs/ToolPermission",
+          "default": "ask"
+        },
+        "description": {
+          "description": "Short description shown in Plugins & Connections.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Whether this MCP server is enabled.",
+          "type": "boolean",
+          "default": true
+        },
+        "env": {
+          "description": "Environment variables passed to the stdio child process (supports `{env:VAR}`).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "label": {
+          "description": "Human-readable display label.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permissions": {
+          "description": "Explicit permission overrides keyed by MCP tool name.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ToolPermission"
+          },
+          "default": {}
+        },
+        "synthetic": {
+          "description": "Use built-in synthetic/mock responses instead of spawning a stdio process.",
+          "type": "boolean",
+          "default": false
         }
       },
       "additionalProperties": false
@@ -193,6 +292,15 @@
         }
       },
       "additionalProperties": false
+    },
+    "ToolPermission": {
+      "description": "Per-tool execution permission policy for an MCP server.",
+      "type": "string",
+      "enum": [
+        "allow",
+        "ask",
+        "deny"
+      ]
     }
   }
 }

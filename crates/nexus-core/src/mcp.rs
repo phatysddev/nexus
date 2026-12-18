@@ -1,0 +1,1361 @@
+//! Async MCP (Model Context Protocol) client.
+//!
+//! Supports:
+//! - JSON-RPC 2.0 over `tokio::process` stdio (newline-delimited frames)
+//! - Built-in synthetic/mock mode for offline dev & unit tests (`gmail`, `google-sheets`, custom)
+//! - Per-tool permission enforcement (`allow` | `ask` | `deny`)
+//! - Secret redaction on all process errors and displayed env values
+
+use std::collections::BTreeMap;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+
+use crate::config::{McpServerConfig, NexusConfig, ToolPermission};
+use crate::redact::redact;
+
+/// MCP protocol version advertised during `initialize`.
+pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+
+/// Default timeout for stdio JSON-RPC requests.
+pub const DEFAULT_MCP_TIMEOUT: Duration = Duration::from_secs(10);
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, thiserror::Error)]
+pub enum McpError {
+    #[error("MCP server `{0}` is not configured")]
+    ServerNotFound(String),
+    #[error("MCP server `{0}` is disabled")]
+    ServerDisabled(String),
+    #[error("invalid MCP server configuration: {0}")]
+    InvalidConfig(String),
+    #[error("failed to spawn MCP server `{server}`: {message}")]
+    SpawnFailed { server: String, message: String },
+    #[error("MCP protocol error: {0}")]
+    Protocol(String),
+    #[error("MCP RPC error ({code}): {message}")]
+    RpcError { code: i64, message: String },
+    #[error("MCP server `{server}` timed out during `{method}`")]
+    Timeout { server: String, method: String },
+    #[error("tool `{tool}` on MCP server `{server}` is denied by policy")]
+    PermissionDenied { server: String, tool: String },
+    #[error("tool `{tool}` on MCP server `{server}` requires explicit user approval")]
+    ApprovalRequired { server: String, tool: String },
+    #[error("MCP I/O error: {0}")]
+    Io(String),
+}
+
+fn redacted_str(input: impl std::fmt::Display) -> String {
+    redact(&input.to_string()).into_owned()
+}
+
+// ---------------------------------------------------------------------------
+// Public DTOs
+// ---------------------------------------------------------------------------
+
+/// Summary counts of configured per-tool permissions on an MCP server.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionSummary {
+    pub allow: usize,
+    pub ask: usize,
+    pub deny: usize,
+}
+
+/// UI-facing summary of a configured MCP server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerSummary {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub enabled: bool,
+    pub synthetic: bool,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub permissions: BTreeMap<String, ToolPermission>,
+    pub default_permission: ToolPermission,
+    /// `"connected"` | `"disabled"` | `"unconfigured"`
+    pub status: String,
+    pub permission_summary: PermissionSummary,
+}
+
+/// Tool advertised by an MCP server, annotated with its NEXUS permission policy.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpTool {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+    pub permission: ToolPermission,
+}
+
+/// Result of executing a tool on an MCP server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolCallResult {
+    pub server_id: String,
+    pub tool_name: String,
+    pub is_error: bool,
+    pub content: Vec<Value>,
+    pub structured: Option<Value>,
+}
+
+/// Result of testing an MCP server connection (`initialize` + `tools/list`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpConnectionTestResult {
+    pub server_id: String,
+    pub ok: bool,
+    /// `"synthetic"` | `"stdio"`
+    pub mode: String,
+    pub latency_ms: u64,
+    pub protocol_version: Option<String>,
+    pub server_info: Option<String>,
+    pub tool_count: usize,
+    pub message: String,
+}
+
+// ---------------------------------------------------------------------------
+// JSON-RPC 2.0 Transport (generic over AsyncWrite + AsyncBufRead)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+struct JsonRpcRequest<'a> {
+    jsonrpc: &'static str,
+    id: u64,
+    method: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    params: Option<Value>,
+}
+
+#[derive(Debug, Serialize)]
+struct JsonRpcNotification<'a> {
+    jsonrpc: &'static str,
+    method: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    params: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JsonRpcIncoming {
+    #[serde(default)]
+    id: Option<Value>,
+    #[serde(default)]
+    result: Option<Value>,
+    #[serde(default)]
+    error: Option<JsonRpcErrorPayload>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JsonRpcErrorPayload {
+    code: i64,
+    message: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct InitializeOutcome {
+    pub protocol_version: Option<String>,
+    pub server_info: Option<String>,
+}
+
+/// Async newline-delimited JSON-RPC 2.0 client over arbitrary Tokio streams.
+pub struct JsonRpcTransport<W, R> {
+    writer: W,
+    reader: R,
+    next_id: u64,
+    timeout: Duration,
+    server_id: String,
+}
+
+impl<W, R> JsonRpcTransport<W, R>
+where
+    W: AsyncWrite + Unpin,
+    R: AsyncBufRead + Unpin,
+{
+    pub fn new(server_id: impl Into<String>, writer: W, reader: R, timeout: Duration) -> Self {
+        Self {
+            writer,
+            reader,
+            next_id: 1,
+            timeout,
+            server_id: server_id.into(),
+        }
+    }
+
+    /// Sends a JSON-RPC request and awaits the matching response, skipping notifications.
+    pub async fn request(&mut self, method: &str, params: Option<Value>) -> Result<Value, McpError> {
+        let id = self.next_id;
+        self.next_id += 1;
+
+        let req = JsonRpcRequest {
+            jsonrpc: "2.0",
+            id,
+            method,
+            params,
+        };
+        let mut line = serde_json::to_string(&req)
+            .map_err(|e| McpError::Protocol(redacted_str(e)))?;
+        line.push('\n');
+
+        tokio::time::timeout(self.timeout, async {
+            self.writer
+                .write_all(line.as_bytes())
+                .await
+                .map_err(|e| McpError::Io(redacted_str(e)))?;
+            self.writer
+                .flush()
+                .await
+                .map_err(|e| McpError::Io(redacted_str(e)))
+        })
+        .await
+        .map_err(|_| McpError::Timeout {
+            server: self.server_id.clone(),
+            method: method.to_string(),
+        })??;
+
+        let mut buf = String::new();
+        let read_fut = async {
+            loop {
+                buf.clear();
+                let n = self
+                    .reader
+                    .read_line(&mut buf)
+                    .await
+                    .map_err(|e| McpError::Io(redacted_str(e)))?;
+                if n == 0 {
+                    return Err(McpError::Protocol(format!(
+                        "MCP server `{}` closed stdout unexpectedly while waiting for `{method}`",
+                        self.server_id
+                    )));
+                }
+                let trimmed = buf.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let msg: JsonRpcIncoming = serde_json::from_str(trimmed).map_err(|e| {
+                    McpError::Protocol(format!("invalid JSON-RPC response: {}", redacted_str(e)))
+                })?;
+
+                let matches_id = msg
+                    .id
+                    .as_ref()
+                    .and_then(|v| v.as_u64())
+                    .is_some_and(|resp_id| resp_id == id);
+                if !matches_id {
+                    // Server notification or message for another id — skip.
+                    continue;
+                }
+
+                if let Some(err) = msg.error {
+                    return Err(McpError::RpcError {
+                        code: err.code,
+                        message: redacted_str(err.message),
+                    });
+                }
+
+                return Ok(msg.result.unwrap_or(Value::Null));
+            }
+        };
+
+        tokio::time::timeout(self.timeout, read_fut)
+            .await
+            .map_err(|_| McpError::Timeout {
+                server: self.server_id.clone(),
+                method: method.to_string(),
+            })?
+    }
+
+    /// Sends a JSON-RPC notification (no `id`, no response expected).
+    pub async fn notify(&mut self, method: &str, params: Option<Value>) -> Result<(), McpError> {
+        let notif = JsonRpcNotification {
+            jsonrpc: "2.0",
+            method,
+            params,
+        };
+        let mut line = serde_json::to_string(&notif)
+            .map_err(|e| McpError::Protocol(redacted_str(e)))?;
+        line.push('\n');
+
+        tokio::time::timeout(self.timeout, async {
+            self.writer
+                .write_all(line.as_bytes())
+                .await
+                .map_err(|e| McpError::Io(redacted_str(e)))?;
+            self.writer
+                .flush()
+                .await
+                .map_err(|e| McpError::Io(redacted_str(e)))
+        })
+        .await
+        .map_err(|_| McpError::Timeout {
+            server: self.server_id.clone(),
+            method: method.to_string(),
+        })?
+    }
+
+    /// Runs the MCP `initialize` handshake followed by `notifications/initialized`.
+    pub async fn initialize(&mut self) -> Result<InitializeOutcome, McpError> {
+        let result = self
+            .request(
+                "initialize",
+                Some(json!({
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {
+                        "name": "nexus",
+                        "version": crate::VERSION,
+                    }
+                })),
+            )
+            .await?;
+
+        self.notify("notifications/initialized", None).await?;
+
+        let protocol_version = result
+            .get("protocolVersion")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+        let server_info = result.get("serverInfo").and_then(|info| {
+            let name = info.get("name").and_then(Value::as_str)?;
+            let version = info.get("version").and_then(Value::as_str);
+            Some(match version {
+                Some(v) => format!("{name} v{v}"),
+                None => name.to_string(),
+            })
+        });
+
+        Ok(InitializeOutcome {
+            protocol_version,
+            server_info,
+        })
+    }
+
+    /// Calls `tools/list` and applies NEXUS per-tool permissions from `cfg`.
+    pub async fn list_tools(&mut self, cfg: &McpServerConfig) -> Result<Vec<McpTool>, McpError> {
+        let result = self.request("tools/list", Some(json!({}))).await?;
+        let raw_tools = result
+            .get("tools")
+            .and_then(Value::as_array)
+            .ok_or_else(|| McpError::Protocol("tools/list response missing `tools` array".into()))?;
+
+        let mut tools = Vec::with_capacity(raw_tools.len());
+        for item in raw_tools {
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| McpError::Protocol("tool entry missing `name`".into()))?
+                .to_string();
+            let description = item
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let input_schema = item
+                .get("inputSchema")
+                .cloned()
+                .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+            let permission = cfg.permission_for(&name);
+            tools.push(McpTool {
+                name,
+                description,
+                input_schema,
+                permission,
+            });
+        }
+        Ok(tools)
+    }
+
+    /// Calls `tools/call` for `tool_name` with `arguments`.
+    pub async fn call_tool(
+        &mut self,
+        tool_name: &str,
+        arguments: Value,
+    ) -> Result<McpToolCallResult, McpError> {
+        let result = self
+            .request(
+                "tools/call",
+                Some(json!({
+                    "name": tool_name,
+                    "arguments": arguments,
+                })),
+            )
+            .await?;
+
+        let is_error = result
+            .get("isError")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let content = result
+            .get("content")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let structured = result.get("structuredContent").cloned();
+
+        Ok(McpToolCallResult {
+            server_id: self.server_id.clone(),
+            tool_name: tool_name.to_string(),
+            is_error,
+            content,
+            structured,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stdio child process wrapper
+// ---------------------------------------------------------------------------
+
+/// Connected stdio MCP client backed by a `tokio::process::Child`.
+pub struct StdioMcpClient {
+    child: Child,
+    transport: JsonRpcTransport<ChildStdin, BufReader<ChildStdout>>,
+}
+
+impl StdioMcpClient {
+    /// Spawns the configured command and performs the MCP `initialize` handshake.
+    pub async fn connect(
+        server_id: &str,
+        cfg: &McpServerConfig,
+        timeout: Duration,
+    ) -> Result<(Self, InitializeOutcome), McpError> {
+        let command = cfg
+            .command
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .ok_or_else(|| {
+                McpError::InvalidConfig(format!(
+                    "MCP server `{server_id}` has no `command` configured and synthetic mode is off"
+                ))
+            })?;
+
+        let mut cmd = Command::new(command);
+        cmd.args(&cfg.args)
+            .envs(&cfg.env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let mut child = cmd.spawn().map_err(|e| McpError::SpawnFailed {
+            server: server_id.to_string(),
+            message: redacted_str(e),
+        })?;
+
+        let stdin = child.stdin.take().ok_or_else(|| McpError::SpawnFailed {
+            server: server_id.to_string(),
+            message: "failed to capture child stdin".into(),
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| McpError::SpawnFailed {
+            server: server_id.to_string(),
+            message: "failed to capture child stdout".into(),
+        })?;
+
+        let mut transport =
+            JsonRpcTransport::new(server_id, stdin, BufReader::new(stdout), timeout);
+        let init = transport.initialize().await?;
+
+        Ok((Self { child, transport }, init))
+    }
+
+    pub async fn list_tools(&mut self, cfg: &McpServerConfig) -> Result<Vec<McpTool>, McpError> {
+        self.transport.list_tools(cfg).await
+    }
+
+    pub async fn call_tool(
+        &mut self,
+        tool_name: &str,
+        arguments: Value,
+    ) -> Result<McpToolCallResult, McpError> {
+        self.transport.call_tool(tool_name, arguments).await
+    }
+
+    pub async fn shutdown(mut self) {
+        let _ = self.child.kill().await;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Built-in synthetic/mock mode
+// ---------------------------------------------------------------------------
+
+struct SyntheticReceipt {
+    id: &'static str,
+    vendor: &'static str,
+    subject: &'static str,
+    date: &'static str,
+    amount_display: &'static str,
+    amount_thb: f64,
+    billing_cycle: &'static str,
+    body: &'static str,
+}
+
+const SYNTHETIC_RECEIPTS: &[SyntheticReceipt] = &[
+    SyntheticReceipt {
+        id: "msg_sub_001",
+        vendor: "Netflix",
+        subject: "Your Netflix membership receipt — 419.00 THB",
+        date: "2026-12-01",
+        amount_display: "419.00 THB",
+        amount_thb: 419.0,
+        billing_cycle: "monthly",
+        body: "Receipt from Netflix Thailand\nPlan: Premium Ultra HD\nAmount: 419.00 THB\nBilling Cycle: Monthly\nNext Billing Date: 2027-01-01",
+    },
+    SyntheticReceipt {
+        id: "msg_sub_002",
+        vendor: "Spotify",
+        subject: "Spotify Premium receipt — 139.00 THB",
+        date: "2026-12-04",
+        amount_display: "139.00 THB",
+        amount_thb: 139.0,
+        billing_cycle: "monthly",
+        body: "Receipt from Spotify AB\nPlan: Individual Premium\nAmount: 139.00 THB\nBilling Cycle: Monthly\nNext Billing Date: 2027-01-04",
+    },
+    SyntheticReceipt {
+        id: "msg_sub_003",
+        vendor: "ChatGPT Plus",
+        subject: "OpenAI receipt for ChatGPT Plus — $20.00",
+        date: "2026-12-07",
+        amount_display: "$20.00 (~700.00 THB)",
+        amount_thb: 700.0,
+        billing_cycle: "monthly",
+        body: "Receipt from OpenAI, LLC\nPlan: ChatGPT Plus\nAmount: $20.00 USD (~700.00 THB)\nBilling Cycle: Monthly\nNext Billing Date: 2027-01-07",
+    },
+    SyntheticReceipt {
+        id: "msg_sub_004",
+        vendor: "iCloud+",
+        subject: "Apple invoice: iCloud+ 200GB — 99.00 THB",
+        date: "2026-12-10",
+        amount_display: "99.00 THB",
+        amount_thb: 99.0,
+        billing_cycle: "monthly",
+        body: "Invoice from Apple Distribution International\nItem: iCloud+ with 200 GB storage\nAmount: 99.00 THB\nBilling Cycle: Monthly",
+    },
+    SyntheticReceipt {
+        id: "msg_sub_005",
+        vendor: "YouTube Premium",
+        subject: "YouTube Premium monthly receipt — 179.00 THB",
+        date: "2026-12-14",
+        amount_display: "179.00 THB",
+        amount_thb: 179.0,
+        billing_cycle: "monthly",
+        body: "Receipt from Google Commerce\nItem: YouTube Premium Individual\nAmount: 179.00 THB\nBilling Cycle: Monthly",
+    },
+];
+
+fn synthetic_tools(server_id: &str, cfg: &McpServerConfig) -> Vec<McpTool> {
+    let raw: Vec<(&str, &str, Value)> = match server_id {
+        "gmail" => vec![
+            (
+                "search_messages",
+                "Search Gmail messages matching a query (read-only).",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Gmail search query, e.g. receipt OR subscription" },
+                        "maxResults": { "type": "integer", "default": 10 }
+                    }
+                }),
+            ),
+            (
+                "read_message",
+                "Read the full subject and body of a Gmail message by ID.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "messageId": { "type": "string" }
+                    },
+                    "required": ["messageId"]
+                }),
+            ),
+            (
+                "create_draft",
+                "Create an email draft without sending it.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "to": { "type": "string" },
+                        "subject": { "type": "string" },
+                        "body": { "type": "string" }
+                    },
+                    "required": ["to", "subject", "body"]
+                }),
+            ),
+            (
+                "send_email",
+                "Send an email immediately via Gmail.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "to": { "type": "string" },
+                        "subject": { "type": "string" },
+                        "body": { "type": "string" }
+                    },
+                    "required": ["to", "subject", "body"]
+                }),
+            ),
+            (
+                "delete_email",
+                "Permanently delete or trash a Gmail message.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "messageId": { "type": "string" }
+                    },
+                    "required": ["messageId"]
+                }),
+            ),
+        ],
+        "google-sheets" => vec![
+            (
+                "append_rows",
+                "Append structured rows to a Google Sheets spreadsheet.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "spreadsheetId": { "type": "string" },
+                        "range": { "type": "string" },
+                        "values": { "type": "array", "items": { "type": "array" } }
+                    },
+                    "required": ["spreadsheetId", "range", "values"]
+                }),
+            ),
+            (
+                "update_sheet",
+                "Overwrite or update a cell range in a Google Sheets spreadsheet.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "spreadsheetId": { "type": "string" },
+                        "range": { "type": "string" },
+                        "values": { "type": "array", "items": { "type": "array" } }
+                    },
+                    "required": ["spreadsheetId", "range", "values"]
+                }),
+            ),
+        ],
+        _ => {
+            if cfg.permissions.is_empty() {
+                return vec![McpTool {
+                    name: "ping".into(),
+                    description: "Synthetic health-check tool.".into(),
+                    input_schema: json!({ "type": "object", "properties": {} }),
+                    permission: cfg.permission_for("ping"),
+                }];
+            }
+            return cfg
+                .permissions
+                .keys()
+                .map(|name| McpTool {
+                    name: name.clone(),
+                    description: format!("Synthetic tool `{name}` on `{server_id}`."),
+                    input_schema: json!({ "type": "object", "properties": {} }),
+                    permission: cfg.permission_for(name),
+                })
+                .collect();
+        }
+    };
+
+    raw.into_iter()
+        .map(|(name, desc, schema)| McpTool {
+            name: name.to_string(),
+            description: desc.to_string(),
+            input_schema: schema,
+            permission: cfg.permission_for(name),
+        })
+        .collect()
+}
+
+fn call_synthetic_tool(
+    server_id: &str,
+    tool_name: &str,
+    arguments: &Value,
+) -> Result<McpToolCallResult, McpError> {
+    match (server_id, tool_name) {
+        ("gmail", "search_messages") => {
+            let query = arguments
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let max_results = arguments
+                .get("maxResults")
+                .and_then(Value::as_u64)
+                .unwrap_or(10) as usize;
+
+            let matches: Vec<Value> = SYNTHETIC_RECEIPTS
+                .iter()
+                .filter(|r| {
+                    query.is_empty()
+                        || query.contains("receipt")
+                        || query.contains("subscription")
+                        || r.vendor.to_ascii_lowercase().contains(&query)
+                        || r.subject.to_ascii_lowercase().contains(&query)
+                })
+                .take(max_results)
+                .map(|r| {
+                    json!({
+                        "messageId": r.id,
+                        "vendor": r.vendor,
+                        "subject": r.subject,
+                        "date": r.date,
+                        "amount": r.amount_display,
+                        "amountThb": r.amount_thb,
+                        "billingCycle": r.billing_cycle
+                    })
+                })
+                .collect();
+
+            let payload = json!({
+                "synthetic": true,
+                "count": matches.len(),
+                "messages": matches,
+            });
+            Ok(McpToolCallResult {
+                server_id: server_id.to_string(),
+                tool_name: tool_name.to_string(),
+                is_error: false,
+                content: vec![json!({ "type": "text", "text": payload.to_string() })],
+                structured: Some(payload),
+            })
+        }
+        ("gmail", "read_message") => {
+            let msg_id = arguments
+                .get("messageId")
+                .and_then(Value::as_str)
+                .unwrap_or("msg_sub_001");
+            let receipt = SYNTHETIC_RECEIPTS
+                .iter()
+                .find(|r| r.id == msg_id)
+                .unwrap_or(&SYNTHETIC_RECEIPTS[0]);
+            let payload = json!({
+                "synthetic": true,
+                "messageId": receipt.id,
+                "vendor": receipt.vendor,
+                "subject": receipt.subject,
+                "date": receipt.date,
+                "amountThb": receipt.amount_thb,
+                "body": receipt.body
+            });
+            Ok(McpToolCallResult {
+                server_id: server_id.to_string(),
+                tool_name: tool_name.to_string(),
+                is_error: false,
+                content: vec![json!({ "type": "text", "text": receipt.body })],
+                structured: Some(payload),
+            })
+        }
+        ("gmail", "create_draft") => {
+            let payload = json!({
+                "synthetic": true,
+                "draftId": "draft_synth_001",
+                "to": arguments.get("to").cloned().unwrap_or(Value::Null),
+                "subject": arguments.get("subject").cloned().unwrap_or(Value::Null),
+                "status": "draft_created"
+            });
+            Ok(McpToolCallResult {
+                server_id: server_id.to_string(),
+                tool_name: tool_name.to_string(),
+                is_error: false,
+                content: vec![json!({ "type": "text", "text": payload.to_string() })],
+                structured: Some(payload),
+            })
+        }
+        ("google-sheets", "append_rows" | "update_sheet") => {
+            let rows = arguments
+                .get("values")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let cols = arguments
+                .get("values")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let range = arguments
+                .get("range")
+                .and_then(Value::as_str)
+                .unwrap_or("Sheet1!A1");
+            let spreadsheet_id = arguments
+                .get("spreadsheetId")
+                .and_then(Value::as_str)
+                .unwrap_or("synth_sheet_001");
+            let payload = json!({
+                "synthetic": true,
+                "spreadsheetId": spreadsheet_id,
+                "updatedRange": range,
+                "updatedRows": rows,
+                "updatedCells": rows * cols,
+                "operation": tool_name
+            });
+            Ok(McpToolCallResult {
+                server_id: server_id.to_string(),
+                tool_name: tool_name.to_string(),
+                is_error: false,
+                content: vec![json!({ "type": "text", "text": payload.to_string() })],
+                structured: Some(payload),
+            })
+        }
+        _ => {
+            let payload = json!({
+                "synthetic": true,
+                "serverId": server_id,
+                "tool": tool_name,
+                "arguments": arguments,
+                "status": "ok"
+            });
+            Ok(McpToolCallResult {
+                server_id: server_id.to_string(),
+                tool_name: tool_name.to_string(),
+                is_error: false,
+                content: vec![json!({ "type": "text", "text": payload.to_string() })],
+                structured: Some(payload),
+            })
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// McpManager
+// ---------------------------------------------------------------------------
+
+/// High-level manager over configured MCP servers (synthetic and stdio).
+#[derive(Debug, Clone)]
+pub struct McpManager {
+    servers: BTreeMap<String, McpServerConfig>,
+    raw_servers: Option<BTreeMap<String, McpServerConfig>>,
+    timeout: Duration,
+}
+
+impl McpManager {
+    pub fn from_config(config: &NexusConfig) -> Self {
+        Self {
+            servers: config.mcp_servers.clone(),
+            raw_servers: None,
+            timeout: DEFAULT_MCP_TIMEOUT,
+        }
+    }
+
+    pub fn with_raw_servers(
+        config: &NexusConfig,
+        raw_servers: BTreeMap<String, McpServerConfig>,
+    ) -> Self {
+        Self {
+            servers: config.mcp_servers.clone(),
+            raw_servers: Some(raw_servers),
+            timeout: DEFAULT_MCP_TIMEOUT,
+        }
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    fn server(&self, server_id: &str) -> Result<&McpServerConfig, McpError> {
+        self.servers
+            .get(server_id)
+            .ok_or_else(|| McpError::ServerNotFound(server_id.to_string()))
+    }
+
+    /// Lists all configured MCP servers with connection status and permission summaries.
+    pub fn list_servers(&self) -> Vec<McpServerSummary> {
+        self.servers
+            .iter()
+            .map(|(id, cfg)| {
+                let raw_env = self
+                    .raw_servers
+                    .as_ref()
+                    .and_then(|raw| raw.get(id))
+                    .map(|s| s.env.clone())
+                    .unwrap_or_else(|| {
+                        cfg.env
+                            .iter()
+                            .map(|(k, v)| (k.clone(), redact(v).into_owned()))
+                            .collect()
+                    });
+
+                let mut summary = PermissionSummary::default();
+                for perm in cfg.permissions.values() {
+                    match perm {
+                        ToolPermission::Allow => summary.allow += 1,
+                        ToolPermission::Ask => summary.ask += 1,
+                        ToolPermission::Deny => summary.deny += 1,
+                    }
+                }
+
+                let has_cmd = cfg
+                    .command
+                    .as_deref()
+                    .is_some_and(|c| !c.trim().is_empty());
+                let status = if !cfg.enabled {
+                    "disabled"
+                } else if cfg.synthetic || has_cmd {
+                    "connected"
+                } else {
+                    "unconfigured"
+                };
+
+                McpServerSummary {
+                    id: id.clone(),
+                    label: cfg.label.clone().unwrap_or_else(|| id.clone()),
+                    description: cfg.description.clone().unwrap_or_default(),
+                    enabled: cfg.enabled,
+                    synthetic: cfg.synthetic,
+                    command: cfg.command.clone(),
+                    args: cfg.args.clone(),
+                    env: raw_env,
+                    permissions: cfg.permissions.clone(),
+                    default_permission: cfg.default_permission,
+                    status: status.to_string(),
+                    permission_summary: summary,
+                }
+            })
+            .collect()
+    }
+
+    /// Tests connectivity to `server_id` (`initialize` + `tools/list`).
+    pub async fn test_connection(&self, server_id: &str) -> McpConnectionTestResult {
+        let start = Instant::now();
+        let cfg = match self.server(server_id) {
+            Ok(c) => c,
+            Err(err) => {
+                return McpConnectionTestResult {
+                    server_id: server_id.to_string(),
+                    ok: false,
+                    mode: "unknown".into(),
+                    latency_ms: 0,
+                    protocol_version: None,
+                    server_info: None,
+                    tool_count: 0,
+                    message: err.to_string(),
+                };
+            }
+        };
+
+        let mode = if cfg.synthetic { "synthetic" } else { "stdio" };
+        if !cfg.enabled {
+            return McpConnectionTestResult {
+                server_id: server_id.to_string(),
+                ok: false,
+                mode: mode.into(),
+                latency_ms: start.elapsed().as_millis() as u64,
+                protocol_version: None,
+                server_info: None,
+                tool_count: 0,
+                message: format!("MCP server `{server_id}` is disabled."),
+            };
+        }
+
+        if cfg.synthetic {
+            let tools = synthetic_tools(server_id, cfg);
+            return McpConnectionTestResult {
+                server_id: server_id.to_string(),
+                ok: true,
+                mode: "synthetic".into(),
+                latency_ms: start.elapsed().as_millis() as u64,
+                protocol_version: Some(MCP_PROTOCOL_VERSION.into()),
+                server_info: Some(format!("nexus-synthetic-{server_id} v{}", crate::VERSION)),
+                tool_count: tools.len(),
+                message: format!(
+                    "Synthetic mode ready ({} tools loaded; offline mock enabled).",
+                    tools.len()
+                ),
+            };
+        }
+
+        match StdioMcpClient::connect(server_id, cfg, self.timeout).await {
+            Ok((mut client, init)) => {
+                let tools_res = client.list_tools(cfg).await;
+                client.shutdown().await;
+                let latency_ms = start.elapsed().as_millis() as u64;
+                match tools_res {
+                    Ok(tools) => McpConnectionTestResult {
+                        server_id: server_id.to_string(),
+                        ok: true,
+                        mode: "stdio".into(),
+                        latency_ms,
+                        protocol_version: init.protocol_version,
+                        server_info: init.server_info,
+                        tool_count: tools.len(),
+                        message: format!(
+                            "Connected via stdio JSON-RPC 2.0 ({} tools discovered).",
+                            tools.len()
+                        ),
+                    },
+                    Err(err) => McpConnectionTestResult {
+                        server_id: server_id.to_string(),
+                        ok: false,
+                        mode: "stdio".into(),
+                        latency_ms,
+                        protocol_version: init.protocol_version,
+                        server_info: init.server_info,
+                        tool_count: 0,
+                        message: redacted_str(err),
+                    },
+                }
+            }
+            Err(err) => McpConnectionTestResult {
+                server_id: server_id.to_string(),
+                ok: false,
+                mode: "stdio".into(),
+                latency_ms: start.elapsed().as_millis() as u64,
+                protocol_version: None,
+                server_info: None,
+                tool_count: 0,
+                message: redacted_str(err),
+            },
+        }
+    }
+
+    /// Lists available tools for `server_id` along with resolved permissions.
+    pub async fn list_tools(&self, server_id: &str) -> Result<Vec<McpTool>, McpError> {
+        let cfg = self.server(server_id)?;
+        if !cfg.enabled {
+            return Err(McpError::ServerDisabled(server_id.to_string()));
+        }
+        if cfg.synthetic {
+            return Ok(synthetic_tools(server_id, cfg));
+        }
+        let (mut client, _init) = StdioMcpClient::connect(server_id, cfg, self.timeout).await?;
+        let res = client.list_tools(cfg).await;
+        client.shutdown().await;
+        res
+    }
+
+    /// Calls `tool_name` on `server_id`, enforcing `allow` / `ask` / `deny` permissions.
+    pub async fn call_tool(
+        &self,
+        server_id: &str,
+        tool_name: &str,
+        arguments: Value,
+        approved: bool,
+    ) -> Result<McpToolCallResult, McpError> {
+        let cfg = self.server(server_id)?;
+        if !cfg.enabled {
+            return Err(McpError::ServerDisabled(server_id.to_string()));
+        }
+
+        match cfg.permission_for(tool_name) {
+            ToolPermission::Deny => {
+                return Err(McpError::PermissionDenied {
+                    server: server_id.to_string(),
+                    tool: tool_name.to_string(),
+                });
+            }
+            ToolPermission::Ask if !approved => {
+                return Err(McpError::ApprovalRequired {
+                    server: server_id.to_string(),
+                    tool: tool_name.to_string(),
+                });
+            }
+            ToolPermission::Allow | ToolPermission::Ask => {}
+        }
+
+        if cfg.synthetic {
+            return call_synthetic_tool(server_id, tool_name, &arguments);
+        }
+
+        let (mut client, _init) = StdioMcpClient::connect(server_id, cfg, self.timeout).await?;
+        let res = client.call_tool(tool_name, arguments).await;
+        client.shutdown().await;
+        res
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    #[tokio::test]
+    async fn synthetic_gmail_and_sheets_list_and_test_connection() {
+        let cfg = NexusConfig::default();
+        let mgr = McpManager::from_config(&cfg);
+
+        let servers = mgr.list_servers();
+        let gmail = servers.iter().find(|s| s.id == "gmail").unwrap();
+        assert_eq!(gmail.status, "connected");
+        assert!(gmail.synthetic);
+        assert_eq!(
+            gmail.permission_summary,
+            PermissionSummary {
+                allow: 2,
+                ask: 1,
+                deny: 2
+            }
+        );
+
+        let test_gmail = mgr.test_connection("gmail").await;
+        assert!(test_gmail.ok);
+        assert_eq!(test_gmail.mode, "synthetic");
+        assert_eq!(test_gmail.tool_count, 5);
+
+        let tools = mgr.list_tools("gmail").await.unwrap();
+        let by_name: BTreeMap<_, _> = tools.into_iter().map(|t| (t.name, t.permission)).collect();
+        assert_eq!(by_name["search_messages"], ToolPermission::Allow);
+        assert_eq!(by_name["read_message"], ToolPermission::Allow);
+        assert_eq!(by_name["create_draft"], ToolPermission::Ask);
+        assert_eq!(by_name["send_email"], ToolPermission::Deny);
+        assert_eq!(by_name["delete_email"], ToolPermission::Deny);
+
+        let test_sheets = mgr.test_connection("google-sheets").await;
+        assert!(test_sheets.ok);
+        assert_eq!(test_sheets.tool_count, 2);
+    }
+
+    #[tokio::test]
+    async fn synthetic_call_tool_enforces_allow_ask_deny() {
+        let cfg = NexusConfig::default();
+        let mgr = McpManager::from_config(&cfg);
+
+        // Allow: succeeds without explicit approval
+        let res = mgr
+            .call_tool(
+                "gmail",
+                "search_messages",
+                json!({ "query": "receipt" }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(!res.is_error);
+        let structured = res.structured.unwrap();
+        assert_eq!(structured["count"], 5);
+
+        // Ask: fails without approval, succeeds with approval
+        let err = mgr
+            .call_tool(
+                "google-sheets",
+                "append_rows",
+                json!({ "spreadsheetId": "s1", "range": "A1", "values": [["Netflix", 419]] }),
+                false,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, McpError::ApprovalRequired { .. }));
+
+        let ok = mgr
+            .call_tool(
+                "google-sheets",
+                "append_rows",
+                json!({ "spreadsheetId": "s1", "range": "A1", "values": [["Netflix", 419]] }),
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.structured.unwrap()["updatedRows"], 1);
+
+        // Deny: always fails even with approved = true
+        let denied = mgr
+            .call_tool(
+                "gmail",
+                "send_email",
+                json!({ "to": "a@b.com", "subject": "hi", "body": "x" }),
+                true,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(denied, McpError::PermissionDenied { .. }));
+    }
+
+    #[tokio::test]
+    async fn disabled_server_fails_connection_and_tool_calls() {
+        let mut cfg = NexusConfig::default();
+        cfg.mcp_servers.get_mut("gmail").unwrap().enabled = false;
+        let mgr = McpManager::from_config(&cfg);
+
+        let res = mgr.test_connection("gmail").await;
+        assert!(!res.ok);
+        assert!(res.message.contains("disabled"));
+
+        assert!(matches!(
+            mgr.list_tools("gmail").await,
+            Err(McpError::ServerDisabled(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn json_rpc_transport_initialize_list_call_and_errors() {
+        let (client_io, server_io) = tokio::io::duplex(8192);
+        let (client_read, client_write) = tokio::io::split(client_io);
+        let (server_read, mut server_write) = tokio::io::split(server_io);
+
+        let server_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(server_read);
+            let mut line = String::new();
+
+            // 1. initialize
+            reader.read_line(&mut line).await.unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(req["method"], "initialize");
+            // Send an unsolicited notification first to verify transport skips it.
+            server_write
+                .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}\n")
+                .await
+                .unwrap();
+            let resp = json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "result": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "serverInfo": { "name": "mock-stdio-mcp", "version": "0.2.0" },
+                    "capabilities": {}
+                }
+            });
+            server_write
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+            server_write.flush().await.unwrap();
+
+            // 2. notifications/initialized
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let notif: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(notif["method"], "notifications/initialized");
+            assert!(notif.get("id").is_none());
+
+            // 3. tools/list
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(req["method"], "tools/list");
+            let resp = json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "result": {
+                    "tools": [
+                        {
+                            "name": "ping",
+                            "description": "Ping tool",
+                            "inputSchema": { "type": "object" }
+                        }
+                    ]
+                }
+            });
+            server_write
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+            server_write.flush().await.unwrap();
+
+            // 4. tools/call (success)
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(req["method"], "tools/call");
+            assert_eq!(req["params"]["name"], "ping");
+            let resp = json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "result": {
+                    "isError": false,
+                    "content": [{ "type": "text", "text": "pong" }]
+                }
+            });
+            server_write
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+            server_write.flush().await.unwrap();
+
+            // 5. tools/call (JSON-RPC error)
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let resp = json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "error": { "code": -32602, "message": "bad args with sk-secret123456789" }
+            });
+            server_write
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+            server_write.flush().await.unwrap();
+        });
+
+        let mut transport = JsonRpcTransport::new(
+            "test-stdio",
+            client_write,
+            BufReader::new(client_read),
+            Duration::from_secs(2),
+        );
+
+        let init = transport.initialize().await.unwrap();
+        assert_eq!(init.protocol_version.as_deref(), Some(MCP_PROTOCOL_VERSION));
+        assert_eq!(init.server_info.as_deref(), Some("mock-stdio-mcp v0.2.0"));
+
+        let srv_cfg = McpServerConfig {
+            permissions: BTreeMap::from([("ping".into(), ToolPermission::Allow)]),
+            ..Default::default()
+        };
+        let tools = transport.list_tools(&srv_cfg).await.unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].permission, ToolPermission::Allow);
+
+        let call_res = transport.call_tool("ping", json!({})).await.unwrap();
+        assert!(!call_res.is_error);
+        assert_eq!(call_res.content[0]["text"], "pong");
+
+        let rpc_err = transport.call_tool("ping", json!({})).await.unwrap_err();
+        match rpc_err {
+            McpError::RpcError { code, message } => {
+                assert_eq!(code, -32602);
+                assert!(!message.contains("sk-secret"));
+                assert!(message.contains("[REDACTED]"));
+            }
+            other => panic!("expected RpcError, got {other:?}"),
+        }
+
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn json_rpc_transport_times_out_when_server_stalls() {
+        let (client_io, _server_io) = tokio::io::duplex(1024);
+        let (client_read, client_write) = tokio::io::split(client_io);
+        let mut transport = JsonRpcTransport::new(
+            "stalled",
+            client_write,
+            BufReader::new(client_read),
+            Duration::from_millis(30),
+        );
+        let err = transport.initialize().await.unwrap_err();
+        assert!(matches!(err, McpError::Timeout { .. }));
+    }
+
+    #[tokio::test]
+    async fn stdio_nonexistent_binary_returns_redacted_failure() {
+        let mut cfg = NexusConfig::default();
+        cfg.mcp_servers.insert(
+            "broken".into(),
+            McpServerConfig {
+                enabled: true,
+                synthetic: false,
+                command: Some("nexus-nonexistent-mcp-binary-12345".into()),
+                ..Default::default()
+            },
+        );
+        let mgr = McpManager::from_config(&cfg);
+        let res = mgr.test_connection("broken").await;
+        assert!(!res.ok);
+        assert_eq!(res.mode, "stdio");
+        assert!(res.message.contains("failed to spawn"));
+    }
+}

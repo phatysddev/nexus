@@ -9,6 +9,7 @@ pub mod agents;
 pub mod brain;
 pub mod config;
 pub mod db;
+pub mod mcp;
 pub mod redact;
 pub mod router;
 

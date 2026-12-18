@@ -14,6 +14,7 @@ import {
   type SettingsSection,
 } from "../routes";
 import { BudgetBar, PolicyBadge, StatusPill } from "../components/ui";
+import { PluginsSettingsPanel } from "./PluginsSettingsPanel";
 
 interface SettingsViewProps {
   activeSection: SettingsSection;
@@ -411,6 +412,8 @@ export function SettingsView({
             </div>
           )}
 
+          {activeSection === "plugins" && <PluginsSettingsPanel />}
+
           {activeSection === "storage" && (
             <div className="space-y-4">
               <div className="rounded-xl border border-border-subtle bg-surface p-5">
@@ -505,6 +508,7 @@ export function SettingsView({
           )}
 
           {activeSection !== "models" &&
+            activeSection !== "plugins" &&
             activeSection !== "storage" &&
             activeSection !== "privacy" &&
             activeSection !== "about" && (

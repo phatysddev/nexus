@@ -1,6 +1,6 @@
 //! Tauri 2 IPC commands delegating directly to `nexus-core`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
@@ -8,8 +8,12 @@ use std::time::UNIX_EPOCH;
 use base64::Engine;
 use nexus_core::agents::{Agent, AgentArchetype, AgentFrontmatter, AgentRegistry};
 use nexus_core::brain::{Brain, BrainDoc, BrainScope, PROFILE_DOC};
-use nexus_core::config::{Config, KeySource, ModelTiers, NexusConfig, NexusPaths};
+use nexus_core::config::{
+    Config, KeySource, McpServerConfig, ModelTiers, NexusConfig, NexusPaths, ToolPermission,
+    load_raw_mcp_servers, update_mcp_server_in_file,
+};
 use nexus_core::db::{BudgetStatus, Database};
+use nexus_core::mcp::{McpConnectionTestResult, McpManager, McpServerSummary, McpTool};
 use nexus_core::redact::{mask_key_prefix, redact};
 use nexus_core::router::{
     ChatMessage, ChatRequest, ImageRequest, ProviderTestResult, Router, Tier, resolve_model_id,
@@ -1066,6 +1070,109 @@ pub async fn run_agent(
         cost_usd: resp.cost_usd,
         fell_back: resp.fell_back,
     })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateMcpServerInput {
+    pub server_id: String,
+    pub label: Option<String>,
+    pub description: Option<String>,
+    pub enabled: bool,
+    pub synthetic: bool,
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub permissions: BTreeMap<String, ToolPermission>,
+    #[serde(default)]
+    pub default_permission: ToolPermission,
+}
+
+fn load_mcp_manager(state: &State<'_, AppState>) -> McpManager {
+    let cfg = Config::load(state.config.paths.clone()).unwrap_or_else(|_| state.config.clone());
+    match load_raw_mcp_servers(&cfg.paths.config_file()) {
+        Ok(raw) => McpManager::with_raw_servers(&cfg.config, raw),
+        Err(_) => McpManager::from_config(&cfg.config),
+    }
+}
+
+#[tauri::command]
+pub fn list_mcp_servers(state: State<'_, AppState>) -> Result<Vec<McpServerSummary>, String> {
+    let mgr = load_mcp_manager(&state);
+    Ok(mgr.list_servers())
+}
+
+#[tauri::command]
+pub async fn test_mcp_connection(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<McpConnectionTestResult, String> {
+    let mgr = load_mcp_manager(&state);
+    Ok(mgr.test_connection(server_id.trim()).await)
+}
+
+#[tauri::command]
+pub async fn list_mcp_tools(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<Vec<McpTool>, String> {
+    let mgr = load_mcp_manager(&state);
+    mgr.list_tools(server_id.trim()).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub fn update_mcp_server_config(
+    state: State<'_, AppState>,
+    input: UpdateMcpServerInput,
+) -> Result<McpServerSummary, String> {
+    let server_id = input.server_id.trim().to_string();
+    if server_id.is_empty() {
+        return Err("MCP server id cannot be empty".into());
+    }
+
+    let clean_opt = |opt: Option<String>| -> Option<String> {
+        opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    };
+    let clean_args: Vec<String> = input
+        .args
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let clean_env: BTreeMap<String, String> = input
+        .env
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let key = k.trim().to_string();
+            (!key.is_empty()).then_some((key, v))
+        })
+        .collect();
+
+    let server_cfg = McpServerConfig {
+        label: clean_opt(input.label),
+        description: clean_opt(input.description),
+        enabled: input.enabled,
+        synthetic: input.synthetic,
+        command: clean_opt(input.command),
+        args: clean_args,
+        env: clean_env,
+        permissions: input.permissions,
+        default_permission: input.default_permission,
+    };
+
+    let config_path = state.config.paths.config_file();
+    let updated_cfg =
+        update_mcp_server_in_file(&config_path, &server_id, &server_cfg).map_err(err_str)?;
+    let raw = load_raw_mcp_servers(&config_path).unwrap_or_else(|_| updated_cfg.mcp_servers.clone());
+    let mgr = McpManager::with_raw_servers(&updated_cfg, raw);
+
+    mgr.list_servers()
+        .into_iter()
+        .find(|s| s.id == server_id)
+        .ok_or_else(|| format!("updated MCP server `{server_id}` not found"))
 }
 
 #[cfg(test)]

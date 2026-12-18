@@ -199,6 +199,9 @@ pub struct NexusConfig {
     pub routing: RoutingConfig,
     /// Runtime operational limits.
     pub runtime: RuntimeConfig,
+    /// Configured MCP servers keyed by server id (`gmail`, `google-sheets`, ...).
+    #[serde(default = "default_mcp_servers")]
+    pub mcp_servers: BTreeMap<String, McpServerConfig>,
 }
 
 impl Default for NexusConfig {
@@ -225,6 +228,7 @@ impl Default for NexusConfig {
             budget: BudgetConfig::default(),
             routing: RoutingConfig::default(),
             runtime: RuntimeConfig::default(),
+            mcp_servers: default_mcp_servers(),
         }
     }
 }
@@ -373,6 +377,153 @@ impl Default for BudgetConfig {
             pause_threshold: 0.90,
         }
     }
+}
+
+/// Per-tool execution permission policy for an MCP server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolPermission {
+    Allow,
+    #[default]
+    Ask,
+    Deny,
+}
+
+impl ToolPermission {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Ask => "ask",
+            Self::Deny => "deny",
+        }
+    }
+}
+
+/// Configuration for a single MCP server (`mcpServers.<id>` in `config.jsonc`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct McpServerConfig {
+    /// Human-readable display label.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Short description shown in Plugins & Connections.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Whether this MCP server is enabled.
+    pub enabled: bool,
+    /// Use built-in synthetic/mock responses instead of spawning a stdio process.
+    pub synthetic: bool,
+    /// Executable command for stdio JSON-RPC 2.0 transport.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Command-line arguments passed to `command`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// Environment variables passed to the stdio child process (supports `{env:VAR}`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// Explicit permission overrides keyed by MCP tool name.
+    #[serde(default)]
+    pub permissions: BTreeMap<String, ToolPermission>,
+    /// Fallback permission for tools not listed in `permissions`.
+    pub default_permission: ToolPermission,
+}
+
+impl Default for McpServerConfig {
+    fn default() -> Self {
+        Self {
+            label: None,
+            description: None,
+            enabled: true,
+            synthetic: false,
+            command: None,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            permissions: BTreeMap::new(),
+            default_permission: ToolPermission::Ask,
+        }
+    }
+}
+
+impl fmt::Debug for McpServerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let masked_env: BTreeMap<&str, &str> = self
+            .env
+            .iter()
+            .map(|(k, v)| (k.as_str(), mask_secret(v)))
+            .collect();
+        f.debug_struct("McpServerConfig")
+            .field("label", &self.label)
+            .field("description", &self.description)
+            .field("enabled", &self.enabled)
+            .field("synthetic", &self.synthetic)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("env", &masked_env)
+            .field("permissions", &self.permissions)
+            .field("default_permission", &self.default_permission)
+            .finish()
+    }
+}
+
+impl McpServerConfig {
+    /// Resolves the effective permission for `tool_name`.
+    pub fn permission_for(&self, tool_name: &str) -> ToolPermission {
+        self.permissions
+            .get(tool_name)
+            .copied()
+            .unwrap_or(self.default_permission)
+    }
+}
+
+/// Built-in default MCP server definitions (`gmail` and `google-sheets`).
+pub fn default_mcp_servers() -> BTreeMap<String, McpServerConfig> {
+    let gmail_permissions = BTreeMap::from([
+        ("search_messages".into(), ToolPermission::Allow),
+        ("read_message".into(), ToolPermission::Allow),
+        ("create_draft".into(), ToolPermission::Ask),
+        ("send_email".into(), ToolPermission::Deny),
+        ("delete_email".into(), ToolPermission::Deny),
+    ]);
+    let sheets_permissions = BTreeMap::from([
+        ("append_rows".into(), ToolPermission::Ask),
+        ("update_sheet".into(), ToolPermission::Ask),
+    ]);
+
+    BTreeMap::from([
+        (
+            "gmail".into(),
+            McpServerConfig {
+                label: Some("Gmail".into()),
+                description: Some(
+                    "Search and read receipt emails for subscription tracking and summaries.".into(),
+                ),
+                enabled: true,
+                synthetic: true,
+                command: None,
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                permissions: gmail_permissions,
+                default_permission: ToolPermission::Ask,
+            },
+        ),
+        (
+            "google-sheets".into(),
+            McpServerConfig {
+                label: Some("Google Sheets".into()),
+                description: Some(
+                    "Append structured rows and update spreadsheets for reports and audits.".into(),
+                ),
+                enabled: true,
+                synthetic: true,
+                command: None,
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                permissions: sheets_permissions,
+                default_permission: ToolPermission::Ask,
+            },
+        ),
+    ])
 }
 
 // ---------------------------------------------------------------------------
@@ -633,10 +784,136 @@ fn default_config_jsonc() -> String {
   }},
   "runtime": {{
     "errorBodyLimit": {DEFAULT_ERROR_BODY_LIMIT}
+  }},
+  "mcpServers": {{
+    "gmail": {{
+      "label": "Gmail",
+      "description": "Search and read receipt emails for subscription tracking and summaries.",
+      "enabled": true,
+      "synthetic": true,
+      "permissions": {{
+        "search_messages": "allow",
+        "read_message": "allow",
+        "create_draft": "ask",
+        "send_email": "deny",
+        "delete_email": "deny"
+      }},
+      "defaultPermission": "ask"
+    }},
+    "google-sheets": {{
+      "label": "Google Sheets",
+      "description": "Append structured rows and update spreadsheets for reports and audits.",
+      "enabled": true,
+      "synthetic": true,
+      "permissions": {{
+        "append_rows": "ask",
+        "update_sheet": "ask"
+      }},
+      "defaultPermission": "ask"
+    }}
   }}
 }}
 "#
     )
+}
+
+/// Loads `mcpServers` from `config.jsonc` without interpolating `{env:...}` placeholders,
+/// so UI views can inspect raw placeholder names safely (with literal secrets redacted).
+pub fn load_raw_mcp_servers(path: &Path) -> Result<BTreeMap<String, McpServerConfig>> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(default_mcp_servers()),
+        Err(e) => return Err(ConfigError::io(path, e)),
+    };
+    if text.trim().is_empty() {
+        return Ok(default_mcp_servers());
+    }
+    let value: serde_json::Value =
+        jsonc_parser::parse_to_serde_value(&text, &jsonc_parser::ParseOptions::default())
+            .map_err(|e| ConfigError::parse(path, e))?;
+    let Some(raw_servers) = value.get("mcpServers") else {
+        return Ok(default_mcp_servers());
+    };
+    let mut servers: BTreeMap<String, McpServerConfig> =
+        serde_json::from_value(raw_servers.clone()).map_err(|e| ConfigError::parse(path, e))?;
+    for server in servers.values_mut() {
+        for v in server.env.values_mut() {
+            if !v.contains("{env:") {
+                let redacted = redact(v);
+                if redacted.as_ref() != v.as_str() {
+                    *v = redacted.into_owned();
+                }
+            }
+        }
+    }
+    Ok(servers)
+}
+
+/// Updates `mcpServers.<server_id>` in `config.jsonc` while preserving raw `{env:...}` placeholders
+/// in other fields, then re-parses the updated [`NexusConfig`] using the process environment.
+pub fn update_mcp_server_in_file(
+    path: &Path,
+    server_id: &str,
+    server: &McpServerConfig,
+) -> Result<NexusConfig> {
+    update_mcp_server_in_file_with_env(path, server_id, server, &|k| std::env::var(k).ok())
+}
+
+/// Environment-injectable variant of [`update_mcp_server_in_file`] for tests.
+pub fn update_mcp_server_in_file_with_env(
+    path: &Path,
+    server_id: &str,
+    server: &McpServerConfig,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<NexusConfig> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) if !t.trim().is_empty() => t,
+        Ok(_) => default_config_jsonc(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => default_config_jsonc(),
+        Err(e) => return Err(ConfigError::io(path, e)),
+    };
+
+    let mut value: serde_json::Value =
+        jsonc_parser::parse_to_serde_value(&text, &jsonc_parser::ParseOptions::default())
+            .map_err(|e| ConfigError::parse(path, e))?;
+
+    let root = value.as_object_mut().ok_or_else(|| {
+        ConfigError::parse(path, "root value in config.jsonc must be a JSON object")
+    })?;
+
+    if !root.contains_key("mcpServers") || root.get("mcpServers").is_some_and(|v| v.is_null()) {
+        let defaults =
+            serde_json::to_value(default_mcp_servers()).map_err(|e| ConfigError::Serialize {
+                what: CONFIG_FILE,
+                message: e.to_string(),
+            })?;
+        root.insert("mcpServers".to_string(), defaults);
+    }
+
+    let servers_obj = root
+        .get_mut("mcpServers")
+        .and_then(|v| v.as_object_mut())
+        .ok_or_else(|| {
+            ConfigError::parse(path, "`mcpServers` in config.jsonc must be a JSON object")
+        })?;
+
+    let server_val = serde_json::to_value(server).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    servers_obj.insert(server_id.to_string(), server_val);
+
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| ConfigError::io(parent, e))?;
+    }
+    let mut json = serde_json::to_string_pretty(&value).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    json.push('\n');
+    fs::write(path, &json).map_err(|e| ConfigError::io(path, e))?;
+
+    parse_config(&json, path, env)
 }
 
 // ---------------------------------------------------------------------------
@@ -1077,6 +1354,7 @@ mod tests {
         assert_eq!(parsed.budget, BudgetConfig::default());
         assert_eq!(parsed.routing, RoutingConfig::default());
         assert_eq!(parsed.runtime, RuntimeConfig::default());
+        assert_eq!(parsed.mcp_servers, default_mcp_servers());
         assert_eq!(
             parsed.providers["openai"].base_url.as_deref(),
             Some(DEFAULT_OPENAI_BASE_URL)
@@ -1205,6 +1483,7 @@ mod tests {
         assert!(props["budget"].is_object());
         assert!(props["routing"].is_object());
         assert!(props["runtime"].is_object());
+        assert!(props["mcpServers"].is_object());
         assert!(props["$schema"].is_object());
     }
 
@@ -1224,6 +1503,123 @@ mod tests {
         assert!(props["budget"].is_object());
         assert!(props["routing"].is_object());
         assert!(props["runtime"].is_object());
+        assert!(props["mcpServers"].is_object());
+    }
+
+    // --- mcpServers ---------------------------------------------------------------
+
+    #[test]
+    fn legacy_config_omitting_mcp_servers_gets_defaults() {
+        let (_d, paths) = setup(
+            Some(r#"{ "models": { "primary": "openai/gpt-6.1-terra" } }"#),
+            None,
+        );
+        let cfg = Config::load_with_env(paths, &env_from(&[])).unwrap();
+        let gmail = &cfg.config.mcp_servers["gmail"];
+        assert!(gmail.enabled);
+        assert!(gmail.synthetic);
+        assert_eq!(gmail.permission_for("search_messages"), ToolPermission::Allow);
+        assert_eq!(gmail.permission_for("read_message"), ToolPermission::Allow);
+        assert_eq!(gmail.permission_for("create_draft"), ToolPermission::Ask);
+        assert_eq!(gmail.permission_for("send_email"), ToolPermission::Deny);
+        assert_eq!(gmail.permission_for("delete_email"), ToolPermission::Deny);
+        assert_eq!(gmail.permission_for("unknown_tool"), ToolPermission::Ask);
+
+        let sheets = &cfg.config.mcp_servers["google-sheets"];
+        assert!(sheets.enabled);
+        assert!(sheets.synthetic);
+        assert_eq!(sheets.permission_for("append_rows"), ToolPermission::Ask);
+        assert_eq!(sheets.permission_for("update_sheet"), ToolPermission::Ask);
+    }
+
+    #[test]
+    fn interpolates_env_placeholders_in_mcp_server_env() {
+        let (_d, paths) = setup(
+            Some(
+                r#"{
+                    "mcpServers": {
+                        "gmail": {
+                            "enabled": true,
+                            "synthetic": false,
+                            "command": "npx",
+                            "args": ["-y", "@example/gmail-mcp"],
+                            "env": {
+                                "GOOGLE_TOKEN": "{env:GMAIL_TOKEN}"
+                            }
+                        }
+                    }
+                }"#,
+            ),
+            None,
+        );
+        let env = env_from(&[("GMAIL_TOKEN", "ya29.secret-token")]);
+        let cfg = Config::load_with_env(paths.clone(), &env).unwrap();
+        assert_eq!(
+            cfg.config.mcp_servers["gmail"].env["GOOGLE_TOKEN"],
+            "ya29.secret-token"
+        );
+
+        let raw = load_raw_mcp_servers(&paths.config_file()).unwrap();
+        assert_eq!(raw["gmail"].env["GOOGLE_TOKEN"], "{env:GMAIL_TOKEN}");
+    }
+
+    #[test]
+    fn mcp_server_debug_never_leaks_env_secrets() {
+        let server = McpServerConfig {
+            label: Some("Gmail".into()),
+            env: BTreeMap::from([("API_TOKEN".into(), "sk-super-secret-123456".into())]),
+            ..Default::default()
+        };
+        let dbg = format!("{server:?}");
+        assert!(!dbg.contains("sk-super-secret"), "{dbg}");
+        assert!(dbg.contains("[REDACTED]"), "{dbg}");
+    }
+
+    #[test]
+    fn update_mcp_server_in_file_preserves_env_placeholders() {
+        let (_d, paths) = setup(Some(&default_config_jsonc()), None);
+        let updated_gmail = McpServerConfig {
+            label: Some("Gmail".into()),
+            description: Some("Updated Gmail".into()),
+            enabled: true,
+            synthetic: false,
+            command: Some("gmail-mcp".into()),
+            args: vec!["--stdio".into()],
+            env: BTreeMap::from([("GOOGLE_CLIENT_SECRET".into(), "{env:GOOGLE_SECRET}".into())]),
+            permissions: BTreeMap::from([
+                ("search_messages".into(), ToolPermission::Allow),
+                ("read_message".into(), ToolPermission::Allow),
+                ("create_draft".into(), ToolPermission::Allow),
+                ("send_email".into(), ToolPermission::Deny),
+                ("delete_email".into(), ToolPermission::Deny),
+            ]),
+            default_permission: ToolPermission::Ask,
+        };
+
+        let env = env_from(&[
+            ("OPENAI_API_KEY", "sk-live-openai-1234567890"),
+            ("GOOGLE_SECRET", "gsec-123"),
+        ]);
+        let cfg = update_mcp_server_in_file_with_env(
+            &paths.config_file(),
+            "gmail",
+            &updated_gmail,
+            &env,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.mcp_servers["gmail"].command.as_deref(),
+            Some("gmail-mcp")
+        );
+        assert_eq!(
+            cfg.mcp_servers["gmail"].env["GOOGLE_CLIENT_SECRET"],
+            "gsec-123"
+        );
+
+        let on_disk = fs::read_to_string(paths.config_file()).unwrap();
+        assert!(on_disk.contains("{env:OPENAI_API_KEY}"), "{on_disk}");
+        assert!(!on_disk.contains("sk-live-openai"), "{on_disk}");
+        assert!(on_disk.contains("{env:GOOGLE_SECRET}"), "{on_disk}");
     }
 
     // --- path resolution ------------------------------------------------------------
