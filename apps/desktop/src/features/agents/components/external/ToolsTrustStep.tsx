@@ -16,8 +16,8 @@ const ACCESS_OPTIONS: Array<{
   },
   {
     id: "worktree",
-    title: "Git Worktree",
-    hint: "Isolated branch copy for parallel safe edits.",
+    title: "Isolated Worktree",
+    hint: "Codex and Claude Code edit a separate branch. Your main checkout stays untouched until approval.",
   },
   {
     id: "direct",
@@ -91,7 +91,8 @@ export function ToolsTrustStep({ model }: { model: ExternalAgentWizardModel }) {
         </div>
         <div className="divide-y divide-border-subtle rounded-xl border border-border-subtle bg-canvas">
           {DEFAULT_EXTERNAL_PERMISSIONS.map((item) => {
-            const current = toolPermissions[item.key] ?? item.defaultPolicy;
+            const fixed = workspaceAccess === "worktree" && ["filesystem:delete", "git:push"].includes(item.key);
+            const current = fixed ? item.defaultPolicy : toolPermissions[item.key] ?? item.defaultPolicy;
             return (
               <div
                 key={item.key}
@@ -112,7 +113,7 @@ export function ToolsTrustStep({ model }: { model: ExternalAgentWizardModel }) {
                 <div className="flex items-center gap-1.5">
                   <PolicyBadge policy={current} />
                   <select
-                    value={current}
+                    disabled={fixed} value={current}
                     onChange={(e) =>
                       setToolPolicy(item.key, e.target.value as ToolPermission)
                     }

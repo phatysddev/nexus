@@ -1,3 +1,4 @@
+import { CodeChanges } from "./CodeChanges";
 import { AlertTriangle, Check, X } from "lucide-react";
 import { InspectorPanel, StatusPill } from "../../../components/ui";
 import { formatUnix } from "../../../lib/format";
@@ -7,6 +8,9 @@ import { ScopedApprovalAction } from "./ScopedApprovalModal";
 
 export function ApprovalInspector({ model }: { model: ApprovalsModel }) {
   const { resolving, activeItem, parsedPayload, handleDecision } = model;
+  if (activeItem?.serverId === "worktree" && activeItem.toolName === "git_diff") {
+    return <CodeChanges key={activeItem.id} item={activeItem} model={model} />;
+  }
   return (
     <InspectorPanel
       title={activeItem ? activeItem.actionLabel : "Approval Preview"}

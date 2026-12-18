@@ -8,7 +8,7 @@ use crate::domain::task::{
 };
 use crate::orchestrator::{
     PlanContext, build_execution_plan, deduplicate_and_sort_findings, default_adapter_factory,
-    dispatch_plan_with_token, queue_sheets_export_approval, save_audit_report,
+    dispatcher::dispatch_supervised, queue_sheets_export_approval, save_audit_report,
 };
 use crate::scheduler::{NotificationEventKind, RuntimeEvent, record_activity};
 use crate::storage::agent_store::AgentRegistry;
@@ -17,9 +17,9 @@ use crate::storage::sqlite::now_unix;
 fn new_task_id(prefix: &str) -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
+        .map(|d| d.as_nanos())
         .unwrap_or(0);
-    format!("{prefix}-{}", nanos % 1_000_000_000)
+    format!("{prefix}-{nanos}")
 }
 
 impl NexusRuntime {
@@ -142,8 +142,15 @@ impl NexusRuntime {
                 .iter()
                 .any(|a| a.is_enabled() && a.meta.adapter.is_some());
 
+        let write = crate::orchestrator::planner::requests_code_change(&input.goal_prompt);
+        if write && input.synthetic == Some(true) {
+            return Err("Turn off synthetic fixtures to request code changes.".into());
+        }
+        if write && synthetic && input.synthetic != Some(true) {
+            return Err("An enabled external writer is required".into());
+        }
         let router = self.router();
-        let plan = build_execution_plan(PlanContext {
+        let mut plan = build_execution_plan(PlanContext {
             goal_prompt: &input.goal_prompt,
             project_id: input.project_id.as_deref(),
             projects: &projects,
@@ -151,7 +158,7 @@ impl NexusRuntime {
             brain: &self.brain,
             db: Some(&self.db),
             config: Some(&cfg.config),
-            router: Some(router.as_ref()),
+            router: (!write).then_some(router.as_ref()),
             fallback_workspace: cfg.paths.root(),
             planning_model: &cfg.config.models.planning,
             synthetic,
@@ -159,12 +166,21 @@ impl NexusRuntime {
         .await?;
 
         let task_id = new_task_id("goal");
+        let run_id = format!("{task_id}-run-1");
+        let child_token = self.stop_controller.child_token();
+        use crate::domain::project::WorkspaceAccess;
+        let worktree = if write && !synthetic {
+            let project =
+                crate::orchestrator::planner::select_writer(&mut plan, &projects, &agents)?;
+            let m = self.start_worktree(&cfg, project, &run_id).await?;
+            plan.workspace_path = m.path.to_string_lossy().into_owned();
+            Some(m)
+        } else {
+            None
+        };
         let now = now_unix();
-        let participating: Vec<String> = plan
-            .sub_tasks
-            .iter()
-            .map(|s| s.agent_id.clone())
-            .collect();
+        let participating: Vec<String> =
+            plan.sub_tasks.iter().map(|s| s.agent_id.clone()).collect();
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
         self.active_task_cancels
@@ -186,10 +202,7 @@ impl NexusRuntime {
             completed_at: None,
             output_artifact_path: None,
             approval_id: None,
-            summary: Some(format!(
-                "Dispatched {} read-only sub-tasks",
-                plan.sub_tasks.len()
-            )),
+            summary: Some(format!("Dispatched {} sub-tasks", plan.sub_tasks.len())),
             created_at: now,
             updated_at: now,
         };
@@ -200,7 +213,6 @@ impl NexusRuntime {
         };
         self.events.emit(RuntimeEvent::TaskUpdated(&running_task));
 
-        let child_token = self.stop_controller.child_token();
         self.push_runtime_log(
             "INFO",
             "nexus_core::orchestrator",
@@ -212,13 +224,13 @@ impl NexusRuntime {
             ),
         );
 
-        let dispatched = dispatch_plan_with_token(
+        let dispatched = dispatch_supervised(
             &task_id,
             &plan,
             default_adapter_factory(),
             self.events.clone(),
             cancel_flag.clone(),
-            child_token,
+            (child_token, Some(self.stop_controller.clone())),
             synthetic,
         )
         .await;
@@ -241,6 +253,45 @@ impl NexusRuntime {
 
         let cancelled = cancel_flag.load(Ordering::Relaxed)
             || runs.iter().any(|r| r.status == TaskStatus::Cancelled);
+        let all_failed = runs.is_empty() || runs.iter().all(|r| r.status == TaskStatus::Failed);
+        // Serialize publication with resolution, including the task's approval ID.
+        let _publication = if worktree.is_some() {
+            Some(self.tree_lock.lock().await)
+        } else {
+            None
+        };
+        let local = if let Some(m) = worktree {
+            let result = self
+                .finish_worktree(
+                    &m,
+                    &run_id,
+                    &participating[0],
+                    &plan.project_name,
+                    cancelled || all_failed,
+                )
+                .await;
+            match result {
+                Ok(item) => item,
+                Err(e) => {
+                    let failed = self
+                        .db
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .update_task_status(
+                            &task_id,
+                            TaskStatus::Failed,
+                            Some(now_unix()),
+                            Some("Worktree review failed. Inspect in Projects."),
+                        )?;
+                    if let Some(t) = failed {
+                        self.events.emit(RuntimeEvent::TaskUpdated(&t));
+                    }
+                    return Err(e);
+                }
+            }
+        } else {
+            None
+        };
         if cancelled {
             let cancelled_task = {
                 let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -265,12 +316,17 @@ impl NexusRuntime {
         }
 
         let findings = deduplicate_and_sort_findings(all_findings);
-        let (artifact_path_buf, markdown_summary) =
-            save_audit_report(&cfg.paths.artifacts_dir(), &task_id, &plan, &findings)?;
-        let artifact_path = artifact_path_buf.display().to_string();
+        let (artifact_path, mut markdown_summary) = if write {
+            (None, String::new())
+        } else {
+            let (path, report) =
+                save_audit_report(&cfg.paths.artifacts_dir(), &task_id, &plan, &findings)?;
+            (Some(path.display().to_string()), report)
+        };
 
-        let all_failed = !runs.is_empty() && runs.iter().all(|r| r.status == TaskStatus::Failed);
-        let pending_approval = if !all_failed && plan.export_to_sheets {
+        let pending_approval = if local.is_some() {
+            local
+        } else if !all_failed && plan.export_to_sheets {
             let approval =
                 queue_sheets_export_approval(&self.db, &task_id, &plan.project_name, &findings)?;
             self.events.emit(RuntimeEvent::ApprovalCreated(&approval));
@@ -287,7 +343,13 @@ impl NexusRuntime {
             TaskStatus::Done
         };
 
-        let summary_text = if let Some(ref approval) = pending_approval {
+        let summary_text = if plan.workspace_access == WorkspaceAccess::Worktree {
+            match &pending_approval {
+                Some(a) => format!("Local code changes awaiting approval #{}", a.id),
+                None if all_failed => "Writer failed. Inspect the worktree in Projects.".into(),
+                None => "Completed without file changes.".into(),
+            }
+        } else if let Some(ref approval) = pending_approval {
             format!(
                 "Found {} deduplicated issues across {} agents; Google Sheets export awaiting approval (#{})",
                 findings.len(),
@@ -304,6 +366,9 @@ impl NexusRuntime {
             )
         };
 
+        if plan.workspace_access == WorkspaceAccess::Worktree {
+            markdown_summary = summary_text.clone();
+        }
         let completed_task = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
             let updated = db.upsert_task(&TaskRecord {
@@ -318,7 +383,7 @@ impl NexusRuntime {
                 scheduled_at: None,
                 started_at: initial_task.started_at,
                 completed_at: Some(now_unix()),
-                output_artifact_path: Some(artifact_path.clone()),
+                output_artifact_path: artifact_path.clone(),
                 approval_id: pending_approval.as_ref().map(|a| a.id),
                 summary: Some(summary_text.clone()),
                 created_at: initial_task.created_at,
@@ -336,6 +401,11 @@ impl NexusRuntime {
         };
 
         self.events.emit(RuntimeEvent::TaskUpdated(&completed_task));
+        if let Some(a) = &pending_approval
+            && a.server_id == "worktree"
+        {
+            self.events.emit(RuntimeEvent::ApprovalCreated(a));
+        }
         self.events.emit(RuntimeEvent::ActivityUpdated);
 
         if let Some(ref approval) = pending_approval {
@@ -361,7 +431,7 @@ impl NexusRuntime {
             plan,
             runs,
             findings,
-            artifact_path: Some(artifact_path),
+            artifact_path,
             pending_approval,
             markdown_summary,
         })
@@ -421,7 +491,10 @@ mod tests {
         assert_eq!(result.plan.workspace_access, WorkspaceAccess::ReadOnly);
         assert_eq!(result.plan.sub_tasks.len(), 3);
         assert_eq!(result.runs.len(), 3);
-        assert!(result.findings.len() < 6, "overlapping JWT finding should deduplicate");
+        assert!(
+            result.findings.len() < 6,
+            "overlapping JWT finding should deduplicate"
+        );
         assert_eq!(result.findings[0].severity, "Critical");
         assert_eq!(result.task.status, TaskStatus::AwaitingApproval);
 

@@ -123,7 +123,25 @@ impl NexusRuntime {
         id: i64,
         decision: String,
     ) -> Result<ApprovalResolutionResult, crate::NexusError> {
+        self.resolve_approval_with_strategy(id, decision, None)
+            .await
+    }
+    pub async fn resolve_approval_with_strategy(
+        &self,
+        id: i64,
+        decision: String,
+        strategy: Option<crate::orchestrator::worktree::Strategy>,
+    ) -> Result<ApprovalResolutionResult, crate::NexusError> {
         let parsed = ApprovalDecision::parse(&decision)?;
+        let local = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            crate::approvals::get_approval(&db, id)?
+                .is_some_and(|a| a.server_id == "worktree" && a.tool_name == "git_diff")
+        };
+        if local {
+            let _guard = self.tree_lock.lock().await;
+            return self.resolve_tree(id, parsed, strategy).await;
+        }
         let mcp = self.mcp();
         let res = self.gate.resolve(&mcp, id, parsed).await?;
 

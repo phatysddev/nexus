@@ -10,6 +10,7 @@ import {
   createTask,
   getTaskLogs,
   isTauriRuntime,
+  listWorktrees,
   listTasks,
   planAndDispatchGoal,
   revealArtifact,
@@ -24,6 +25,17 @@ export function useTasks({
 }: TasksViewProps) {
   const inTauri = isTauriRuntime();
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
+  const [branches, setBranches] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!inTauri) return;
+    let live = true;
+    void listWorktrees().then(rows => {
+      if (live) setBranches(Object.fromEntries(rows
+        .filter(row => ["active", "awaiting_approval"].includes(row.status))
+        .map(row => [row.runId.replace(/-run-1$/, ""), row.branchName])));
+    }).catch(e => { if (live) setError(String(e)); });
+    return () => { live = false; };
+  }, [tasks, inTauri]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [runs, setRuns] = useState<TaskRunRecord[]>([]);
   const [liveLogs, setLiveLogs] = useState<TaskLogEvent[]>([]);
@@ -175,6 +187,7 @@ export function useTasks({
     : [];
 
   return {
+    branches,
     projects,
     tasks,
     activeTask,

@@ -3,6 +3,8 @@ import { Button, InspectorPanel, StatusPill } from "../../../components/ui";
 import { type ProjectsModel } from "../hooks/useProjects";
 import { ACCESS_META } from "../projects";
 
+import { ActiveWorktrees } from "./ActiveWorktrees";
+
 export function ProjectInspector({ model }: { model: ProjectsModel }) {
   const {
     activeProject,
@@ -54,6 +56,7 @@ export function ProjectInspector({ model }: { model: ProjectsModel }) {
         </p>
       ) : (
         <div className="space-y-5 text-[13px]">
+          <ActiveWorktrees key={activeProject.id} projectId={activeProject.id} />
           <p className="leading-relaxed text-secondary">
             {activeProject.description || "No project description provided."}
           </p>

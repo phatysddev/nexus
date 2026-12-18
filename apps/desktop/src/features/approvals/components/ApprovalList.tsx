@@ -152,7 +152,7 @@ export function ApprovalList({ model }: { model: ApprovalsModel }) {
                       tone={item.riskLevel === "high" ? "amber" : "neutral"}
                       label={
                         item.riskLevel === "high"
-                          ? "High Risk · External Write"
+                          ? item.serverId === "worktree" ? "High Risk · Local Code Write" : "High Risk · External Write"
                           : "Medium Risk"
                       }
                     />

@@ -30,6 +30,34 @@ pub fn redact(input: &str) -> Cow<'_, str> {
     }
 }
 
+/// Hide entire dotenv hunks, including context, comments and multiline values.
+pub(crate) fn redact_diff(raw: &[u8], limit: usize) -> (String, bool) {
+    let mut preview = String::new();
+    let mut hidden = false;
+    for line in String::from_utf8_lossy(raw).split_inclusive('\n') {
+        if line.starts_with("diff --git ") {
+            hidden = line.to_ascii_lowercase().contains(".env");
+        }
+        let safe = if hidden && !line.starts_with("diff --git ") {
+            format!(
+                "{}[REDACTED]\n",
+                line.chars()
+                    .next()
+                    .filter(|c| "+- ".contains(*c))
+                    .unwrap_or(' ')
+            )
+        } else {
+            redact(line).into_owned()
+        };
+        if preview.len() + safe.len() > limit {
+            return (preview, true);
+        }
+        preview.push_str(&safe);
+    }
+
+    (preview, false)
+}
+
 /// Masks a known secret value for display (e.g. in `Debug` impls).
 pub(crate) fn mask_secret(secret: &str) -> &'static str {
     if secret.is_empty() { "\"\"" } else { REDACTED }
@@ -88,7 +116,10 @@ mod tests {
     #[test]
     fn masks_key_prefixes_for_display() {
         assert_eq!(mask_key_prefix(""), "");
-        assert_eq!(mask_key_prefix("sk-ant-api03-secret123456"), "sk-ant-••••••••");
+        assert_eq!(
+            mask_key_prefix("sk-ant-api03-secret123456"),
+            "sk-ant-••••••••"
+        );
         assert_eq!(mask_key_prefix("sk-proj-secret123456"), "sk-••••••••");
         assert_eq!(mask_key_prefix("AIzaSyA1b2C3d4E5f6"), "AIza••••••••");
         assert_eq!(mask_key_prefix("custom-token-value"), "••••••••");

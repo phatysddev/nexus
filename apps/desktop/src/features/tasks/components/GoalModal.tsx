@@ -32,7 +32,7 @@ export function GoalModal({ model }: { model: TasksModel }) {
               Dispatch Goal or Create Task
             </h2>
             <p className="text-xs text-secondary">
-              Plan read-only sub-tasks across External Agents or queue a To Do item.
+              For edits, start with /fix, turn off synthetic fixtures, and choose a project and agent with Isolated Worktree access.
             </p>
           </div>
           <button

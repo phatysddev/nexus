@@ -6,6 +6,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::domain::agent::ExternalAdapterKind;
+#[cfg(test)]
 use crate::domain::project::WorkspaceAccess;
 use crate::domain::task::{
     AuditFinding, ExecutionPlan, PlannedSubTask, TaskLogEvent, TaskRunRecord, TaskStatus,
@@ -157,7 +158,9 @@ fn emit_log(
     events.emit(RuntimeEvent::TaskLog(&ev));
 }
 
+use crate::governance::limits::EmergencyStopController;
 struct SubtaskDispatchCtx {
+    supervisor: Option<Arc<EmergencyStopController>>,
     task_id: String,
     workspace_path: String,
     factory: AdapterFactory,
@@ -174,6 +177,7 @@ async fn run_one_subtask(
     ctx: SubtaskDispatchCtx,
 ) -> (TaskRunRecord, Vec<AuditFinding>) {
     let SubtaskDispatchCtx {
+        supervisor,
         task_id,
         workspace_path,
         factory,
@@ -272,7 +276,7 @@ async fn run_one_subtask(
     let req = ExternalTaskRequest {
         prompt: contract_prompt,
         workspace_path,
-        workspace_access: WorkspaceAccess::ReadOnly,
+        workspace_access: sub.workspace_access,
         timeout_mins: sub.timeout_mins.max(1),
         brain_context: None,
         synthetic,
@@ -291,7 +295,7 @@ async fn run_one_subtask(
                 "Run cancelled by Emergency Stop.",
             );
         }
-        res = adapter.execute_task(&req, &opts) => res,
+        res = super::adapter::SUPERVISOR.scope(supervisor,adapter.execute_task(&req, &opts)) => res,
     };
     if cancel_flag.load(Ordering::Relaxed) || cancel_token.is_cancelled() {
         emit_log(
@@ -426,6 +430,28 @@ pub async fn dispatch_plan_with_token(
     cancel_token: CancellationToken,
     synthetic: bool,
 ) -> Vec<(TaskRunRecord, Vec<AuditFinding>)> {
+    dispatch_supervised(
+        task_id,
+        plan,
+        factory,
+        events,
+        cancel_flag,
+        (cancel_token, None),
+        synthetic,
+    )
+    .await
+}
+
+pub(crate) async fn dispatch_supervised(
+    task_id: &str,
+    plan: &ExecutionPlan,
+    factory: AdapterFactory,
+    events: Arc<dyn EventEmitter>,
+    cancel_flag: Arc<AtomicBool>,
+    controls: (CancellationToken, Option<Arc<EmergencyStopController>>),
+    synthetic: bool,
+) -> Vec<(TaskRunRecord, Vec<AuditFinding>)> {
+    let (cancel_token, supervisor) = controls;
     let max_conc = plan
         .sub_tasks
         .iter()
@@ -437,6 +463,7 @@ pub async fn dispatch_plan_with_token(
 
     for (idx, sub) in plan.sub_tasks.iter().cloned().enumerate() {
         let ctx = SubtaskDispatchCtx {
+            supervisor: supervisor.clone(),
             task_id: task_id.to_string(),
             workspace_path: plan.workspace_path.clone(),
             factory: factory.clone(),

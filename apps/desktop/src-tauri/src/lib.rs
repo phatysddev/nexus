@@ -94,6 +94,7 @@ pub fn run() {
             commands::update_mcp_server_config,
             commands::list_approvals,
             commands::resolve_approval,
+commands::list_worktrees,commands::get_worktree_diff,commands::cleanup_worktree,
             commands::get_pending_approval_count,
             commands::get_notifications_config,
             commands::update_notifications_config,

@@ -1,8 +1,6 @@
 use super::NexusRuntime;
 use crate::config::{NexusConfig, ToolPermission};
-use crate::domain::agent::{
-    ExecutionRuntime, ExternalAdapterKind, SessionStrategy,
-};
+use crate::domain::agent::{ExecutionRuntime, ExternalAdapterKind, SessionStrategy};
 use crate::domain::project::WorkspaceAccess;
 use crate::providers::router::resolve_model_id;
 use crate::storage::agent_store::{
@@ -335,27 +333,36 @@ impl NexusRuntime {
                 max_duration_mins: input.max_duration_mins,
                 execution_budget_usd: input.execution_budget_usd,
                 mcp_servers: clean_vec(input.mcp_servers),
-                tool_permissions: input.tool_permissions,
+                tool_permissions: {
+                    let mut permissions = input.tool_permissions;
+                    if input.workspace_access == Some(WorkspaceAccess::Worktree) {
+                        permissions.insert("filesystem:delete".into(), ToolPermission::Deny);
+                        permissions.insert("git:push".into(), ToolPermission::Ask);
+                    }
+                    permissions
+                },
                 background: clean_opt(input.background),
                 images_per_run: input.images_per_run,
                 output_destination: clean_opt(input.output_destination),
                 reference_image_policy: clean_opt(input.reference_image_policy),
                 generation_budget_cap: clean_opt(input.generation_budget_cap),
                 adapter: input.adapter,
-                execution_runtime: input.execution_runtime.or_else(|| {
-                    is_external.then_some(ExecutionRuntime::Local)
-                }),
+                execution_runtime: input
+                    .execution_runtime
+                    .or_else(|| is_external.then_some(ExecutionRuntime::Local)),
                 project_id: clean_opt(input.project_id),
                 workspace_path: clean_opt(input.workspace_path),
-                workspace_access: input.workspace_access.or_else(|| {
-                    is_external.then_some(WorkspaceAccess::ReadOnly)
-                }),
+                workspace_access: input
+                    .workspace_access
+                    .or_else(|| is_external.then_some(WorkspaceAccess::ReadOnly)),
                 executable_path: clean_opt(input.executable_path),
                 timeout_mins: input.timeout_mins.or_else(|| is_external.then_some(30)),
-                max_concurrent_runs: input.max_concurrent_runs.or_else(|| is_external.then_some(1)),
-                session_strategy: input.session_strategy.or_else(|| {
-                    is_external.then_some(SessionStrategy::NewPerRun)
-                }),
+                max_concurrent_runs: input
+                    .max_concurrent_runs
+                    .or_else(|| is_external.then_some(1)),
+                session_strategy: input
+                    .session_strategy
+                    .or_else(|| is_external.then_some(SessionStrategy::NewPerRun)),
                 ..Default::default()
             },
             system_prompt: input.system_prompt.trim().to_string(),

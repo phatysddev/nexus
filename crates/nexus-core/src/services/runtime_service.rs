@@ -88,7 +88,10 @@ impl NexusRuntime {
         self.push_runtime_log(
             "INFO",
             "nexus_core::bridge",
-            &format!("Local Axum bridge listening on http://{addr_str} (token={})", handle.masked_token()),
+            &format!(
+                "Local Axum bridge listening on http://{addr_str} (token={})",
+                handle.masked_token()
+            ),
         );
         *self.bridge.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
         Ok(Some(addr_str))
@@ -174,6 +177,7 @@ impl NexusRuntime {
 
         {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.interrupt_trees()?;
             let tasks = db.list_tasks()?;
             for task in tasks {
                 if task.status == TaskStatus::InProgress
@@ -257,8 +261,7 @@ impl NexusRuntime {
     ) -> Result<RuntimeConfig, crate::NexusError> {
         let mut normalized = input;
         normalized.max_concurrent_runs = normalized.max_concurrent_runs.clamp(1, 8);
-        let cfg =
-            update_runtime_settings_in_file(&self.config.paths.config_file(), &normalized)?;
+        let cfg = update_runtime_settings_in_file(&self.config.paths.config_file(), &normalized)?;
         let _ = self.refresh();
         let _ = self.start_bridge().await?;
         self.push_runtime_log(

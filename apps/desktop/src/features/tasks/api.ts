@@ -3,6 +3,7 @@ export {
   createTask,
   getTaskLogs,
   isTauriRuntime,
+  listWorktrees,
   listTasks,
   planAndDispatchGoal,
   revealArtifact,

@@ -276,7 +276,10 @@ async fn detect_common(
             auth_status: "authenticated".into(),
             auth_detail: "Synthetic fixture session active (no secrets read)".into(),
             synthetic: true,
-            message: format!("{} synthetic fixture detected and ready", kind.display_name()),
+            message: format!(
+                "{} synthetic fixture detected and ready",
+                kind.display_name()
+            ),
         });
     }
 
@@ -419,6 +422,15 @@ async fn sandbox_validation_common(
     })
 }
 
+type Supervisor = std::sync::Arc<crate::governance::limits::EmergencyStopController>;
+tokio::task_local! {pub(super) static SUPERVISOR: Option<Supervisor>;}
+struct ChildRegistration(Supervisor, u32);
+impl Drop for ChildRegistration {
+    fn drop(&mut self) {
+        self.0.unregister_pid(self.1);
+    }
+}
+
 async fn execute_task_common(
     kind: ExternalAdapterKind,
     req: &ExternalTaskRequest,
@@ -496,21 +508,38 @@ async fn execute_task_common(
         });
     }
 
-    let executable = resolve_executable(kind.default_binaries(), opts.executable_override.as_deref())
-        .ok_or_else(|| {
-            OrchestratorError::AdapterExecution(format!(
-                "{} executable was not found",
-                kind.display_name()
-            ))
-        })?;
+    let executable =
+        resolve_executable(kind.default_binaries(), opts.executable_override.as_deref())
+            .ok_or_else(|| {
+                OrchestratorError::AdapterExecution(format!(
+                    "{} executable was not found",
+                    kind.display_name()
+                ))
+            })?;
 
     let mut prompt_text = req.prompt.clone();
-    if let Some(ctx) = req.brain_context.as_deref().filter(|s| !s.trim().is_empty()) {
+    if let Some(ctx) = req
+        .brain_context
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
         prompt_text = format!("{ctx}\n\nTask:\n{}", req.prompt);
     }
 
     let mut cmd = tokio::process::Command::new(&executable);
+    if isolation.access() == WorkspaceAccess::Worktree {
+        if !isolation.root_path().join(".git").is_file() || kind == ExternalAdapterKind::Antigravity
+        {
+            return Err(OrchestratorError::AdapterExecution(
+                "Adapter requires a supported isolated worktree".into(),
+            ));
+        }
+        prompt_text.push_str("\nEdit only this directory. Never delete files, commit or push. Return changes for review.");
+    }
     isolation.apply_to_command(&mut cmd);
+    if isolation.access() == WorkspaceAccess::Worktree {
+        cmd.env("GIT_ALLOW_PROTOCOL", "");
+    }
     for arg in &opts.extra_args {
         cmd.arg(arg);
     }
@@ -519,6 +548,8 @@ async fn execute_task_common(
             cmd.arg("exec");
             if isolation.access() == WorkspaceAccess::ReadOnly {
                 cmd.args(["--sandbox", "read-only"]);
+            } else if isolation.access() == WorkspaceAccess::Worktree {
+                cmd.args(["--sandbox", "workspace-write"]);
             }
             cmd.arg(&prompt_text);
         }
@@ -526,15 +557,37 @@ async fn execute_task_common(
             cmd.args(["-p", &prompt_text]);
             if isolation.access() == WorkspaceAccess::ReadOnly {
                 cmd.args(["--permission-mode", "plan"]);
+            } else if isolation.access() == WorkspaceAccess::Worktree {
+                cmd.args([
+                    "--permission-mode",
+                    "acceptEdits",
+                    "--tools",
+                    "Read,Edit,Write,Glob,Grep",
+                ]);
             }
         }
         ExternalAdapterKind::Antigravity => {
-            cmd.args(["run", "--workspace", &isolation.root_path().display().to_string(), &prompt_text]);
+            cmd.args([
+                "run",
+                "--workspace",
+                &isolation.root_path().display().to_string(),
+                &prompt_text,
+            ]);
         }
     }
 
     let timeout_secs = u64::from(req.timeout_mins.max(1)) * 60;
-    let output = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output())
+    let child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .stdin(std::process::Stdio::null())
+        .spawn()?;
+    let _registration = child.id().and_then(|pid| {
+        let controller = SUPERVISOR.try_with(Clone::clone).ok().flatten()?;
+        controller.register_pid(pid);
+        Some(ChildRegistration(controller, pid))
+    });
+    let output = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
         .await
         .map_err(|_| {
             OrchestratorError::AdapterExecution(format!(
@@ -584,7 +637,12 @@ macro_rules! impl_adapter {
                 access: WorkspaceAccess,
                 opts: &'a AdapterOptions,
             ) -> BoxFuture<'a, Result<SandboxValidationResult, OrchestratorError>> {
-                Box::pin(sandbox_validation_common($kind, workspace_path, access, opts))
+                Box::pin(sandbox_validation_common(
+                    $kind,
+                    workspace_path,
+                    access,
+                    opts,
+                ))
             }
 
             fn execute_task<'a>(

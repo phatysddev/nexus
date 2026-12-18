@@ -5,6 +5,7 @@ pub mod dispatcher;
 pub mod isolation;
 pub mod planner;
 pub mod synthesizer;
+pub mod worktree;
 
 pub use adapter::{
     AdapterConnectionTestResult, AdapterDetectionResult, AdapterOptions, AntigravityAdapter,

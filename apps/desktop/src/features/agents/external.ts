@@ -91,10 +91,16 @@ export const DEFAULT_EXTERNAL_PERMISSIONS: Array<{
     defaultPolicy: "ask",
   },
   {
-    key: "git:push",
-    label: "Git Push / Remote",
-    hint: "Push commits or mutate remote refs.",
+    key: "filesystem:delete",
+    label: "Delete project files",
+    hint: "Worktree deletions cannot be applied.",
     defaultPolicy: "deny",
+  },
+  {
+    key: "git:push",
+    label: "Push Git commits",
+    hint: "Requires separate approval. NEXUS never pushes automatically.",
+    defaultPolicy: "ask",
   },
   {
     key: "secrets:read",

@@ -45,7 +45,7 @@ export function useExternalForm(
   const [workspacePath, setWorkspacePath] = useState(
     initialAgent?.workspacePath ?? projects[0]?.rootPath ?? "",
   );
-  const [workspaceAccess, setWorkspaceAccess] = useState<WorkspaceAccess>(
+  const [workspaceAccess, changeWorkspaceAccess] = useState<WorkspaceAccess>(
     initialAgent?.workspaceAccess ?? "read_only",
   );
   const [timeoutMins, setTimeoutMins] = useState(
@@ -101,7 +101,14 @@ export function useExternalForm(
     workspacePath,
     setWorkspacePath,
     workspaceAccess,
-    setWorkspaceAccess,
+    setWorkspaceAccess: (mode: WorkspaceAccess) => {
+      changeWorkspaceAccess(mode);
+      const defaults = EXTERNAL_ADAPTERS.find(a => a.id === adapter);
+      const writePrompt = "Make the requested changes only in the isolated worktree. Never delete files, commit, or push.";
+      if (defaults && (systemPrompt === defaults.defaultInstructions || systemPrompt === writePrompt)) {
+        setSystemPrompt(mode === "worktree" ? writePrompt : defaults.defaultInstructions);
+      }
+    },
     timeoutMins,
     setTimeoutMins,
     maxConcurrentRuns,
@@ -110,7 +117,9 @@ export function useExternalForm(
     setSessionStrategy,
     systemPrompt,
     setSystemPrompt,
-    toolPermissions,
+    toolPermissions: workspaceAccess === "worktree"
+      ? { ...toolPermissions, "filesystem:delete": "deny" as const, "git:push": "ask" as const }
+      : toolPermissions,
     setToolPermissions,
     mcpServers,
     selectedMcp,

@@ -122,6 +122,15 @@ export function ConfigurationStep({
           />
         </div>
 
+        <label className="block text-xs text-secondary">Workspace access
+          <select value={workspaceAccess} onChange={e => model.setWorkspaceAccess(e.target.value as typeof workspaceAccess)}
+            className="my-2 block w-full rounded-lg border border-border-subtle bg-surface p-2 text-primary">
+            <option value="read_only">Read-only</option>
+            <option value="worktree">Isolated Worktree</option>
+            {workspaceAccess === "direct" && <option value="direct">Direct Write</option>}
+          </select>
+          Worktree edits stay separate from your main checkout until review.
+        </label>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label className="block text-[11px] text-muted">

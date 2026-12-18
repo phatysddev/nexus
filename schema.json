@@ -130,6 +130,12 @@
         "taskReminders": true
       }
     },
+    "orchestrator": {
+      "$ref": "#/$defs/OrchestratorConfig",
+      "default": {
+        "worktreeRoot": null
+      }
+    },
     "preferences": {
       "description": "Desktop UI & Global Quick Bar preferences.",
       "$ref": "#/$defs/PreferencesConfig",
@@ -531,6 +537,19 @@
         "taskReminders": {
           "type": "boolean",
           "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "OrchestratorConfig": {
+      "type": "object",
+      "properties": {
+        "worktreeRoot": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "additionalProperties": false

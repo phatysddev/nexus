@@ -1,11 +1,7 @@
-import { AgentsView } from "../features/agents/AgentsView";
-import { ApprovalsView } from "../features/approvals/ApprovalsView";
+import { lazy, Suspense } from "react";
 import { ChatView } from "../features/chat/ChatView";
 import { KnowledgeView } from "../features/knowledge/KnowledgeView";
 import { OverviewView } from "../features/overview/OverviewView";
-import { ProjectsView } from "../features/projects/ProjectsView";
-import { SettingsLayout } from "../features/settings/SettingsLayout";
-import { TasksView } from "../features/tasks/TasksView";
 import type {
   AgentSummary,
   BudgetStatus,
@@ -14,6 +10,12 @@ import type {
   ProvidersStatus,
 } from "../types";
 import type { RouteId, SettingsSection } from "./routes";
+
+const AgentsView = lazy(() => import("../features/agents/AgentsView").then(m => ({ default: m.AgentsView })));
+const ApprovalsView = lazy(() => import("../features/approvals/ApprovalsView").then(m => ({ default: m.ApprovalsView })));
+const ProjectsView = lazy(() => import("../features/projects/ProjectsView").then(m => ({ default: m.ProjectsView })));
+const SettingsLayout = lazy(() => import("../features/settings/SettingsLayout").then(m => ({ default: m.SettingsLayout })));
+const TasksView = lazy(() => import("../features/tasks/TasksView").then(m => ({ default: m.TasksView })));
 
 interface MainRouterProps {
   route: RouteId;
@@ -70,6 +72,7 @@ export function MainRouter({
 }: MainRouterProps) {
   return (
     <main className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-canvas">
+      <Suspense fallback={<p className="p-6 text-sm text-secondary">Loading…</p>}>
       {route === "overview" && (
         <OverviewView
           agents={agents}
@@ -150,6 +153,7 @@ export function MainRouter({
           onRefreshTelemetry={onRefreshTelemetry}
         />
       )}
+      </Suspense>
     </main>
   );
 }

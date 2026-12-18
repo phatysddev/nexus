@@ -14,10 +14,7 @@ import {
   testExternalAdapter,
   validateExternalSandbox,
 } from "../api";
-import {
-  EXTERNAL_ADAPTERS,
-  type ExternalAgentWizardProps,
-} from "../external";
+import { EXTERNAL_ADAPTERS, type ExternalAgentWizardProps } from "../external";
 import { useExternalForm } from "./useExternalForm";
 
 export function useExternalAgentWizard({
@@ -60,7 +57,7 @@ export function useExternalAgentWizard({
     const match = projects.find((p) => p.id === nextId);
     if (match) {
       form.setWorkspacePath(match.rootPath);
-      form.setWorkspaceAccess(match.defaultAccess);
+
       if (match.brainDoc && !form.selectedBrain.includes(match.brainDoc)) {
         form.setSelectedBrain((prev) => [...prev, match.brainDoc!]);
       }
@@ -212,6 +209,10 @@ export function useExternalAgentWizard({
 
   return {
     ...form,
+    setWorkspaceAccess: (mode: typeof form.workspaceAccess) => {
+      form.setWorkspaceAccess(mode);
+      setValidationResult(null);
+    },
     memories,
     projects,
     step,
@@ -242,6 +243,4 @@ export function useExternalAgentWizard({
   };
 }
 
-export type ExternalAgentWizardModel = ReturnType<
-  typeof useExternalAgentWizard
->;
+export type ExternalAgentWizardModel = ReturnType<typeof useExternalAgentWizard>;

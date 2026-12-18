@@ -17,6 +17,82 @@ use crate::storage::sqlite::Database;
 
 use super::isolation::OrchestratorError;
 
+pub(crate) fn requests_code_change(goal: &str) -> bool {
+    goal.split_whitespace()
+        .map(|v| v.trim_start_matches('/').to_ascii_lowercase())
+        .find(|v| !matches!(v.as_str(), "please" | "can" | "could" | "you"))
+        .is_some_and(|v| {
+            matches!(
+                v.as_str(),
+                "fix"
+                    | "implement"
+                    | "modify"
+                    | "update"
+                    | "refactor"
+                    | "edit"
+                    | "write"
+                    | "patch"
+                    | "add"
+            )
+        })
+}
+
+/// One writer, scoped to the selected project. The audit planner cannot grant write access.
+pub(crate) fn select_writer<'a>(
+    plan: &mut ExecutionPlan,
+    projects: &'a [Project],
+    agents: &[Agent],
+) -> Result<&'a Project, crate::NexusError> {
+    let project = projects
+        .iter()
+        .find(|p| {
+            Some(&p.id) == plan.project_id.as_ref() && p.default_access == WorkspaceAccess::Worktree
+        })
+        .ok_or("Select a project with Isolated Worktree access")?;
+    let repo = std::path::Path::new(&project.root_path).canonicalize()?;
+    let mut writer = plan
+        .sub_tasks
+        .iter()
+        .find(|s| {
+            s.adapter != crate::domain::agent::ExternalAdapterKind::Antigravity
+                && agents.iter().any(|a| {
+                    a.name == s.agent_id
+                        && a.meta.workspace_access == Some(WorkspaceAccess::Worktree)
+                        && a.meta.tool_permissions.get("filesystem:write")
+                            != Some(&crate::config::ToolPermission::Deny)
+                        && a.meta
+                            .project_id
+                            .as_ref()
+                            .is_none_or(|id| id == &project.id)
+                        && a.meta
+                            .workspace_path
+                            .as_deref()
+                            .filter(|v| !v.is_empty())
+                            .is_none_or(|v| {
+                                std::path::Path::new(v)
+                                    .canonicalize()
+                                    .is_ok_and(|path| path == repo)
+                            })
+                })
+        })
+        .cloned()
+        .ok_or("Enable Isolated Worktree for a Codex or Claude Code agent in this project")?;
+    writer.focus_area = "Local code changes".into();
+    writer.prompt = writer
+        .prompt
+        .lines()
+        .filter(|l| !l.starts_with("Focus Area:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    plan.workspace_access = WorkspaceAccess::Worktree;
+    writer.workspace_access = WorkspaceAccess::Worktree;
+    plan.sub_tasks = vec![writer];
+    plan.title = format!("Code changes · {}", project.name);
+    plan.export_to_sheets = false;
+
+    Ok(project)
+}
+
 const DEFAULT_FOCUS_AREAS: &[&str] = &[
     "Authentication, Authorization & Session Security",
     "Injection, Secrets Exposure & Input Validation",
@@ -111,7 +187,9 @@ pub struct PlanContext<'a> {
 
 /// Builds a strict Read-only execution plan splitting sub-tasks across available
 /// External Agents (`codex`, `claude_code`, `antigravity`).
-pub async fn build_execution_plan(ctx: PlanContext<'_>) -> Result<ExecutionPlan, OrchestratorError> {
+pub async fn build_execution_plan(
+    ctx: PlanContext<'_>,
+) -> Result<ExecutionPlan, OrchestratorError> {
     let goal = ctx.goal_prompt.trim();
     if goal.is_empty() {
         return Err(OrchestratorError::AdapterExecution(
@@ -155,16 +233,8 @@ pub async fn build_execution_plan(ctx: PlanContext<'_>) -> Result<ExecutionPlan,
             let _ = sync_brain_index(ctx.brain, db, router, cfg, false).await;
         }
         let local_only = cfg.privacy.is_local_only_enforced();
-        if let Ok(hits) = search_brain_with_contents(
-            db,
-            router,
-            cfg,
-            goal,
-            None,
-            None,
-            local_only,
-        )
-        .await
+        if let Ok(hits) =
+            search_brain_with_contents(db, router, cfg, goal, None, None, local_only).await
             && !hits.is_empty()
         {
             let mut blocks = Vec::with_capacity(hits.len());

@@ -1,4 +1,5 @@
 export {
+  listWorktrees, cleanupWorktree, getWorktreeDiff,
   deleteProject,
   isTauriRuntime,
   listProjects,

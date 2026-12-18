@@ -1,3 +1,4 @@
+import type { Worktree, WorktreeDiff, WorktreeStrategy } from "../types/worktree";
 import { invoke as invokeCommand } from "@tauri-apps/api/core";
 import { listen as listenEvent } from "@tauri-apps/api/event";
 import type {
@@ -109,7 +110,10 @@ interface Commands {
   update_mcp_server_config: Command<McpServerSummary, { input: UpdateMcpServerInput }>;
   list_approvals: Command<ApprovalRecord[], { status: "pending" | "history" | "all" | null }>;
   get_pending_approval_count: Command<number>;
-  resolve_approval: Command<ApprovalResolutionResult, { id: number; decision: ApprovalDecision }>;
+  list_worktrees: Command<Worktree[]>;
+  get_worktree_diff: Command<WorktreeDiff, { runId: string }>;
+  cleanup_worktree: Command<void, { runId: string }>;
+  resolve_approval: Command<ApprovalResolutionResult, { id: number; decision: ApprovalDecision; strategy?: WorktreeStrategy }>;
   get_notifications_config: Command<NotificationsConfig>;
   update_notifications_config: Command<NotificationsConfig, { input: NotificationsConfig }>;
   send_test_notification: Command<NotificationTestResult>;
@@ -332,11 +336,16 @@ export async function getPendingApprovalCount(): Promise<number> {
   return invoke("get_pending_approval_count");
 }
 
+export const listWorktrees = () => invoke("list_worktrees");
+export const getWorktreeDiff = (runId: string) => invoke("get_worktree_diff", { runId });
+export const cleanupWorktree = (runId: string) => invoke("cleanup_worktree", { runId });
+
 export async function resolveApproval(
   id: number,
   decision: ApprovalDecision,
+  strategy?: WorktreeStrategy,
 ): Promise<ApprovalResolutionResult> {
-  return invoke("resolve_approval", { id, decision });
+  return invoke("resolve_approval", { id, decision, strategy });
 }
 
 export async function getNotificationsConfig(): Promise<NotificationsConfig> {

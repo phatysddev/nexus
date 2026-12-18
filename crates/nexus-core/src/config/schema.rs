@@ -52,10 +52,17 @@ pub fn resolve_model_id<'a>(config: &'a ResolvedConfig, raw_model: &'a str) -> &
 // Config schema (config.jsonc)
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct OrchestratorConfig {
+    pub worktree_root: Option<std::path::PathBuf>,
+}
+
 /// Root of `config.jsonc`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct NexusConfig {
+    pub orchestrator: OrchestratorConfig,
     /// Path/URL of the JSON schema (editor autocomplete only).
     #[serde(rename = "$schema", skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
@@ -148,6 +155,7 @@ impl Default for NexusConfig {
             governance: GovernanceConfig::default(),
             privacy: PrivacyConfig::default(),
             preferences: PreferencesConfig::default(),
+            orchestrator: Default::default(),
             memory: MemoryConfig::default(),
         }
     }

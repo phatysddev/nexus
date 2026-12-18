@@ -9,3 +9,4 @@ pub mod project_repo;
 pub mod sqlite;
 pub mod task_repo;
 pub mod usage_repo;
+pub mod worktree_repo;

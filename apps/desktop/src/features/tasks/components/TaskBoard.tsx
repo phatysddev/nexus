@@ -116,7 +116,7 @@ export function TaskBoard({ model }: { model: TasksModel }) {
                               )}
                               <div className="flex items-start justify-between gap-2">
                                 <span className="text-xs font-medium text-primary">
-                                  {task.title}
+                                  {task.title} {model.branches[task.id] && <StatusPill tone="mint" label={model.branches[task.id]} />}
                                 </span>
                                 <StatusPill
                                   tone={priorityTone(task.priority)}
@@ -165,7 +165,7 @@ export function TaskBoard({ model }: { model: TasksModel }) {
                       className="flex items-center justify-between rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-left text-xs hover:border-border-strong"
                     >
                       <span className="truncate font-medium text-primary">
-                        {task.title}
+                        {task.title} {model.branches[task.id] && <StatusPill tone="mint" label={model.branches[task.id]} />}
                       </span>
                       <StatusPill
                         tone={statusTone(task.status)}
@@ -204,7 +204,7 @@ export function TaskBoard({ model }: { model: TasksModel }) {
                 >
                   <div className="min-w-0 flex-1">
                     <div className="text-sm font-medium text-primary">
-                      {task.title}
+                      {task.title} {model.branches[task.id] && <StatusPill tone="mint" label={model.branches[task.id]} />}
                     </div>
                     <div className="mt-0.5 truncate text-xs text-secondary">
                       {task.goalPrompt}

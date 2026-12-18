@@ -21,3 +21,4 @@ pub use settings_service::*;
 pub mod task_service;
 pub mod tool_service;
 pub use tool_service::*;
+pub mod worktree_service;

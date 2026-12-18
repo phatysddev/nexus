@@ -1,6 +1,10 @@
 use crate::redact::redact;
 #[derive(thiserror::Error)]
 pub enum NexusError {
+    #[error(
+        "Worktree conflict. The patch no longer applies cleanly. Your checkout was left unchanged."
+    )]
+    WorktreeConflict,
     #[error("{}",redact(.0))]
     Message(String),
     #[error("{}", redact(&.0.to_string()))]

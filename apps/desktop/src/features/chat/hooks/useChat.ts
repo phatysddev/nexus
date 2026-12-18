@@ -147,7 +147,7 @@ export function useChat({
         lowerPrompt.includes(p.name.toLowerCase()) ||
         lowerPrompt.includes(p.id.toLowerCase()),
     );
-    const isSecurityGoal =
+    const isSecurityGoal = lowerPrompt.startsWith("/fix ") ||
       activeAgent?.archetype === "external" ||
       ((lowerPrompt.includes("security audit") || lowerPrompt.includes("audit")) &&
         (Boolean(matchedProject) ||
@@ -175,7 +175,7 @@ export function useChat({
             artifactPath: res.artifactPath,
             statusMessage:
               res.pendingApproval
-                ? "Google Sheets export awaiting approval"
+                ? res.pendingApproval.serverId === "worktree" ? "Code changes awaiting approval" : "Google Sheets export awaiting approval"
                 : `${res.findings.length} findings synthesized`,
             pendingApprovals: res.pendingApproval ? [res.pendingApproval] : [],
             goalResult: res,

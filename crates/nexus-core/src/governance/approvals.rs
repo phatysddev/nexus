@@ -107,6 +107,9 @@ pub async fn resolve_and_execute_approval(
             .ok_or_else(|| format!("approval #{id} not found"))?
     };
 
+    if record.server_id == "worktree" && record.tool_name == "git_diff" {
+        return Err("Worktree decisions require the local Git approval handler".into());
+    }
     if record.status != ApprovalStatus::Pending {
         return Err(format!(
             "approval #{id} is already resolved ({})",
@@ -227,6 +230,32 @@ impl ApprovalGate {
     }
 }
 
+pub fn queue_diff(
+    db: &Database,
+    run: &str,
+    agent: &str,
+    project: &str,
+    d: &crate::orchestrator::worktree::Diff,
+) -> Result<ApprovalRecord, DbError> {
+    let tx = db.conn().unchecked_transaction()?;
+    let item = create_approval(
+        db,
+        NewApproval {
+            run_id: run.into(),
+            agent_id: agent.into(),
+            project_name: redact(project).into_owned(),
+            server_id: "worktree".into(),
+            tool_name: "git_diff".into(),
+            action_label: "Local Code Write".into(),
+            destination: d.branch.clone(),
+            risk_level: RiskLevel::High,
+            payload_json: json!(d).to_string(),
+        },
+    )?;
+    db.review_tree(run, d, item.id)?;
+    tx.commit()?;
+    Ok(item)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

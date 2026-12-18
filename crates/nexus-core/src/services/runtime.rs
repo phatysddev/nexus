@@ -33,9 +33,8 @@ impl LiveConfig {
         let router = Router::from_config(&config, db)
             .map(Arc::new)
             .unwrap_or_else(|_| {
-                fallback_router.unwrap_or_else(|| {
-                    panic!("failed to construct initial NexusRuntime router")
-                })
+                fallback_router
+                    .unwrap_or_else(|| panic!("failed to construct initial NexusRuntime router"))
             });
         Self {
             config,
@@ -46,6 +45,7 @@ impl LiveConfig {
 }
 
 pub struct NexusRuntime {
+    pub(super) tree_lock: tokio::sync::Mutex<()>,
     pub(super) config: Config,
     pub(super) events: Arc<dyn EventEmitter>,
     pub(super) gate: ApprovalGate,
@@ -77,6 +77,12 @@ impl NexusRuntime {
         AgentRegistry::seed_defaults_with_config(&config.paths.agents_dir(), &config.config)?;
 
         let db = Database::open(&config.paths.database_file())?;
+        db.interrupt_trees()?;
+        for r in db.open_worktrees()? {
+            if r.status == "awaiting_approval" && !r.manager.path.is_dir() {
+                db.tree_status(&r.run_id, "orphaned", false)?;
+            }
+        }
         let db = Arc::new(Mutex::new(db));
         let router = Arc::new(Router::from_config(&config, db.clone())?);
 
@@ -96,6 +102,7 @@ impl NexusRuntime {
                 Some(router.clone()),
             ))),
             events,
+            tree_lock: Default::default(),
             gate: ApprovalGate(db.clone()),
             scheduler: Mutex::new(None),
             active_task_cancels: Mutex::new(HashMap::new()),

@@ -7,3 +7,4 @@ export type * from "./overview";
 export type * from "./project";
 export type * from "./settings";
 export type * from "./task";
+export * from "./worktree";

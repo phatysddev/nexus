@@ -17,8 +17,8 @@ export const ACCESS_META: Record<
     tone: "mint",
   },
   worktree: {
-    label: "Git Worktree",
-    hint: "Isolated branch worktree for parallel safe edits.",
+    label: "Isolated Worktree",
+    hint: "Edits stay on a separate branch. The agent never edits your main checkout directly.",
     tone: "amber",
   },
   direct: {

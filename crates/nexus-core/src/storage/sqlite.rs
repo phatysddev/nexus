@@ -36,6 +36,25 @@ pub enum DbError {
 
 pub type Result<T> = std::result::Result<T, DbError>;
 
+const WORKTREE_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS worktrees (
+    id             INTEGER PRIMARY KEY,
+    run_id         TEXT UNIQUE NOT NULL,
+    project_id     TEXT NOT NULL,
+    branch_name    TEXT NOT NULL,
+    worktree_path  TEXT NOT NULL,
+    repo_path      TEXT NOT NULL,
+    base           TEXT NOT NULL,
+    approval_id    INTEGER UNIQUE,
+    status         TEXT NOT NULL CHECK(status IN ('active','awaiting_approval','applied','discarded','orphaned')),
+    files_changed  INTEGER NOT NULL DEFAULT 0,
+    insertions     INTEGER NOT NULL DEFAULT 0,
+    deletions      INTEGER NOT NULL DEFAULT 0,
+    created_at     INTEGER NOT NULL,
+    cleaned_at     INTEGER
+);
+"#;
+
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS api_usage (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -289,6 +308,10 @@ impl Database {
         if version < 5 {
             tx.execute_batch(BRAIN_INDEX_SCHEMA)?;
             tx.pragma_update(None, "user_version", 5)?;
+        }
+        if version < 6 {
+            tx.execute_batch(WORKTREE_SCHEMA)?;
+            tx.pragma_update(None, "user_version", 6)?;
         }
         tx.commit()?;
         Ok(Self {

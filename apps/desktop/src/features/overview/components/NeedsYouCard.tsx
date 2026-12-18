@@ -33,6 +33,11 @@ export function NeedsYouCard({ model }: { model: OverviewModel }) {
         <div className="space-y-2.5">
           {summary?.pendingApprovalItems.slice(0, 3).map((item) => {
             const busy = resolvingId === item.id;
+            if (item.actionLabel === "Local Code Write") return (
+              <button key={item.id} onClick={onOpenApprovals} className="w-full break-all rounded-xl border border-amber/30 bg-amber-bg p-3 text-left text-xs text-amber">
+                Review code changes · {item.destination}
+              </button>
+            );
             return (
               <div
                 key={item.id}

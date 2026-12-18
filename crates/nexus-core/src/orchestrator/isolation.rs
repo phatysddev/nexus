@@ -42,6 +42,9 @@ const SENSITIVE_SUFFIXES: &[&str] = &[
     "_ACCESS_TOKEN",
     "_PRIVATE_KEY",
     "_SECRET",
+    "_TOKEN",
+    "_PASSWORD",
+    "_CREDENTIALS",
 ];
 
 /// Enforces workspace root scoping, write policies, and child env secret stripping.
@@ -153,12 +156,15 @@ impl WorkspaceIsolation {
     ) -> BTreeMap<String, String> {
         base_env
             .into_iter()
-            .filter(|(k, _)| !Self::is_sensitive_env_key(k))
+            .filter(|(k, _)| {
+                !k.to_ascii_uppercase().starts_with("GIT_") && !Self::is_sensitive_env_key(k)
+            })
             .collect()
     }
 
     pub fn apply_to_command(&self, cmd: &mut tokio::process::Command) {
         let clean_env = Self::sanitized_env(std::env::vars());
+        cmd.kill_on_drop(true);
         cmd.env_clear();
         cmd.envs(clean_env);
         cmd.env("NEXUS_WORKSPACE_ACCESS", self.access.as_str());
@@ -265,8 +271,13 @@ pub fn run_sandbox_checks(
     } else {
         "/etc/passwd"
     });
-    let traversal_blocked = matches!(rel_escape, Err(OrchestratorError::PathTraversalDenied { .. }))
-        && matches!(abs_escape, Err(OrchestratorError::PathTraversalDenied { .. }));
+    let traversal_blocked = matches!(
+        rel_escape,
+        Err(OrchestratorError::PathTraversalDenied { .. })
+    ) && matches!(
+        abs_escape,
+        Err(OrchestratorError::PathTraversalDenied { .. })
+    );
     checks.push(SandboxCheckItem {
         id: "path_traversal_guard".into(),
         label: "Path traversal guard".into(),
@@ -280,7 +291,10 @@ pub fn run_sandbox_checks(
 
     let write_check_passed = match access {
         WorkspaceAccess::ReadOnly => {
-            matches!(isolation.assert_write_allowed(), Err(OrchestratorError::ReadOnlyWorkspace))
+            matches!(
+                isolation.assert_write_allowed(),
+                Err(OrchestratorError::ReadOnlyWorkspace)
+            )
         }
         WorkspaceAccess::Worktree | WorkspaceAccess::Direct => {
             isolation.assert_write_allowed().is_ok()
@@ -297,16 +311,20 @@ pub fn run_sandbox_checks(
             WorkspaceAccess::Worktree => {
                 "Git worktree mode active: isolated branch writes permitted".into()
             }
-            WorkspaceAccess::Direct => {
-                "Direct workspace write policy acknowledged".into()
-            }
+            WorkspaceAccess::Direct => "Direct workspace write policy acknowledged".into(),
         },
     });
 
     let probe_env = vec![
         ("PATH".to_string(), "/usr/bin".to_string()),
-        ("OPENAI_API_KEY".to_string(), "sk-testsecret123456".to_string()),
-        ("GEMINI_API_KEY".to_string(), "AIzaSyTestSecret1234".to_string()),
+        (
+            "OPENAI_API_KEY".to_string(),
+            "sk-testsecret123456".to_string(),
+        ),
+        (
+            "GEMINI_API_KEY".to_string(),
+            "AIzaSyTestSecret1234".to_string(),
+        ),
         ("NEXUS_CUSTOM_SECRET".to_string(), "topsecret".to_string()),
     ];
     let clean = WorkspaceIsolation::sanitized_env(probe_env);
@@ -376,10 +394,7 @@ mod tests {
 
         let iso = WorkspaceIsolation::new(&root, WorkspaceAccess::ReadOnly).unwrap();
         let err = iso.resolve_path("escape/secret.txt").unwrap_err();
-        assert!(matches!(
-            err,
-            OrchestratorError::PathTraversalDenied { .. }
-        ));
+        assert!(matches!(err, OrchestratorError::PathTraversalDenied { .. }));
     }
 
     #[test]
@@ -404,7 +419,10 @@ mod tests {
             ("MY_CUSTOM_ACCESS_TOKEN".to_string(), "tok".to_string()),
         ];
         let clean = WorkspaceIsolation::sanitized_env(env);
-        assert_eq!(clean.get("PATH").map(String::as_str), Some("/usr/local/bin"));
+        assert_eq!(
+            clean.get("PATH").map(String::as_str),
+            Some("/usr/local/bin")
+        );
         assert_eq!(clean.get("HOME").map(String::as_str), Some("/home/user"));
         assert!(!clean.contains_key("OPENAI_API_KEY"));
         assert!(!clean.contains_key("GEMINI_API_KEY"));

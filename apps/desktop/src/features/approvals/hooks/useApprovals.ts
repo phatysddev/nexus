@@ -71,13 +71,13 @@ export function useApprovals({ onResolved }: ApprovalsViewProps) {
     [activeItem],
   );
 
-  async function handleDecision(decision: ApprovalDecision) {
+  async function handleDecision(decision: ApprovalDecision, strategy?: import("../../../types").WorktreeStrategy) {
     if (!activeItem || !inTauri) return;
     setResolving(true);
     setError(null);
     setFeedback(null);
     try {
-      const res = await resolveApproval(activeItem.id, decision);
+      const res = await resolveApproval(activeItem.id, decision, strategy);
       setFeedback(res);
       await loadList();
       await onResolved();
