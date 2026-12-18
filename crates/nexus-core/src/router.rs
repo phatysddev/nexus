@@ -12,15 +12,15 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::config::{BudgetConfig, Config, ModelTiers, NexusConfig};
+use crate::config::{BudgetConfig, Config, KeySource, ModelTiers, NexusConfig};
 use crate::db::{BudgetLevel, Database, DbError};
-use crate::redact::redact;
+use crate::redact::{mask_key_prefix, redact};
 
 pub const OPENAI_DEFAULT_BASE: &str = "https://api.openai.com/v1";
 pub const GEMINI_DEFAULT_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
@@ -823,6 +823,167 @@ pub fn save_image_artifact(
 }
 
 // ---------------------------------------------------------------------------
+// Provider connection testing
+// ---------------------------------------------------------------------------
+
+/// Result of testing a provider's configured API key and endpoint connectivity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderTestResult {
+    pub provider: String,
+    pub ok: bool,
+    pub status_code: Option<u16>,
+    pub latency_ms: u64,
+    pub key_source: Option<String>,
+    pub masked_key: Option<String>,
+    pub message: String,
+}
+
+/// Tests connectivity and authentication for `provider` (`openai` or `gemini`)
+/// using the key resolved from `Env > auth.json > config.jsonc`.
+pub async fn test_provider_connection(cfg: &Config, provider: &str) -> ProviderTestResult {
+    let provider_id = provider.trim().to_ascii_lowercase();
+    let http = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(10))
+        .build()
+    {
+        Ok(client) => client,
+        Err(err) => {
+            return ProviderTestResult {
+                provider: provider_id,
+                ok: false,
+                status_code: None,
+                latency_ms: 0,
+                key_source: None,
+                masked_key: None,
+                message: clean(&err.to_string()),
+            };
+        }
+    };
+    test_provider_connection_with(&http, cfg, &provider_id, &|k| std::env::var(k).ok()).await
+}
+
+pub(crate) async fn test_provider_connection_with(
+    http: &reqwest::Client,
+    cfg: &Config,
+    provider: &str,
+    env: &impl Fn(&str) -> Option<String>,
+) -> ProviderTestResult {
+    let provider_id = provider.trim().to_ascii_lowercase();
+    let resolved = cfg.resolve_api_key_with_env(&provider_id, env);
+    let Some(resolved) = resolved else {
+        return ProviderTestResult {
+            provider: provider_id.clone(),
+            ok: false,
+            status_code: None,
+            latency_ms: 0,
+            key_source: None,
+            masked_key: None,
+            message: format!("No API key configured for {provider_id}"),
+        };
+    };
+
+    let key_source = Some(
+        match resolved.source {
+            KeySource::Env => "Env",
+            KeySource::AuthFile => "auth.json",
+            KeySource::ConfigFile => "config.jsonc",
+        }
+        .to_string(),
+    );
+    let masked_key = Some(mask_key_prefix(&resolved.value));
+
+    let default_base = match provider_id.as_str() {
+        "openai" => OPENAI_DEFAULT_BASE,
+        "gemini" => GEMINI_DEFAULT_BASE,
+        _ => {
+            return ProviderTestResult {
+                provider: provider_id.clone(),
+                ok: false,
+                status_code: None,
+                latency_ms: 0,
+                key_source,
+                masked_key,
+                message: format!("Unsupported provider `{provider_id}`"),
+            };
+        }
+    };
+
+    let base_url = cfg
+        .config
+        .providers
+        .get(&provider_id)
+        .and_then(|p| p.base_url.as_deref())
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .unwrap_or(default_base)
+        .trim_end_matches('/');
+
+    let (url, auth_header, auth_value) = match provider_id.as_str() {
+        "openai" => (
+            format!("{base_url}/models"),
+            "authorization",
+            format!("Bearer {}", resolved.value),
+        ),
+        "gemini" => (
+            format!("{base_url}/models?pageSize=1"),
+            "x-goog-api-key",
+            resolved.value.clone(),
+        ),
+        _ => unreachable!(),
+    };
+
+    let started = Instant::now();
+    let response = http.get(&url).header(auth_header, auth_value).send().await;
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    match response {
+        Ok(resp) => {
+            let status = resp.status();
+            let code = status.as_u16();
+            if status.is_success() {
+                ProviderTestResult {
+                    provider: provider_id,
+                    ok: true,
+                    status_code: Some(code),
+                    latency_ms,
+                    key_source,
+                    masked_key,
+                    message: format!("Connected (HTTP {code})"),
+                }
+            } else {
+                let body = resp.text().await.unwrap_or_default();
+                let cleaned = clean(&body);
+                let message = if cleaned.is_empty() {
+                    format!("HTTP {code}")
+                } else {
+                    format!("HTTP {code}: {cleaned}")
+                };
+                ProviderTestResult {
+                    provider: provider_id,
+                    ok: false,
+                    status_code: Some(code),
+                    latency_ms,
+                    key_source,
+                    masked_key,
+                    message,
+                }
+            }
+        }
+        Err(err) => ProviderTestResult {
+            provider: provider_id,
+            ok: false,
+            status_code: None,
+            latency_ms,
+            key_source,
+            masked_key,
+            message: clean(&err.to_string()),
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Tests (mocked HTTP via wiremock)
 // ---------------------------------------------------------------------------
 
@@ -1448,5 +1609,103 @@ mod tests {
             Tier::ImageGen.downgraded(BudgetLevel::Pause),
             Tier::ImageGen
         );
+    }
+
+    #[tokio::test]
+    async fn test_provider_connection_openai_and_gemini_and_redaction() {
+        use crate::config::{AuthStore, NexusPaths};
+        use wiremock::matchers::query_param;
+
+        let server = MockServer::start().await;
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        paths.ensure_dirs().unwrap();
+
+        let mut config = NexusConfig::default();
+        for p in ["openai", "gemini"] {
+            config.providers.insert(
+                p.into(),
+                ProviderConfig {
+                    api_key: None,
+                    base_url: Some(server.uri()),
+                },
+            );
+        }
+        let mut auth = AuthStore::default();
+        auth.set_api_key("openai", OPENAI_KEY);
+        auth.set_api_key("gemini", GEMINI_KEY);
+        auth.save(&paths.auth_file()).unwrap();
+
+        let cfg = Config {
+            paths,
+            config,
+            auth,
+        };
+        let http = test_http();
+        let no_env = |_: &str| None;
+
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .and(header(
+                "authorization",
+                format!("Bearer {OPENAI_KEY}").as_str(),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [] })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let openai_res =
+            test_provider_connection_with(&http, &cfg, "openai", &no_env).await;
+        assert!(openai_res.ok, "{openai_res:?}");
+        assert_eq!(openai_res.status_code, Some(200));
+        assert_eq!(openai_res.key_source.as_deref(), Some("auth.json"));
+        assert_eq!(openai_res.masked_key.as_deref(), Some("sk-••••••••"));
+
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .and(query_param("pageSize", "1"))
+            .and(header("x-goog-api-key", GEMINI_KEY))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "models": [] })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let gemini_res =
+            test_provider_connection_with(&http, &cfg, "gemini", &no_env).await;
+        assert!(gemini_res.ok, "{gemini_res:?}");
+        assert_eq!(gemini_res.status_code, Some(200));
+        assert_eq!(gemini_res.key_source.as_deref(), Some("auth.json"));
+        assert_eq!(gemini_res.masked_key.as_deref(), Some("AIza••••••••"));
+
+        // 401 failure redacts echoed API keys.
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .respond_with(
+                ResponseTemplate::new(401)
+                    .set_body_string(format!("Unauthorized key {OPENAI_KEY}")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let err_res = test_provider_connection_with(&http, &cfg, "openai", &no_env).await;
+        assert!(!err_res.ok);
+        assert_eq!(err_res.status_code, Some(401));
+        assert!(!err_res.message.contains(OPENAI_KEY));
+        assert!(err_res.message.contains("[REDACTED]"));
+
+        // Missing key returns ok=false without masked_key.
+        let empty_cfg = Config {
+            paths: NexusPaths::from_root(dir.path()),
+            config: NexusConfig::default(),
+            auth: AuthStore::default(),
+        };
+        let missing_res =
+            test_provider_connection_with(&http, &empty_cfg, "openai", &no_env).await;
+        assert!(!missing_res.ok);
+        assert_eq!(missing_res.status_code, None);
+        assert_eq!(missing_res.masked_key, None);
     }
 }

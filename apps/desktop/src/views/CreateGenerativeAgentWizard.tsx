@@ -1,11 +1,13 @@
 import { useState } from "react";
 import {
   CheckCircle2,
+  Eye,
   FolderOpen,
   ImageIcon,
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  X,
 } from "lucide-react";
 import {
   type AgentRunOutput,
@@ -23,6 +25,7 @@ interface CreateGenerativeAgentWizardProps {
   memories: MemoryEntry[];
   onCancel: () => void;
   onSaved: (agent: AgentSummary) => Promise<void>;
+  onAfterTest?: () => Promise<void>;
 }
 
 const WIZARD_STEPS = [
@@ -44,28 +47,52 @@ Reply with the final prompt only — no commentary.`;
 const DEFAULT_STYLE_PROMPT =
   "pixel art, 32x32 sprite scaled up, limited 16-colour palette, crisp 1px outline, top-left lighting, no anti-aliasing, transparent background";
 
+function aspectRatioToSize(aspectRatio: string): string {
+  if (aspectRatio.startsWith("16:9")) return "1536x1024";
+  if (aspectRatio.startsWith("9:16")) return "1024x1536";
+  return "1024x1024";
+}
+
+function formatFromMimeType(
+  mimeType: string | null | undefined,
+  fallback: string,
+): string {
+  if (!mimeType) return fallback;
+  const sub = mimeType.split("/")[1]?.toUpperCase();
+  if (!sub) return fallback;
+  return sub === "JPEG" ? "JPG" : sub;
+}
+
 export function CreateGenerativeAgentWizard({
   initialAgent,
   memories,
   onCancel,
   onSaved,
+  onAfterTest,
 }: CreateGenerativeAgentWizardProps) {
   const isEditing = Boolean(initialAgent);
   const [step, setStep] = useState(0);
 
   // Step 1: Identity
   const [name, setName] = useState(initialAgent?.name ?? "pixel-gen-style");
-  const [category, setCategory] = useState("Game Assets");
+  const [category, setCategory] = useState(
+    initialAgent?.category ?? "Game Assets",
+  );
   const [description, setDescription] = useState(
     initialAgent?.description ??
       "Generates consistent pixel-art game assets that follow the project's Art Bible.",
   );
-  const [outputType, setOutputType] = useState("Image Generation");
+  const [outputType, setOutputType] = useState(
+    initialAgent?.outputType ?? "Image Generation",
+  );
   const [capabilities, setCapabilities] = useState(
-    "sprites, character-art, palette-lock, transparent-bg",
+    initialAgent?.capabilities.length
+      ? initialAgent.capabilities.join(", ")
+      : "sprites, character-art, palette-lock, transparent-bg",
   );
   const [routingExample, setRoutingExample] = useState(
-    "Create a Pixel Art mage character for my game",
+    initialAgent?.routingExamples[0] ??
+      "Create a Pixel Art mage character for my game",
   );
 
   // Step 2: Configuration
@@ -85,24 +112,37 @@ export function CreateGenerativeAgentWizard({
   const [stylePrompt, setStylePrompt] = useState(
     initialAgent?.stylePrompt ?? DEFAULT_STYLE_PROMPT,
   );
-  const [aspectRatio, setAspectRatio] = useState("1:1 (1024x1024)");
-  const [outputFormat, setOutputFormat] = useState("PNG");
-  const [backgroundMode, setBackgroundMode] = useState("Transparent");
-  const [imagesPerRun, setImagesPerRun] = useState("1");
+  const [aspectRatio, setAspectRatio] = useState(
+    initialAgent?.aspectRatio ?? "1:1 (1024x1024)",
+  );
+  const [outputFormat, setOutputFormat] = useState(
+    initialAgent?.outputFormat ?? "PNG",
+  );
+  const [backgroundMode, setBackgroundMode] = useState(
+    initialAgent?.background ?? "Transparent",
+  );
+  const [imagesPerRun, setImagesPerRun] = useState(
+    initialAgent?.imagesPerRun ? String(initialAgent.imagesPerRun) : "1",
+  );
   const [styleRefs, setStyleRefs] = useState(
     initialAgent?.styleReferences.join(", ") ?? "",
   );
 
   // Step 3: Tools & Trust
+  const [outputDestination, setOutputDestination] = useState(
+    initialAgent?.outputDestination ?? "",
+  );
   const [refImagePolicy, setRefImagePolicy] = useState<"allowed" | "ask">(
-    "allowed",
+    initialAgent?.referenceImagePolicy === "ask" ? "ask" : "allowed",
   );
   const [selectedBrain, setSelectedBrain] = useState<string[]>(
     initialAgent?.brain.length
       ? initialAgent.brain
       : ["projects/game-art-bible.md"],
   );
-  const [genBudgetCap, setGenBudgetCap] = useState("$10.00 / month");
+  const [genBudgetCap, setGenBudgetCap] = useState(
+    initialAgent?.generationBudgetCap ?? "$10.00 / month",
+  );
 
   // Step 4: Test & Activate
   const [testPrompt, setTestPrompt] = useState(
@@ -110,7 +150,8 @@ export function CreateGenerativeAgentWizard({
   );
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<AgentRunOutput | null>(null);
-  const [testAccepted, setTestAccepted] = useState(isEditing);
+  const [testAccepted, setTestAccepted] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -121,10 +162,13 @@ export function CreateGenerativeAgentWizard({
     .replace(/^-+|-+$/g, "");
   const slugValid = /^[a-z0-9-]+$/.test(normalizedSlug);
 
-  const artifactFolder =
+  const defaultDestination =
     normalizedSlug === "pixel-gen-style"
-      ? "~/.config/nexus/artifacts/Pixel-Gen"
-      : `~/.config/nexus/artifacts/${normalizedSlug || "agent"}`;
+      ? "Pixel-Gen"
+      : normalizedSlug || "agent";
+  const effectiveOutputSubdir =
+    outputDestination.trim() || defaultDestination;
+  const artifactFolder = `~/.config/nexus/artifacts/${effectiveOutputSubdir}`;
 
   function toggleBrainDoc(path: string) {
     setSelectedBrain((prev) =>
@@ -140,6 +184,7 @@ export function CreateGenerativeAgentWizard({
     if (!testPrompt.trim()) return;
 
     setError(null);
+    setTestAccepted(false);
     setTesting(true);
     try {
       const res = await runGenerativeAgent({
@@ -151,8 +196,11 @@ export function CreateGenerativeAgentWizard({
         promptEnhancerModel: enhancerModel,
         imageModel,
         brain: selectedBrain,
+        artifactSubdir: effectiveOutputSubdir,
+        size: aspectRatioToSize(aspectRatio),
       });
       setTestResult(res);
+      await onAfterTest?.();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -173,6 +221,7 @@ export function CreateGenerativeAgentWizard({
     setError(null);
     setSaving(true);
     try {
+      const parsedImagesPerRun = Number.parseInt(imagesPerRun, 10);
       const saved = await saveAgent({
         name: normalizedSlug,
         description: description.trim(),
@@ -188,6 +237,22 @@ export function CreateGenerativeAgentWizard({
         enabled: activate,
         brain: selectedBrain,
         systemPrompt: systemPrompt.trim(),
+        category: category.trim() || null,
+        outputType: outputType.trim() || null,
+        capabilities: capabilities
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        routingExamples: routingExample.trim() ? [routingExample.trim()] : [],
+        aspectRatio: aspectRatio.trim() || null,
+        outputFormat: outputFormat.trim() || null,
+        background: backgroundMode.trim() || null,
+        imagesPerRun: Number.isFinite(parsedImagesPerRun)
+          ? parsedImagesPerRun
+          : 1,
+        outputDestination: effectiveOutputSubdir,
+        referenceImagePolicy: refImagePolicy,
+        generationBudgetCap: genBudgetCap.trim() || null,
       });
       await onSaved(saved);
     } catch (e) {
@@ -512,13 +577,24 @@ export function CreateGenerativeAgentWizard({
                       <PolicyBadge policy="allowed" />
                     </div>
 
-                    <div className="flex items-center justify-between rounded-lg border border-border-subtle bg-canvas px-3.5 py-2.5">
-                      <div>
+                    <div className="flex items-center justify-between gap-4 rounded-lg border border-border-subtle bg-canvas px-3.5 py-2.5">
+                      <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="text-[13px] font-medium text-primary">
                           Save Artifacts Locally
                         </div>
-                        <div className="font-mono text-[11px] text-secondary">
-                          {artifactFolder}
+                        <div className="flex items-center gap-2">
+                          <span className="shrink-0 font-mono text-[11px] text-muted">
+                            ~/.config/nexus/artifacts/
+                          </span>
+                          <input
+                            type="text"
+                            value={outputDestination}
+                            onChange={(e) =>
+                              setOutputDestination(e.target.value)
+                            }
+                            placeholder={defaultDestination}
+                            className="w-full max-w-[200px] rounded border border-border-subtle bg-surface px-2 py-1 font-mono text-[11px] text-primary placeholder:text-muted focus:border-border-strong focus:outline-none"
+                          />
                         </div>
                       </div>
                       <PolicyBadge policy="allowed" />
@@ -661,27 +737,64 @@ export function CreateGenerativeAgentWizard({
                       </span>
                     </button>
 
-                    <label className="flex cursor-pointer items-center gap-2 text-xs text-secondary">
-                      <input
-                        type="checkbox"
-                        checked={testAccepted}
-                        onChange={(e) => setTestAccepted(e.target.checked)}
-                        className="h-4 w-4 accent-[#6EE7B7]"
-                      />
-                      <span>Accept configuration / test result</span>
-                    </label>
+                    {!testResult?.imageDataUrl && (
+                      <span className="text-xs text-muted">
+                        Generate and accept a test image to enable activation.
+                      </span>
+                    )}
                   </div>
 
                   {testResult?.imageDataUrl && (
                     <div className="overflow-hidden rounded-xl border border-border-subtle bg-canvas">
-                      <div className="flex justify-center p-4">
+                      <div className="flex justify-center bg-canvas p-4">
                         <img
                           src={testResult.imageDataUrl}
                           alt="Wizard test output"
                           className="max-h-72 rounded-lg object-contain"
                         />
                       </div>
-                      <div className="space-y-2 border-t border-border-subtle bg-surface p-3 text-xs">
+                      <div className="space-y-3 border-t border-border-subtle bg-surface p-4 text-xs">
+                        <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <div className="rounded-lg border border-border-subtle bg-canvas px-3 py-2">
+                            <dt className="text-[11px] text-muted">Model</dt>
+                            <dd className="mt-0.5 flex items-center justify-between gap-2 font-mono text-xs text-primary">
+                              <span className="truncate">
+                                {testResult.imageModel ?? imageModel}
+                              </span>
+                              <span className="shrink-0 text-[11px] text-muted">
+                                ${testResult.costUsd.toFixed(4)}
+                                {testResult.fellBack ? " · fallback" : ""}
+                              </span>
+                            </dd>
+                          </div>
+                          <div className="rounded-lg border border-border-subtle bg-canvas px-3 py-2">
+                            <dt className="text-[11px] text-muted">Format</dt>
+                            <dd className="mt-0.5 font-mono text-xs text-primary">
+                              {formatFromMimeType(
+                                testResult.imageMimeType,
+                                outputFormat,
+                              )}
+                            </dd>
+                          </div>
+                          <div className="rounded-lg border border-border-subtle bg-canvas px-3 py-2">
+                            <dt className="text-[11px] text-muted">
+                              Aspect ratio
+                            </dt>
+                            <dd className="mt-0.5 font-mono text-xs text-primary">
+                              {aspectRatio}
+                            </dd>
+                          </div>
+                          <div className="rounded-lg border border-border-subtle bg-canvas px-3 py-2">
+                            <dt className="flex items-center justify-between text-[11px] text-muted">
+                              <span>Storage</span>
+                              <StatusPill tone="mint" label="Local-only" />
+                            </dt>
+                            <dd className="mt-0.5 truncate font-mono text-[11px] text-secondary">
+                              {testResult.artifactPath ?? artifactFolder}
+                            </dd>
+                          </div>
+                        </dl>
+
                         {testResult.enhancedPrompt && (
                           <p className="text-secondary">
                             <span className="font-medium text-primary">
@@ -690,26 +803,116 @@ export function CreateGenerativeAgentWizard({
                             {testResult.enhancedPrompt}
                           </p>
                         )}
-                        {testResult.artifactPath && (
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="truncate font-mono text-[11px] text-muted">
-                              {testResult.artifactPath}
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewOpen(true)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-border-strong bg-canvas px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-surface-elevated"
+                            >
+                              <Eye className="h-3.5 w-3.5" strokeWidth={1.75} />
+                              Open preview
+                            </button>
+                            {testResult.artifactPath && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void revealArtifact(testResult.artifactPath!)
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-secondary hover:border-border-strong hover:text-primary"
+                              >
+                                <FolderOpen
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={1.75}
+                                />
+                                Reveal
+                              </button>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => setTestAccepted(true)}
+                            disabled={testAccepted}
+                            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                              testAccepted
+                                ? "border border-mint/40 bg-mint-bg text-mint"
+                                : "border border-mint bg-mint-bg text-mint hover:bg-mint hover:text-mint-text"
+                            }`}
+                          >
+                            <CheckCircle2
+                              className="h-3.5 w-3.5"
+                              strokeWidth={1.75}
+                            />
+                            <span>
+                              {testAccepted
+                                ? "Test result accepted"
+                                : "Accept test result"}
                             </span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {previewOpen && testResult?.imageDataUrl && (
+                    <div
+                      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6"
+                      role="dialog"
+                      aria-modal="true"
+                      aria-label="Test image preview"
+                    >
+                      <div className="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-border-strong bg-surface">
+                        <div className="flex items-center justify-between border-b border-border-subtle px-4 py-3">
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium text-primary">
+                              Test Output Preview
+                            </div>
+                            <div className="truncate font-mono text-[11px] text-muted">
+                              {testResult.artifactPath ?? artifactFolder}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewOpen(false)}
+                            className="rounded-lg p-1.5 text-muted hover:bg-surface-elevated hover:text-primary"
+                          >
+                            <X className="h-4 w-4" strokeWidth={1.75} />
+                          </button>
+                        </div>
+                        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-canvas p-6">
+                          <img
+                            src={testResult.imageDataUrl}
+                            alt="Full test output preview"
+                            className="max-h-[70vh] rounded-lg object-contain"
+                          />
+                        </div>
+                        <div className="flex items-center justify-between gap-3 border-t border-border-subtle px-4 py-3 text-xs">
+                          <span className="font-mono text-secondary">
+                            {testResult.imageModel ?? imageModel} ·{" "}
+                            {formatFromMimeType(
+                              testResult.imageMimeType,
+                              outputFormat,
+                            )}{" "}
+                            · {aspectRatio}
+                          </span>
+                          {testResult.artifactPath && (
                             <button
                               type="button"
                               onClick={() =>
                                 void revealArtifact(testResult.artifactPath!)
                               }
-                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border-subtle bg-canvas px-2 py-1 text-[11px] text-secondary hover:text-primary"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-border-strong bg-canvas px-3 py-1.5 font-medium text-primary hover:bg-surface-elevated"
                             >
                               <FolderOpen
-                                className="h-3 w-3"
+                                className="h-3.5 w-3.5"
                                 strokeWidth={1.75}
                               />
-                              Reveal
+                              Reveal in folder
                             </button>
-                          </div>
-                        )}
+                          )}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -832,7 +1035,12 @@ export function CreateGenerativeAgentWizard({
             <button
               type="button"
               onClick={() => void handleSave(true)}
-              disabled={saving || !slugValid || !testAccepted}
+              disabled={
+                saving ||
+                !slugValid ||
+                !testAccepted ||
+                !testResult?.imageDataUrl
+              }
               className="inline-flex items-center gap-1.5 rounded-lg bg-mint px-4 py-2 text-xs font-semibold text-mint-text transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
             >
               <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.75} />

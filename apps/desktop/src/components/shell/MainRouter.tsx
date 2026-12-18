@@ -78,6 +78,7 @@ export function MainRouter({
           agents={agents}
           memories={memories}
           onRefreshAgents={onRefreshAgents}
+          onRefreshTelemetry={onRefreshTelemetry}
           onChatWithAgent={onChatWithAgent}
           onWizardModeChange={onWizardModeChange}
         />
@@ -88,6 +89,7 @@ export function MainRouter({
       {route === "knowledge" && (
         <KnowledgeView
           memories={memories}
+          configDir={providersStatus?.configDir ?? null}
           onRefreshMemories={onRefreshMemories}
         />
       )}

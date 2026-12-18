@@ -47,37 +47,70 @@ pub enum AgentArchetype {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct AgentFrontmatter {
     /// Agent id; defaults to the file stem.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default)]
     pub description: String,
     /// Agent archetype (`native`, `external`, `generative`).
-    #[serde(default, alias = "type")]
+    #[serde(default, alias = "type", skip_serializing_if = "Option::is_none")]
     pub archetype: Option<AgentArchetype>,
     /// Routing tier (`triage`, `primary`, `planning`, `multimodal`, `imageGen`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
     /// Explicit `provider/model` for chat, overriding the tier default.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// Model used to rewrite user requests into image prompts.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_enhancer_model: Option<String>,
     /// Image generation model (`provider/model`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_model: Option<String>,
     /// Style suffix applied to every image prompt.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style_prompt: Option<String>,
     /// Style reference paths or URLs for generative agents.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub style_references: Vec<String>,
     /// Whether the agent is active in the registry (defaults to `true`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
     /// Brain docs to inject as context (relative to `brain/`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub brain: Vec<String>,
+    /// Optional agent category label (e.g. `Game Assets`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// Generative output type (`Image Generation` or `Asset Variants`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_type: Option<String>,
+    /// Capability tags for discovery and routing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    /// Example prompts demonstrating when to route to this agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routing_examples: Vec<String>,
+    /// Preferred aspect ratio (e.g. `1:1 (1024x1024)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aspect_ratio: Option<String>,
+    /// Preferred output image format (`PNG`, `WEBP`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_format: Option<String>,
+    /// Background preference (`Transparent`, `Solid Dark`, `Scene`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    /// Number of images generated per run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images_per_run: Option<u8>,
+    /// Artifact destination subdirectory under `artifacts/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_destination: Option<String>,
+    /// Reference image access policy (`allowed` or `ask`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_image_policy: Option<String>,
+    /// Monthly generation budget cap note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation_budget_cap: Option<String>,
 }
 
 /// A fully parsed agent.
@@ -428,5 +461,66 @@ mod tests {
         assert!(!loaded.is_enabled());
         assert_eq!(loaded.meta.description, "Auditor");
         assert_eq!(loaded.system_prompt, "Audit repo.");
+    }
+
+    #[test]
+    fn generative_wizard_fields_roundtrip() {
+        let d = TempDir::new().unwrap();
+        let agent = Agent {
+            name: "sprite-smith".into(),
+            meta: AgentFrontmatter {
+                name: Some("sprite-smith".into()),
+                description: "Creates retro sprites".into(),
+                archetype: Some(AgentArchetype::Generative),
+                tier: Some("imageGen".into()),
+                model: None,
+                prompt_enhancer_model: Some("openai/gpt-6.1-terra".into()),
+                image_model: Some("openai/gpt-image-2.5-sunburst".into()),
+                style_prompt: Some("16-bit pixel art".into()),
+                style_references: vec!["refs/palette.png".into()],
+                enabled: Some(true),
+                brain: vec!["projects/game-art-bible.md".into()],
+                category: Some("Game Assets".into()),
+                output_type: Some("Asset Variants".into()),
+                capabilities: vec!["sprites".into(), "palette-lock".into()],
+                routing_examples: vec!["Create a Pixel Art mage".into()],
+                aspect_ratio: Some("16:9".into()),
+                output_format: Some("WEBP".into()),
+                background: Some("Transparent".into()),
+                images_per_run: Some(2),
+                output_destination: Some("Sprite-Smith".into()),
+                reference_image_policy: Some("ask".into()),
+                generation_budget_cap: Some("$15.00 / month".into()),
+            },
+            system_prompt: "Enhance prompts carefully.".into(),
+            source: d.path().join("sprite-smith.md"),
+        };
+
+        let saved_path = AgentRegistry::save_agent(d.path(), &agent).unwrap();
+        assert_eq!(saved_path, d.path().join("sprite-smith.md"));
+
+        let raw = fs::read_to_string(&saved_path).unwrap();
+        assert!(!raw.contains(": null"), "should omit null fields: {raw}");
+
+        let (reg, errs) = AgentRegistry::load_dir(d.path()).unwrap();
+        assert!(errs.is_empty());
+        let loaded = reg.get("sprite-smith").unwrap();
+        assert_eq!(loaded.meta.category.as_deref(), Some("Game Assets"));
+        assert_eq!(loaded.meta.output_type.as_deref(), Some("Asset Variants"));
+        assert_eq!(loaded.meta.capabilities, ["sprites", "palette-lock"]);
+        assert_eq!(loaded.meta.routing_examples, ["Create a Pixel Art mage"]);
+        assert_eq!(loaded.meta.aspect_ratio.as_deref(), Some("16:9"));
+        assert_eq!(loaded.meta.output_format.as_deref(), Some("WEBP"));
+        assert_eq!(loaded.meta.background.as_deref(), Some("Transparent"));
+        assert_eq!(loaded.meta.images_per_run, Some(2));
+        assert_eq!(
+            loaded.meta.output_destination.as_deref(),
+            Some("Sprite-Smith")
+        );
+        assert_eq!(loaded.meta.reference_image_policy.as_deref(), Some("ask"));
+        assert_eq!(
+            loaded.meta.generation_budget_cap.as_deref(),
+            Some("$15.00 / month")
+        );
     }
 }

@@ -23,6 +23,7 @@ interface AgentsViewProps {
   agents: AgentSummary[];
   memories: MemoryEntry[];
   onRefreshAgents: () => Promise<void>;
+  onRefreshTelemetry?: () => Promise<void>;
   onChatWithAgent: (name: string) => void;
   onWizardModeChange: (label: string | null) => void;
 }
@@ -33,6 +34,7 @@ export function AgentsView({
   agents,
   memories,
   onRefreshAgents,
+  onRefreshTelemetry,
   onChatWithAgent,
   onWizardModeChange,
 }: AgentsViewProps) {
@@ -94,6 +96,17 @@ export function AgentsView({
         enabled: next,
         brain: agent.brain,
         systemPrompt: agent.systemPrompt,
+        category: agent.category,
+        outputType: agent.outputType,
+        capabilities: agent.capabilities,
+        routingExamples: agent.routingExamples,
+        aspectRatio: agent.aspectRatio,
+        outputFormat: agent.outputFormat,
+        background: agent.background,
+        imagesPerRun: agent.imagesPerRun,
+        outputDestination: agent.outputDestination,
+        referenceImagePolicy: agent.referenceImagePolicy,
+        generationBudgetCap: agent.generationBudgetCap,
       });
       await onRefreshAgents();
     } catch (e) {
@@ -109,6 +122,7 @@ export function AgentsView({
         initialAgent={wizardAgent}
         memories={memories}
         onCancel={closeWizard}
+        onAfterTest={onRefreshTelemetry}
         onSaved={async (saved) => {
           await onRefreshAgents();
           setSelectedName(saved.name);

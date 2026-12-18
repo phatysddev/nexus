@@ -10,9 +10,10 @@ use nexus_core::agents::{Agent, AgentArchetype, AgentFrontmatter, AgentRegistry}
 use nexus_core::brain::{Brain, BrainDoc, BrainScope, PROFILE_DOC};
 use nexus_core::config::{Config, KeySource, ModelTiers, NexusPaths};
 use nexus_core::db::{BudgetStatus, Database};
-use nexus_core::redact::redact;
+use nexus_core::redact::{mask_key_prefix, redact};
 use nexus_core::router::{
-    ChatMessage, ChatRequest, ImageRequest, Router, Tier, resolve_image_model, save_image_artifact,
+    ChatMessage, ChatRequest, ImageRequest, ProviderTestResult, Router, Tier, resolve_image_model,
+    save_image_artifact,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -105,16 +106,6 @@ fn parse_archetype(raw: &str) -> Result<AgentArchetype, String> {
     }
 }
 
-fn mask_display_key(raw: &str) -> String {
-    if raw.starts_with("sk-") {
-        "sk-••••••••".to_string()
-    } else if raw.starts_with("AIza") {
-        "AIza••••••••".to_string()
-    } else {
-        "••••••••".to_string()
-    }
-}
-
 fn auth_permissions_ok(auth_path: &Path) -> bool {
     if !auth_path.exists() {
         return true;
@@ -198,6 +189,17 @@ pub struct AgentSummary {
     pub brain: Vec<String>,
     pub system_prompt: String,
     pub source_path: String,
+    pub category: Option<String>,
+    pub output_type: Option<String>,
+    pub capabilities: Vec<String>,
+    pub routing_examples: Vec<String>,
+    pub aspect_ratio: Option<String>,
+    pub output_format: Option<String>,
+    pub background: Option<String>,
+    pub images_per_run: Option<u8>,
+    pub output_destination: Option<String>,
+    pub reference_image_policy: Option<String>,
+    pub generation_budget_cap: Option<String>,
 }
 
 impl AgentSummary {
@@ -226,6 +228,17 @@ impl AgentSummary {
             brain: a.meta.brain.clone(),
             system_prompt: a.system_prompt.clone(),
             source_path: a.source.display().to_string(),
+            category: a.meta.category.clone(),
+            output_type: a.meta.output_type.clone(),
+            capabilities: a.meta.capabilities.clone(),
+            routing_examples: a.meta.routing_examples.clone(),
+            aspect_ratio: a.meta.aspect_ratio.clone(),
+            output_format: a.meta.output_format.clone(),
+            background: a.meta.background.clone(),
+            images_per_run: a.meta.images_per_run,
+            output_destination: a.meta.output_destination.clone(),
+            reference_image_policy: a.meta.reference_image_policy.clone(),
+            generation_budget_cap: a.meta.generation_budget_cap.clone(),
         }
     }
 }
@@ -249,6 +262,19 @@ pub struct SaveAgentInput {
     pub brain: Vec<String>,
     #[serde(default)]
     pub system_prompt: String,
+    pub category: Option<String>,
+    pub output_type: Option<String>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub routing_examples: Vec<String>,
+    pub aspect_ratio: Option<String>,
+    pub output_format: Option<String>,
+    pub background: Option<String>,
+    pub images_per_run: Option<u8>,
+    pub output_destination: Option<String>,
+    pub reference_image_policy: Option<String>,
+    pub generation_budget_cap: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -349,6 +375,7 @@ pub struct RunGenerativeAgentInput {
     pub image_model: Option<String>,
     pub brain: Option<Vec<String>>,
     pub artifact_subdir: Option<String>,
+    pub size: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -359,6 +386,7 @@ pub struct AgentRunOutput {
     pub model: String,
     pub tier: String,
     pub image_model: Option<String>,
+    pub image_mime_type: Option<String>,
     pub enhanced_prompt: Option<String>,
     pub image_data_url: Option<String>,
     pub artifact_path: Option<String>,
@@ -439,6 +467,13 @@ pub fn save_agent(
     let clean_opt = |opt: Option<String>| -> Option<String> {
         opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
     };
+    let clean_vec = |items: Vec<String>| -> Vec<String> {
+        items
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
 
     let name = input.name.trim().to_string();
     let agent = Agent {
@@ -452,19 +487,20 @@ pub fn save_agent(
             prompt_enhancer_model: clean_opt(input.prompt_enhancer_model),
             image_model: clean_opt(input.image_model),
             style_prompt: clean_opt(input.style_prompt),
-            style_references: input
-                .style_references
-                .into_iter()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect(),
+            style_references: clean_vec(input.style_references),
             enabled: input.enabled,
-            brain: input
-                .brain
-                .into_iter()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect(),
+            brain: clean_vec(input.brain),
+            category: clean_opt(input.category),
+            output_type: clean_opt(input.output_type),
+            capabilities: clean_vec(input.capabilities),
+            routing_examples: clean_vec(input.routing_examples),
+            aspect_ratio: clean_opt(input.aspect_ratio),
+            output_format: clean_opt(input.output_format),
+            background: clean_opt(input.background),
+            images_per_run: input.images_per_run,
+            output_destination: clean_opt(input.output_destination),
+            reference_image_policy: clean_opt(input.reference_image_policy),
+            generation_budget_cap: clean_opt(input.generation_budget_cap),
         },
         system_prompt: input.system_prompt.trim().to_string(),
         source: state
@@ -608,7 +644,7 @@ pub fn get_providers_status(state: State<'_, AppState>) -> Result<ProvidersStatu
             KeySource::AuthFile => "auth.json".to_string(),
             KeySource::ConfigFile => "config.jsonc".to_string(),
         });
-        let masked_key = resolved.as_ref().map(|r| mask_display_key(&r.value));
+        let masked_key = resolved.as_ref().map(|r| mask_key_prefix(&r.value));
         let base_url = cfg
             .config
             .providers
@@ -637,6 +673,15 @@ pub fn get_providers_status(state: State<'_, AppState>) -> Result<ProvidersStatu
         models: cfg.config.models.clone(),
         providers,
     })
+}
+
+#[tauri::command]
+pub async fn test_provider_connection(
+    state: State<'_, AppState>,
+    provider: String,
+) -> Result<ProviderTestResult, String> {
+    let cfg = Config::load(state.config.paths.clone()).unwrap_or_else(|_| state.config.clone());
+    Ok(nexus_core::router::test_provider_connection(&cfg, &provider).await)
 }
 
 #[tauri::command]
@@ -814,7 +859,7 @@ async fn execute_generative_pipeline(
         .generate_image(ImageRequest {
             prompt: final_prompt.clone(),
             model: image_model,
-            size: None,
+            size: input.size.filter(|s| !s.trim().is_empty()),
             background: false,
         })
         .await
@@ -823,6 +868,12 @@ async fn execute_generative_pipeline(
     let subdir = input
         .artifact_subdir
         .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            loaded_agent
+                .as_ref()
+                .and_then(|a| a.meta.output_destination.clone())
+                .filter(|s| !s.trim().is_empty())
+        })
         .unwrap_or_else(|| {
             if agent_label == "pixel-gen-style" {
                 "Pixel-Gen".to_string()
@@ -870,6 +921,7 @@ async fn execute_generative_pipeline(
         model: enhanced.model,
         tier: enhanced.tier.as_str().to_string(),
         image_model: Some(img.model),
+        image_mime_type: Some(img.mime_type),
         enhanced_prompt: Some(final_prompt),
         image_data_url: Some(data_url),
         artifact_path: Some(artifact_str),
@@ -914,6 +966,7 @@ pub async fn run_agent(
                 image_model: None,
                 brain: None,
                 artifact_subdir: None,
+                size: None,
             },
         )
         .await;
@@ -988,6 +1041,7 @@ pub async fn run_agent(
         model: resp.model,
         tier: resp.tier.as_str().to_string(),
         image_model: None,
+        image_mime_type: None,
         enhanced_prompt: None,
         image_data_url: None,
         artifact_path: None,

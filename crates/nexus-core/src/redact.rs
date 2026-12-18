@@ -32,6 +32,19 @@ pub(crate) fn mask_secret(secret: &str) -> &'static str {
     if secret.is_empty() { "\"\"" } else { REDACTED }
 }
 
+/// Masks a raw API key for UI display while preserving its recognized prefix.
+pub fn mask_key_prefix(raw: &str) -> String {
+    if raw.is_empty() {
+        String::new()
+    } else if raw.starts_with("sk-") {
+        "sk-••••••••".to_string()
+    } else if raw.starts_with("AIza") {
+        "AIza••••••••".to_string()
+    } else {
+        "••••••••".to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -59,5 +72,13 @@ mod tests {
         let s = "task-runner sk- is short, AIza too";
         assert!(matches!(redact(s), Cow::Borrowed(_)));
         assert_eq!(redact(s), s);
+    }
+
+    #[test]
+    fn masks_key_prefixes_for_display() {
+        assert_eq!(mask_key_prefix(""), "");
+        assert_eq!(mask_key_prefix("sk-proj-secret123456"), "sk-••••••••");
+        assert_eq!(mask_key_prefix("AIzaSyA1b2C3d4E5f6"), "AIza••••••••");
+        assert_eq!(mask_key_prefix("custom-token-value"), "••••••••");
     }
 }

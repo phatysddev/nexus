@@ -91,6 +91,7 @@ pub fn run() {
             commands::delete_memory,
             commands::get_budget_status,
             commands::get_providers_status,
+            commands::test_provider_connection,
             commands::chat,
             commands::run_agent,
             commands::run_generative_agent,

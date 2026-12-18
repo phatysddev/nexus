@@ -27,6 +27,17 @@ export interface AgentSummary {
   brain: string[];
   systemPrompt: string;
   sourcePath: string;
+  category: string | null;
+  outputType: string | null;
+  capabilities: string[];
+  routingExamples: string[];
+  aspectRatio: string | null;
+  outputFormat: string | null;
+  background: string | null;
+  imagesPerRun: number | null;
+  outputDestination: string | null;
+  referenceImagePolicy: string | null;
+  generationBudgetCap: string | null;
 }
 
 export interface SaveAgentInput {
@@ -42,6 +53,17 @@ export interface SaveAgentInput {
   enabled?: boolean;
   brain?: string[];
   systemPrompt: string;
+  category?: string | null;
+  outputType?: string | null;
+  capabilities?: string[];
+  routingExamples?: string[];
+  aspectRatio?: string | null;
+  outputFormat?: string | null;
+  background?: string | null;
+  imagesPerRun?: number | null;
+  outputDestination?: string | null;
+  referenceImagePolicy?: string | null;
+  generationBudgetCap?: string | null;
 }
 
 export type BrainScope = "personal" | "agents" | "projects";
@@ -91,6 +113,16 @@ export interface ProvidersStatus {
   providers: ProviderStatus[];
 }
 
+export interface ProviderTestResult {
+  provider: string;
+  ok: boolean;
+  statusCode: number | null;
+  latencyMs: number;
+  keySource: string | null;
+  maskedKey: string | null;
+  message: string;
+}
+
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
   content: string;
@@ -115,6 +147,7 @@ export interface AgentRunOutput {
   model: string;
   tier: string;
   imageModel: string | null;
+  imageMimeType: string | null;
   enhancedPrompt: string | null;
   imageDataUrl: string | null;
   artifactPath: string | null;
@@ -138,6 +171,7 @@ export interface RunGenerativeAgentInput {
   imageModel?: string;
   brain?: string[];
   artifactSubdir?: string;
+  size?: string;
 }
 
 export function isTauriRuntime(): boolean {
@@ -186,6 +220,12 @@ export async function getBudgetStatus(): Promise<BudgetStatus[]> {
 
 export async function getProvidersStatus(): Promise<ProvidersStatus> {
   return invoke<ProvidersStatus>("get_providers_status");
+}
+
+export async function testProviderConnection(
+  provider: string,
+): Promise<ProviderTestResult> {
+  return invoke<ProviderTestResult>("test_provider_connection", { provider });
 }
 
 export async function sendChat(params: {

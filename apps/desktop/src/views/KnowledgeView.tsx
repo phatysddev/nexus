@@ -20,6 +20,7 @@ import { InspectorPanel, PolicyBadge, StatusPill } from "../components/ui";
 
 interface KnowledgeViewProps {
   memories: MemoryEntry[];
+  configDir?: string | null;
   onRefreshMemories: () => Promise<void>;
 }
 
@@ -42,6 +43,7 @@ function formatUnix(ts: number): string {
 
 export function KnowledgeView({
   memories,
+  configDir,
   onRefreshMemories,
 }: KnowledgeViewProps) {
   const [tab, setTab] = useState<MemoryTab>("all");
@@ -54,8 +56,20 @@ export function KnowledgeView({
   const [newScope, setNewScope] = useState<BrainScope>("personal");
   const [newFilename, setNewFilename] = useState("");
   const [newContent, setNewContent] = useState("# New Memory\n\n");
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const brainDirDisplay = configDir
+    ? `${configDir.replace(/\/+$/, "")}/brain/`
+    : "~/.config/nexus/brain/";
+
+  const scopeCounts: Record<MemoryTab, number> = {
+    all: memories.length,
+    personal: memories.filter((m) => m.scope === "personal").length,
+    agents: memories.filter((m) => m.scope === "agents").length,
+    projects: memories.filter((m) => m.scope === "projects").length,
+  };
 
   const filtered = memories.filter((m) => {
     if (tab !== "all" && m.scope !== tab) return false;
@@ -73,10 +87,26 @@ export function KnowledgeView({
 
   useEffect(() => {
     setEditorContent(activeEntry?.content ?? "");
+    setConfirmingDelete(false);
   }, [activeEntry?.path, activeEntry?.content]);
 
+  function handleToggleCreate() {
+    setError(null);
+    setCreating((prev) => {
+      const next = !prev;
+      if (next && tab !== "all") {
+        setNewScope(tab);
+      }
+      return next;
+    });
+  }
+
   async function handleSaveExisting() {
-    if (!activeEntry || !isTauriRuntime()) return;
+    if (!activeEntry) return;
+    if (!isTauriRuntime()) {
+      setError("Saving memories requires the Tauri desktop runtime.");
+      return;
+    }
     setError(null);
     setBusy(true);
     try {
@@ -94,7 +124,11 @@ export function KnowledgeView({
 
   async function handleCreateMemory(e: React.FormEvent) {
     e.preventDefault();
-    if (!isTauriRuntime() || !newFilename.trim()) return;
+    if (!newFilename.trim()) return;
+    if (!isTauriRuntime()) {
+      setError("Creating memories requires the Tauri desktop runtime.");
+      return;
+    }
     setError(null);
     setBusy(true);
     try {
@@ -104,6 +138,9 @@ export function KnowledgeView({
         content: newContent,
       });
       await onRefreshMemories();
+      if (tab !== "all" && tab !== newScope) {
+        setTab(newScope);
+      }
       setSelectedPath(created.path);
       setCreating(false);
       setNewFilename("");
@@ -116,11 +153,16 @@ export function KnowledgeView({
   }
 
   async function handleDelete() {
-    if (!activeEntry || !isTauriRuntime()) return;
+    if (!activeEntry) return;
+    if (!isTauriRuntime()) {
+      setError("Deleting memories requires the Tauri desktop runtime.");
+      return;
+    }
     setError(null);
     setBusy(true);
     try {
       await deleteMemory(activeEntry.path);
+      setConfirmingDelete(false);
       setSelectedPath(null);
       await onRefreshMemories();
     } catch (e) {
@@ -145,7 +187,7 @@ export function KnowledgeView({
               <p className="mt-1 text-[13px] text-secondary">
                 Markdown-first Personal Brain stored in{" "}
                 <code className="font-mono text-primary">
-                  ~/.config/nexus/brain/
+                  {brainDirDisplay}
                 </code>
               </p>
             </div>
@@ -161,7 +203,7 @@ export function KnowledgeView({
               </button>
               <button
                 type="button"
-                onClick={() => setCreating((prev) => !prev)}
+                onClick={handleToggleCreate}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-mint px-3.5 py-2 text-[13px] font-semibold text-mint-text transition-opacity hover:opacity-90"
               >
                 <Plus className="h-4 w-4" strokeWidth={1.75} />
@@ -250,13 +292,16 @@ export function KnowledgeView({
                   key={t.id}
                   type="button"
                   onClick={() => setTab(t.id)}
-                  className={`rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors ${
                     tab === t.id
                       ? "bg-mint-bg text-primary"
                       : "text-secondary hover:bg-surface-elevated hover:text-primary"
                   }`}
                 >
-                  {t.label}
+                  <span>{t.label}</span>
+                  <span className="rounded-full bg-surface px-1.5 py-0.5 text-[10px] tabular-nums text-muted">
+                    {scopeCounts[t.id]}
+                  </span>
                 </button>
               ))}
             </div>
@@ -345,25 +390,65 @@ export function KnowledgeView({
         subtitle={activeEntry ? activeEntry.path : "Select a Markdown entry"}
         footer={
           activeEntry && (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void handleSaveExisting()}
-                disabled={busy || !dirty}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-mint px-3 py-2 text-xs font-semibold text-mint-text transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <Save className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span>{busy ? "Saving…" : dirty ? "Save changes" : "Saved"}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleDelete()}
-                disabled={busy}
-                title="Delete memory"
-                className="inline-flex items-center justify-center rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-xs font-medium text-danger transition-opacity hover:opacity-90 disabled:opacity-50"
-              >
-                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-              </button>
+            <div className="space-y-2">
+              {confirmingDelete ? (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-xs">
+                  <span className="truncate text-danger">
+                    Delete {activeEntry.path}?
+                  </span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingDelete(false)}
+                      disabled={busy}
+                      className="rounded border border-border-subtle bg-surface px-2 py-1 text-[11px] text-secondary hover:text-primary"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete()}
+                      disabled={busy}
+                      className="rounded bg-danger px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                    >
+                      {busy ? "Deleting…" : "Confirm delete"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveExisting()}
+                    disabled={busy || !dirty}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-mint px-3 py-2 text-xs font-semibold text-mint-text transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Save className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    <span>
+                      {busy ? "Saving…" : dirty ? "Save changes" : "Saved"}
+                    </span>
+                  </button>
+                  {dirty && (
+                    <button
+                      type="button"
+                      onClick={() => setEditorContent(activeEntry.content)}
+                      disabled={busy}
+                      className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-2 text-xs text-secondary hover:border-border-strong hover:text-primary disabled:opacity-50"
+                    >
+                      Discard
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingDelete(true)}
+                    disabled={busy}
+                    title="Delete memory"
+                    className="inline-flex items-center justify-center rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-xs font-medium text-danger transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  </button>
+                </div>
+              )}
             </div>
           )
         }
@@ -400,8 +485,13 @@ export function KnowledgeView({
             </dl>
 
             <div>
-              <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
-                Markdown Content
+              <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-muted">
+                <span>Markdown Content</span>
+                {dirty && (
+                  <span className="font-medium normal-case text-amber">
+                    Unsaved changes
+                  </span>
+                )}
               </div>
               <textarea
                 rows={12}
