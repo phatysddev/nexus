@@ -1,27 +1,111 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { MainRouter } from "./components/shell/MainRouter";
 import { Sidebar } from "./components/shell/Sidebar";
 import { TopBar } from "./components/shell/TopBar";
-import { getCoreVersion, isTauriRuntime } from "./lib/nexus";
+import {
+  type AgentSummary,
+  type BudgetStatus,
+  type MemoryEntry,
+  type ProvidersStatus,
+  getBudgetStatus,
+  getCoreVersion,
+  getProvidersStatus,
+  isTauriRuntime,
+  listAgents,
+  listMemories,
+} from "./lib/nexus";
 import type { RouteId, SettingsSection } from "./routes";
 
 function App() {
-  const [activeRoute, setActiveRoute] = useState<RouteId>("overview");
+  const [activeRoute, setActiveRoute] = useState<RouteId>("chat");
   const [settingsSection, setSettingsSection] =
     useState<SettingsSection>("models");
+  const [subBreadcrumb, setSubBreadcrumb] = useState<string | null>(null);
   const [temporaryChat, setTemporaryChat] = useState(false);
+
   const [coreVersion, setCoreVersion] = useState<string | null>(null);
+  const [agents, setAgents] = useState<AgentSummary[]>([]);
+  const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
+  const [memories, setMemories] = useState<MemoryEntry[]>([]);
+  const [budget, setBudget] = useState<BudgetStatus[]>([]);
+  const [providersStatus, setProvidersStatus] =
+    useState<ProvidersStatus | null>(null);
+
+  const inTauri = isTauriRuntime();
+  const initialSelectionDone = useRef(false);
+
+  const refreshAgents = useCallback(async () => {
+    if (!inTauri) return;
+    try {
+      const list = await listAgents();
+      setAgents(list);
+      if (!initialSelectionDone.current) {
+        initialSelectionDone.current = true;
+        const pixel = list.find((a) => a.name === "pixel-gen-style");
+        if (pixel) {
+          setSelectedAgent(pixel.name);
+        }
+      }
+    } catch {
+      // Ignore transient startup errors when running outside Tauri.
+    }
+  }, [inTauri]);
+
+  const refreshMemories = useCallback(async () => {
+    if (!inTauri) return;
+    try {
+      setMemories(await listMemories());
+    } catch {
+      // Handled per-view.
+    }
+  }, [inTauri]);
+
+  const refreshTelemetry = useCallback(async () => {
+    if (!inTauri) return;
+    try {
+      const [b, p] = await Promise.all([
+        getBudgetStatus(),
+        getProvidersStatus(),
+      ]);
+      setBudget(b);
+      setProvidersStatus(p);
+    } catch {
+      // Handled per-view.
+    }
+  }, [inTauri]);
 
   useEffect(() => {
-    if (!isTauriRuntime()) return;
+    if (!inTauri) return;
     void getCoreVersion().then(setCoreVersion).catch(() => {});
-  }, []);
+    void refreshAgents();
+    void refreshMemories();
+    void refreshTelemetry();
+
+    const timer = window.setInterval(() => {
+      void refreshTelemetry();
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [inTauri, refreshAgents, refreshMemories, refreshTelemetry]);
+
+  function handleNavigate(route: RouteId) {
+    if (route !== "agents") {
+      setSubBreadcrumb(null);
+    }
+    setActiveRoute(route);
+  }
 
   function handleOpenSettings(section?: SettingsSection) {
+    setSubBreadcrumb(null);
     if (section) {
       setSettingsSection(section);
     }
     setActiveRoute("settings");
+  }
+
+  function handleChatWithAgent(name: string) {
+    setSelectedAgent(name);
+    setSubBreadcrumb(null);
+    setActiveRoute("chat");
   }
 
   return (
@@ -29,7 +113,7 @@ function App() {
       {/* Layer 1: Fixed Left Sidebar */}
       <Sidebar
         activeRoute={activeRoute}
-        onNavigate={setActiveRoute}
+        onNavigate={handleNavigate}
         onOpenSettings={handleOpenSettings}
         version={coreVersion}
         pendingApprovals={0}
@@ -40,6 +124,7 @@ function App() {
         <TopBar
           route={activeRoute}
           settingsSection={settingsSection}
+          subBreadcrumb={subBreadcrumb}
           temporaryChat={temporaryChat}
           onToggleTemporaryChat={setTemporaryChat}
         />
@@ -49,8 +134,19 @@ function App() {
           settingsSection={settingsSection}
           temporaryChat={temporaryChat}
           coreVersion={coreVersion}
-          onNavigate={setActiveRoute}
+          agents={agents}
+          selectedAgent={selectedAgent}
+          memories={memories}
+          budget={budget}
+          providersStatus={providersStatus}
+          onNavigate={handleNavigate}
           onSelectSettingsSection={setSettingsSection}
+          onSelectAgent={setSelectedAgent}
+          onChatWithAgent={handleChatWithAgent}
+          onWizardModeChange={setSubBreadcrumb}
+          onRefreshAgents={refreshAgents}
+          onRefreshMemories={refreshMemories}
+          onRefreshTelemetry={refreshTelemetry}
         />
       </div>
     </div>

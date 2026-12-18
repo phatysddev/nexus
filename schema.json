@@ -30,7 +30,7 @@
       "default": {
         "fallback": "gemini/gemini-3.8-flash",
         "imageFallback": "gemini/gemini-2.5-flash-image",
-        "imageGen": "openai/gpt-image-1",
+        "imageGen": "openai/gpt-image-2.5-sunburst",
         "multimodal": "gemini/gemini-2.5-flash-lite",
         "planning": "openai/gpt-6.2-sol",
         "primary": "openai/gpt-6.1-terra",
@@ -96,7 +96,7 @@
         },
         "imageGen": {
           "type": "string",
-          "default": "openai/gpt-image-1"
+          "default": "openai/gpt-image-2.5-sunburst"
         },
         "multimodal": {
           "type": "string",

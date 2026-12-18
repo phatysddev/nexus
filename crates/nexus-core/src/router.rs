@@ -24,7 +24,24 @@ use crate::redact::redact;
 
 pub const OPENAI_DEFAULT_BASE: &str = "https://api.openai.com/v1";
 pub const GEMINI_DEFAULT_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
+const RETIRED_OPENAI_IMAGE_MODEL: &str = "openai/gpt-image-1";
+const REPLACEMENT_OPENAI_IMAGE_MODEL: &str = "openai/gpt-image-2.5-sunburst";
 const ERROR_BODY_LIMIT: usize = 500;
+
+/// Maps retired image models (e.g. `openai/gpt-image-1`) to their active successor
+/// so pre-existing local configs and agent markdown files keep working.
+fn normalize_image_model(model: &str) -> &str {
+    if model == RETIRED_OPENAI_IMAGE_MODEL {
+        tracing::warn!(
+            from = model,
+            to = REPLACEMENT_OPENAI_IMAGE_MODEL,
+            "remapping retired OpenAI image model"
+        );
+        REPLACEMENT_OPENAI_IMAGE_MODEL
+    } else {
+        model
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Types
@@ -496,10 +513,17 @@ impl Router {
     // --- images -------------------------------------------------------------
 
     pub async fn generate_image(&self, req: ImageRequest) -> Result<ImageResponse, RouterError> {
-        let fallback = self.config.models.image_fallback.clone();
+        let fallback = normalize_image_model(&self.config.models.image_fallback).to_string();
+        let effective_override = match req.model.as_deref() {
+            Some(m) => Some(normalize_image_model(m)),
+            None if self.config.models.image_gen == RETIRED_OPENAI_IMAGE_MODEL => {
+                Some(normalize_image_model(&self.config.models.image_gen))
+            }
+            None => None,
+        };
         let (tier, model) = self.select(
             Tier::ImageGen,
-            req.model.as_deref(),
+            effective_override,
             &fallback,
             req.background,
         )?;
@@ -1288,7 +1312,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/images/generations"))
             .and(body_partial_json(
-                json!({ "model": "gpt-image-1", "prompt": "pixel mage", "n": 1 }),
+                json!({ "model": "gpt-image-2.5-sunburst", "prompt": "pixel mage", "n": 1 }),
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "data": [{ "b64_json": b64(PNG), "revised_prompt": "a pixel mage" }],
@@ -1305,7 +1329,7 @@ mod tests {
         assert_eq!(img.bytes, PNG);
         assert_eq!(
             (img.mime_type.as_str(), img.model.as_str()),
-            ("image/png", "openai/gpt-image-1")
+            ("image/png", "openai/gpt-image-2.5-sunburst")
         );
         assert_eq!(img.revised_prompt.as_deref(), Some("a pixel mage"));
         assert!((img.cost_usd - 0.04).abs() < 1e-12);
@@ -1319,6 +1343,27 @@ mod tests {
         assert_eq!(p1.parent(), Some(dir.path()));
         assert_eq!(std::fs::read(&p1).unwrap(), PNG);
         assert_eq!(p1.extension().unwrap(), "png");
+    }
+
+    #[tokio::test]
+    async fn retired_gpt_image_1_remaps_to_sunburst() {
+        let f = fixture().await;
+        Mock::given(method("POST"))
+            .and(path("/images/generations"))
+            .and(body_partial_json(
+                json!({ "model": "gpt-image-2.5-sunburst", "prompt": "pixel knight" }),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{ "b64_json": b64(PNG) }],
+                "output_format": "png"
+            })))
+            .expect(1)
+            .mount(&f.server)
+            .await;
+        let mut req = ImageRequest::new("pixel knight");
+        req.model = Some("openai/gpt-image-1".into());
+        let img = f.router.generate_image(req).await.unwrap();
+        assert_eq!(img.model, "openai/gpt-image-2.5-sunburst");
     }
 
     fn gemini_image_ok() -> Mock {

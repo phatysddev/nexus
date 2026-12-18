@@ -1,0 +1,683 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  ArrowUp,
+  AtSign,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  EyeOff,
+  FolderOpen,
+  ImageIcon,
+  Paperclip,
+  RotateCcw,
+  Sparkles,
+  X,
+} from "lucide-react";
+import {
+  type AgentSummary,
+  type ChatMessage,
+  type ModelTiers,
+  isTauriRuntime,
+  revealArtifact,
+  runAgent,
+  runGenerativeAgent,
+  sendChat,
+} from "../lib/nexus";
+import { StatusPill } from "../components/ui";
+
+interface UiMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  agent?: string;
+  model?: string;
+  tier?: string;
+  imageModel?: string | null;
+  enhancedPrompt?: string | null;
+  imageDataUrl?: string | null;
+  artifactPath?: string | null;
+  inputTokens?: number;
+  cachedTokens?: number;
+  outputTokens?: number;
+  costUsd?: number;
+  fellBack?: boolean;
+}
+
+interface ChatViewProps {
+  agents: AgentSummary[];
+  selectedAgent: string | null;
+  onSelectAgent: (name: string | null) => void;
+  models: ModelTiers | null;
+  temporaryChat: boolean;
+  onAfterSend: () => Promise<void>;
+}
+
+function newId(): string {
+  return crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+}
+
+export function ChatView({
+  agents,
+  selectedAgent,
+  onSelectAgent,
+  models,
+  temporaryChat,
+  onAfterSend,
+}: ChatViewProps) {
+  const [conversationId, setConversationId] = useState<string>(() => newId());
+  const [messages, setMessages] = useState<UiMessage[]>([]);
+  const [draft, setDraft] = useState("");
+  const [selectedModel, setSelectedModel] = useState<string>("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [previewImage, setPreviewImage] = useState<{
+    url: string;
+    title: string;
+  } | null>(null);
+  const endRef = useRef<HTMLDivElement | null>(null);
+
+  const inTauri = isTauriRuntime();
+  const activeAgent = agents.find((a) => a.name === selectedAgent) ?? null;
+  const enabledAgents = agents.filter((a) => a.enabled);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages.length, sending]);
+
+  const modelChoices = Array.from(
+    new Set(
+      [
+        models?.primary,
+        models?.triage,
+        models?.planning,
+        models?.multimodal,
+        models?.fallback,
+      ].filter((m): m is string => Boolean(m)),
+    ),
+  );
+
+  const starterPrompt =
+    activeAgent?.name === "pixel-gen-style"
+      ? "Create a Pixel Art mage character for my game"
+      : "Summarize what you know about me from my Personal Brain.";
+
+  async function submitPrompt(rawPrompt: string) {
+    const prompt = rawPrompt.trim();
+    if (!prompt || sending) return;
+
+    if (!inTauri) {
+      setError("Tauri backend is not attached in standalone browser preview.");
+      return;
+    }
+
+    setError(null);
+    setDraft("");
+
+    const userMsg: UiMessage = {
+      id: newId(),
+      role: "user",
+      content: prompt,
+      agent: activeAgent?.name,
+    };
+    const priorHistory: ChatMessage[] = messages.map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
+
+    setMessages((prev) => [...prev, userMsg]);
+    setSending(true);
+
+    try {
+      if (
+        activeAgent &&
+        (activeAgent.archetype === "generative" || Boolean(activeAgent.imageModel))
+      ) {
+        const res = await runGenerativeAgent({
+          conversationId,
+          agentName: activeAgent.name,
+          prompt,
+          history: priorHistory,
+          temporary: temporaryChat,
+        });
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: newId(),
+            role: "assistant",
+            agent: res.agent,
+            content: res.content,
+            model: res.model,
+            tier: res.tier,
+            imageModel: res.imageModel,
+            enhancedPrompt: res.enhancedPrompt,
+            imageDataUrl: res.imageDataUrl,
+            artifactPath: res.artifactPath,
+            inputTokens: res.inputTokens,
+            cachedTokens: res.cachedTokens,
+            outputTokens: res.outputTokens,
+            costUsd: res.costUsd,
+            fellBack: res.fellBack,
+          },
+        ]);
+      } else if (activeAgent) {
+        const res = await runAgent({
+          conversationId,
+          agentName: activeAgent.name,
+          prompt,
+          history: priorHistory,
+          temporary: temporaryChat,
+        });
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: newId(),
+            role: "assistant",
+            agent: res.agent,
+            content: res.content,
+            model: res.model,
+            tier: res.tier,
+            inputTokens: res.inputTokens,
+            cachedTokens: res.cachedTokens,
+            outputTokens: res.outputTokens,
+            costUsd: res.costUsd,
+            fellBack: res.fellBack,
+          },
+        ]);
+      } else {
+        const res = await sendChat({
+          conversationId,
+          messages: [...priorHistory, { role: "user", content: prompt }],
+          model: selectedModel || undefined,
+          temporary: temporaryChat,
+        });
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: newId(),
+            role: "assistant",
+            content: res.content,
+            model: res.model,
+            tier: res.tier,
+            inputTokens: res.inputTokens,
+            cachedTokens: res.cachedTokens,
+            outputTokens: res.outputTokens,
+            costUsd: res.costUsd,
+            fellBack: res.fellBack,
+          },
+        ]);
+      }
+      await onAfterSend();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void submitPrompt(draft);
+    }
+  }
+
+  function handleNewChat() {
+    setMessages([]);
+    setConversationId(newId());
+    setError(null);
+  }
+
+  async function handleReveal(path: string) {
+    try {
+      await revealArtifact(path);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col bg-canvas">
+      {/* Agent Status Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle bg-sidebar/60 px-6 py-2.5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <StatusPill
+            tone={activeAgent ? "mint" : "neutral"}
+            dot
+            label={activeAgent ? `@${activeAgent.name}` : "General Chat"}
+          />
+          {activeAgent && (
+            <span className="rounded-full border border-border-subtle bg-surface px-2 py-0.5 text-[11px] font-medium capitalize text-secondary">
+              {activeAgent.archetype}
+            </span>
+          )}
+          {activeAgent?.imageModel && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-mint-bg px-2 py-0.5 text-[11px] font-medium text-mint">
+              <ImageIcon className="h-3 w-3" strokeWidth={1.75} />
+              {activeAgent.imageModel}
+            </span>
+          )}
+          <span className="hidden truncate text-xs text-muted sm:inline">
+            {activeAgent
+              ? activeAgent.description
+              : `Routing via ${selectedModel || models?.primary || "primary tier"}`}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {temporaryChat && (
+            <StatusPill tone="amber" dot label="Temporary · Memory off" />
+          )}
+          {messages.length > 0 && (
+            <button
+              type="button"
+              onClick={handleNewChat}
+              disabled={sending}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-2.5 py-1 text-xs font-medium text-secondary transition-colors hover:border-border-strong hover:text-primary disabled:opacity-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} />
+              New Chat
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Error Banner */}
+      {error && (
+        <div className="flex items-start justify-between gap-3 border-b border-danger/30 bg-danger-bg px-6 py-2 text-xs text-danger">
+          <span className="min-w-0 break-words">{error}</span>
+          <button
+            type="button"
+            onClick={() => setError(null)}
+            className="shrink-0 rounded px-1.5 py-0.5 hover:bg-danger/20"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Centered Message Stream */}
+      <div className="flex-1 overflow-y-auto px-6 py-6">
+        <div className="mx-auto max-w-3xl space-y-5">
+          {messages.length === 0 ? (
+            <div className="flex min-h-[360px] flex-col items-center justify-center">
+              <div className="w-full max-w-lg rounded-xl border border-border-subtle bg-surface p-6 text-center">
+                <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full border border-mint/40 bg-mint-bg">
+                  {temporaryChat ? (
+                    <EyeOff className="h-4 w-4 text-mint" strokeWidth={1.75} />
+                  ) : (
+                    <Sparkles className="h-4 w-4 text-mint" strokeWidth={1.75} />
+                  )}
+                </div>
+
+                <h1 className="mt-4 text-lg font-semibold tracking-tight text-primary">
+                  {activeAgent
+                    ? `Ready to run @${activeAgent.name}`
+                    : "Ask NEXUS anything"}
+                </h1>
+                <p className="mx-auto mt-1.5 max-w-md text-[13px] leading-relaxed text-secondary">
+                  {temporaryChat
+                    ? "Temporary Chat is active. Messages in this thread will not be persisted to SQLite or Personal Brain."
+                    : activeAgent?.imageModel
+                      ? "Enhances prompts with your Art Bible, generates assets via your configured image model, and saves PNG artifacts locally."
+                      : "Routes across OpenAI & Gemini with Personal Brain context, prompt caching, and monthly budget enforcement."}
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => void submitPrompt(starterPrompt)}
+                  disabled={sending}
+                  className="mt-5 inline-flex items-center gap-2 rounded-lg border border-mint/30 bg-mint-bg px-3.5 py-2 text-xs font-medium text-mint transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  <Sparkles className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  <span>Try: “{starterPrompt}”</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            messages.map((msg) => {
+              const isUser = msg.role === "user";
+
+              if (isUser) {
+                return (
+                  <div key={msg.id} className="flex flex-col items-end">
+                    <div className="max-w-[82%] rounded-xl border border-border-strong bg-surface-elevated px-4 py-3 text-[13px] leading-relaxed text-primary">
+                      {msg.agent && (
+                        <div className="mb-1 font-mono text-[11px] font-medium text-mint">
+                          @{msg.agent}
+                        </div>
+                      )}
+                      <p className="whitespace-pre-wrap">{msg.content}</p>
+                    </div>
+                  </div>
+                );
+              }
+
+              return (
+                <div key={msg.id} className="space-y-2.5">
+                  {/* Agent Routing Banner */}
+                  {(msg.agent || msg.model) && (
+                    <div className="inline-flex items-center gap-2 rounded-full border border-border-subtle bg-surface px-3 py-1 text-[11px] text-secondary">
+                      <Sparkles className="h-3 w-3 text-mint" strokeWidth={1.75} />
+                      <span>
+                        {msg.agent
+                          ? `@${msg.agent} selected`
+                          : "NEXUS Router"}
+                      </span>
+                      {msg.model && (
+                        <>
+                          <span className="text-muted">·</span>
+                          <span className="font-mono text-primary">
+                            {msg.model}
+                          </span>
+                        </>
+                      )}
+                      {msg.imageModel && (
+                        <>
+                          <span className="text-muted">→</span>
+                          <span className="font-mono text-mint">
+                            {msg.imageModel}
+                          </span>
+                        </>
+                      )}
+                      {msg.fellBack && (
+                        <span className="rounded-full bg-amber-bg px-1.5 py-0.5 text-[10px] font-medium text-amber">
+                          fallback
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Assistant Body */}
+                  <div className="rounded-xl border border-border-subtle bg-surface px-4 py-3.5 text-[13px] leading-relaxed text-primary">
+                    <p className="whitespace-pre-wrap">{msg.content}</p>
+
+                    {/* Generated Image Artifact Card */}
+                    {msg.imageDataUrl && (
+                      <div className="mt-3.5 overflow-hidden rounded-xl border border-border-subtle bg-canvas">
+                        <div className="flex items-center justify-center bg-[radial-gradient(#1F262E_1px,transparent_1px)] p-3 [background-size:14px_14px]">
+                          <img
+                            src={msg.imageDataUrl}
+                            alt={msg.enhancedPrompt ?? "Generated artifact"}
+                            className="max-h-96 rounded-lg object-contain"
+                          />
+                        </div>
+
+                        <div className="space-y-2.5 border-t border-border-subtle bg-surface px-3.5 py-3 text-xs">
+                          {msg.enhancedPrompt && (
+                            <details className="group text-secondary">
+                              <summary className="cursor-pointer select-none font-medium text-primary hover:text-mint">
+                                Enhanced prompt
+                              </summary>
+                              <p className="mt-1.5 leading-relaxed text-secondary">
+                                {msg.enhancedPrompt}
+                              </p>
+                            </details>
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            {msg.artifactPath ? (
+                              <span
+                                className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted"
+                                title={msg.artifactPath}
+                              >
+                                {msg.artifactPath}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-muted">
+                                In-memory preview
+                              </span>
+                            )}
+
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewImage({
+                                    url: msg.imageDataUrl!,
+                                    title:
+                                      msg.enhancedPrompt ?? "Generated Artifact",
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-secondary transition-colors hover:border-border-strong hover:text-primary"
+                              >
+                                <ExternalLink
+                                  className="h-3 w-3"
+                                  strokeWidth={1.75}
+                                />
+                                Open preview
+                              </button>
+
+                              {msg.artifactPath && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleReveal(msg.artifactPath!)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-secondary transition-colors hover:border-border-strong hover:text-primary"
+                                >
+                                  <FolderOpen
+                                    className="h-3 w-3"
+                                    strokeWidth={1.75}
+                                  />
+                                  Reveal
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Collapsible Cost / Usage Execution Summary */}
+                    {(msg.model || msg.costUsd !== undefined) && (
+                      <details className="group mt-3 border-t border-border-subtle pt-2.5 text-[11px] text-secondary">
+                        <summary className="flex cursor-pointer list-none items-center gap-1.5 select-none text-muted hover:text-secondary">
+                          <ChevronRight
+                            className="h-3.5 w-3.5 transition-transform group-open:rotate-90"
+                            strokeWidth={1.75}
+                          />
+                          <span>Agent execution summary</span>
+                          {msg.costUsd !== undefined && (
+                            <span className="ml-auto font-mono text-secondary tabular-nums">
+                              ${msg.costUsd.toFixed(4)}
+                            </span>
+                          )}
+                        </summary>
+                        <div className="mt-2 grid grid-cols-2 gap-2 rounded-lg border border-border-subtle bg-canvas p-2.5 sm:grid-cols-4">
+                          <div>
+                            <div className="text-[10px] uppercase text-muted">
+                              Model
+                            </div>
+                            <div className="truncate font-mono text-primary">
+                              {msg.imageModel ?? msg.model ?? "-"}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] uppercase text-muted">
+                              Tier
+                            </div>
+                            <div className="font-mono text-primary">
+                              {msg.tier ?? "primary"}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] uppercase text-muted">
+                              Tokens (In / Cached / Out)
+                            </div>
+                            <div className="font-mono text-primary tabular-nums">
+                              {msg.inputTokens ?? 0} / {msg.cachedTokens ?? 0} /{" "}
+                              {msg.outputTokens ?? 0}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] uppercase text-muted">
+                              Cost (USD)
+                            </div>
+                            <div className="font-mono text-mint tabular-nums">
+                              ${(msg.costUsd ?? 0).toFixed(5)}
+                            </div>
+                          </div>
+                        </div>
+                      </details>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+
+          {sending && (
+            <div className="inline-flex items-center gap-2 rounded-xl border border-border-subtle bg-surface px-4 py-2.5 text-xs text-secondary">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-mint" />
+              <span>
+                {activeAgent?.imageModel
+                  ? `Running @${activeAgent.name} (enhancing prompt & generating image)…`
+                  : "Routing request…"}
+              </span>
+            </div>
+          )}
+
+          <div ref={endRef} />
+        </div>
+      </div>
+
+      {/* Composer */}
+      <div className="border-t border-border-subtle bg-canvas px-6 py-4">
+        <div className="mx-auto max-w-3xl rounded-xl border border-border-subtle bg-surface p-3 focus-within:border-border-strong">
+          <textarea
+            rows={2}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={handleKeyDown}
+            disabled={sending}
+            placeholder={
+              activeAgent
+                ? `Message @${activeAgent.name}…`
+                : "Ask NEXUS anything..."
+            }
+            className="max-h-40 min-h-[44px] w-full resize-none bg-transparent px-1.5 py-1 text-[13px] text-primary placeholder:text-muted focus:outline-none disabled:opacity-60"
+          />
+
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                title="Attachments (coming soon)"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border-subtle bg-canvas text-secondary transition-colors hover:border-border-strong hover:text-primary"
+              >
+                <Paperclip className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+
+              {/* @ Agent Selector */}
+              <div className="relative flex items-center rounded-lg border border-border-subtle bg-canvas px-2">
+                <AtSign
+                  className="h-3.5 w-3.5 shrink-0 text-mint"
+                  strokeWidth={1.75}
+                />
+                <select
+                  aria-label="Select Agent"
+                  value={selectedAgent ?? ""}
+                  onChange={(e) => onSelectAgent(e.target.value || null)}
+                  disabled={sending}
+                  className="h-8 appearance-none bg-transparent pl-1.5 pr-5 text-xs font-medium text-primary outline-none"
+                >
+                  <option value="" className="bg-surface text-primary">
+                    General Chat
+                  </option>
+                  {enabledAgents.map((a) => (
+                    <option
+                      key={a.name}
+                      value={a.name}
+                      className="bg-surface text-primary"
+                    >
+                      {a.name}
+                      {a.imageModel ? " (Image)" : ""}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown
+                  className="pointer-events-none -ml-4 h-3.5 w-3.5 text-muted"
+                  strokeWidth={1.75}
+                />
+              </div>
+
+              {/* Model Selector (General Chat) */}
+              <div className="relative flex items-center rounded-lg border border-border-subtle bg-canvas px-2.5">
+                <select
+                  aria-label="Select Model"
+                  value={selectedModel}
+                  onChange={(e) => setSelectedModel(e.target.value)}
+                  disabled={sending || Boolean(activeAgent)}
+                  title={
+                    activeAgent
+                      ? "Agent configuration controls its own model"
+                      : "Override model for General Chat"
+                  }
+                  className="h-8 appearance-none bg-transparent pr-5 font-mono text-[11px] text-secondary outline-none disabled:opacity-50"
+                >
+                  <option value="" className="bg-surface text-primary">
+                    Auto ({models?.primary ?? "primary"})
+                  </option>
+                  {modelChoices.map((m) => (
+                    <option
+                      key={m}
+                      value={m}
+                      className="bg-surface text-primary"
+                    >
+                      {m}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown
+                  className="pointer-events-none -ml-4 h-3.5 w-3.5 text-muted"
+                  strokeWidth={1.75}
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void submitPrompt(draft)}
+              disabled={sending || !draft.trim()}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-mint px-3 text-xs font-semibold text-mint-text transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ArrowUp className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>{sending ? "Running…" : "Send"}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Lightbox Modal */}
+      {previewImage && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6"
+          onClick={() => setPreviewImage(null)}
+        >
+          <div
+            className="max-h-full max-w-4xl overflow-hidden rounded-xl border border-border-strong bg-surface"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-4 border-b border-border-subtle px-4 py-3">
+              <span className="truncate text-xs font-medium text-primary">
+                {previewImage.title}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreviewImage(null)}
+                className="rounded-lg p-1 text-secondary hover:bg-surface-elevated hover:text-primary"
+              >
+                <X className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+            </div>
+            <div className="flex items-center justify-center bg-canvas p-4">
+              <img
+                src={previewImage.url}
+                alt={previewImage.title}
+                className="max-h-[75vh] object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

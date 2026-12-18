@@ -3,11 +3,12 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::UNIX_EPOCH;
 
 use base64::Engine;
-use nexus_core::agents::{Agent, AgentRegistry};
-use nexus_core::brain::{Brain, PROFILE_DOC};
-use nexus_core::config::{Config, NexusPaths};
+use nexus_core::agents::{Agent, AgentArchetype, AgentFrontmatter, AgentRegistry};
+use nexus_core::brain::{Brain, BrainDoc, BrainScope, PROFILE_DOC};
+use nexus_core::config::{Config, KeySource, ModelTiers, NexusPaths};
 use nexus_core::db::{BudgetStatus, Database};
 use nexus_core::redact::redact;
 use nexus_core::router::{
@@ -52,6 +53,105 @@ fn err_str(err: impl std::fmt::Display) -> String {
     redact(&err.to_string()).into_owned()
 }
 
+fn sanitize_subdir(name: &str) -> String {
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if safe.is_empty() {
+        "generated".to_string()
+    } else {
+        safe
+    }
+}
+
+fn parse_scope(scope: &str) -> Result<BrainScope, String> {
+    match scope.trim().to_ascii_lowercase().as_str() {
+        "personal" => Ok(BrainScope::Personal),
+        "agents" => Ok(BrainScope::Agents),
+        "projects" => Ok(BrainScope::Projects),
+        other => Err(format!("unknown brain scope `{other}`")),
+    }
+}
+
+fn scope_str(scope: BrainScope) -> &'static str {
+    match scope {
+        BrainScope::Personal => "personal",
+        BrainScope::Agents => "agents",
+        BrainScope::Projects => "projects",
+    }
+}
+
+fn archetype_str(archetype: AgentArchetype) -> &'static str {
+    match archetype {
+        AgentArchetype::Native => "native",
+        AgentArchetype::External => "external",
+        AgentArchetype::Generative => "generative",
+    }
+}
+
+fn parse_archetype(raw: &str) -> Result<AgentArchetype, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "native" => Ok(AgentArchetype::Native),
+        "external" => Ok(AgentArchetype::External),
+        "generative" => Ok(AgentArchetype::Generative),
+        other => Err(format!("unknown agent archetype `{other}`")),
+    }
+}
+
+fn mask_display_key(raw: &str) -> String {
+    if raw.starts_with("sk-") {
+        "sk-••••••••".to_string()
+    } else if raw.starts_with("AIza") {
+        "AIza••••••••".to_string()
+    } else {
+        "••••••••".to_string()
+    }
+}
+
+fn auth_permissions_ok(auth_path: &Path) -> bool {
+    if !auth_path.exists() {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(auth_path)
+            .map(|m| m.permissions().mode() & 0o077 == 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = auth_path;
+        true
+    }
+}
+
+fn build_memory_entry(brain: &Brain, doc: BrainDoc) -> Result<MemoryEntry, String> {
+    let content = brain.read(&doc.path).map_err(err_str)?;
+    let full_path = brain.resolve(&doc.path).map_err(err_str)?;
+    let updated_at_unix = std::fs::metadata(&full_path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+
+    Ok(MemoryEntry {
+        path: doc.path,
+        title: doc.title,
+        scope: scope_str(doc.scope).to_string(),
+        content,
+        updated_at_unix,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // DTOs
 // ---------------------------------------------------------------------------
@@ -61,11 +161,17 @@ fn err_str(err: impl std::fmt::Display) -> String {
 pub struct AgentSummary {
     pub name: String,
     pub description: String,
+    pub archetype: String,
+    pub enabled: bool,
     pub tier: Option<String>,
     pub model: Option<String>,
     pub prompt_enhancer_model: Option<String>,
     pub image_model: Option<String>,
+    pub style_prompt: Option<String>,
+    pub style_references: Vec<String>,
     pub brain: Vec<String>,
+    pub system_prompt: String,
+    pub source_path: String,
 }
 
 impl From<&Agent> for AgentSummary {
@@ -73,13 +179,83 @@ impl From<&Agent> for AgentSummary {
         Self {
             name: a.name.clone(),
             description: a.meta.description.clone(),
+            archetype: archetype_str(a.archetype()).to_string(),
+            enabled: a.is_enabled(),
             tier: a.meta.tier.clone(),
             model: a.meta.model.clone(),
             prompt_enhancer_model: a.meta.prompt_enhancer_model.clone(),
             image_model: a.meta.image_model.clone(),
+            style_prompt: a.meta.style_prompt.clone(),
+            style_references: a.meta.style_references.clone(),
             brain: a.meta.brain.clone(),
+            system_prompt: a.system_prompt.clone(),
+            source_path: a.source.display().to_string(),
         }
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveAgentInput {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub archetype: Option<String>,
+    pub tier: Option<String>,
+    pub model: Option<String>,
+    pub prompt_enhancer_model: Option<String>,
+    pub image_model: Option<String>,
+    pub style_prompt: Option<String>,
+    #[serde(default)]
+    pub style_references: Vec<String>,
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub brain: Vec<String>,
+    #[serde(default)]
+    pub system_prompt: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryEntry {
+    pub path: String,
+    pub title: String,
+    pub scope: String,
+    pub content: String,
+    pub updated_at_unix: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveMemoryInput {
+    pub path: Option<String>,
+    pub scope: Option<String>,
+    pub filename: Option<String>,
+    pub content: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderStatus {
+    pub id: String,
+    pub label: String,
+    pub connected: bool,
+    pub key_source: Option<String>,
+    pub masked_key: Option<String>,
+    pub base_url: Option<String>,
+    pub monthly_cap_usd: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvidersStatus {
+    pub config_dir: String,
+    pub config_path: String,
+    pub auth_path: String,
+    pub auth_exists: bool,
+    pub auth_permissions_ok: bool,
+    pub models: ModelTiers,
+    pub providers: Vec<ProviderStatus>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,6 +264,10 @@ pub struct ChatInput {
     pub conversation_id: String,
     pub messages: Vec<ChatMessage>,
     pub tier: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub temporary: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -98,6 +278,7 @@ pub struct ChatOutput {
     pub requested_tier: String,
     pub tier: String,
     pub input_tokens: u64,
+    pub cached_tokens: u64,
     pub output_tokens: u64,
     pub cost_usd: f64,
     pub fell_back: bool,
@@ -111,6 +292,26 @@ pub struct RunAgentInput {
     pub prompt: String,
     #[serde(default)]
     pub history: Vec<ChatMessage>,
+    #[serde(default)]
+    pub temporary: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunGenerativeAgentInput {
+    pub conversation_id: Option<String>,
+    pub agent_name: Option<String>,
+    pub prompt: String,
+    #[serde(default)]
+    pub history: Vec<ChatMessage>,
+    #[serde(default)]
+    pub temporary: bool,
+    pub system_prompt: Option<String>,
+    pub style_prompt: Option<String>,
+    pub prompt_enhancer_model: Option<String>,
+    pub image_model: Option<String>,
+    pub brain: Option<Vec<String>>,
+    pub artifact_subdir: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -119,10 +320,14 @@ pub struct AgentRunOutput {
     pub agent: String,
     pub content: String,
     pub model: String,
+    pub tier: String,
     pub image_model: Option<String>,
     pub enhanced_prompt: Option<String>,
     pub image_data_url: Option<String>,
     pub artifact_path: Option<String>,
+    pub input_tokens: u64,
+    pub cached_tokens: u64,
+    pub output_tokens: u64,
     pub cost_usd: f64,
     pub fell_back: bool,
 }
@@ -180,6 +385,138 @@ pub fn list_agents(state: State<'_, AppState>) -> Result<Vec<AgentSummary>, Stri
 }
 
 #[tauri::command]
+pub fn save_agent(
+    state: State<'_, AppState>,
+    input: SaveAgentInput,
+) -> Result<AgentSummary, String> {
+    let archetype = match input.archetype.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => Some(parse_archetype(raw)?),
+        _ => None,
+    };
+
+    let clean_opt = |opt: Option<String>| -> Option<String> {
+        opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    };
+
+    let name = input.name.trim().to_string();
+    let agent = Agent {
+        name: name.clone(),
+        meta: AgentFrontmatter {
+            name: Some(name),
+            description: input.description.trim().to_string(),
+            archetype,
+            tier: clean_opt(input.tier),
+            model: clean_opt(input.model),
+            prompt_enhancer_model: clean_opt(input.prompt_enhancer_model),
+            image_model: clean_opt(input.image_model),
+            style_prompt: clean_opt(input.style_prompt),
+            style_references: input
+                .style_references
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            enabled: input.enabled,
+            brain: input
+                .brain
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+        },
+        system_prompt: input.system_prompt.trim().to_string(),
+        source: state
+            .config
+            .paths
+            .agents_dir()
+            .join(format!("{}.md", input.name.trim())),
+    };
+
+    let saved_path =
+        AgentRegistry::save_agent(&state.config.paths.agents_dir(), &agent).map_err(err_str)?;
+    let raw = std::fs::read_to_string(&saved_path).map_err(err_str)?;
+    let reloaded = nexus_core::agents::parse_agent(&raw, &saved_path).map_err(err_str)?;
+    Ok(AgentSummary::from(&reloaded))
+}
+
+#[tauri::command]
+pub fn list_memories(
+    state: State<'_, AppState>,
+    scope: Option<String>,
+) -> Result<Vec<MemoryEntry>, String> {
+    let docs = match scope.as_deref() {
+        Some(raw) if !raw.trim().is_empty() && raw.trim() != "all" => {
+            state.brain.list_by_scope(parse_scope(raw)?).map_err(err_str)?
+        }
+        _ => state.brain.list().map_err(err_str)?,
+    };
+
+    let mut out = Vec::with_capacity(docs.len());
+    for doc in docs {
+        out.push(build_memory_entry(&state.brain, doc)?);
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn save_memory(
+    state: State<'_, AppState>,
+    input: SaveMemoryInput,
+) -> Result<MemoryEntry, String> {
+    let rel_path = if let Some(path) = input.path.as_deref().filter(|p| !p.trim().is_empty()) {
+        let trimmed = path.trim().to_string();
+        state
+            .brain
+            .write(&trimmed, &input.content)
+            .map_err(err_str)?;
+        trimmed
+    } else {
+        let scope = input
+            .scope
+            .as_deref()
+            .map(parse_scope)
+            .transpose()?
+            .unwrap_or(BrainScope::Personal);
+        let raw_name = input
+            .filename
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "memory filename is required".to_string())?;
+        let file_name = if raw_name.ends_with(".md") {
+            raw_name.to_string()
+        } else {
+            format!("{raw_name}.md")
+        };
+        state
+            .brain
+            .write_scoped(scope, &file_name, &input.content)
+            .map_err(err_str)?
+    };
+
+    let docs = state.brain.list().map_err(err_str)?;
+    let doc = docs
+        .into_iter()
+        .find(|d| d.path == rel_path)
+        .unwrap_or(BrainDoc {
+            path: rel_path.clone(),
+            title: rel_path
+                .rsplit('/')
+                .next()
+                .unwrap_or("memory")
+                .trim_end_matches(".md")
+                .to_string(),
+            scope: BrainScope::from_path(&rel_path),
+        });
+    build_memory_entry(&state.brain, doc)
+}
+
+#[tauri::command]
+pub fn delete_memory(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    state.brain.delete(path.trim()).map_err(err_str)
+}
+
+#[tauri::command]
 pub fn get_budget_status(state: State<'_, AppState>) -> Result<Vec<BudgetStatus>, String> {
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
     let budget_cfg = &state.config.config.budget;
@@ -206,6 +543,58 @@ pub fn get_budget_status(state: State<'_, AppState>) -> Result<Vec<BudgetStatus>
 }
 
 #[tauri::command]
+pub fn get_providers_status(state: State<'_, AppState>) -> Result<ProvidersStatus, String> {
+    let cfg =
+        Config::load(state.config.paths.clone()).unwrap_or_else(|_| state.config.clone());
+    let auth_path = cfg.paths.auth_file();
+    let auth_exists = auth_path.exists();
+    let perms_ok = auth_permissions_ok(&auth_path);
+
+    let known = [
+        ("openai", "OpenAI"),
+        ("gemini", "Google Gemini AI Studio"),
+    ];
+
+    let mut providers = Vec::with_capacity(known.len());
+    for (id, label) in known {
+        let resolved = cfg.resolve_api_key(id);
+        let key_source = resolved.as_ref().map(|r| match r.source {
+            KeySource::Env => "Env".to_string(),
+            KeySource::AuthFile => "auth.json".to_string(),
+            KeySource::ConfigFile => "config.jsonc".to_string(),
+        });
+        let masked_key = resolved.as_ref().map(|r| mask_display_key(&r.value));
+        let base_url = cfg
+            .config
+            .providers
+            .get(id)
+            .and_then(|p| p.base_url.clone())
+            .filter(|u| !u.trim().is_empty());
+        let monthly_cap_usd = cfg.config.budget.monthly_usd.get(id).copied();
+
+        providers.push(ProviderStatus {
+            id: id.to_string(),
+            label: label.to_string(),
+            connected: resolved.is_some(),
+            key_source,
+            masked_key,
+            base_url,
+            monthly_cap_usd,
+        });
+    }
+
+    Ok(ProvidersStatus {
+        config_dir: cfg.paths.root().display().to_string(),
+        config_path: cfg.paths.config_file().display().to_string(),
+        auth_path: auth_path.display().to_string(),
+        auth_exists,
+        auth_permissions_ok: perms_ok,
+        models: cfg.config.models.clone(),
+        providers,
+    })
+}
+
+#[tauri::command]
 pub async fn chat(state: State<'_, AppState>, input: ChatInput) -> Result<ChatOutput, String> {
     let tier = match input.tier.as_deref() {
         Some(t) => Tier::parse(t).ok_or_else(|| format!("unknown tier `{t}`"))?,
@@ -223,11 +612,12 @@ pub async fn chat(state: State<'_, AppState>, input: ChatInput) -> Result<ChatOu
     }
     messages.extend(input.messages.iter().cloned());
 
-    if let Some(last_user) = input
-        .messages
-        .iter()
-        .rev()
-        .find(|m| matches!(m.role, nexus_core::router::Role::User))
+    if !input.temporary
+        && let Some(last_user) = input
+            .messages
+            .iter()
+            .rev()
+            .find(|m| matches!(m.role, nexus_core::router::Role::User))
     {
         let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = db.insert_message(
@@ -242,13 +632,12 @@ pub async fn chat(state: State<'_, AppState>, input: ChatInput) -> Result<ChatOu
         }
     }
 
-    let resp = state
-        .router
-        .chat(ChatRequest::new(tier, messages))
-        .await
-        .map_err(err_str)?;
+    let mut req = ChatRequest::new(tier, messages);
+    req.model = input.model.filter(|m| !m.trim().is_empty());
 
-    {
+    let resp = state.router.chat(req).await.map_err(err_str)?;
+
+    if !input.temporary {
         let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = db.insert_message(
             &input.conversation_id,
@@ -268,10 +657,186 @@ pub async fn chat(state: State<'_, AppState>, input: ChatInput) -> Result<ChatOu
         requested_tier: resp.requested_tier.as_str().to_string(),
         tier: resp.tier.as_str().to_string(),
         input_tokens: resp.usage.input_tokens,
+        cached_tokens: resp.usage.cached_tokens,
         output_tokens: resp.usage.output_tokens,
         cost_usd: resp.cost_usd,
         fell_back: resp.fell_back,
     })
+}
+
+async fn execute_generative_pipeline(
+    state: &State<'_, AppState>,
+    input: RunGenerativeAgentInput,
+) -> Result<AgentRunOutput, String> {
+    let loaded_agent = if let Some(name) = input.agent_name.as_deref() {
+        let (reg, _errors) =
+            AgentRegistry::load_dir(&state.config.paths.agents_dir()).map_err(err_str)?;
+        reg.get(name).ok().cloned()
+    } else {
+        None
+    };
+
+    let agent_label = input
+        .agent_name
+        .clone()
+        .or_else(|| loaded_agent.as_ref().map(|a| a.name.clone()))
+        .unwrap_or_else(|| "generative-preview".to_string());
+
+    let brain_docs = input
+        .brain
+        .or_else(|| loaded_agent.as_ref().map(|a| a.meta.brain.clone()))
+        .unwrap_or_default();
+    let brain_ctx = state.brain.context_for(&brain_docs).map_err(err_str)?;
+
+    let system_prompt = input
+        .system_prompt
+        .or_else(|| loaded_agent.as_ref().map(|a| a.system_prompt.clone()))
+        .unwrap_or_default();
+
+    let mut sys_parts = Vec::new();
+    if !system_prompt.trim().is_empty() {
+        sys_parts.push(system_prompt.trim().to_string());
+    }
+    if !brain_ctx.trim().is_empty() {
+        sys_parts.push(brain_ctx.trim().to_string());
+    }
+
+    let mut messages = Vec::new();
+    if !sys_parts.is_empty() {
+        messages.push(ChatMessage::system(sys_parts.join("\n\n")));
+    }
+    messages.extend(input.history.iter().cloned());
+    messages.push(ChatMessage::user(&input.prompt));
+
+    if !input.temporary
+        && let Some(conv_id) = input.conversation_id.as_deref()
+    {
+        let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = db.insert_message(
+            conv_id,
+            "user",
+            &input.prompt,
+            None,
+            Some(&agent_label),
+            0.0,
+        ) {
+            tracing::warn!(error = %err_str(e), "failed to store generative user message");
+        }
+    }
+
+    let enhancer_model = input
+        .prompt_enhancer_model
+        .filter(|m| !m.trim().is_empty())
+        .or_else(|| {
+            loaded_agent
+                .as_ref()
+                .and_then(|a| a.meta.prompt_enhancer_model.clone())
+        });
+    let mut enhancer_req = ChatRequest::new(Tier::Primary, messages);
+    enhancer_req.model = enhancer_model;
+    let enhanced = state.router.chat(enhancer_req).await.map_err(err_str)?;
+
+    let style_prompt = input
+        .style_prompt
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            loaded_agent
+                .as_ref()
+                .and_then(|a| a.meta.style_prompt.clone())
+        });
+
+    let mut final_prompt = enhanced.content.trim().to_string();
+    if let Some(style) = style_prompt.as_deref() {
+        let style = style.trim();
+        if !style.is_empty() && !final_prompt.to_lowercase().contains(&style.to_lowercase()) {
+            final_prompt = format!("{final_prompt}, {style}");
+        }
+    }
+
+    let image_model = input
+        .image_model
+        .filter(|m| !m.trim().is_empty())
+        .or_else(|| loaded_agent.as_ref().and_then(|a| a.meta.image_model.clone()));
+
+    let img = state
+        .router
+        .generate_image(ImageRequest {
+            prompt: final_prompt.clone(),
+            model: image_model,
+            size: None,
+            background: false,
+        })
+        .await
+        .map_err(err_str)?;
+
+    let subdir = input
+        .artifact_subdir
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            if agent_label == "pixel-gen-style" {
+                "Pixel-Gen".to_string()
+            } else {
+                sanitize_subdir(&agent_label)
+            }
+        });
+    let artifact_dir = state
+        .config
+        .paths
+        .artifacts_dir()
+        .join(sanitize_subdir(&subdir));
+    let artifact_path =
+        save_image_artifact(&artifact_dir, &img, &agent_label).map_err(err_str)?;
+    let artifact_str = artifact_path.display().to_string();
+
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&img.bytes);
+    let data_url = format!("data:{};base64,{b64}", img.mime_type);
+
+    let total_cost = enhanced.cost_usd + img.cost_usd;
+    let fell_back = enhanced.fell_back || img.fell_back;
+    let reply_text = format!(
+        "Generated image via {} (prompt enhanced by {}).",
+        img.model, enhanced.model
+    );
+
+    if !input.temporary
+        && let Some(conv_id) = input.conversation_id.as_deref()
+    {
+        let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = db.insert_message(
+            conv_id,
+            "assistant",
+            &reply_text,
+            Some(&img.model),
+            Some(&agent_label),
+            total_cost,
+        ) {
+            tracing::warn!(error = %err_str(e), "failed to store generative assistant message");
+        }
+    }
+
+    Ok(AgentRunOutput {
+        agent: agent_label,
+        content: reply_text,
+        model: enhanced.model,
+        tier: enhanced.tier.as_str().to_string(),
+        image_model: Some(img.model),
+        enhanced_prompt: Some(final_prompt),
+        image_data_url: Some(data_url),
+        artifact_path: Some(artifact_str),
+        input_tokens: enhanced.usage.input_tokens,
+        cached_tokens: enhanced.usage.cached_tokens,
+        output_tokens: enhanced.usage.output_tokens,
+        cost_usd: total_cost,
+        fell_back,
+    })
+}
+
+#[tauri::command]
+pub async fn run_generative_agent(
+    state: State<'_, AppState>,
+    input: RunGenerativeAgentInput,
+) -> Result<AgentRunOutput, String> {
+    execute_generative_pipeline(&state, input).await
 }
 
 #[tauri::command]
@@ -282,6 +847,26 @@ pub async fn run_agent(
     let (reg, _errors) =
         AgentRegistry::load_dir(&state.config.paths.agents_dir()).map_err(err_str)?;
     let agent = reg.get(&input.agent_name).map_err(err_str)?.clone();
+
+    if agent.archetype() == AgentArchetype::Generative {
+        return execute_generative_pipeline(
+            &state,
+            RunGenerativeAgentInput {
+                conversation_id: Some(input.conversation_id),
+                agent_name: Some(agent.name),
+                prompt: input.prompt,
+                history: input.history,
+                temporary: input.temporary,
+                system_prompt: None,
+                style_prompt: None,
+                prompt_enhancer_model: None,
+                image_model: None,
+                brain: None,
+                artifact_subdir: None,
+            },
+        )
+        .await;
+    }
 
     let brain_ctx = state
         .brain
@@ -303,7 +888,7 @@ pub async fn run_agent(
     messages.extend(input.history.iter().cloned());
     messages.push(ChatMessage::user(&input.prompt));
 
-    {
+    if !input.temporary {
         let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = db.insert_message(
             &input.conversation_id,
@@ -317,108 +902,43 @@ pub async fn run_agent(
         }
     }
 
-    let is_image_agent =
-        agent.meta.image_model.is_some() || agent.meta.tier.as_deref() == Some("imageGen");
+    let tier = agent
+        .meta
+        .tier
+        .as_deref()
+        .and_then(Tier::parse)
+        .unwrap_or(Tier::Primary);
+    let mut req = ChatRequest::new(tier, messages);
+    req.model = agent.meta.model.clone();
+    let resp = state.router.chat(req).await.map_err(err_str)?;
 
-    if is_image_agent {
-        let mut enhancer_req = ChatRequest::new(Tier::Primary, messages);
-        enhancer_req.model = agent.meta.prompt_enhancer_model.clone();
-        let enhanced = state.router.chat(enhancer_req).await.map_err(err_str)?;
-
-        let mut final_prompt = enhanced.content.trim().to_string();
-        if let Some(style) = agent.meta.style_prompt.as_deref() {
-            let style = style.trim();
-            if !style.is_empty() && !final_prompt.to_lowercase().contains(&style.to_lowercase()) {
-                final_prompt = format!("{final_prompt}, {style}");
-            }
+    if !input.temporary {
+        let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = db.insert_message(
+            &input.conversation_id,
+            "assistant",
+            &resp.content,
+            Some(&resp.model),
+            Some(&agent.name),
+            resp.cost_usd,
+        ) {
+            tracing::warn!(error = %err_str(e), "failed to store agent assistant message");
         }
-
-        let img = state
-            .router
-            .generate_image(ImageRequest {
-                prompt: final_prompt.clone(),
-                model: agent.meta.image_model.clone(),
-                size: None,
-                background: false,
-            })
-            .await
-            .map_err(err_str)?;
-
-        let artifact_path =
-            save_image_artifact(&state.config.paths.artifacts_dir(), &img, &agent.name)
-                .map_err(err_str)?;
-        let artifact_str = artifact_path.display().to_string();
-
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&img.bytes);
-        let data_url = format!("data:{};base64,{b64}", img.mime_type);
-
-        let total_cost = enhanced.cost_usd + img.cost_usd;
-        let fell_back = enhanced.fell_back || img.fell_back;
-        let reply_text = format!(
-            "Generated image via {} (prompt enhanced by {}).",
-            img.model, enhanced.model
-        );
-
-        {
-            let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-            if let Err(e) = db.insert_message(
-                &input.conversation_id,
-                "assistant",
-                &reply_text,
-                Some(&img.model),
-                Some(&agent.name),
-                total_cost,
-            ) {
-                tracing::warn!(error = %err_str(e), "failed to store agent assistant message");
-            }
-        }
-
-        Ok(AgentRunOutput {
-            agent: agent.name,
-            content: reply_text,
-            model: enhanced.model,
-            image_model: Some(img.model),
-            enhanced_prompt: Some(final_prompt),
-            image_data_url: Some(data_url),
-            artifact_path: Some(artifact_str),
-            cost_usd: total_cost,
-            fell_back,
-        })
-    } else {
-        let tier = agent
-            .meta
-            .tier
-            .as_deref()
-            .and_then(Tier::parse)
-            .unwrap_or(Tier::Primary);
-        let mut req = ChatRequest::new(tier, messages);
-        req.model = agent.meta.model.clone();
-        let resp = state.router.chat(req).await.map_err(err_str)?;
-
-        {
-            let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-            if let Err(e) = db.insert_message(
-                &input.conversation_id,
-                "assistant",
-                &resp.content,
-                Some(&resp.model),
-                Some(&agent.name),
-                resp.cost_usd,
-            ) {
-                tracing::warn!(error = %err_str(e), "failed to store agent assistant message");
-            }
-        }
-
-        Ok(AgentRunOutput {
-            agent: agent.name,
-            content: resp.content,
-            model: resp.model,
-            image_model: None,
-            enhanced_prompt: None,
-            image_data_url: None,
-            artifact_path: None,
-            cost_usd: resp.cost_usd,
-            fell_back: resp.fell_back,
-        })
     }
+
+    Ok(AgentRunOutput {
+        agent: agent.name,
+        content: resp.content,
+        model: resp.model,
+        tier: resp.tier.as_str().to_string(),
+        image_model: None,
+        enhanced_prompt: None,
+        image_data_url: None,
+        artifact_path: None,
+        input_tokens: resp.usage.input_tokens,
+        cached_tokens: resp.usage.cached_tokens,
+        output_tokens: resp.usage.output_tokens,
+        cost_usd: resp.cost_usd,
+        fell_back: resp.fell_back,
+    })
 }

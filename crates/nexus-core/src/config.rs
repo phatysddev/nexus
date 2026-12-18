@@ -234,7 +234,7 @@ impl Default for ModelTiers {
             primary: "openai/gpt-6.1-terra".into(),
             planning: "openai/gpt-6.2-sol".into(),
             multimodal: "gemini/gemini-2.5-flash-lite".into(),
-            image_gen: "openai/gpt-image-1".into(),
+            image_gen: "openai/gpt-image-2.5-sunburst".into(),
             fallback: "gemini/gemini-3.8-flash".into(),
             image_fallback: "gemini/gemini-2.5-flash-image".into(),
         }
@@ -491,7 +491,7 @@ fn default_config_jsonc() -> String {
     "primary": "openai/gpt-6.1-terra",
     "planning": "openai/gpt-6.2-sol",
     "multimodal": "gemini/gemini-2.5-flash-lite",
-    "imageGen": "openai/gpt-image-1",
+    "imageGen": "openai/gpt-image-2.5-sunburst",
     "fallback": "gemini/gemini-3.8-flash",
     "imageFallback": "gemini/gemini-2.5-flash-image"
   }},
@@ -783,7 +783,7 @@ mod tests {
         let cfg = Config::load_with_env(paths, &env_from(&[])).unwrap();
         assert_eq!(cfg.config, NexusConfig::default());
         assert_eq!(cfg.config.budget.monthly_usd["openai"], 40.0);
-        assert_eq!(cfg.config.models.image_gen, "openai/gpt-image-1");
+        assert_eq!(cfg.config.models.image_gen, "openai/gpt-image-2.5-sunburst");
     }
 
     #[test]

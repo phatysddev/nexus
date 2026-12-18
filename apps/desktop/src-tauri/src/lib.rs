@@ -85,9 +85,15 @@ pub fn run() {
             commands::open_config_dir,
             commands::reveal_artifact,
             commands::list_agents,
+            commands::save_agent,
+            commands::list_memories,
+            commands::save_memory,
+            commands::delete_memory,
             commands::get_budget_status,
+            commands::get_providers_status,
             commands::chat,
             commands::run_agent,
+            commands::run_generative_agent,
         ]);
 
     if let Err(err) = builder.run(tauri::generate_context!()) {

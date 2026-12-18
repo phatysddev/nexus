@@ -1,3 +1,10 @@
+import { FolderOpen, RefreshCw, ShieldCheck } from "lucide-react";
+import {
+  type BudgetStatus,
+  type ProvidersStatus,
+  isTauriRuntime,
+  openConfigDir,
+} from "../lib/nexus";
 import {
   findSettingsItem,
   SETTINGS_GROUPS,
@@ -9,14 +16,31 @@ interface SettingsViewProps {
   activeSection: SettingsSection;
   onSelectSection: (section: SettingsSection) => void;
   coreVersion?: string | null;
+  budget: BudgetStatus[];
+  providersStatus: ProvidersStatus | null;
+  onRefreshTelemetry: () => Promise<void>;
 }
+
+const PROVIDER_DISPLAY: Record<string, string> = {
+  openai: "OpenAI",
+  gemini: "Google Gemini AI Studio",
+};
 
 export function SettingsView({
   activeSection,
   onSelectSection,
   coreVersion,
+  budget,
+  providersStatus,
+  onRefreshTelemetry,
 }: SettingsViewProps) {
   const currentItem = findSettingsItem(activeSection);
+  const inTauri = isTauriRuntime();
+
+  async function handleOpenConfigFolder() {
+    if (!inTauri) return;
+    await openConfigDir().catch(() => {});
+  }
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -64,71 +88,264 @@ export function SettingsView({
       {/* Scrollable Form Canvas */}
       <div className="flex-1 overflow-y-auto px-8 py-6">
         <div className="mx-auto max-w-3xl space-y-6">
-          <div className="border-b border-border-subtle pb-4">
-            <h1 className="text-2xl font-semibold tracking-tight text-primary">
-              {currentItem.label}
-            </h1>
-            <p className="mt-1 text-[13px] text-secondary">
-              {currentItem.description}
-            </p>
+          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border-subtle pb-4">
+            <div>
+              <h1 className="text-2xl font-semibold tracking-tight text-primary">
+                {currentItem.label}
+              </h1>
+              <p className="mt-1 text-[13px] text-secondary">
+                {currentItem.description}
+              </p>
+            </div>
+
+            {activeSection === "models" && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void onRefreshTelemetry()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-3 py-1.5 text-xs font-medium text-secondary transition-colors hover:border-border-strong hover:text-primary"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  Refresh
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleOpenConfigFolder()}
+                  disabled={!inTauri}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border-strong bg-surface px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-surface-elevated disabled:opacity-50"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  Open config dir
+                </button>
+              </div>
+            )}
           </div>
 
           {activeSection === "models" && (
-            <div className="space-y-4">
-              <div className="rounded-xl border border-border-subtle bg-surface p-5">
-                <div className="flex items-center justify-between gap-3">
+            <div className="space-y-5">
+              {/* Live Monthly Budget Progress Bars */}
+              <section className="space-y-4 rounded-xl border border-border-subtle bg-surface p-5">
+                <div className="flex items-center justify-between gap-2">
                   <div>
-                    <h2 className="text-sm font-medium text-primary">
-                      Plaintext XDG Credentials
-                    </h2>
-                    <p className="mt-1 text-[13px] text-secondary">
-                      API keys are stored locally in{" "}
-                      <code className="font-mono text-primary">
-                        ~/.config/nexus/auth.json
-                      </code>{" "}
-                      with <code className="font-mono text-primary">0600</code>{" "}
-                      permissions or resolved via{" "}
-                      <code className="font-mono text-primary">
-                        {"{env:VAR_NAME}"}
-                      </code>
-                      .
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                      Monthly Budget Guard
+                    </div>
+                    <p className="mt-0.5 text-xs text-secondary">
+                      Auto-downgrades planning to primary at 75%, pauses
+                      background jobs at 90%.
                     </p>
                   </div>
-                  <StatusPill tone="mint" label="Local-only" />
+                  {budget[0]?.month && (
+                    <StatusPill tone="neutral" label={`${budget[0].month} UTC`} />
+                  )}
                 </div>
-              </div>
 
-              <div className="space-y-4 rounded-xl border border-border-subtle bg-surface p-5">
+                {budget.length > 0 ? (
+                  <div className="space-y-4">
+                    {budget.map((b) => (
+                      <BudgetBar
+                        key={b.provider}
+                        provider={PROVIDER_DISPLAY[b.provider] ?? b.provider}
+                        spentUsd={b.spentUsd}
+                        capUsd={b.capUsd}
+                        level={b.level}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    <BudgetBar provider="OpenAI" spentUsd={0} capUsd={40} />
+                    <BudgetBar
+                      provider="Google Gemini AI Studio"
+                      spentUsd={0}
+                      capUsd={10}
+                    />
+                  </div>
+                )}
+              </section>
+
+              {/* Configured Providers */}
+              <section className="space-y-3 rounded-xl border border-border-subtle bg-surface p-5">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                  Monthly Budget Caps
+                  Configured Providers
                 </div>
-                <BudgetBar provider="OpenAI" spentUsd={0} capUsd={40} />
-                <BudgetBar
-                  provider="Google Gemini AI Studio"
-                  spentUsd={0}
-                  capUsd={10}
-                />
-              </div>
+
+                <div className="divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-canvas">
+                  {(
+                    providersStatus?.providers ?? [
+                      {
+                        id: "openai",
+                        label: "OpenAI",
+                        connected: false,
+                        keySource: null,
+                        maskedKey: null,
+                        baseUrl: null,
+                        monthlyCapUsd: 40,
+                      },
+                      {
+                        id: "gemini",
+                        label: "Google Gemini AI Studio",
+                        connected: false,
+                        keySource: null,
+                        maskedKey: null,
+                        baseUrl: null,
+                        monthlyCapUsd: 10,
+                      },
+                    ]
+                  ).map((p) => (
+                    <div
+                      key={p.id}
+                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[13px] font-medium text-primary">
+                            {p.label}
+                          </span>
+                          <StatusPill
+                            tone={p.connected ? "mint" : "amber"}
+                            dot
+                            label={p.connected ? "Connected" : "No API key"}
+                          />
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-secondary">
+                          <span className="font-mono">
+                            {p.maskedKey ?? "Not configured"}
+                          </span>
+                          {p.keySource && (
+                            <span className="rounded-full border border-border-subtle bg-surface px-2 py-0.5 text-[11px] text-muted">
+                              via {p.keySource}
+                            </span>
+                          )}
+                          {p.baseUrl && (
+                            <span className="truncate font-mono text-[11px] text-muted">
+                              {p.baseUrl}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {p.monthlyCapUsd !== null && (
+                        <span className="font-mono text-xs text-secondary">
+                          Cap ${p.monthlyCapUsd.toFixed(0)}/mo
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              {/* Model Routing Tiers */}
+              {providersStatus?.models && (
+                <section className="space-y-3 rounded-xl border border-border-subtle bg-surface p-5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                    Model Routing Tiers
+                  </div>
+                  <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {[
+                      ["triage", providersStatus.models.triage],
+                      ["primary", providersStatus.models.primary],
+                      ["planning", providersStatus.models.planning],
+                      ["multimodal", providersStatus.models.multimodal],
+                      ["imageGen", providersStatus.models.imageGen],
+                      ["fallback", providersStatus.models.fallback],
+                      ["imageFallback", providersStatus.models.imageFallback],
+                    ].map(([tier, model]) => (
+                      <div
+                        key={tier}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs"
+                      >
+                        <dt className="font-mono text-muted">{tier}</dt>
+                        <dd className="truncate font-mono text-primary">
+                          {model}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </section>
+              )}
+
+              {/* XDG Plaintext Storage Status */}
+              <section className="rounded-xl border border-border-subtle bg-surface p-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-mint/30 bg-mint-bg text-mint">
+                      <ShieldCheck className="h-4 w-4" strokeWidth={1.75} />
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className="text-sm font-medium text-primary">
+                        Plaintext XDG Config & auth.json
+                      </h2>
+                      <p className="mt-1 text-[13px] text-secondary">
+                        API keys are stored locally in{" "}
+                        <code className="font-mono text-primary">
+                          {providersStatus?.authPath ?? "~/.config/nexus/auth.json"}
+                        </code>{" "}
+                        with <code className="font-mono text-primary">0600</code>{" "}
+                        permissions (precedence: Env &gt; auth.json &gt;
+                        config.jsonc).
+                      </p>
+                      <p className="mt-1.5 truncate font-mono text-[11px] text-muted">
+                        Config:{" "}
+                        {providersStatus?.configPath ??
+                          "~/.config/nexus/config.jsonc"}
+                      </p>
+                    </div>
+                  </div>
+
+                  <StatusPill
+                    tone={
+                      providersStatus?.authPermissionsOk === false
+                        ? "amber"
+                        : "mint"
+                    }
+                    dot
+                    label={
+                      providersStatus?.authExists
+                        ? providersStatus.authPermissionsOk
+                          ? "auth.json · 0600 OK"
+                          : "auth.json · Check perms"
+                        : "Local-only"
+                    }
+                  />
+                </div>
+              </section>
             </div>
           )}
 
           {activeSection === "storage" && (
             <div className="space-y-4">
               <div className="rounded-xl border border-border-subtle bg-surface p-5">
-                <h2 className="text-sm font-medium text-primary">
-                  Local Data Directory
-                </h2>
-                <p className="mt-1.5 font-mono text-xs text-secondary">
-                  ~/.config/nexus/ (macOS/Ubuntu) · %APPDATA%\nexus\ (Windows)
-                </p>
-                <p className="mt-2 text-[13px] text-secondary">
-                  Holds <code className="font-mono text-primary">config.jsonc</code>
-                  , <code className="font-mono text-primary">auth.json</code>,{" "}
-                  <code className="font-mono text-primary">brain/</code>,{" "}
-                  <code className="font-mono text-primary">agents/</code>,{" "}
-                  <code className="font-mono text-primary">artifacts/</code>,
-                  and <code className="font-mono text-primary">nexus.db</code>.
-                </p>
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div>
+                    <h2 className="text-sm font-medium text-primary">
+                      Local Data Directory
+                    </h2>
+                    <p className="mt-1.5 font-mono text-xs text-primary">
+                      {providersStatus?.configDir ?? "~/.config/nexus"}
+                    </p>
+                    <p className="mt-2 text-[13px] text-secondary">
+                      Holds{" "}
+                      <code className="font-mono text-primary">config.jsonc</code>
+                      , <code className="font-mono text-primary">auth.json</code>
+                      , <code className="font-mono text-primary">brain/</code>,{" "}
+                      <code className="font-mono text-primary">agents/</code>,{" "}
+                      <code className="font-mono text-primary">artifacts/</code>
+                      , and{" "}
+                      <code className="font-mono text-primary">nexus.db</code>.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenConfigFolder()}
+                    disabled={!inTauri}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border-strong bg-canvas px-3 py-2 text-xs font-medium text-primary transition-colors hover:bg-surface-elevated disabled:opacity-50"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    Open folder
+                  </button>
+                </div>
               </div>
             </div>
           )}

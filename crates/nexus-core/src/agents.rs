@@ -115,7 +115,7 @@ description: Generates consistent pixel-art game assets that follow the project'
 archetype: generative
 tier: imageGen
 prompt_enhancer_model: openai/gpt-6.1-terra
-image_model: openai/gpt-image-1
+image_model: openai/gpt-image-2.5-sunburst
 style_prompt: >-
   pixel art, 32x32 sprite scaled up, limited 16-colour palette, crisp 1px outline,
   top-left lighting, no anti-aliasing, transparent background
@@ -315,7 +315,10 @@ mod tests {
         assert_eq!(a.archetype(), AgentArchetype::Generative);
         assert!(a.is_enabled());
         assert_eq!(a.meta.tier.as_deref(), Some("imageGen"));
-        assert_eq!(a.meta.image_model.as_deref(), Some("openai/gpt-image-1"));
+        assert_eq!(
+            a.meta.image_model.as_deref(),
+            Some("openai/gpt-image-2.5-sunburst")
+        );
         assert_eq!(a.meta.brain, ["projects/game-art-bible.md"]);
         assert!(a.meta.style_prompt.unwrap().starts_with("pixel art, 32x32"));
         assert!(a.system_prompt.starts_with("You are **Pixel Gen Style**"));
@@ -405,7 +408,7 @@ mod tests {
         assert!(!ext.is_enabled());
 
         let inferred_gen = parse_agent(
-            "---\nimage_model: openai/gpt-image-1\n---\nGen",
+            "---\nimage_model: openai/gpt-image-2.5-sunburst\n---\nGen",
             Path::new("img.md"),
         )
         .unwrap();
