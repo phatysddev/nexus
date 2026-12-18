@@ -1,0 +1,48 @@
+import { type AgentSummary, type ApprovalRecord, type ModelTiers, type SourceCitation, type ToolCallTrace } from "../../types";
+
+export interface UiMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  sourcePrompt?: string;
+  agent?: string;
+  model?: string;
+  tier?: string;
+  imageModel?: string | null;
+  enhancedPrompt?: string | null;
+  imageDataUrl?: string | null;
+  artifactPath?: string | null;
+  brainSources?: string[];
+  inputTokens?: number;
+  cachedTokens?: number;
+  outputTokens?: number;
+  costUsd?: number;
+  fellBack?: boolean;
+  statusMessage?: string | null;
+  toolCalls?: ToolCallTrace[];
+  citations?: SourceCitation[];
+  pendingApprovals?: ApprovalRecord[];
+}
+
+export function formatAgentDisplayName(slug: string): string {
+  return slug
+    .split("-")
+    .map((part) => (part ? part[0].toUpperCase() + part.slice(1) : ""))
+    .join(" ");
+}
+
+export interface ChatViewProps {
+  agents: AgentSummary[];
+  selectedAgent: string | null;
+  onSelectAgent: (name: string | null) => void;
+  models: ModelTiers | null;
+  temporaryChat: boolean;
+  initialDraft?: string | null;
+  onConsumeInitialDraft?: () => void;
+  onAfterSend: () => Promise<void>;
+  onOpenApprovals?: () => void;
+}
+
+export function newId(): string {
+  return crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+}

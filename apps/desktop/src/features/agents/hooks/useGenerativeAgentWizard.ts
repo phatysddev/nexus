@@ -1,0 +1,228 @@
+import { useState } from "react";
+import { type AgentRunOutput } from "../../../types";
+import { isTauriRuntime, runGenerativeAgent, saveAgent } from "../api";
+import { type GenerativeAgentWizardProps, DEFAULT_STYLE_PROMPT, DEFAULT_SYSTEM_PROMPT, aspectRatioToSize } from "../generative";
+
+export function useGenerativeAgentWizard({
+  initialAgent,
+  memories,
+  onCancel,
+  onSaved,
+  onAfterTest,
+}: GenerativeAgentWizardProps) {
+  const isEditing = Boolean(initialAgent);
+  const [step, setStep] = useState(0);
+
+  // Step 1: Identity
+  const [name, setName] = useState(initialAgent?.name ?? "pixel-gen-style");
+  const [category, setCategory] = useState(
+    initialAgent?.category ?? "Game Assets",
+  );
+  const [description, setDescription] = useState(
+    initialAgent?.description ??
+      "Generates consistent pixel-art game assets that follow the project's Art Bible.",
+  );
+  const [outputType, setOutputType] = useState(
+    initialAgent?.outputType ?? "Image Generation",
+  );
+  const [capabilities, setCapabilities] = useState(
+    initialAgent?.capabilities.length
+      ? initialAgent.capabilities.join(", ")
+      : "sprites, character-art, palette-lock, transparent-bg",
+  );
+  const [routingExample, setRoutingExample] = useState(
+    initialAgent?.routingExamples[0] ??
+      "Create a Pixel Art mage character for my game",
+  );
+
+  // Step 2: Configuration
+  const [imageModel, setImageModel] = useState(() => {
+    const raw = initialAgent?.imageModel;
+    if (!raw || raw === "openai/gpt-image-1") {
+      return "openai/gpt-image-2.5-sunburst";
+    }
+    return raw;
+  });
+  const [enhancerModel, setEnhancerModel] = useState(
+    initialAgent?.promptEnhancerModel ?? "openai/gpt-6.1-terra",
+  );
+  const [systemPrompt, setSystemPrompt] = useState(
+    initialAgent?.systemPrompt || DEFAULT_SYSTEM_PROMPT,
+  );
+  const [stylePrompt, setStylePrompt] = useState(
+    initialAgent?.stylePrompt ?? DEFAULT_STYLE_PROMPT,
+  );
+  const [aspectRatio, setAspectRatio] = useState(
+    initialAgent?.aspectRatio ?? "1:1 (1024x1024)",
+  );
+  const [outputFormat, setOutputFormat] = useState(
+    initialAgent?.outputFormat ?? "PNG",
+  );
+  const [backgroundMode, setBackgroundMode] = useState(
+    initialAgent?.background ?? "Transparent",
+  );
+  const [imagesPerRun, setImagesPerRun] = useState(
+    initialAgent?.imagesPerRun ? String(initialAgent.imagesPerRun) : "1",
+  );
+  const [styleRefs, setStyleRefs] = useState(
+    initialAgent?.styleReferences.join(", ") ?? "",
+  );
+
+  // Step 3: Tools & Trust
+  const [outputDestination, setOutputDestination] = useState(
+    initialAgent?.outputDestination ?? "",
+  );
+  const [refImagePolicy, setRefImagePolicy] = useState<"allowed" | "ask">(
+    initialAgent?.referenceImagePolicy === "ask" ? "ask" : "allowed",
+  );
+  const [selectedBrain, setSelectedBrain] = useState<string[]>(
+    initialAgent?.brain.length
+      ? initialAgent.brain
+      : ["projects/game-art-bible.md"],
+  );
+  const [genBudgetCap, setGenBudgetCap] = useState(
+    initialAgent?.generationBudgetCap ?? "$10.00 / month",
+  );
+
+  // Step 4: Test & Activate
+  const [testPrompt, setTestPrompt] = useState(
+    "Create a Pixel Art mage character holding a glowing emerald staff",
+  );
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<AgentRunOutput | null>(null);
+  const [testAccepted, setTestAccepted] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const normalizedSlug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const slugValid = /^[a-z0-9-]+$/.test(normalizedSlug);
+
+  const defaultDestination =
+    normalizedSlug === "pixel-gen-style"
+      ? "Pixel-Gen"
+      : normalizedSlug || "agent";
+  const effectiveOutputSubdir =
+    outputDestination.trim() || defaultDestination;
+  const artifactFolder = `~/.config/nexus/artifacts/${effectiveOutputSubdir}`;
+
+  function toggleBrainDoc(path: string) {
+    setSelectedBrain((prev) =>
+      prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path],
+    );
+  }
+
+  async function handleRunTest() {
+    if (!isTauriRuntime()) {
+      setError("Test generation requires the Tauri desktop runtime.");
+      return;
+    }
+    if (!testPrompt.trim()) return;
+
+    setError(null);
+    setTestAccepted(false);
+    setTesting(true);
+    try {
+      const res = await runGenerativeAgent({
+        agentName: normalizedSlug || "pixel-gen-style",
+        prompt: testPrompt.trim(),
+        temporary: true,
+        systemPrompt,
+        stylePrompt,
+        promptEnhancerModel: enhancerModel,
+        imageModel,
+        brain: selectedBrain,
+        artifactSubdir: effectiveOutputSubdir,
+        size: aspectRatioToSize(aspectRatio),
+      });
+      setTestResult(res);
+      await onAfterTest?.();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  async function handleSave(activate: boolean) {
+    if (!slugValid) {
+      setError("Agent slug must contain lowercase letters, digits, or hyphens.");
+      return;
+    }
+    if (!isTauriRuntime()) {
+      setError("Saving agents requires the Tauri desktop runtime.");
+      return;
+    }
+
+    setError(null);
+    setSaving(true);
+    try {
+      const parsedImagesPerRun = Number.parseInt(imagesPerRun, 10);
+      const saved = await saveAgent({
+        name: normalizedSlug,
+        description: description.trim(),
+        archetype: "generative",
+        tier: "imageGen",
+        promptEnhancerModel: enhancerModel.trim() || null,
+        imageModel: imageModel.trim() || null,
+        stylePrompt: stylePrompt.trim() || null,
+        styleReferences: styleRefs
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        enabled: activate,
+        brain: selectedBrain,
+        systemPrompt: systemPrompt.trim(),
+        category: category.trim() || null,
+        outputType: outputType.trim() || null,
+        capabilities: capabilities
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        routingExamples: routingExample.trim() ? [routingExample.trim()] : [],
+        aspectRatio: aspectRatio.trim() || null,
+        outputFormat: outputFormat.trim() || null,
+        background: backgroundMode.trim() || null,
+        imagesPerRun: Number.isFinite(parsedImagesPerRun)
+          ? parsedImagesPerRun
+          : 1,
+        outputDestination: effectiveOutputSubdir,
+        referenceImagePolicy: refImagePolicy,
+        generationBudgetCap: genBudgetCap.trim() || null,
+      });
+      await onSaved(saved);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const inputClass =
+    "w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-[13px] text-primary placeholder:text-muted focus:border-border-strong focus:outline-none";
+
+  return {
+    initialAgent, memories, onCancel, isEditing,
+    step, setStep, name, setName,
+    category, setCategory, description, setDescription,
+    outputType, setOutputType, capabilities, setCapabilities,
+    routingExample, setRoutingExample, imageModel, setImageModel,
+    enhancerModel, setEnhancerModel, systemPrompt, setSystemPrompt,
+    stylePrompt, setStylePrompt, aspectRatio, setAspectRatio,
+    outputFormat, setOutputFormat, backgroundMode, setBackgroundMode,
+    imagesPerRun, setImagesPerRun, styleRefs, setStyleRefs,
+    outputDestination, setOutputDestination, refImagePolicy, setRefImagePolicy,
+    selectedBrain, genBudgetCap, setGenBudgetCap, testPrompt,
+    setTestPrompt, testing, testResult, setTestAccepted,
+    testAccepted, setPreviewOpen, previewOpen, saving,
+    setError, error, normalizedSlug, slugValid,
+    defaultDestination, artifactFolder, toggleBrainDoc, handleRunTest,
+    handleSave, inputClass,
+  };
+}
+
+export type GenerativeAgentWizardModel = ReturnType<typeof useGenerativeAgentWizard>;

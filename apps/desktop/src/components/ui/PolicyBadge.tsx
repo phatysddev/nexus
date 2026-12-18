@@ -1,7 +1,9 @@
+import type { ToolPermission } from "../../types/mcp";
+
 export type ActionPolicy = "allowed" | "ask" | "denied";
 
 interface PolicyBadgeProps {
-  policy: ActionPolicy;
+  policy: ActionPolicy | ToolPermission;
   className?: string;
 }
 
@@ -27,7 +29,8 @@ const POLICY_CONFIG: Record<
 };
 
 export function PolicyBadge({ policy, className = "" }: PolicyBadgeProps) {
-  const cfg = POLICY_CONFIG[policy];
+  const key = policy === "allow" ? "allowed" : policy === "deny" ? "denied" : policy;
+  const cfg = POLICY_CONFIG[key];
 
   return (
     <span

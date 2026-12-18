@@ -1,0 +1,224 @@
+import { useEffect, useRef, useState } from "react";
+import { type ChatMessage } from "../../../types";
+import { isTauriRuntime, runAgent, runGenerativeAgent, sendChat } from "../api";
+import { type ChatViewProps, newId, type UiMessage } from "../chat";
+import { useArtifacts } from "./useArtifacts";
+
+export function useChat({
+  agents,
+  selectedAgent,
+  onSelectAgent,
+  models,
+  temporaryChat,
+  initialDraft,
+  onConsumeInitialDraft,
+  onAfterSend,
+  onOpenApprovals,
+}: ChatViewProps) {
+  const [conversationId, setConversationId] = useState<string>(() => newId());
+  const [messages, setMessages] = useState<UiMessage[]>([]);
+  const [draft, setDraft] = useState("");
+  const [selectedModel, setSelectedModel] = useState<string>("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { copiedId, previewImage, setPreviewImage, handleCopyPath, handleReveal } =
+    useArtifacts(setError);
+  const endRef = useRef<HTMLDivElement | null>(null);
+
+  const inTauri = isTauriRuntime();
+  const activeAgent = agents.find((a) => a.name === selectedAgent) ?? null;
+  const enabledAgents = agents.filter((a) => a.enabled);
+
+  // Match the header pill to the exact resolved image model used by router.rs
+  // (preferring the latest executed imageModel for the active agent if a fallback occurred).
+  const latestActiveRunImageModel = activeAgent
+    ? [...messages]
+        .reverse()
+        .find(
+          (m) =>
+            m.role === "assistant" &&
+            m.agent === activeAgent.name &&
+            Boolean(m.imageModel),
+        )?.imageModel
+    : null;
+  const headerImageModel =
+    latestActiveRunImageModel ?? activeAgent?.imageModel ?? null;
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages.length, sending]);
+
+  useEffect(() => {
+    if (initialDraft) {
+      setDraft(initialDraft);
+      onConsumeInitialDraft?.();
+    }
+  }, [initialDraft, onConsumeInitialDraft]);
+
+  const modelChoices = Array.from(
+    new Set(
+      [
+        models?.primary,
+        models?.triage,
+        models?.planning,
+        models?.multimodal,
+        models?.fallback,
+      ].filter((m): m is string => Boolean(m)),
+    ),
+  );
+
+  const starterPrompt =
+    activeAgent?.name === "pixel-gen-style"
+      ? "Create a Pixel Art mage character for my game"
+      : activeAgent?.name === "my-subscription"
+        ? "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?"
+        : "Summarize what you know about me from my Personal Brain.";
+
+  async function submitPrompt(rawPrompt: string) {
+    const prompt = rawPrompt.trim();
+    if (!prompt || sending) return;
+
+    if (!inTauri) {
+      setError("Tauri backend is not attached in standalone browser preview.");
+      return;
+    }
+
+    setError(null);
+    setDraft("");
+
+    const userMsg: UiMessage = {
+      id: newId(),
+      role: "user",
+      content: prompt,
+      agent: activeAgent?.name,
+    };
+    const priorHistory: ChatMessage[] = messages.map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
+
+    setMessages((prev) => [...prev, userMsg]);
+    setSending(true);
+
+    try {
+      if (
+        activeAgent &&
+        (activeAgent.archetype === "generative" || Boolean(activeAgent.imageModel))
+      ) {
+        const res = await runGenerativeAgent({
+          conversationId,
+          agentName: activeAgent.name,
+          prompt,
+          history: priorHistory,
+          temporary: temporaryChat,
+        });
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: newId(),
+            role: "assistant",
+            sourcePrompt: prompt,
+            agent: res.agent,
+            content: res.content,
+            model: res.model,
+            tier: res.tier,
+            imageModel: res.imageModel,
+            enhancedPrompt: res.enhancedPrompt,
+            imageDataUrl: res.imageDataUrl,
+            artifactPath: res.artifactPath,
+            brainSources: res.brainSources,
+            inputTokens: res.inputTokens,
+            cachedTokens: res.cachedTokens,
+            outputTokens: res.outputTokens,
+            costUsd: res.costUsd,
+            fellBack: res.fellBack,
+          },
+        ]);
+      } else if (activeAgent) {
+        const res = await runAgent({
+          conversationId,
+          agentName: activeAgent.name,
+          prompt,
+          history: priorHistory,
+          temporary: temporaryChat,
+        });
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: newId(),
+            role: "assistant",
+            sourcePrompt: prompt,
+            agent: res.agent,
+            content: res.content,
+            model: res.model,
+            tier: res.tier,
+            brainSources: res.brainSources,
+            inputTokens: res.inputTokens,
+            cachedTokens: res.cachedTokens,
+            outputTokens: res.outputTokens,
+            costUsd: res.costUsd,
+            fellBack: res.fellBack,
+            statusMessage: res.statusMessage,
+            toolCalls: res.toolCalls,
+            citations: res.citations,
+            pendingApprovals: res.pendingApprovals,
+          },
+        ]);
+      } else {
+        const res = await sendChat({
+          conversationId,
+          messages: [...priorHistory, { role: "user", content: prompt }],
+          model: selectedModel || undefined,
+          temporary: temporaryChat,
+        });
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: newId(),
+            role: "assistant",
+            sourcePrompt: prompt,
+            content: res.content,
+            model: res.model,
+            tier: res.tier,
+            brainSources: res.brainSources,
+            inputTokens: res.inputTokens,
+            cachedTokens: res.cachedTokens,
+            outputTokens: res.outputTokens,
+            costUsd: res.costUsd,
+            fellBack: res.fellBack,
+          },
+        ]);
+      }
+      await onAfterSend();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void submitPrompt(draft);
+    }
+  }
+
+  function handleNewChat() {
+    setMessages([]);
+    setConversationId(newId());
+    setError(null);
+  }
+
+  return {
+    selectedAgent, onSelectAgent, models, temporaryChat,
+    onOpenApprovals, messages, setDraft, draft,
+    selectedModel, setSelectedModel, sending, setError,
+    error, copiedId, setPreviewImage, previewImage,
+    endRef, activeAgent, enabledAgents, headerImageModel,
+    modelChoices, starterPrompt, submitPrompt, handleKeyDown,
+    handleNewChat, handleReveal, handleCopyPath,
+  };
+}
+
+export type ChatModel = ReturnType<typeof useChat>;

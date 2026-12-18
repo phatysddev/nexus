@@ -1,4 +1,5 @@
-import type { BudgetLevel } from "../../lib/nexus";
+import { budgetPercentage, formatUsd } from "../../lib/format";
+import type { BudgetLevel } from "../../types/settings";
 
 interface BudgetBarProps {
   provider: string;
@@ -34,12 +35,6 @@ const LEVEL_STYLES: Record<
   },
 };
 
-function formatUsd(amount: number): string {
-  return amount > 0 && amount < 0.01
-    ? `$${amount.toFixed(4)}`
-    : `$${amount.toFixed(2)}`;
-}
-
 export function BudgetBar({
   provider,
   spentUsd,
@@ -47,8 +42,7 @@ export function BudgetBar({
   level = "normal",
   className = "",
 }: BudgetBarProps) {
-  const ratio = capUsd && capUsd > 0 ? Math.min(1, Math.max(0, spentUsd / capUsd)) : 0;
-  const pct = ratio * 100;
+  const pct = budgetPercentage(spentUsd,capUsd);
   const style = LEVEL_STYLES[level];
 
   return (

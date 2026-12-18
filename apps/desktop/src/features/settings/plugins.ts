@@ -1,0 +1,158 @@
+import { type ActionPolicy, type StatusTone } from "../../components/ui";
+import { type McpServerSummary, type ToolPermission } from "../../types";
+
+export type PluginTab = "all" | "connected" | "available";
+
+export interface ComingSoonPlugin {
+  id: string;
+  label: string;
+  description: string;
+  icon: "drive" | "calendar";
+}
+
+export interface LocalToolItem {
+  id: string;
+  label: string;
+  description: string;
+  icon: "filesystem" | "terminal" | "git" | "image";
+  policies: { label: string; policy: ActionPolicy }[];
+}
+
+export const COMING_LATER_CLOUD: ComingSoonPlugin[] = [
+  {
+    id: "google-drive",
+    label: "Google Drive",
+    description:
+      "Read project docs, PDFs, and shared folders as scoped knowledge sources.",
+    icon: "drive",
+  },
+  {
+    id: "google-calendar",
+    label: "Google Calendar",
+    description:
+      "Check upcoming schedule events and surface proactive reminders in Overview.",
+    icon: "calendar",
+  },
+];
+
+export const LOCAL_TOOLS: LocalToolItem[] = [
+  {
+    id: "filesystem",
+    label: "Filesystem",
+    description:
+      "Read and write Markdown files inside scoped project directories and ~/.config/nexus/.",
+    icon: "filesystem",
+    policies: [
+      { label: "Read", policy: "allowed" },
+      { label: "Write", policy: "ask" },
+    ],
+  },
+  {
+    id: "terminal",
+    label: "Terminal",
+    description:
+      "Execute local shell commands and build/test pipelines inside governed workspaces.",
+    icon: "terminal",
+    policies: [{ label: "Execute", policy: "ask" }],
+  },
+  {
+    id: "git",
+    label: "Git",
+    description:
+      "Inspect repository status, branches, diffs, and isolated git-worktree sandboxes.",
+    icon: "git",
+    policies: [
+      { label: "Read", policy: "allowed" },
+      { label: "Write", policy: "ask" },
+    ],
+  },
+  {
+    id: "image-generation",
+    label: "Image Generation",
+    description:
+      "Generate style-consistent visual assets via configured OpenAI & Gemini image models.",
+    icon: "image",
+    policies: [{ label: "Generate", policy: "allowed" }],
+  },
+];
+
+export const OFFLINE_FALLBACK_SERVERS: McpServerSummary[] = [
+  {
+    id: "gmail",
+    label: "Gmail",
+    description:
+      "Search and read receipt emails for subscription tracking and summaries.",
+    enabled: true,
+    synthetic: true,
+    command: null,
+    args: [],
+    env: {},
+    permissions: {
+      search_messages: "allow",
+      read_message: "allow",
+      create_draft: "ask",
+      send_email: "deny",
+      delete_email: "deny",
+    },
+    defaultPermission: "ask",
+    status: "connected",
+    permissionSummary: { allow: 2, ask: 1, deny: 2 },
+  },
+  {
+    id: "google-sheets",
+    label: "Google Sheets",
+    description:
+      "Append structured rows and update spreadsheets for reports and audits.",
+    enabled: true,
+    synthetic: true,
+    command: null,
+    args: [],
+    env: {},
+    permissions: {
+      append_rows: "ask",
+      update_sheet: "ask",
+    },
+    defaultPermission: "ask",
+    status: "connected",
+    permissionSummary: { allow: 0, ask: 2, deny: 0 },
+  },
+];
+
+export function serverStatusBadge(status: string): { tone: StatusTone; label: string } {
+  if (status === "connected") return { tone: "mint", label: "Connected" };
+  if (status === "disabled") return { tone: "neutral", label: "Disabled" };
+  return { tone: "amber", label: "Needs command" };
+}
+
+export interface EnvRow {
+  key: string;
+  value: string;
+}
+
+export interface ManageDraft {
+  serverId: string;
+  label: string;
+  description: string;
+  enabled: boolean;
+  synthetic: boolean;
+  command: string;
+  argsText: string;
+  envRows: EnvRow[];
+  permissions: Record<string, ToolPermission>;
+  defaultPermission: ToolPermission;
+}
+
+export function buildDraft(server: McpServerSummary): ManageDraft {
+  return {
+    serverId: server.id,
+    label: server.label,
+    description: server.description,
+    enabled: server.enabled,
+    synthetic: server.synthetic,
+    command: server.command ?? "",
+    argsText: server.args.join(" "),
+    envRows: Object.entries(server.env).map(([key, value]) => ({ key, value })),
+    permissions: { ...server.permissions },
+    defaultPermission: server.defaultPermission,
+  };
+}

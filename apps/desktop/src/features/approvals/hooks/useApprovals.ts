@@ -1,0 +1,100 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { type ApprovalDecision, type ApprovalRecord, type ApprovalResolutionResult, type RiskLevel } from "../../../types";
+import { isTauriRuntime, listApprovals, resolveApproval } from "../api";
+import { type ApprovalsViewProps, parsePayload } from "../approvals";
+
+export function useApprovals({ onResolved }: ApprovalsViewProps) {
+  const inTauri = isTauriRuntime();
+  const [tab, setTab] = useState<"pending" | "history">("pending");
+  const [riskFilter, setRiskFilter] = useState<"all" | RiskLevel>("all");
+  const [search, setSearch] = useState("");
+  const [items, setItems] = useState<ApprovalRecord[]>([]);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [loading, setLoading] = useState(inTauri);
+  const [resolving, setResolving] = useState(false);
+  const [feedback, setFeedback] = useState<ApprovalResolutionResult | null>(
+    null,
+  );
+  const [error, setError] = useState<string | null>(null);
+
+  const loadList = useCallback(async () => {
+    if (!inTauri) {
+      setItems([]);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const list = await listApprovals("all");
+      setItems(list);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [inTauri]);
+
+  useEffect(() => {
+    void loadList();
+  }, [loadList]);
+
+  const pendingCount = useMemo(
+    () => items.filter((a) => a.status === "pending").length,
+    [items],
+  );
+  const historyCount = items.length - pendingCount;
+
+  const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return items.filter((item) => {
+      const isPending = item.status === "pending";
+      if (tab === "pending" && !isPending) return false;
+      if (tab === "history" && isPending) return false;
+      if (riskFilter !== "all" && item.riskLevel !== riskFilter) return false;
+      if (!q) return true;
+      return (
+        item.actionLabel.toLowerCase().includes(q) ||
+        item.agentId.toLowerCase().includes(q) ||
+        item.destination.toLowerCase().includes(q) ||
+        item.runId.toLowerCase().includes(q) ||
+        item.toolName.toLowerCase().includes(q)
+      );
+    });
+  }, [items, tab, riskFilter, search]);
+
+  const activeItem =
+    filteredItems.find((a) => a.id === selectedId) ?? filteredItems[0] ?? null;
+
+  const parsedPayload = useMemo(
+    () => (activeItem ? parsePayload(activeItem.payloadJson) : null),
+    [activeItem],
+  );
+
+  async function handleDecision(decision: ApprovalDecision) {
+    if (!activeItem || !inTauri) return;
+    setResolving(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await resolveApproval(activeItem.id, decision);
+      setFeedback(res);
+      await loadList();
+      await onResolved();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setResolving(false);
+    }
+  }
+
+  return {
+    tab, setTab, riskFilter, setRiskFilter,
+    search, setSearch, setSelectedId, loading,
+    resolving, setFeedback, feedback, error,
+    loadList, pendingCount, historyCount, filteredItems,
+    activeItem, parsedPayload, handleDecision,
+  };
+}
+
+export type ApprovalsModel = ReturnType<typeof useApprovals>;

@@ -75,3 +75,16 @@ Dependencies flow from services to the infrastructure and policy modules and the
 In `apps/desktop/src-tauri/src/`, `lib.rs` wires plugins, startup and command registration. `state.rs` holds the shared runtime, `events.rs` forwards events and native notifications, `tray.rs` manages window and tray lifecycle, and `error.rs` maps IPC failures. Keep `commands/` split by domain and preserve command names, argument casing and serialized DTO fields.
 
 Future CLI and Axum hosts should share the runtime and supply their own event adapters. Keep external process supervision, workspace isolation, task coordination and emergency-stop orchestration in core. A cooperative stop signal alone does not terminate subprocesses or revoke grants.
+
+## 6. Desktop frontend boundaries
+
+Read `docs/DESIGN.md` before changing desktop UI. Under `apps/desktop/src/`, keep the Dark Calm Obsidian tokens in `styles/tokens.css` and global styles in `styles/index.css`.
+
+- `app/AppShell.tsx` owns navigation, cross-screen data, pending approvals and shell-level subscriptions. Register routes, settings sections, labels and breadcrumbs in `app/routes.tsx`. Compose screens in `app/MainRouter.tsx`. Keep `Sidebar` and `TopBar` independent of feature internals.
+- `lib/tauri.ts` is the only module that imports Tauri invoke and event APIs. Define command arguments, results and event payloads there, using the domain interfaces in `types/`. Match Rust serialization exactly, including optional values, nulls, input envelopes and argument casing. Dispose subscriptions in the effect cleanup.
+- `features/<feature>/api.ts` exposes the typed client operations used by that feature. Put screen state, effects and actions in `hooks/` and feature-specific presentation in `components/`. Keep view entry points responsible for composition. Use shell callbacks for cross-feature navigation and refreshes.
+- Persist through the Rust backend. Keep drafts and browser-only synthetic previews in memory. Never use localStorage to simulate a persistent backend.
+- `components/ui/` contains stateless primitives shared by screens. Reuse the existing badges, toggles, tabs, buttons, cards, modals, budget bars, inspectors and wizard layouts. Use `lib/format.ts` for display formatting. Split files before exceeding 250 lines.
+- For Milestone 3, extend `features/tasks/` and `features/projects/`, add the external wizard in `features/agents/wizards/`, and compose Privacy and Runtime under `features/settings/`. Keep execution, grants, isolation and emergency-stop enforcement in core.
+
+Verify frontend changes with `pnpm --dir apps/desktop exec tsc --noEmit`, `pnpm --dir apps/desktop build` and `cargo check --workspace`. Check affected IPC flows and compare the rendered states when extracting shared controls.

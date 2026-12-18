@@ -1,0 +1,81 @@
+import type { ToolPermission } from "./mcp";
+
+export type AgentArchetype = "native" | "external" | "generative";
+export type AutonomyLevel = "manual" | "adaptive" | "autonomous";
+
+export interface AgentSummary {
+  name: string;
+  description: string;
+  archetype: AgentArchetype;
+  enabled: boolean;
+  provider: string | null;
+  tier: string | null;
+  model: string | null;
+  triageModel: string | null;
+  temperature: number | null;
+  promptEnhancerModel: string | null;
+  imageModel: string | null;
+  stylePrompt: string | null;
+  styleReferences: string[];
+  brain: string[];
+  systemPrompt: string;
+  sourcePath: string;
+  category: string | null;
+  outputType: string | null;
+  capabilities: string[];
+  routingExamples: string[];
+  aspectRatio: string | null;
+  outputFormat: string | null;
+  preferredCurrency: string | null;
+  includeSourceReferences: boolean | null;
+  reportUncertainty: boolean | null;
+  autonomy: AutonomyLevel | null;
+  maxToolCalls: number | null;
+  maxDurationMins: number | null;
+  executionBudgetUsd: number | null;
+  mcpServers: string[];
+  toolPermissions: Record<string, ToolPermission>;
+  background: string | null;
+  imagesPerRun: number | null;
+  outputDestination: string | null;
+  referenceImagePolicy: string | null;
+  generationBudgetCap: string | null;
+}
+
+export interface SaveAgentInput {
+  name: string;
+  description: string;
+  archetype?: AgentArchetype;
+  provider?: string | null;
+  tier?: string | null;
+  model?: string | null;
+  triageModel?: string | null;
+  temperature?: number | null;
+  promptEnhancerModel?: string | null;
+  imageModel?: string | null;
+  stylePrompt?: string | null;
+  styleReferences?: string[];
+  enabled?: boolean;
+  brain?: string[];
+  systemPrompt: string;
+  category?: string | null;
+  outputType?: string | null;
+  capabilities?: string[];
+  routingExamples?: string[];
+  aspectRatio?: string | null;
+  outputFormat?: string | null;
+  preferredCurrency?: string | null;
+  includeSourceReferences?: boolean | null;
+  reportUncertainty?: boolean | null;
+  autonomy?: AutonomyLevel | null;
+  maxToolCalls?: number | null;
+  maxDurationMins?: number | null;
+  executionBudgetUsd?: number | null;
+  mcpServers?: string[];
+  toolPermissions?: Record<string, ToolPermission>;
+  background?: string | null;
+  imagesPerRun?: number | null;
+  outputDestination?: string | null;
+  referenceImagePolicy?: string | null;
+  generationBudgetCap?: string | null;
+}

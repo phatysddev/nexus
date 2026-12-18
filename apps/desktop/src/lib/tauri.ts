@@ -1,0 +1,223 @@
+import { invoke as invokeCommand } from "@tauri-apps/api/core";
+import { listen as listenEvent } from "@tauri-apps/api/event";
+import type { AgentSummary, SaveAgentInput } from "../types/agent";
+import type { ApprovalDecision, ApprovalRecord, ApprovalResolutionResult } from "../types/approval";
+import type { BrainScope, MemoryEntry, SaveMemoryInput } from "../types/brain";
+import type { AgentRunOutput, ChatInput, ChatOutput, RunAgentInput, RunGenerativeAgentInput } from "../types/chat";
+import type { McpConnectionTestResult, McpServerSummary, McpTool, NativeSyntheticTestRequest, NativeSyntheticTestResult, UpdateMcpServerInput } from "../types/mcp";
+import type { JobRunRecord, OverviewSummary } from "../types/overview";
+import type { BudgetStatus, NotificationsConfig, NotificationTestResult, ProvidersStatus, ProviderTestResult } from "../types/settings";
+
+interface RuntimeEvents {
+  "approval:created": ApprovalRecord;
+  "approval:resolved": ApprovalRecord;
+  "activity:updated": null;
+  "job:completed": JobRunRecord;
+  "runtime:status": string;
+}
+
+function ipcError(reason: unknown): string {
+  if (reason instanceof Error) return reason.message;
+  if (reason && typeof reason === "object" && "message" in reason) {
+    return String(reason.message);
+  }
+  return String(reason);
+}
+
+type Command<Result, Args = undefined> = {
+  result: Result;
+  args: Args extends undefined ? [] : [Args];
+};
+
+interface Commands {
+  core_version: Command<string>;
+  get_config_dir: Command<string>;
+  open_config_dir: Command<string>;
+  reveal_artifact: Command<void, { path: string }>;
+  list_agents: Command<AgentSummary[]>;
+  save_agent: Command<AgentSummary, { input: SaveAgentInput }>;
+  list_memories: Command<MemoryEntry[], { scope: BrainScope | null }>;
+  save_memory: Command<MemoryEntry, { input: SaveMemoryInput }>;
+  delete_memory: Command<void, { path: string }>;
+  get_budget_status: Command<BudgetStatus[]>;
+  get_providers_status: Command<ProvidersStatus>;
+  test_provider_connection: Command<ProviderTestResult, { provider: string }>;
+  chat: Command<ChatOutput, { input: ChatInput }>;
+  run_agent: Command<AgentRunOutput, { input: RunAgentInput }>;
+  run_generative_agent: Command<AgentRunOutput, { input: RunGenerativeAgentInput }>;
+  test_native_agent: Command<NativeSyntheticTestResult, { input: NativeSyntheticTestRequest }>;
+  list_mcp_servers: Command<McpServerSummary[]>;
+  test_mcp_connection: Command<McpConnectionTestResult, { serverId: string }>;
+  list_mcp_tools: Command<McpTool[], { serverId: string }>;
+  update_mcp_server_config: Command<McpServerSummary, { input: UpdateMcpServerInput }>;
+  list_approvals: Command<ApprovalRecord[], { status: "pending" | "history" | "all" | null }>;
+  get_pending_approval_count: Command<number>;
+  resolve_approval: Command<ApprovalResolutionResult, { id: number; decision: ApprovalDecision }>;
+  get_notifications_config: Command<NotificationsConfig>;
+  update_notifications_config: Command<NotificationsConfig, { input: NotificationsConfig }>;
+  send_test_notification: Command<NotificationTestResult>;
+  get_overview_summary: Command<OverviewSummary>;
+  run_scheduled_job_now: Command<JobRunRecord, { jobId: string }>;
+}
+
+async function invoke<K extends keyof Commands>(
+  command: K,
+  ...args: Commands[K]["args"]
+): Promise<Commands[K]["result"]> {
+  try {
+    return await invokeCommand<Commands[K]["result"]>(command, args[0]);
+  } catch (error) {
+    throw ipcError(error);
+  }
+}
+
+// StrictMode can dispose an effect before Tauri resolves its listener handle.
+export function subscribe<K extends keyof RuntimeEvents>(
+  event: K,
+  receive: (payload: RuntimeEvents[K]) => void,
+): () => void {
+  let disposed = false;
+  const registration = listenEvent<RuntimeEvents[K]>(event, ({ payload }) => {
+    if (!disposed) receive(payload);
+  }).catch((reason: unknown) => {
+    console.warn(`Unable to subscribe to ${event}`, ipcError(reason));
+  });
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    void registration.then((unlisten) => unlisten?.());
+  };
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export async function getCoreVersion(): Promise<string> {
+  return invoke("core_version");
+}
+
+export async function getConfigDir(): Promise<string> {
+  return invoke("get_config_dir");
+}
+
+export async function openConfigDir(): Promise<string> {
+  return invoke("open_config_dir");
+}
+
+export async function revealArtifact(path: string): Promise<void> {
+  return invoke("reveal_artifact", { path });
+}
+
+export async function listAgents(): Promise<AgentSummary[]> {
+  return invoke("list_agents");
+}
+
+export async function saveAgent(input: SaveAgentInput): Promise<AgentSummary> {
+  return invoke("save_agent", { input });
+}
+
+export async function listMemories(scope?: BrainScope): Promise<MemoryEntry[]> {
+  return invoke("list_memories", { scope: scope ?? null });
+}
+
+export async function saveMemory(input: SaveMemoryInput): Promise<MemoryEntry> {
+  return invoke("save_memory", { input });
+}
+
+export async function deleteMemory(path: string): Promise<void> {
+  return invoke("delete_memory", { path });
+}
+
+export async function getBudgetStatus(): Promise<BudgetStatus[]> {
+  return invoke("get_budget_status");
+}
+
+export async function getProvidersStatus(): Promise<ProvidersStatus> {
+  return invoke("get_providers_status");
+}
+
+export async function testProviderConnection(
+  provider: string,
+): Promise<ProviderTestResult> {
+  return invoke("test_provider_connection", { provider });
+}
+
+export async function sendChat(params: ChatInput): Promise<ChatOutput> {
+  return invoke("chat", { input: params });
+}
+
+export async function runAgent(params: RunAgentInput): Promise<AgentRunOutput> {
+  return invoke("run_agent", { input: params });
+}
+
+export async function runGenerativeAgent(
+  input: RunGenerativeAgentInput,
+): Promise<AgentRunOutput> {
+  return invoke("run_generative_agent", { input });
+}
+
+export async function testNativeAgent(
+  input: NativeSyntheticTestRequest,
+): Promise<NativeSyntheticTestResult> {
+  return invoke("test_native_agent", { input });
+}
+
+export async function listMcpServers(): Promise<McpServerSummary[]> {
+  return invoke("list_mcp_servers");
+}
+
+export async function testMcpConnection(
+  serverId: string,
+): Promise<McpConnectionTestResult> {
+  return invoke("test_mcp_connection", { serverId });
+}
+
+export async function listMcpTools(serverId: string): Promise<McpTool[]> {
+  return invoke("list_mcp_tools", { serverId });
+}
+
+export async function updateMcpServerConfig(
+  input: UpdateMcpServerInput,
+): Promise<McpServerSummary> {
+  return invoke("update_mcp_server_config", { input });
+}
+
+export async function listApprovals(
+  status?: "pending" | "history" | "all",
+): Promise<ApprovalRecord[]> {
+  return invoke("list_approvals", { status: status ?? null });
+}
+
+export async function getPendingApprovalCount(): Promise<number> {
+  return invoke("get_pending_approval_count");
+}
+
+export async function resolveApproval(
+  id: number,
+  decision: ApprovalDecision,
+): Promise<ApprovalResolutionResult> {
+  return invoke("resolve_approval", { id, decision });
+}
+
+export async function getNotificationsConfig(): Promise<NotificationsConfig> {
+  return invoke("get_notifications_config");
+}
+
+export async function updateNotificationsConfig(
+  input: NotificationsConfig,
+): Promise<NotificationsConfig> {
+  return invoke("update_notifications_config", { input });
+}
+
+export async function sendTestNotification(): Promise<NotificationTestResult> {
+  return invoke("send_test_notification");
+}
+
+export async function getOverviewSummary(): Promise<OverviewSummary> {
+  return invoke("get_overview_summary");
+}
+
+export async function runScheduledJobNow(jobId: string): Promise<JobRunRecord> {
+  return invoke("run_scheduled_job_now", { jobId });
+}

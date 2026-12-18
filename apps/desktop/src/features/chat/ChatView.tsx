@@ -1,0 +1,41 @@
+import { Button } from "../../components/ui";
+import { type ChatViewProps } from "./chat";
+import { AgentStatusBar } from "./components/AgentStatusBar";
+import { Composer } from "./components/Composer";
+import { ImageLightbox } from "./components/ImageLightbox";
+import { MessageStream } from "./components/MessageStream";
+import { useChat } from "./hooks/useChat";
+
+export function ChatView(props: ChatViewProps) {
+  const model = useChat(props);
+  const { setError, error } = model;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col bg-canvas">
+      {/* Agent Status Bar */}
+      <AgentStatusBar model={model} />
+
+      {/* Error Banner */}
+      {error && (
+        <div className="flex items-start justify-between gap-3 border-b border-danger/30 bg-danger-bg px-6 py-2 text-xs text-danger">
+          <span className="min-w-0 break-words">{error}</span>
+          <Button
+            onClick={() => setError(null)}
+            variant="dismiss"
+         >
+            Dismiss
+          </Button>
+        </div>
+      )}
+
+      {/* Centered Message Stream */}
+      <MessageStream model={model} />
+
+      {/* Composer */}
+      <Composer model={model} />
+
+      {/* Lightbox Modal */}
+      <ImageLightbox model={model} />
+    </div>
+  );
+}
