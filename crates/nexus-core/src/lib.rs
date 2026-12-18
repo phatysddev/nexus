@@ -1,0 +1,25 @@
+//! NEXUS core library.
+//!
+//! All business logic (config, personal brain, agent registry, provider router,
+//! budget guard, database, MCP, scheduler) lives here. This crate must remain
+//! UI-agnostic and must never depend on `tauri`.
+//!
+//! Phase 1 (bootstrap): only crate metadata is exposed.
+
+/// Crate version, useful for diagnostics in front-ends.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Returns the `nexus-core` version string.
+pub fn version() -> &'static str {
+    VERSION
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_is_not_empty() {
+        assert!(!version().is_empty());
+    }
+}
