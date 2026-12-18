@@ -428,16 +428,68 @@ async fn execute_task_common(
     let isolation = WorkspaceIsolation::new(&req.workspace_path, req.workspace_access)?;
 
     if opts.synthetic || req.synthetic {
+        let findings_json = match kind {
+            ExternalAdapterKind::Codex => serde_json::json!({
+                "findings": [
+                    {
+                        "severity": "High",
+                        "finding": "JWT signature algorithm not pinned (allows alg=none fallback)",
+                        "file": "src/auth/jwt.rs",
+                        "recommendation": "Enforce explicit HS256/EdDSA validation and reject untrusted algorithm headers."
+                    },
+                    {
+                        "severity": "Medium",
+                        "finding": "Missing rate limiting on password reset endpoint",
+                        "file": "src/routes/auth.rs",
+                        "recommendation": "Apply per-IP and per-account sliding window rate limits."
+                    }
+                ]
+            }),
+            ExternalAdapterKind::ClaudeCode => serde_json::json!({
+                "findings": [
+                    {
+                        "severity": "Critical",
+                        "finding": "JWT signature algorithm not pinned (allows alg=none fallback)",
+                        "file": "src/auth/jwt.rs",
+                        "recommendation": "Pin decoding algorithm allowlist and verify issuer/audience claims."
+                    },
+                    {
+                        "severity": "High",
+                        "finding": "Unsanitized SQL LIKE wildcard interpolation in search query",
+                        "file": "src/storage/search.rs",
+                        "recommendation": "Use parameterized bindings and escape LIKE metacharacters."
+                    }
+                ]
+            }),
+            ExternalAdapterKind::Antigravity => serde_json::json!({
+                "findings": [
+                    {
+                        "severity": "Medium",
+                        "finding": "CORS policy allows wildcard credentials on staging origin",
+                        "file": "config/cors.json",
+                        "recommendation": "Restrict Allow-Origin to explicit production/staging domains."
+                    },
+                    {
+                        "severity": "Low",
+                        "finding": "Verbose stack trace exposed in 500 JSON error envelope",
+                        "file": "src/api/error_handler.rs",
+                        "recommendation": "Return opaque request IDs and log redacted errors internally."
+                    }
+                ]
+            }),
+        };
+        let stdout = format!(
+            "[synthetic:{}] Scoped audit in {} ({})\n{}",
+            kind.as_str(),
+            isolation.root_path().display(),
+            isolation.access().as_str(),
+            serde_json::to_string_pretty(&findings_json).unwrap_or_default()
+        );
         return Ok(ExternalTaskResult {
             adapter: kind,
             ok: true,
             exit_code: Some(0),
-            stdout: format!(
-                "[synthetic:{}] Completed scoped task in {} ({})",
-                kind.as_str(),
-                isolation.root_path().display(),
-                isolation.access().as_str()
-            ),
+            stdout,
             stderr: String::new(),
             duration_ms: start.elapsed().as_millis() as u64,
             synthetic: true,

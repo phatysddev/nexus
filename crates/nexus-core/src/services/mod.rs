@@ -14,5 +14,6 @@ pub mod registry_service;
 pub use registry_service::*;
 pub mod settings_service;
 pub use settings_service::*;
+pub mod task_service;
 pub mod tool_service;
 pub use tool_service::*;

@@ -1,4 +1,12 @@
-import { type AgentSummary, type ApprovalRecord, type ModelTiers, type SourceCitation, type ToolCallTrace } from "../../types";
+import {
+  type AgentSummary,
+  type ApprovalRecord,
+  type GoalDispatchResult,
+  type ModelTiers,
+  type Project,
+  type SourceCitation,
+  type ToolCallTrace,
+} from "../../types";
 
 export interface UiMessage {
   id: string;
@@ -22,6 +30,7 @@ export interface UiMessage {
   toolCalls?: ToolCallTrace[];
   citations?: SourceCitation[];
   pendingApprovals?: ApprovalRecord[];
+  goalResult?: GoalDispatchResult;
 }
 
 export function formatAgentDisplayName(slug: string): string {
@@ -41,6 +50,8 @@ export interface ChatViewProps {
   onConsumeInitialDraft?: () => void;
   onAfterSend: () => Promise<void>;
   onOpenApprovals?: () => void;
+  onOpenTasks?: () => void;
+  projects?: Project[];
 }
 
 export function newId(): string {

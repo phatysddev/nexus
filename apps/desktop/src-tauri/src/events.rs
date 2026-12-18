@@ -9,6 +9,8 @@ impl EventEmitter for DesktopEvents {
             RuntimeEvent::ApprovalCreated(a) => self.0.emit("approval:created", a),
             RuntimeEvent::ApprovalResolved(a) => self.0.emit("approval:resolved", a),
             RuntimeEvent::JobCompleted(j) => self.0.emit("job:completed", j),
+            RuntimeEvent::TaskUpdated(t) => self.0.emit("task:updated", t),
+            RuntimeEvent::TaskLog(l) => self.0.emit("task:log", l),
             RuntimeEvent::Status(s) => self.0.emit("runtime:status", s),
         };
     }

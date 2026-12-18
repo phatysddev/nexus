@@ -63,6 +63,11 @@ pub fn run() {
             commands::detect_external_adapter,
             commands::test_external_adapter,
             commands::validate_external_sandbox,
+            commands::list_tasks,
+            commands::create_task,
+            commands::plan_and_dispatch_goal,
+            commands::cancel_task_run,
+            commands::get_task_logs,
         ]);
 
     if let Err(err) = builder.run(tauri::generate_context!()) {

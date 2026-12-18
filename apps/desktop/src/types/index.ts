@@ -6,3 +6,4 @@ export type * from "./mcp";
 export type * from "./overview";
 export type * from "./project";
 export type * from "./settings";
+export type * from "./task";

@@ -5,4 +5,5 @@ pub mod chat;
 pub mod mcp;
 pub mod project;
 pub mod schedule;
+pub mod task;
 pub mod usage;

@@ -1,0 +1,253 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use serde::Deserialize;
+
+use crate::domain::agent::{Agent, AgentArchetype, ExternalAdapterKind};
+use crate::domain::project::{Project, WorkspaceAccess};
+use crate::domain::task::{ExecutionPlan, PlannedSubTask};
+use crate::providers::router::{ChatMessage, ChatRequest, Router, Tier};
+use crate::storage::brain_store::Brain;
+
+use super::isolation::OrchestratorError;
+
+const DEFAULT_FOCUS_AREAS: &[&str] = &[
+    "Authentication, Authorization & Session Security",
+    "Injection, Secrets Exposure & Input Validation",
+    "Dependencies, API Boundaries & Configuration Hardening",
+];
+
+pub fn goal_requests_sheets_export(goal_prompt: &str) -> bool {
+    let lower = goal_prompt.to_ascii_lowercase();
+    lower.contains("google sheets")
+        || lower.contains("sheets")
+        || lower.contains("spreadsheet")
+        || goal_prompt.contains("ส่งออก")
+}
+
+fn pick_target_project<'a>(
+    projects: &'a [Project],
+    project_id: Option<&str>,
+    goal_prompt: &str,
+) -> Option<&'a Project> {
+    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty())
+        && let Some(found) = projects.iter().find(|p| p.id == pid)
+    {
+        return Some(found);
+    }
+    let lower = goal_prompt.to_ascii_lowercase();
+    projects.iter().find(|p| {
+        lower.contains(&p.name.to_ascii_lowercase()) || lower.contains(&p.id.to_ascii_lowercase())
+    })
+}
+
+fn select_external_agents<'a>(agents: &'a [Agent], project_id: Option<&str>) -> Vec<&'a Agent> {
+    let external: Vec<&Agent> = agents
+        .iter()
+        .filter(|a| a.is_enabled() && a.archetype() == AgentArchetype::External)
+        .collect();
+    if external.is_empty() {
+        return Vec::new();
+    }
+    if let Some(pid) = project_id {
+        let project_scoped: Vec<&Agent> = external
+            .iter()
+            .copied()
+            .filter(|a| a.meta.project_id.as_deref() == Some(pid))
+            .collect();
+        if !project_scoped.is_empty() {
+            return project_scoped;
+        }
+    }
+    external
+}
+
+#[derive(Deserialize)]
+struct LlmPlanPayload {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    sub_tasks: Vec<LlmSubTaskItem>,
+}
+
+#[derive(Deserialize)]
+struct LlmSubTaskItem {
+    adapter: Option<String>,
+    focus_area: String,
+}
+
+fn parse_llm_plan(raw: &str) -> Option<LlmPlanPayload> {
+    let trimmed = raw.trim();
+    let json_slice = if let Some(start) = trimmed.find('{')
+        && let Some(end) = trimmed.rfind('}')
+        && end >= start
+    {
+        &trimmed[start..=end]
+    } else {
+        trimmed
+    };
+    serde_json::from_str::<LlmPlanPayload>(json_slice).ok()
+}
+
+pub struct PlanContext<'a> {
+    pub goal_prompt: &'a str,
+    pub project_id: Option<&'a str>,
+    pub projects: &'a [Project],
+    pub agents: &'a [Agent],
+    pub brain: &'a Brain,
+    pub router: Option<&'a Router>,
+    pub fallback_workspace: &'a Path,
+    pub planning_model: &'a str,
+    pub synthetic: bool,
+}
+
+/// Builds a strict Read-only execution plan splitting sub-tasks across available
+/// External Agents (`codex`, `claude_code`, `antigravity`).
+pub async fn build_execution_plan(ctx: PlanContext<'_>) -> Result<ExecutionPlan, OrchestratorError> {
+    let goal = ctx.goal_prompt.trim();
+    if goal.is_empty() {
+        return Err(OrchestratorError::AdapterExecution(
+            "goal prompt cannot be empty".into(),
+        ));
+    }
+
+    let matched_project = pick_target_project(ctx.projects, ctx.project_id, goal);
+    let project_id = matched_project.map(|p| p.id.clone());
+    let project_name = matched_project
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "Workspace Audit".to_string());
+    let workspace_path = matched_project
+        .map(|p| p.root_path.clone())
+        .filter(|p| Path::new(p).is_dir())
+        .unwrap_or_else(|| ctx.fallback_workspace.display().to_string());
+
+    let selected_agents = select_external_agents(ctx.agents, project_id.as_deref());
+
+    let mut brain_sources = BTreeSet::new();
+    if let Some(doc) = matched_project.and_then(|p| p.brain_doc.as_ref()) {
+        brain_sources.insert(doc.clone());
+    }
+    for ag in &selected_agents {
+        for doc in &ag.meta.brain {
+            brain_sources.insert(doc.clone());
+        }
+    }
+    let brain_list: Vec<String> = brain_sources.into_iter().collect();
+    let brain_text = ctx
+        .brain
+        .context_for(&brain_list)
+        .unwrap_or_default();
+
+    let mut model_used = if ctx.synthetic {
+        format!("{} (synthetic-planner)", ctx.planning_model)
+    } else {
+        format!("{} (deterministic-fallback)", ctx.planning_model)
+    };
+    let mut custom_title: Option<String> = None;
+    let mut llm_focuses: Vec<(Option<String>, String)> = Vec::new();
+
+    if !ctx.synthetic
+        && let Some(router) = ctx.router
+    {
+        let sys = "You are the NEXUS Goal Planner. Decompose the user's goal into 2-3 parallel read-only audit sub-tasks across codex, claude_code, and antigravity. Return strict JSON: {\"title\":\"...\",\"sub_tasks\":[{\"adapter\":\"codex\",\"focus_area\":\"...\"}]}.";
+        let user_msg = format!(
+            "Goal: {goal}\nProject: {project_name}\nWorkspace: {workspace_path}\nContext:\n{brain_text}"
+        );
+        if let Ok(resp) = router
+            .chat(ChatRequest {
+                tier: Tier::Planning,
+                messages: vec![ChatMessage::system(sys), ChatMessage::user(user_msg)],
+                model: None,
+                background: false,
+            })
+            .await
+            && let Some(parsed) = parse_llm_plan(&resp.content)
+        {
+            model_used = resp.model;
+            custom_title = parsed.title.filter(|t| !t.trim().is_empty());
+            llm_focuses = parsed
+                .sub_tasks
+                .into_iter()
+                .filter(|s| !s.focus_area.trim().is_empty())
+                .map(|s| (s.adapter, s.focus_area))
+                .collect();
+        }
+    }
+
+    let mut sub_tasks = Vec::new();
+    if selected_agents.is_empty() {
+        let default_adapters = [
+            ("codex-auditor", ExternalAdapterKind::Codex),
+            ("claude-code-auditor", ExternalAdapterKind::ClaudeCode),
+            ("antigravity-auditor", ExternalAdapterKind::Antigravity),
+        ];
+        for (idx, (agent_id, adapter)) in default_adapters.into_iter().enumerate() {
+            let focus = llm_focuses
+                .iter()
+                .find(|(a, _)| a.as_deref() == Some(adapter.as_str()))
+                .or_else(|| llm_focuses.get(idx))
+                .map(|(_, f)| f.clone())
+                .unwrap_or_else(|| DEFAULT_FOCUS_AREAS[idx % DEFAULT_FOCUS_AREAS.len()].into());
+            sub_tasks.push(PlannedSubTask {
+                agent_id: agent_id.into(),
+                adapter,
+                focus_area: focus.clone(),
+                prompt: format!("Goal: {goal}\nProject: {project_name}\nFocus Area: {focus}"),
+                workspace_access: WorkspaceAccess::ReadOnly,
+                timeout_mins: 30,
+                max_concurrent_runs: 1,
+                executable_path: None,
+            });
+        }
+    } else {
+        for (idx, agent) in selected_agents.into_iter().enumerate() {
+            let adapter = agent.meta.adapter.unwrap_or(ExternalAdapterKind::Codex);
+            let focus = llm_focuses
+                .iter()
+                .find(|(a, _)| a.as_deref() == Some(adapter.as_str()))
+                .or_else(|| llm_focuses.get(idx))
+                .map(|(_, f)| f.clone())
+                .unwrap_or_else(|| DEFAULT_FOCUS_AREAS[idx % DEFAULT_FOCUS_AREAS.len()].into());
+            let mut prompt = format!("Goal: {goal}\nProject: {project_name}\nFocus Area: {focus}");
+            if !agent.system_prompt.trim().is_empty() {
+                prompt = format!("{}\n\n{prompt}", agent.system_prompt.trim());
+            }
+            if !brain_text.trim().is_empty() {
+                prompt = format!("{prompt}\n\nProject Brain Context:\n{brain_text}");
+            }
+            sub_tasks.push(PlannedSubTask {
+                agent_id: agent.name.clone(),
+                adapter,
+                focus_area: focus,
+                prompt,
+                // Story 2 audits enforce Read-only workspace isolation regardless of higher defaults.
+                workspace_access: WorkspaceAccess::ReadOnly,
+                timeout_mins: agent.meta.timeout_mins.unwrap_or(30),
+                max_concurrent_runs: agent.meta.max_concurrent_runs.unwrap_or(1).max(1),
+                executable_path: agent.meta.executable_path.clone(),
+            });
+        }
+    }
+
+    let export_to_sheets = goal_requests_sheets_export(goal);
+    let title = custom_title.unwrap_or_else(|| {
+        if export_to_sheets {
+            format!("Security Audit & Export · {project_name}")
+        } else {
+            format!("Security Audit · {project_name}")
+        }
+    });
+
+    Ok(ExecutionPlan {
+        goal_prompt: goal.to_string(),
+        title,
+        project_id,
+        project_name,
+        workspace_path,
+        workspace_access: WorkspaceAccess::ReadOnly,
+        export_to_sheets,
+        model_used,
+        brain_sources: brain_list,
+        sub_tasks,
+    })
+}

@@ -15,12 +15,22 @@ import type { McpConnectionTestResult, McpServerSummary, McpTool, NativeSyntheti
 import type { JobRunRecord, OverviewSummary } from "../types/overview";
 import type { Project, SaveProjectInput, WorkspaceAccess } from "../types/project";
 import type { BudgetStatus, NotificationsConfig, NotificationTestResult, ProvidersStatus, ProviderTestResult } from "../types/settings";
+import type {
+  CreateTaskInput,
+  GoalDispatchResult,
+  PlanAndDispatchInput,
+  TaskLogEvent,
+  TaskRecord,
+  TaskRunRecord,
+} from "../types/task";
 
 interface RuntimeEvents {
   "approval:created": ApprovalRecord;
   "approval:resolved": ApprovalRecord;
   "activity:updated": null;
   "job:completed": JobRunRecord;
+  "task:updated": TaskRecord;
+  "task:log": TaskLogEvent;
   "runtime:status": string;
 }
 
@@ -88,6 +98,14 @@ interface Commands {
       synthetic?: boolean;
     }
   >;
+  list_tasks: Command<TaskRecord[]>;
+  create_task: Command<TaskRecord, { input: CreateTaskInput }>;
+  plan_and_dispatch_goal: Command<
+    GoalDispatchResult,
+    { input: PlanAndDispatchInput }
+  >;
+  cancel_task_run: Command<TaskRecord, { taskId: string }>;
+  get_task_logs: Command<TaskRunRecord[], { taskId: string }>;
 }
 
 async function invoke<K extends keyof Commands>(
@@ -306,4 +324,26 @@ export async function validateExternalSandbox(params: {
     executablePath: params.executablePath ?? null,
     synthetic: params.synthetic ?? false,
   });
+}
+
+export async function listTasks(): Promise<TaskRecord[]> {
+  return invoke("list_tasks");
+}
+
+export async function createTask(input: CreateTaskInput): Promise<TaskRecord> {
+  return invoke("create_task", { input });
+}
+
+export async function planAndDispatchGoal(
+  input: PlanAndDispatchInput,
+): Promise<GoalDispatchResult> {
+  return invoke("plan_and_dispatch_goal", { input });
+}
+
+export async function cancelTaskRun(taskId: string): Promise<TaskRecord> {
+  return invoke("cancel_task_run", { taskId });
+}
+
+export async function getTaskLogs(taskId: string): Promise<TaskRunRecord[]> {
+  return invoke("get_task_logs", { taskId });
 }

@@ -115,6 +115,42 @@ CREATE TABLE IF NOT EXISTS projects (
 CREATE INDEX IF NOT EXISTS idx_projects_updated ON projects(updated_at DESC);
 "#;
 
+const TASKS_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS tasks (
+    id                   TEXT    PRIMARY KEY,
+    title                TEXT    NOT NULL,
+    project_id           TEXT,
+    goal_prompt          TEXT    NOT NULL,
+    assigned_agent_id    TEXT,
+    participating_agents TEXT    NOT NULL DEFAULT '[]',
+    status               TEXT    NOT NULL DEFAULT 'todo',
+    priority             TEXT    NOT NULL DEFAULT 'normal',
+    scheduled_at         INTEGER,
+    started_at           INTEGER,
+    completed_at         INTEGER,
+    output_artifact_path TEXT,
+    approval_id          INTEGER,
+    summary              TEXT,
+    created_at           INTEGER NOT NULL,
+    updated_at           INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_status_updated ON tasks(status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS task_runs (
+    id           TEXT    PRIMARY KEY,
+    task_id      TEXT    NOT NULL,
+    agent_id     TEXT    NOT NULL,
+    adapter      TEXT,
+    status       TEXT    NOT NULL,
+    focus_area   TEXT    NOT NULL DEFAULT '',
+    started_at   INTEGER NOT NULL,
+    completed_at INTEGER,
+    exit_code    INTEGER,
+    log_lines    TEXT    NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS idx_task_runs_task_id ON task_runs(task_id, started_at ASC);
+"#;
+
 pub fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -170,6 +206,10 @@ impl Database {
         if version < 3 {
             tx.execute_batch(PROJECTS_SCHEMA)?;
             tx.pragma_update(None, "user_version", 3)?;
+        }
+        if version < 4 {
+            tx.execute_batch(TASKS_SCHEMA)?;
+            tx.pragma_update(None, "user_version", 4)?;
         }
         tx.commit()?;
         Ok(Self {

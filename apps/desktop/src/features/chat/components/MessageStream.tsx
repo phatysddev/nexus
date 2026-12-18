@@ -4,6 +4,7 @@ import { type ChatModel } from "../hooks/useChat";
 import { ApprovalNotice } from "./ApprovalNotice";
 import { CitationChips } from "./CitationChips";
 import { ExecutionSummary } from "./ExecutionSummary";
+import { GoalExecutionCard } from "./GoalExecutionCard";
 import { ImageArtifactCard } from "./ImageArtifactCard";
 import { MarkdownMessage } from "./MarkdownMessage";
 
@@ -113,6 +114,9 @@ export function MessageStream({ model }: { model: ChatModel }) {
                 {/* Assistant Body */}
                 <div className="rounded-xl border border-border-subtle bg-surface px-4 py-3.5 text-[13px] leading-relaxed text-primary">
                   <MarkdownMessage content={msg.content} />
+
+                  {/* Multi-Agent Goal Execution Plan Card */}
+                  <GoalExecutionCard model={model} msg={msg} />
 
                   {/* Awaiting Approval Card */}
                   <ApprovalNotice model={model} msg={msg} />

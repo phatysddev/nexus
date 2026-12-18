@@ -7,7 +7,9 @@ use crate::scheduler::{EventEmitter, ProactiveScheduler, RuntimeEvent, collect_s
 use crate::storage::agent_store::AgentRegistry;
 use crate::storage::brain_store::Brain;
 use crate::storage::sqlite::Database;
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 
 /// The resolved config and raw-placeholder-aware manager are published together.
@@ -35,6 +37,7 @@ pub struct NexusRuntime {
     pub(super) gate: ApprovalGate,
     live: RwLock<Arc<LiveConfig>>,
     scheduler: Mutex<Option<ProactiveScheduler>>,
+    pub(super) active_task_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
 
     pub(super) brain: Brain,
     pub(super) db: Arc<Mutex<Database>>,
@@ -62,6 +65,7 @@ impl NexusRuntime {
             events,
             gate: ApprovalGate(db.clone()),
             scheduler: Mutex::new(None),
+            active_task_cancels: Mutex::new(HashMap::new()),
             config,
             brain,
             db,

@@ -5,7 +5,7 @@ import { KnowledgeView } from "../features/knowledge/KnowledgeView";
 import { OverviewView } from "../features/overview/OverviewView";
 import { ProjectsView } from "../features/projects/ProjectsView";
 import { SettingsLayout } from "../features/settings/SettingsLayout";
-import { TasksShellView } from "../features/tasks/TasksShellView";
+import { TasksView } from "../features/tasks/TasksView";
 import type {
   AgentSummary,
   BudgetStatus,
@@ -93,6 +93,8 @@ export function MainRouter({
           onConsumeInitialDraft={onClearQuickAskDraft}
           onAfterSend={onRefreshTelemetry}
           onOpenApprovals={() => onNavigate("approvals")}
+          onOpenTasks={() => onNavigate("tasks")}
+          projects={projects}
         />
       )}
       {route === "agents" && (
@@ -107,7 +109,13 @@ export function MainRouter({
           onWizardModeChange={onWizardModeChange}
         />
       )}
-      {route === "tasks" && <TasksShellView />}
+      {route === "tasks" && (
+        <TasksView
+          projects={projects}
+          onOpenApprovals={() => onNavigate("approvals")}
+          onRefreshApprovals={onRefreshApprovals}
+        />
+      )}
       {route === "approvals" && (
         <ApprovalsView onResolved={onRefreshApprovals} />
       )}

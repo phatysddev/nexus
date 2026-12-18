@@ -10,12 +10,15 @@ use std::future::Future;
 use std::sync::Arc;
 
 use crate::domain::approval::ApprovalRecord;
+use crate::domain::task::{TaskLogEvent, TaskRecord};
 use chrono::Timelike;
 pub enum RuntimeEvent<'a> {
     ApprovalCreated(&'a ApprovalRecord),
     ApprovalResolved(&'a ApprovalRecord),
     ActivityUpdated,
     JobCompleted(&'a JobRunRecord),
+    TaskUpdated(&'a TaskRecord),
+    TaskLog(&'a TaskLogEvent),
     Status(&'a str),
 }
 pub trait EventEmitter: Send + Sync {

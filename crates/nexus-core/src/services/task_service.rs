@@ -1,0 +1,420 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::NexusRuntime;
+use crate::domain::task::{
+    CreateTaskInput, GoalDispatchResult, PlanAndDispatchInput, TaskPriority, TaskRecord,
+    TaskRunRecord, TaskStatus,
+};
+use crate::orchestrator::{
+    PlanContext, build_execution_plan, deduplicate_and_sort_findings, default_adapter_factory,
+    dispatch_plan, queue_sheets_export_approval, save_audit_report,
+};
+use crate::scheduler::{NotificationEventKind, RuntimeEvent, record_activity};
+use crate::storage::agent_store::AgentRegistry;
+use crate::storage::sqlite::now_unix;
+
+fn new_task_id(prefix: &str) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!("{prefix}-{}", nanos % 1_000_000_000)
+}
+
+impl NexusRuntime {
+    pub fn list_tasks(&self) -> Result<Vec<TaskRecord>, crate::NexusError> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.list_tasks().map_err(Into::into)
+    }
+
+    pub fn create_task(&self, input: CreateTaskInput) -> Result<TaskRecord, crate::NexusError> {
+        let title = input.title.trim().to_string();
+        if title.is_empty() {
+            return Err("task title is required".into());
+        }
+        let goal_prompt = if input.goal_prompt.trim().is_empty() {
+            title.clone()
+        } else {
+            input.goal_prompt.trim().to_string()
+        };
+        let now = now_unix();
+        let participating = input
+            .assigned_agent_id
+            .clone()
+            .into_iter()
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+
+        let task = TaskRecord {
+            id: new_task_id("task"),
+            title,
+            project_id: input.project_id.filter(|s| !s.trim().is_empty()),
+            goal_prompt,
+            assigned_agent_id: input.assigned_agent_id.filter(|s| !s.trim().is_empty()),
+            participating_agents: participating,
+            status: TaskStatus::Todo,
+            priority: input.priority.unwrap_or(TaskPriority::Normal),
+            scheduled_at: input.scheduled_at,
+            started_at: None,
+            completed_at: None,
+            output_artifact_path: None,
+            approval_id: None,
+            summary: None,
+            created_at: now,
+            updated_at: now,
+        };
+
+        let saved = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let record = db.upsert_task(&task)?;
+            let _ = record_activity(
+                &db,
+                "task_created",
+                record.assigned_agent_id.as_deref().unwrap_or("nexus"),
+                &record.title,
+                "Queued in To Do",
+                "todo",
+            );
+            record
+        };
+        self.events.emit(RuntimeEvent::TaskUpdated(&saved));
+        self.events.emit(RuntimeEvent::ActivityUpdated);
+        Ok(saved)
+    }
+
+    pub fn get_task_logs(&self, task_id: String) -> Result<Vec<TaskRunRecord>, crate::NexusError> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.list_task_runs(task_id.trim()).map_err(Into::into)
+    }
+
+    pub fn cancel_task_run(&self, task_id: String) -> Result<TaskRecord, crate::NexusError> {
+        let id = task_id.trim();
+        if let Some(flag) = self
+            .active_task_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+        {
+            flag.store(true, Ordering::Relaxed);
+        }
+
+        let updated = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let rec = db
+                .update_task_status(
+                    id,
+                    TaskStatus::Cancelled,
+                    Some(now_unix()),
+                    Some("Cancelled by user."),
+                )?
+                .ok_or_else(|| format!("task `{id}` not found"))?;
+            let _ = record_activity(
+                &db,
+                "task_cancelled",
+                "nexus-orchestrator",
+                &rec.title,
+                "Run cancelled by user",
+                "cancelled",
+            );
+            rec
+        };
+
+        self.events.emit(RuntimeEvent::TaskUpdated(&updated));
+        self.events.emit(RuntimeEvent::ActivityUpdated);
+        Ok(updated)
+    }
+
+    pub async fn plan_and_dispatch_goal(
+        &self,
+        input: PlanAndDispatchInput,
+    ) -> Result<GoalDispatchResult, crate::NexusError> {
+        let cfg = self.reload();
+        let projects = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.list_projects()?
+        };
+        let (reg, _) = AgentRegistry::load_dir(&cfg.paths.agents_dir())?;
+        let agents: Vec<_> = reg.list().cloned().collect();
+
+        let synthetic = input.synthetic.unwrap_or(false)
+            || !agents
+                .iter()
+                .any(|a| a.is_enabled() && a.meta.adapter.is_some());
+
+        let plan = build_execution_plan(PlanContext {
+            goal_prompt: &input.goal_prompt,
+            project_id: input.project_id.as_deref(),
+            projects: &projects,
+            agents: &agents,
+            brain: &self.brain,
+            router: Some(&self.router),
+            fallback_workspace: cfg.paths.root(),
+            planning_model: &cfg.config.models.planning,
+            synthetic,
+        })
+        .await?;
+
+        let task_id = new_task_id("goal");
+        let now = now_unix();
+        let participating: Vec<String> = plan
+            .sub_tasks
+            .iter()
+            .map(|s| s.agent_id.clone())
+            .collect();
+
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        self.active_task_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(task_id.clone(), cancel_flag.clone());
+
+        let initial_task = TaskRecord {
+            id: task_id.clone(),
+            title: plan.title.clone(),
+            project_id: plan.project_id.clone(),
+            goal_prompt: plan.goal_prompt.clone(),
+            assigned_agent_id: participating.first().cloned(),
+            participating_agents: participating.clone(),
+            status: TaskStatus::InProgress,
+            priority: input.priority.unwrap_or(TaskPriority::High),
+            scheduled_at: None,
+            started_at: Some(now),
+            completed_at: None,
+            output_artifact_path: None,
+            approval_id: None,
+            summary: Some(format!(
+                "Dispatched {} read-only sub-tasks",
+                plan.sub_tasks.len()
+            )),
+            created_at: now,
+            updated_at: now,
+        };
+
+        let running_task = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.upsert_task(&initial_task)?
+        };
+        self.events.emit(RuntimeEvent::TaskUpdated(&running_task));
+
+        let dispatched = dispatch_plan(
+            &task_id,
+            &plan,
+            default_adapter_factory(),
+            self.events.clone(),
+            cancel_flag.clone(),
+            synthetic,
+        )
+        .await;
+
+        self.active_task_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&task_id);
+
+        let mut runs = Vec::with_capacity(dispatched.len());
+        let mut all_findings = Vec::new();
+        for (run, findings) in dispatched {
+            {
+                let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                db.upsert_task_run(&run)?;
+            }
+            runs.push(run);
+            all_findings.extend(findings);
+        }
+
+        let cancelled = cancel_flag.load(Ordering::Relaxed)
+            || runs.iter().any(|r| r.status == TaskStatus::Cancelled);
+        if cancelled {
+            let cancelled_task = {
+                let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                db.update_task_status(
+                    &task_id,
+                    TaskStatus::Cancelled,
+                    Some(now_unix()),
+                    Some("Cancelled during multi-agent execution."),
+                )?
+                .unwrap_or(running_task)
+            };
+            self.events.emit(RuntimeEvent::TaskUpdated(&cancelled_task));
+            return Ok(GoalDispatchResult {
+                task: cancelled_task,
+                plan,
+                runs,
+                findings: Vec::new(),
+                artifact_path: None,
+                pending_approval: None,
+                markdown_summary: "Goal execution was cancelled.".into(),
+            });
+        }
+
+        let findings = deduplicate_and_sort_findings(all_findings);
+        let (artifact_path_buf, markdown_summary) =
+            save_audit_report(&cfg.paths.artifacts_dir(), &task_id, &plan, &findings)?;
+        let artifact_path = artifact_path_buf.display().to_string();
+
+        let all_failed = !runs.is_empty() && runs.iter().all(|r| r.status == TaskStatus::Failed);
+        let pending_approval = if !all_failed && plan.export_to_sheets {
+            let approval =
+                queue_sheets_export_approval(&self.db, &task_id, &plan.project_name, &findings)?;
+            self.events.emit(RuntimeEvent::ApprovalCreated(&approval));
+            Some(approval)
+        } else {
+            None
+        };
+
+        let final_status = if all_failed {
+            TaskStatus::Failed
+        } else if pending_approval.is_some() {
+            TaskStatus::AwaitingApproval
+        } else {
+            TaskStatus::Done
+        };
+
+        let summary_text = if let Some(ref approval) = pending_approval {
+            format!(
+                "Found {} deduplicated issues across {} agents; Google Sheets export awaiting approval (#{})",
+                findings.len(),
+                runs.len(),
+                approval.id
+            )
+        } else if all_failed {
+            "All external agent sub-tasks failed.".into()
+        } else {
+            format!(
+                "Completed with {} deduplicated findings across {} agents.",
+                findings.len(),
+                runs.len()
+            )
+        };
+
+        let completed_task = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let updated = db.upsert_task(&TaskRecord {
+                id: task_id.clone(),
+                title: plan.title.clone(),
+                project_id: plan.project_id.clone(),
+                goal_prompt: plan.goal_prompt.clone(),
+                assigned_agent_id: participating.first().cloned(),
+                participating_agents: participating,
+                status: final_status,
+                priority: initial_task.priority,
+                scheduled_at: None,
+                started_at: initial_task.started_at,
+                completed_at: Some(now_unix()),
+                output_artifact_path: Some(artifact_path.clone()),
+                approval_id: pending_approval.as_ref().map(|a| a.id),
+                summary: Some(summary_text.clone()),
+                created_at: initial_task.created_at,
+                updated_at: now_unix(),
+            })?;
+            let _ = record_activity(
+                &db,
+                "goal_dispatch",
+                "nexus-orchestrator",
+                &updated.title,
+                &summary_text,
+                final_status.as_str(),
+            );
+            updated
+        };
+
+        self.events.emit(RuntimeEvent::TaskUpdated(&completed_task));
+        self.events.emit(RuntimeEvent::ActivityUpdated);
+
+        if let Some(ref approval) = pending_approval {
+            self.dispatch_os_notification(
+                &cfg.config.notifications,
+                NotificationEventKind::ApprovalRequired,
+                true,
+                &format!("Approval required · {}", plan.project_name),
+                &approval.action_label,
+            );
+        } else if final_status == TaskStatus::Done {
+            self.dispatch_os_notification(
+                &cfg.config.notifications,
+                NotificationEventKind::AgentCompleted,
+                false,
+                &format!("Completed · {}", plan.title),
+                &summary_text,
+            );
+        }
+
+        Ok(GoalDispatchResult {
+            task: completed_task,
+            plan,
+            runs,
+            findings,
+            artifact_path: Some(artifact_path),
+            pending_approval,
+            markdown_summary,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::NexusPaths;
+    use crate::domain::approval::RiskLevel;
+    use crate::domain::project::{SaveProjectInput, WorkspaceAccess};
+    use crate::scheduler::EventEmitter;
+
+    #[derive(Default)]
+    struct TestEvents;
+    impl EventEmitter for TestEvents {
+        fn emit(&self, _event: RuntimeEvent<'_>) {}
+        fn notify(&self, _title: &str, _body: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn story2_security_audit_goal_plans_dispatches_deduplicates_and_queues_sheets_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_dir = dir.path().join("proovexa");
+        std::fs::create_dir_all(repo_dir.join(".git")).unwrap();
+        std::fs::write(repo_dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        let paths = NexusPaths::from_root(dir.path().join("nexus-cfg"));
+        let runtime = NexusRuntime::at(paths.clone(), Arc::new(TestEvents)).unwrap();
+
+        runtime
+            .save_project(SaveProjectInput {
+                id: Some("proovexa".into()),
+                name: "Proovexa".into(),
+                root_path: repo_dir.display().to_string(),
+                default_access: Some(WorkspaceAccess::ReadOnly),
+                description: Some("Test repository".into()),
+                brain_doc: None,
+                linked_agents: None,
+                create_brain_doc: Some(true),
+            })
+            .unwrap();
+
+        let result = runtime
+            .plan_and_dispatch_goal(PlanAndDispatchInput {
+                goal_prompt: "ช่วยทำ Security Audit ของ Proovexa แล้วส่งออกเป็น Google Sheets".into(),
+                project_id: Some("proovexa".into()),
+                priority: Some(TaskPriority::High),
+                synthetic: Some(true),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result.plan.workspace_access, WorkspaceAccess::ReadOnly);
+        assert_eq!(result.plan.sub_tasks.len(), 3);
+        assert_eq!(result.runs.len(), 3);
+        assert!(result.findings.len() < 6, "overlapping JWT finding should deduplicate");
+        assert_eq!(result.findings[0].severity, "Critical");
+        assert_eq!(result.task.status, TaskStatus::AwaitingApproval);
+
+        let artifact = result.artifact_path.as_deref().unwrap();
+        assert!(std::path::Path::new(artifact).is_file());
+
+        let approval = result.pending_approval.unwrap();
+        assert_eq!(approval.risk_level, RiskLevel::High);
+        assert_eq!(approval.server_id, "google-sheets");
+        assert_eq!(approval.tool_name, "append_rows");
+    }
+}

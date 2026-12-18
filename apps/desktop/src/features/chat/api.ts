@@ -1,7 +1,8 @@
 export {
   isTauriRuntime,
+  planAndDispatchGoal,
   revealArtifact,
   runAgent,
   runGenerativeAgent,
-  sendChat
+  sendChat,
 } from "../../lib/tauri";

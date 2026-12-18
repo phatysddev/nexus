@@ -48,6 +48,7 @@ export function useOverview({
       subscribe("activity:updated", refresh),
       subscribe("approval:created", refresh),
       subscribe("approval:resolved", refresh),
+      subscribe("task:updated", refresh),
     ];
     return () => disposers.forEach((dispose) => dispose());
   }, [inTauri, refresh]);

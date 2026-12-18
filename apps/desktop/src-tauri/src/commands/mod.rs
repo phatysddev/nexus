@@ -25,6 +25,8 @@ mod budget;
 pub use budget::*;
 mod settings;
 pub use settings::*;
+mod tasks;
+pub use tasks::*;
 mod chat;
 pub use chat::*;
 mod mcp;

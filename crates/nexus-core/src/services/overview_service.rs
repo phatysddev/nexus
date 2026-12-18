@@ -190,12 +190,13 @@ impl NexusRuntime {
         let agents: Vec<Agent> = reg.list().cloned().collect();
 
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let tasks_today = tasks_today_count(&db)?;
+        let tasks_today = tasks_today_count(&db)? + db.tasks_created_today_count()?;
         let pending_items = db_list_approvals(&db, Some("pending"))?;
         let pending_approvals = pending_items.len();
         let scheduled_jobs = list_scheduled_job_views(&db, &cfg.config, &agents)?;
         let recent = recent_activity(&db, 12)?;
-        let agents_working = agents.iter().filter(|a| a.is_enabled()).count();
+        let active_tasks = db.active_tasks_count()?;
+        let agents_working = agents.iter().filter(|a| a.is_enabled()).count().max(active_tasks);
 
         Ok(OverviewSummary {
             tasks_today,

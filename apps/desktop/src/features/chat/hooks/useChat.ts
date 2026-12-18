@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { type ChatMessage } from "../../../types";
-import { isTauriRuntime, runAgent, runGenerativeAgent, sendChat } from "../api";
+import { isTauriRuntime, planAndDispatchGoal, runAgent, runGenerativeAgent, sendChat } from "../api";
 import { type ChatViewProps, newId, type UiMessage } from "../chat";
 import { useArtifacts } from "./useArtifacts";
 
@@ -14,6 +14,8 @@ export function useChat({
   onConsumeInitialDraft,
   onAfterSend,
   onOpenApprovals,
+  onOpenTasks,
+  projects = [],
 }: ChatViewProps) {
   const [conversationId, setConversationId] = useState<string>(() => newId());
   const [messages, setMessages] = useState<UiMessage[]>([]);
@@ -100,8 +102,47 @@ export function useChat({
     setMessages((prev) => [...prev, userMsg]);
     setSending(true);
 
+    const lowerPrompt = prompt.toLowerCase();
+    const matchedProject = projects.find(
+      (p) =>
+        lowerPrompt.includes(p.name.toLowerCase()) ||
+        lowerPrompt.includes(p.id.toLowerCase()),
+    );
+    const isSecurityGoal =
+      activeAgent?.archetype === "external" ||
+      ((lowerPrompt.includes("security audit") || lowerPrompt.includes("audit")) &&
+        (Boolean(matchedProject) ||
+          lowerPrompt.includes("google sheets") ||
+          lowerPrompt.includes("proovexa")));
+
     try {
-      if (
+      if (isSecurityGoal) {
+        const res = await planAndDispatchGoal({
+          goalPrompt: prompt,
+          projectId: activeAgent?.projectId ?? matchedProject?.id ?? null,
+          priority: "high",
+        });
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: newId(),
+            role: "assistant",
+            sourcePrompt: prompt,
+            agent: res.task.assignedAgentId ?? "nexus-orchestrator",
+            content: res.markdownSummary,
+            model: res.plan.modelUsed,
+            tier: "planning",
+            brainSources: res.plan.brainSources,
+            artifactPath: res.artifactPath,
+            statusMessage:
+              res.pendingApproval
+                ? "Google Sheets export awaiting approval"
+                : `${res.findings.length} findings synthesized`,
+            pendingApprovals: res.pendingApproval ? [res.pendingApproval] : [],
+            goalResult: res,
+          },
+        ]);
+      } else if (
         activeAgent &&
         (activeAgent.archetype === "generative" || Boolean(activeAgent.imageModel))
       ) {
@@ -212,7 +253,7 @@ export function useChat({
 
   return {
     selectedAgent, onSelectAgent, models, temporaryChat,
-    onOpenApprovals, messages, setDraft, draft,
+    onOpenApprovals, onOpenTasks, messages, setDraft, draft,
     selectedModel, setSelectedModel, sending, setError,
     error, copiedId, setPreviewImage, previewImage,
     endRef, activeAgent, enabledAgents, headerImageModel,
