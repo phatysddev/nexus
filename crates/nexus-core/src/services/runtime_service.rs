@@ -11,6 +11,10 @@ use crate::config::{
 use crate::domain::task::TaskStatus;
 use crate::governance::limits::EmergencyStopReport;
 use crate::scheduler::{RuntimeEvent, record_activity};
+use crate::storage::maintenance::{
+    BackupResult, CacheClearResult, StorageBreakdown, clear_temporary_cache,
+    compute_storage_breakdown, create_backup_zip,
+};
 use crate::storage::sqlite::now_unix;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,6 +44,18 @@ pub struct RuntimeStatus {
     pub bridge_token: Option<String>,
     pub masked_bridge_token: Option<String>,
     pub config: RuntimeConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemInfo {
+    pub app_version: String,
+    pub core_version: String,
+    pub os: String,
+    pub arch: String,
+    pub tauri_version: String,
+    pub bridge_enabled: bool,
+    pub bridge_addr: Option<String>,
 }
 
 impl NexusRuntime {
@@ -256,6 +272,49 @@ impl NexusRuntime {
             ),
         );
         Ok(cfg.runtime)
+    }
+
+    pub fn get_storage_breakdown(&self) -> Result<StorageBreakdown, crate::NexusError> {
+        Ok(compute_storage_breakdown(&self.config.paths))
+    }
+
+    pub fn create_backup(&self) -> Result<BackupResult, crate::NexusError> {
+        let res = create_backup_zip(&self.config.paths)?;
+        self.push_runtime_log(
+            "INFO",
+            "nexus_core::storage",
+            &format!(
+                "Created local backup {} ({} files; auth.json excluded)",
+                res.archive_path, res.files_included
+            ),
+        );
+        Ok(res)
+    }
+
+    pub fn clear_cache(&self) -> Result<CacheClearResult, crate::NexusError> {
+        let res = clear_temporary_cache(&self.config.paths)?;
+        self.push_runtime_log(
+            "INFO",
+            "nexus_core::storage",
+            &format!(
+                "Cleared {} temporary cache file(s) ({} bytes)",
+                res.removed_files, res.freed_bytes
+            ),
+        );
+        Ok(res)
+    }
+
+    pub fn get_system_info(&self) -> Result<SystemInfo, crate::NexusError> {
+        let status = self.get_runtime_status()?;
+        Ok(SystemInfo {
+            app_version: crate::VERSION.to_string(),
+            core_version: crate::VERSION.to_string(),
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            tauri_version: "2".to_string(),
+            bridge_enabled: status.bridge_enabled,
+            bridge_addr: status.bridge_addr,
+        })
     }
 }
 

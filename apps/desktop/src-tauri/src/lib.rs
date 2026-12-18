@@ -7,6 +7,20 @@ mod state;
 mod tray;
 use std::sync::Arc;
 use tauri::Manager;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+fn toggle_quickbar(app: &tauri::AppHandle) {
+    if let Some(qb) = app.get_webview_window("quickbar") {
+        let visible = qb.is_visible().unwrap_or(false);
+        if visible {
+            let _ = qb.hide();
+        } else {
+            let _ = qb.center();
+            let _ = qb.show();
+            let _ = qb.set_focus();
+        }
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -17,10 +31,23 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
         ))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        toggle_quickbar(app);
+                    }
+                })
+                .build(),
+        )
         .setup(|app| {
             let runtime = Arc::new(nexus_core::NexusRuntime::initialize(Arc::new(
                 events::DesktopEvents(app.handle().clone()),
             ))?);
+            let shortcut = runtime.current_config().preferences.quick_bar_shortcut;
+            if let Err(err) = app.global_shortcut().register(shortcut.as_str()) {
+                tracing::warn!(shortcut = %shortcut, error = %err, "failed to register global quickbar shortcut");
+            }
             app.manage(state::AppState(runtime.clone()));
             tray::install(app, runtime.paths().root().to_path_buf())?;
             tauri::async_runtime::spawn(async move {
@@ -82,6 +109,12 @@ pub fn run() {
             commands::update_runtime_settings,
             commands::get_privacy_settings,
             commands::update_privacy_settings,
+            commands::hide_quickbar,
+            commands::handoff_to_main,
+            commands::get_storage_breakdown,
+            commands::create_backup,
+            commands::clear_cache,
+            commands::get_system_info,
         ]);
 
     if let Err(err) = builder.run(tauri::generate_context!()) {

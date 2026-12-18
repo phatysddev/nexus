@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  emergencyStopAll,
   getBudgetStatus,
   getCoreVersion,
   getPendingApprovalCount,
@@ -11,6 +12,7 @@ import {
   subscribe,
 } from "../lib/tauri";
 import type { AgentSummary, BudgetStatus, MemoryEntry, Project, ProvidersStatus } from "../types";
+import { CommandPalette } from "./CommandPalette";
 import { MainRouter } from "./MainRouter";
 import type { RouteId, SettingsSection } from "./routes";
 import { Sidebar } from "./Sidebar";
@@ -33,6 +35,7 @@ function AppShell() {
   const [providersStatus, setProvidersStatus] =
     useState<ProvidersStatus | null>(null);
   const [pendingApprovals, setPendingApprovals] = useState<number>(0);
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   const inTauri = isTauriRuntime();
   const initialSelectionDone = useRef(false);
@@ -107,6 +110,12 @@ function AppShell() {
 
     const unlistenCreated = subscribe("approval:created", refreshApprovals);
     const unlistenResolved = subscribe("approval:resolved", refreshApprovals);
+    const unlistenHandoff = subscribe("quickbar:handoff", (payload) => {
+      setSubBreadcrumb(null);
+      if (payload.agent) setSelectedAgent(payload.agent);
+      if (payload.prompt) setQuickAskDraft(payload.prompt);
+      setActiveRoute(payload.route as RouteId);
+    });
 
     const timer = window.setInterval(() => {
       void refreshTelemetry();
@@ -115,6 +124,7 @@ function AppShell() {
       window.clearInterval(timer);
       unlistenCreated();
       unlistenResolved();
+      unlistenHandoff();
     };
   }, [
     inTauri,
@@ -124,6 +134,17 @@ function AppShell() {
     refreshProjects,
     refreshTelemetry,
   ]);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   function handleNavigate(route: RouteId) {
     if (route !== "agents") {
@@ -197,6 +218,23 @@ function AppShell() {
           onRefreshApprovals={refreshApprovals}
         />
       </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        agents={agents}
+        pendingApprovals={pendingApprovals}
+        onNavigate={handleNavigate}
+        onOpenSettings={handleOpenSettings}
+        onQuickAsk={(prompt, agentName) => {
+          if (agentName) setSelectedAgent(agentName);
+          if (prompt) setQuickAskDraft(prompt);
+          handleNavigate("chat");
+        }}
+        onEmergencyStop={() => {
+          if (inTauri) void emergencyStopAll();
+        }}
+      />
     </div>
   );
 }

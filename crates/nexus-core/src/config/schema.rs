@@ -76,6 +76,9 @@ pub struct NexusConfig {
     /// Global Governed Autonomy & action permission matrix.
     #[serde(default)]
     pub governance: GovernanceConfig,
+    /// Desktop UI & Global Quick Bar preferences.
+    #[serde(default)]
+    pub preferences: PreferencesConfig,
 }
 
 impl Default for NexusConfig {
@@ -107,6 +110,7 @@ impl Default for NexusConfig {
             notifications: NotificationsConfig::default(),
             external_adapters: BTreeMap::new(),
             governance: GovernanceConfig::default(),
+            preferences: PreferencesConfig::default(),
         }
     }
 }
@@ -298,6 +302,26 @@ impl Default for GovernanceConfig {
             action_matrix: default_action_matrix(),
             max_tool_calls: 12,
             max_duration_mins: 30,
+        }
+    }
+}
+
+fn default_quick_bar_shortcut() -> String {
+    "CommandOrControl+Shift+Space".into()
+}
+
+/// Desktop preferences including configurable Global Quick Bar shortcut.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct PreferencesConfig {
+    #[serde(default = "default_quick_bar_shortcut")]
+    pub quick_bar_shortcut: String,
+}
+
+impl Default for PreferencesConfig {
+    fn default() -> Self {
+        Self {
+            quick_bar_shortcut: default_quick_bar_shortcut(),
         }
     }
 }

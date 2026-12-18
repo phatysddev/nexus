@@ -126,3 +126,41 @@ export interface EmergencyStopReport {
   ts: number;
   message: string;
 }
+
+export interface StorageBreakdown {
+  configDir: string;
+  databaseBytes: number;
+  knowledgeBytes: number;
+  artifactsBytes: number;
+  logsBytes: number;
+  cacheBytes: number;
+  totalBytes: number;
+}
+
+export interface BackupResult {
+  archivePath: string;
+  bytes: number;
+  filesIncluded: number;
+  excludedAuthJson: boolean;
+}
+
+export interface CacheClearResult {
+  removedFiles: number;
+  freedBytes: number;
+}
+
+export interface SystemInfo {
+  appVersion: string;
+  coreVersion: string;
+  os: string;
+  arch: string;
+  tauriVersion: string;
+  bridgeEnabled: boolean;
+  bridgeAddr: string | null;
+}
+
+export interface QuickBarHandoff {
+  route: string;
+  prompt: string | null;
+  agent: string | null;
+}

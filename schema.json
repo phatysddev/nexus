@@ -117,6 +117,13 @@
         "taskReminders": true
       }
     },
+    "preferences": {
+      "description": "Desktop UI & Global Quick Bar preferences.",
+      "$ref": "#/$defs/PreferencesConfig",
+      "default": {
+        "quickBarShortcut": "CommandOrControl+Shift+Space"
+      }
+    },
     "providers": {
       "description": "Provider settings keyed by provider id (`openai`, `gemini`, ...).",
       "type": "object",
@@ -425,6 +432,17 @@
         "taskReminders": {
           "type": "boolean",
           "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "PreferencesConfig": {
+      "description": "Desktop preferences including configurable Global Quick Bar shortcut.",
+      "type": "object",
+      "properties": {
+        "quickBarShortcut": {
+          "type": "string",
+          "default": "CommandOrControl+Shift+Space"
         }
       },
       "additionalProperties": false

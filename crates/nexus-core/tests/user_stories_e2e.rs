@@ -1,0 +1,229 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use nexus_core::NexusRuntime;
+use nexus_core::approvals::{ApprovalStatus, RiskLevel};
+use nexus_core::config::{NexusPaths, ToolPermission};
+use nexus_core::domain::project::{SaveProjectInput, WorkspaceAccess};
+use nexus_core::domain::task::{PlanAndDispatchInput, TaskPriority, TaskStatus};
+use nexus_core::mcp::{McpManager, NativeSyntheticTestRequest, run_native_synthetic_test};
+use nexus_core::providers::router::ChatMessage;
+use nexus_core::scheduler::{EventEmitter, RuntimeEvent};
+use nexus_core::services::{RunAgentInput, RunGenerativeAgentInput};
+use serde_json::json;
+use tempfile::TempDir;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+#[derive(Default)]
+struct NoopEvents;
+
+impl EventEmitter for NoopEvents {
+    fn emit(&self, _event: RuntimeEvent<'_>) {}
+    fn notify(&self, _title: &str, _body: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn write_mock_openai_config(root: &Path, base_url: &str) {
+    let config_json = json!({
+        "providers": {
+            "openai": {
+                "apiKey": "sk-test-openai-key-12345678",
+                "baseUrl": base_url
+            },
+            "gemini": {
+                "apiKey": "AIzaSyTestGeminiKey12345678",
+                "baseUrl": base_url
+            }
+        }
+    });
+    fs::create_dir_all(root).unwrap();
+    fs::write(
+        root.join("config.jsonc"),
+        serde_json::to_string_pretty(&config_json).unwrap(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn story3_pixel_gen_style_enhances_generates_saves_artifact_and_logs_budget() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{ "message": { "content": "16-bit pixel art mage holding arcane staff, crisp 1px outline" } }],
+            "usage": { "prompt_tokens": 120, "completion_tokens": 24 }
+        })))
+        .mount(&server)
+        .await;
+
+    // 1x1 transparent PNG base64
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+    Mock::given(method("POST"))
+        .and(path("/images/generations"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{ "b64_json": png_b64 }]
+        })))
+        .mount(&server)
+        .await;
+
+    let dir = TempDir::new().unwrap();
+    write_mock_openai_config(dir.path(), &server.uri());
+    let paths = NexusPaths::from_root(dir.path());
+    let runtime = NexusRuntime::at(paths, Arc::new(NoopEvents)).unwrap();
+
+    let output = runtime
+        .run_generative_agent(RunGenerativeAgentInput {
+            conversation_id: Some("e2e-story3".into()),
+            agent_name: Some("pixel-gen-style".into()),
+            prompt: "ช่วยสร้างตัวละครนักเวทสไตล์ Pixel Art สำหรับเกมให้หน่อย".into(),
+            history: vec![],
+            temporary: false,
+            system_prompt: None,
+            style_prompt: None,
+            prompt_enhancer_model: None,
+            image_model: None,
+            brain: None,
+            artifact_subdir: None,
+            size: None,
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(output.agent, "pixel-gen-style");
+    assert!(output.enhanced_prompt.is_some());
+    let artifact = output.artifact_path.as_deref().unwrap();
+    assert!(Path::new(artifact).is_file(), "artifact should exist on disk");
+    assert!(output.cost_usd > 0.0);
+
+    let budget = runtime.get_budget_status().unwrap();
+    let openai_budget = budget.iter().find(|b| b.provider == "openai").unwrap();
+    assert!(openai_budget.spent_usd > 0.0);
+}
+
+#[tokio::test]
+async fn story1_my_subscription_reads_receipts_and_pauses_sheets_at_approval_gate() {
+    // Verify synthetic Gmail receipt filtering + THB conversion + policy audit.
+    let synth = run_native_synthetic_test(NativeSyntheticTestRequest {
+        agent_name: "my-subscription".into(),
+        prompt: "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?".into(),
+        preferred_currency: Some("THB".into()),
+        mcp_servers: vec!["gmail".into(), "google-sheets".into()],
+        tool_permissions: BTreeMap::from([
+            ("gmail:search_messages".into(), ToolPermission::Allow),
+            ("gmail:read_message".into(), ToolPermission::Allow),
+            ("google-sheets:append_rows".into(), ToolPermission::Ask),
+        ]),
+        max_tool_calls: Some(8),
+        execution_budget_usd: Some(0.25),
+    })
+    .await;
+    assert!(synth.passed);
+    assert!(synth.total_monthly_thb > 0.0);
+    assert_eq!(synth.currency, "THB");
+
+    // Mock OpenAI tool-calling loop: Gmail read (allow) -> Google Sheets write (ask -> Approval Gate).
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "call_sheets_1",
+                        "type": "function",
+                        "function": {
+                            "name": "google_sheets__append_rows",
+                            "arguments": "{\"spreadsheetId\":\"Subscriptions Tracker\",\"range\":\"Sheet1!A1\",\"values\":[[\"Service\",\"Monthly THB\"],[\"ChatGPT Plus\",\"700.00\"]]}"
+                        }
+                    }]
+                }
+            }],
+            "usage": { "prompt_tokens": 100, "completion_tokens": 40 }
+        })))
+        .mount(&server)
+        .await;
+
+    let dir2 = TempDir::new().unwrap();
+    write_mock_openai_config(dir2.path(), &server.uri());
+    let runtime2 = NexusRuntime::at(NexusPaths::from_root(dir2.path()), Arc::new(NoopEvents)).unwrap();
+
+    let run = runtime2
+        .run_agent(RunAgentInput {
+            conversation_id: "e2e-story1".into(),
+            agent_name: "my-subscription".into(),
+            prompt: "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่? แล้วบันทึกเข้า Google Sheets".into(),
+            history: Vec::<ChatMessage>::new(),
+            temporary: false,
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(run.pending_approvals.len(), 1);
+    let approval = &run.pending_approvals[0];
+    assert_eq!(approval.risk_level, RiskLevel::High);
+    assert_eq!(approval.status, ApprovalStatus::Pending);
+
+    // Resolve via approve_once and verify execution against synthetic Google Sheets MCP.
+    let mcp = McpManager::from_config(&runtime2.current_config());
+    let resolved = runtime2
+        .resolve_approval(approval.id, "approve_once".into())
+        .await
+        .unwrap();
+    assert!(resolved.executed);
+    assert_eq!(resolved.approval.status, ApprovalStatus::ApprovedOnce);
+    assert!(mcp.list_tools("google-sheets").await.is_ok());
+}
+
+#[tokio::test]
+async fn story2_security_audit_parallel_readonly_deduplicates_and_queues_sheets_approval() {
+    let dir = TempDir::new().unwrap();
+    let repo_dir = dir.path().join("proovexa");
+    fs::create_dir_all(repo_dir.join(".git")).unwrap();
+    fs::write(repo_dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+
+    let runtime = NexusRuntime::at(
+        NexusPaths::from_root(dir.path().join("nexus-cfg")),
+        Arc::new(NoopEvents),
+    )
+    .unwrap();
+
+    runtime
+        .save_project(SaveProjectInput {
+            id: Some("proovexa".into()),
+            name: "Proovexa".into(),
+            root_path: repo_dir.display().to_string(),
+            default_access: Some(WorkspaceAccess::ReadOnly),
+            description: Some("Proovexa core repo".into()),
+            brain_doc: None,
+            linked_agents: None,
+            create_brain_doc: Some(true),
+        })
+        .unwrap();
+
+    let result = runtime
+        .plan_and_dispatch_goal(PlanAndDispatchInput {
+            goal_prompt: "ช่วยทำ Security Audit ของ Proovexa แล้วส่งออกเป็น Google Sheets".into(),
+            project_id: Some("proovexa".into()),
+            priority: Some(TaskPriority::High),
+            synthetic: Some(true),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(result.plan.workspace_access, WorkspaceAccess::ReadOnly);
+    assert_eq!(result.runs.len(), 3);
+    assert!(result.findings.iter().any(|f| f.reported_by.len() >= 2));
+    assert_eq!(result.task.status, TaskStatus::AwaitingApproval);
+
+    let approval = result.pending_approval.unwrap();
+    assert_eq!(approval.risk_level, RiskLevel::High);
+    assert_eq!(approval.server_id, "google-sheets");
+    assert!(approval.payload_json.contains("previewRows"));
+    assert!(approval.payload_json.contains("excludedSecrets"));
+}

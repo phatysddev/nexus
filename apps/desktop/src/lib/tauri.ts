@@ -15,16 +15,21 @@ import type { McpConnectionTestResult, McpServerSummary, McpTool, NativeSyntheti
 import type { JobRunRecord, OverviewSummary } from "../types/overview";
 import type { Project, SaveProjectInput, WorkspaceAccess } from "../types/project";
 import type {
+  BackupResult,
   BudgetStatus,
+  CacheClearResult,
   EmergencyStopReport,
   NotificationsConfig,
   NotificationTestResult,
   PrivacySettings,
   ProvidersStatus,
   ProviderTestResult,
+  QuickBarHandoff,
   RuntimeConfig,
   RuntimeLogEntry,
   RuntimeStatus,
+  StorageBreakdown,
+  SystemInfo,
 } from "../types/settings";
 import type {
   CreateTaskInput,
@@ -43,6 +48,7 @@ interface RuntimeEvents {
   "task:updated": TaskRecord;
   "task:log": TaskLogEvent;
   "runtime:emergency_stopped": EmergencyStopReport;
+  "quickbar:handoff": QuickBarHandoff;
   "runtime:status": string;
 }
 
@@ -125,6 +131,15 @@ interface Commands {
   update_runtime_settings: Command<RuntimeConfig, { input: RuntimeConfig }>;
   get_privacy_settings: Command<PrivacySettings>;
   update_privacy_settings: Command<PrivacySettings, { input: PrivacySettings }>;
+  hide_quickbar: Command<void>;
+  handoff_to_main: Command<
+    void,
+    { route: string; prompt: string | null; agent: string | null }
+  >;
+  get_storage_breakdown: Command<StorageBreakdown>;
+  create_backup: Command<BackupResult>;
+  clear_cache: Command<CacheClearResult>;
+  get_system_info: Command<SystemInfo>;
 }
 
 async function invoke<K extends keyof Commands>(
@@ -399,4 +414,36 @@ export async function updatePrivacySettings(
   input: PrivacySettings,
 ): Promise<PrivacySettings> {
   return invoke("update_privacy_settings", { input });
+}
+
+export async function hideQuickbar(): Promise<void> {
+  return invoke("hide_quickbar");
+}
+
+export async function handoffToMain(params: {
+  route: string;
+  prompt?: string | null;
+  agent?: string | null;
+}): Promise<void> {
+  return invoke("handoff_to_main", {
+    route: params.route,
+    prompt: params.prompt ?? null,
+    agent: params.agent ?? null,
+  });
+}
+
+export async function getStorageBreakdown(): Promise<StorageBreakdown> {
+  return invoke("get_storage_breakdown");
+}
+
+export async function createBackup(): Promise<BackupResult> {
+  return invoke("create_backup");
+}
+
+export async function clearCache(): Promise<CacheClearResult> {
+  return invoke("clear_cache");
+}
+
+export async function getSystemInfo(): Promise<SystemInfo> {
+  return invoke("get_system_info");
 }

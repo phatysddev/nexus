@@ -57,6 +57,12 @@ pub fn install(app: &tauri::App, config_root: std::path::PathBuf) -> tauri::Resu
     Ok(())
 }
 pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
+    if window.label() == "quickbar" {
+        if let WindowEvent::Focused(false) = event {
+            let _ = window.hide();
+        }
+        return;
+    }
     if window.label() == "main"
         && let WindowEvent::CloseRequested { api, .. } = event
     {
