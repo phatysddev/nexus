@@ -7,12 +7,16 @@ use std::time::UNIX_EPOCH;
 
 use base64::Engine;
 use nexus_core::agents::{Agent, AgentArchetype, AgentFrontmatter, AgentRegistry, AutonomyLevel};
+use nexus_core::approvals::{
+    ApprovalDecision, ApprovalRecord, ApprovalResolutionResult, list_approvals as db_list_approvals,
+    pending_approval_count, resolve_and_execute_approval,
+};
 use nexus_core::brain::{Brain, BrainDoc, BrainScope, PROFILE_DOC};
 use nexus_core::config::{
     Config, KeySource, McpServerConfig, ModelTiers, NexusConfig, NexusPaths, ToolPermission,
     load_raw_mcp_servers, update_mcp_server_in_file,
 };
-use nexus_core::db::{BudgetStatus, Database};
+use nexus_core::db::{BudgetStatus, Database, now_unix};
 use nexus_core::mcp::{
     McpConnectionTestResult, McpManager, McpServerSummary, McpTool, NativeSyntheticTestRequest,
     NativeSyntheticTestResult, SourceCitation, ToolCallTrace, run_native_synthetic_test,
@@ -23,7 +27,7 @@ use nexus_core::router::{
     resolve_model_id, save_image_artifact,
 };
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_opener::OpenerExt;
 
 /// Shared backend state managed by Tauri.
@@ -461,6 +465,7 @@ pub struct AgentRunOutput {
     pub status_message: Option<String>,
     pub tool_calls: Vec<ToolCallTrace>,
     pub citations: Vec<SourceCitation>,
+    pub pending_approvals: Vec<ApprovalRecord>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1013,6 +1018,7 @@ async fn execute_generative_pipeline(
         status_message: None,
         tool_calls: Vec::new(),
         citations: Vec::new(),
+        pending_approvals: Vec::new(),
     })
 }
 
@@ -1026,6 +1032,7 @@ pub async fn run_generative_agent(
 
 #[tauri::command]
 pub async fn run_agent(
+    app: AppHandle,
     state: State<'_, AppState>,
     input: RunAgentInput,
 ) -> Result<AgentRunOutput, String> {
@@ -1103,10 +1110,14 @@ pub async fn run_agent(
 
     if agent.archetype() == AgentArchetype::Native && !agent.meta.mcp_servers.is_empty() {
         let mcp = load_mcp_manager(&state);
+        let run_id = format!("Run #{:04}", now_unix() % 10000);
         let resp = state
             .router
             .chat_with_mcp(
                 AgenticChatRequest {
+                    agent_id: Some(agent.name.clone()),
+                    run_id: Some(run_id),
+                    project_name: None,
                     tier,
                     model: agent.meta.model.clone(),
                     temperature: agent.meta.temperature,
@@ -1121,6 +1132,10 @@ pub async fn run_agent(
             )
             .await
             .map_err(err_str)?;
+
+        for approval in &resp.pending_approvals {
+            let _ = app.emit("approval:created", approval);
+        }
 
         maybe_store_message(
             &state.db,
@@ -1154,6 +1169,7 @@ pub async fn run_agent(
             status_message: resp.status_message,
             tool_calls: resp.tool_calls,
             citations: resp.citations,
+            pending_approvals: resp.pending_approvals,
         });
     }
 
@@ -1193,6 +1209,7 @@ pub async fn run_agent(
         status_message: None,
         tool_calls: Vec::new(),
         citations: Vec::new(),
+        pending_approvals: Vec::new(),
     })
 }
 
@@ -1304,6 +1321,61 @@ pub fn update_mcp_server_config(
         .into_iter()
         .find(|s| s.id == server_id)
         .ok_or_else(|| format!("updated MCP server `{server_id}` not found"))
+}
+
+#[tauri::command]
+pub fn list_approvals(
+    state: State<'_, AppState>,
+    status: Option<String>,
+) -> Result<Vec<ApprovalRecord>, String> {
+    let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+    db_list_approvals(&db, status.as_deref()).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn get_pending_approval_count(state: State<'_, AppState>) -> Result<usize, String> {
+    let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+    pending_approval_count(&db).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn resolve_approval(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+    decision: String,
+) -> Result<ApprovalResolutionResult, String> {
+    let parsed = ApprovalDecision::parse(&decision)?;
+    let mcp = load_mcp_manager(&state);
+    let res = resolve_and_execute_approval(&state.db, &mcp, id, parsed).await?;
+
+    if parsed == ApprovalDecision::ApproveScoped {
+        let config_path = state.config.paths.config_file();
+        let mut servers = load_raw_mcp_servers(&config_path).map_err(err_str)?;
+        if let Some(srv) = servers.get_mut(&res.approval.server_id) {
+            srv.permissions
+                .insert(res.approval.tool_name.clone(), ToolPermission::Allow);
+            let _ = update_mcp_server_in_file(&config_path, &res.approval.server_id, srv)
+                .map_err(err_str)?;
+        }
+
+        // Also update the requesting agent's scoped tool override if present.
+        let agents_dir = state.config.paths.agents_dir();
+        if let Ok((reg, _)) = AgentRegistry::load_dir(&agents_dir)
+            && let Ok(agent) = reg.get(&res.approval.agent_id)
+        {
+            let mut updated_agent = agent.clone();
+            let scoped_key = format!("{}:{}", res.approval.server_id, res.approval.tool_name);
+            updated_agent
+                .meta
+                .tool_permissions
+                .insert(scoped_key, ToolPermission::Allow);
+            let _ = AgentRegistry::save_agent(&agents_dir, &updated_agent);
+        }
+    }
+
+    let _ = app.emit("approval:resolved", &res.approval);
+    Ok(res)
 }
 
 #[cfg(test)]

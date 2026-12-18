@@ -100,6 +100,9 @@ pub fn run() {
             commands::test_mcp_connection,
             commands::list_mcp_tools,
             commands::update_mcp_server_config,
+            commands::list_approvals,
+            commands::resolve_approval,
+            commands::get_pending_approval_count,
         ]);
 
     if let Err(err) = builder.run(tauri::generate_context!()) {

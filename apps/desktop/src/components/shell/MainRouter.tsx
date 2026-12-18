@@ -6,11 +6,11 @@ import type {
 } from "../../lib/nexus";
 import type { RouteId, SettingsSection } from "../../routes";
 import { AgentsView } from "../../views/AgentsView";
+import { ApprovalsView } from "../../views/ApprovalsView";
 import { ChatView } from "../../views/ChatView";
 import { KnowledgeView } from "../../views/KnowledgeView";
 import { SettingsView } from "../../views/SettingsView";
 import {
-  ApprovalsShellView,
   OverviewView,
   ProjectsShellView,
   TasksShellView,
@@ -26,6 +26,7 @@ interface MainRouterProps {
   memories: MemoryEntry[];
   budget: BudgetStatus[];
   providersStatus: ProvidersStatus | null;
+  pendingApprovals: number;
   onNavigate: (route: RouteId) => void;
   onSelectSettingsSection: (section: SettingsSection) => void;
   onSelectAgent: (name: string | null) => void;
@@ -34,6 +35,7 @@ interface MainRouterProps {
   onRefreshAgents: () => Promise<void>;
   onRefreshMemories: () => Promise<void>;
   onRefreshTelemetry: () => Promise<void>;
+  onRefreshApprovals: () => Promise<void>;
 }
 
 export function MainRouter({
@@ -46,6 +48,7 @@ export function MainRouter({
   memories,
   budget,
   providersStatus,
+  pendingApprovals,
   onNavigate,
   onSelectSettingsSection,
   onSelectAgent,
@@ -54,13 +57,16 @@ export function MainRouter({
   onRefreshAgents,
   onRefreshMemories,
   onRefreshTelemetry,
+  onRefreshApprovals,
 }: MainRouterProps) {
   return (
     <main className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-canvas">
       {route === "overview" && (
         <OverviewView
           agentCount={agents.length}
+          pendingApprovals={pendingApprovals}
           onOpenChat={() => onNavigate("chat")}
+          onOpenApprovals={() => onNavigate("approvals")}
         />
       )}
       {route === "chat" && (
@@ -71,6 +77,7 @@ export function MainRouter({
           models={providersStatus?.models ?? null}
           temporaryChat={temporaryChat}
           onAfterSend={onRefreshTelemetry}
+          onOpenApprovals={() => onNavigate("approvals")}
         />
       )}
       {route === "agents" && (
@@ -84,7 +91,9 @@ export function MainRouter({
         />
       )}
       {route === "tasks" && <TasksShellView />}
-      {route === "approvals" && <ApprovalsShellView />}
+      {route === "approvals" && (
+        <ApprovalsView onResolved={onRefreshApprovals} />
+      )}
       {route === "projects" && <ProjectsShellView />}
       {route === "knowledge" && (
         <KnowledgeView

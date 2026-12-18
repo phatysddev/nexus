@@ -6,6 +6,7 @@
 //!
 
 pub mod agents;
+pub mod approvals;
 pub mod brain;
 pub mod config;
 pub mod db;

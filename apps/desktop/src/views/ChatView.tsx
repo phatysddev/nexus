@@ -15,12 +15,14 @@ import {
   Paperclip,
   RefreshCw,
   RotateCcw,
+  ShieldAlert,
   Sparkles,
   Wrench,
   X,
 } from "lucide-react";
 import {
   type AgentSummary,
+  type ApprovalRecord,
   type ChatMessage,
   type ModelTiers,
   type SourceCitation,
@@ -54,6 +56,7 @@ interface UiMessage {
   statusMessage?: string | null;
   toolCalls?: ToolCallTrace[];
   citations?: SourceCitation[];
+  pendingApprovals?: ApprovalRecord[];
 }
 
 function formatAgentDisplayName(slug: string): string {
@@ -254,6 +257,7 @@ interface ChatViewProps {
   models: ModelTiers | null;
   temporaryChat: boolean;
   onAfterSend: () => Promise<void>;
+  onOpenApprovals?: () => void;
 }
 
 function newId(): string {
@@ -267,6 +271,7 @@ export function ChatView({
   models,
   temporaryChat,
   onAfterSend,
+  onOpenApprovals,
 }: ChatViewProps) {
   const [conversationId, setConversationId] = useState<string>(() => newId());
   const [messages, setMessages] = useState<UiMessage[]>([]);
@@ -410,6 +415,7 @@ export function ChatView({
             statusMessage: res.statusMessage,
             toolCalls: res.toolCalls,
             citations: res.citations,
+            pendingApprovals: res.pendingApprovals,
           },
         ]);
       } else {
@@ -644,6 +650,56 @@ export function ChatView({
                   {/* Assistant Body */}
                   <div className="rounded-xl border border-border-subtle bg-surface px-4 py-3.5 text-[13px] leading-relaxed text-primary">
                     <MarkdownMessage content={msg.content} />
+
+                    {/* Awaiting Approval Card */}
+                    {msg.pendingApprovals && msg.pendingApprovals.length > 0 && (
+                      <div className="mt-3.5 rounded-xl border border-amber/35 bg-amber-bg p-3.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 text-xs font-semibold text-amber">
+                            <ShieldAlert
+                              className="h-4 w-4 shrink-0"
+                              strokeWidth={1.75}
+                            />
+                            <span>Awaiting approval</span>
+                          </div>
+                          <StatusPill
+                            tone="amber"
+                            label={
+                              msg.pendingApprovals[0].riskLevel === "high"
+                                ? "High Risk · External Write"
+                                : "Medium Risk"
+                            }
+                          />
+                        </div>
+
+                        <div className="mt-2 space-y-1 text-xs text-primary">
+                          {msg.pendingApprovals.map((ap) => (
+                            <div
+                              key={ap.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber/20 bg-surface/80 px-3 py-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-medium">
+                                  {ap.actionLabel}
+                                </div>
+                                <div className="truncate font-mono text-[11px] text-secondary">
+                                  {ap.destination} · {ap.runId}
+                                </div>
+                              </div>
+                              {onOpenApprovals && (
+                                <button
+                                  type="button"
+                                  onClick={onOpenApprovals}
+                                  className="shrink-0 rounded-lg bg-amber px-2.5 py-1 text-[11px] font-semibold text-canvas hover:opacity-90"
+                                >
+                                  Review in Approvals
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     {/* Source Citation Chips */}
                     {msg.citations && msg.citations.length > 0 && (

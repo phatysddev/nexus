@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { MainRouter } from "./components/shell/MainRouter";
 import { Sidebar } from "./components/shell/Sidebar";
 import { TopBar } from "./components/shell/TopBar";
@@ -9,6 +10,7 @@ import {
   type ProvidersStatus,
   getBudgetStatus,
   getCoreVersion,
+  getPendingApprovalCount,
   getProvidersStatus,
   isTauriRuntime,
   listAgents,
@@ -30,6 +32,7 @@ function App() {
   const [budget, setBudget] = useState<BudgetStatus[]>([]);
   const [providersStatus, setProvidersStatus] =
     useState<ProvidersStatus | null>(null);
+  const [pendingApprovals, setPendingApprovals] = useState<number>(0);
 
   const inTauri = isTauriRuntime();
   const initialSelectionDone = useRef(false);
@@ -60,15 +63,26 @@ function App() {
     }
   }, [inTauri]);
 
+  const refreshApprovals = useCallback(async () => {
+    if (!inTauri) return;
+    try {
+      setPendingApprovals(await getPendingApprovalCount());
+    } catch {
+      // Handled per-view.
+    }
+  }, [inTauri]);
+
   const refreshTelemetry = useCallback(async () => {
     if (!inTauri) return;
     try {
-      const [b, p] = await Promise.all([
+      const [b, p, count] = await Promise.all([
         getBudgetStatus(),
         getProvidersStatus(),
+        getPendingApprovalCount(),
       ]);
       setBudget(b);
       setProvidersStatus(p);
+      setPendingApprovals(count);
     } catch {
       // Handled per-view.
     }
@@ -81,11 +95,34 @@ function App() {
     void refreshMemories();
     void refreshTelemetry();
 
+    let unlistenCreated: (() => void) | null = null;
+    let unlistenResolved: (() => void) | null = null;
+    void listen("approval:created", () => {
+      void refreshApprovals();
+    }).then((fn) => {
+      unlistenCreated = fn;
+    });
+    void listen("approval:resolved", () => {
+      void refreshApprovals();
+    }).then((fn) => {
+      unlistenResolved = fn;
+    });
+
     const timer = window.setInterval(() => {
       void refreshTelemetry();
     }, 30_000);
-    return () => window.clearInterval(timer);
-  }, [inTauri, refreshAgents, refreshMemories, refreshTelemetry]);
+    return () => {
+      window.clearInterval(timer);
+      unlistenCreated?.();
+      unlistenResolved?.();
+    };
+  }, [
+    inTauri,
+    refreshAgents,
+    refreshApprovals,
+    refreshMemories,
+    refreshTelemetry,
+  ]);
 
   function handleNavigate(route: RouteId) {
     if (route !== "agents") {
@@ -116,7 +153,7 @@ function App() {
         onNavigate={handleNavigate}
         onOpenSettings={handleOpenSettings}
         version={coreVersion}
-        pendingApprovals={0}
+        pendingApprovals={pendingApprovals}
       />
 
       {/* Layer 2 & 3: Top Bar + Main Content Router */}
@@ -139,6 +176,7 @@ function App() {
           memories={memories}
           budget={budget}
           providersStatus={providersStatus}
+          pendingApprovals={pendingApprovals}
           onNavigate={handleNavigate}
           onSelectSettingsSection={setSettingsSection}
           onSelectAgent={setSelectedAgent}
@@ -147,6 +185,7 @@ function App() {
           onRefreshAgents={refreshAgents}
           onRefreshMemories={refreshMemories}
           onRefreshTelemetry={refreshTelemetry}
+          onRefreshApprovals={refreshApprovals}
         />
       </div>
     </div>

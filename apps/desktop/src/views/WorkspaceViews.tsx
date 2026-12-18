@@ -17,10 +17,14 @@ import {
 
 export function OverviewView({
   agentCount,
+  pendingApprovals = 0,
   onOpenChat,
+  onOpenApprovals,
 }: {
   agentCount: number;
+  pendingApprovals?: number;
   onOpenChat: () => void;
+  onOpenApprovals?: () => void;
 }) {
   return (
     <div className="flex-1 overflow-y-auto px-6 py-6">
@@ -63,8 +67,11 @@ export function OverviewView({
             },
             {
               label: "Pending approval",
-              value: "0",
-              hint: "Governed actions clear",
+              value: String(pendingApprovals),
+              hint:
+                pendingApprovals > 0
+                  ? "Awaiting your review in Approvals"
+                  : "Governed actions clear",
             },
           ].map((kpi) => (
             <div
@@ -111,12 +118,24 @@ export function OverviewView({
             <section className="rounded-xl border border-border-subtle bg-surface p-5">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-medium text-primary">Needs you</h2>
-                <StatusPill tone="mint" label="0 pending" />
+                <StatusPill
+                  tone={pendingApprovals > 0 ? "amber" : "mint"}
+                  label={`${pendingApprovals} pending`}
+                />
               </div>
               <p className="mt-3 text-[13px] text-secondary">
                 Actions configured with the <span className="text-amber">Ask</span>{" "}
                 policy pause here for your review.
               </p>
+              {pendingApprovals > 0 && onOpenApprovals && (
+                <button
+                  type="button"
+                  onClick={onOpenApprovals}
+                  className="mt-3 rounded-lg border border-amber/30 bg-amber-bg px-3 py-1.5 text-xs font-medium text-amber hover:opacity-90"
+                >
+                  Open Approvals Inbox →
+                </button>
+              )}
             </section>
 
             <section className="rounded-xl border border-border-subtle bg-surface p-5">

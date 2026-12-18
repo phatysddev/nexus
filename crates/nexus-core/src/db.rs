@@ -50,6 +50,34 @@ CREATE TABLE IF NOT EXISTS messages (
     cost_usd        REAL    NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
+
+CREATE TABLE IF NOT EXISTS approvals (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id       TEXT    NOT NULL,
+    agent_id     TEXT    NOT NULL,
+    project_name TEXT    NOT NULL DEFAULT 'Personal Workspace',
+    server_id    TEXT    NOT NULL,
+    tool_name    TEXT    NOT NULL,
+    action_label TEXT    NOT NULL,
+    destination  TEXT    NOT NULL,
+    risk_level   TEXT    NOT NULL,
+    status       TEXT    NOT NULL DEFAULT 'pending',
+    payload_json TEXT    NOT NULL DEFAULT '{}',
+    created_at   INTEGER NOT NULL,
+    resolved_at  INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_approvals_status_created ON approvals(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts          INTEGER NOT NULL,
+    approval_id INTEGER,
+    agent_id    TEXT    NOT NULL,
+    action      TEXT    NOT NULL,
+    outcome     TEXT    NOT NULL,
+    detail      TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON audit_log(ts DESC);
 "#;
 
 pub fn now_unix() -> i64 {
@@ -273,6 +301,10 @@ impl Database {
 
     pub fn pricing_mut(&mut self) -> &mut Pricing {
         &mut self.pricing
+    }
+
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
     }
 
     /// Records usage at the current time, computing cost from the pricing table.

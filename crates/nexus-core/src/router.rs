@@ -18,6 +18,10 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::approvals::{
+    ApprovalRecord, NewApproval, build_approval_payload, classify_tool_approval, create_approval,
+    record_audit_log,
+};
 use crate::config::{
     BudgetConfig, Config, KeySource, ModelTiers, NexusConfig, ResolvedConfig, ToolPermission,
 };
@@ -297,6 +301,9 @@ pub enum RouterError {
 /// Request for a Native Agent run with MCP tool calling and execution limits.
 #[derive(Debug, Clone)]
 pub struct AgenticChatRequest {
+    pub agent_id: Option<String>,
+    pub run_id: Option<String>,
+    pub project_name: Option<String>,
     pub tier: Tier,
     pub model: Option<String>,
     pub temperature: Option<f32>,
@@ -323,6 +330,7 @@ pub struct AgenticChatResponse {
     pub tool_calls: Vec<ToolCallTrace>,
     pub citations: Vec<SourceCitation>,
     pub status_message: Option<String>,
+    pub pending_approvals: Vec<ApprovalRecord>,
 }
 
 impl RouterError {
@@ -659,6 +667,18 @@ impl Router {
         let mut tool_calls_executed: u32 = 0;
         let mut traces: Vec<ToolCallTrace> = Vec::new();
         let mut citations_by_server: BTreeMap<String, SourceCitation> = BTreeMap::new();
+        let run_id = req
+            .run_id
+            .clone()
+            .unwrap_or_else(|| format!("Run #{:04}", crate::db::now_unix() % 10000));
+        let agent_id = req
+            .agent_id
+            .clone()
+            .unwrap_or_else(|| "native-agent".to_string());
+        let project_name = req
+            .project_name
+            .clone()
+            .unwrap_or_else(|| "Personal Workspace".to_string());
 
         let max_turns = req.max_tool_calls.saturating_add(4);
         for turn in 0..max_turns {
@@ -779,6 +799,7 @@ impl Router {
                     tool_calls: traces,
                     citations,
                     status_message,
+                    pending_approvals: Vec::new(),
                 });
             }
 
@@ -792,6 +813,7 @@ impl Router {
             }
 
             let mut gemini_response_parts = Vec::new();
+            let mut pending_approvals_created: Vec<ApprovalRecord> = Vec::new();
             for (call_id, fn_name, args) in calls {
                 tool_calls_executed += 1;
                 if tool_calls_executed > req.max_tool_calls {
@@ -816,13 +838,52 @@ impl Router {
                             })
                         }
                         ToolPermission::Ask => {
+                            let (action_label, destination, risk_level) = classify_tool_approval(
+                                &binding.server_id,
+                                &binding.tool_name,
+                                &args,
+                            );
+                            let payload_json = build_approval_payload(
+                                &binding.server_id,
+                                &binding.tool_name,
+                                &args,
+                            );
+                            let approval = {
+                                let db = self.db();
+                                let rec = create_approval(
+                                    &db,
+                                    NewApproval {
+                                        run_id: run_id.clone(),
+                                        agent_id: agent_id.clone(),
+                                        project_name: project_name.clone(),
+                                        server_id: binding.server_id.clone(),
+                                        tool_name: binding.tool_name.clone(),
+                                        action_label: action_label.clone(),
+                                        destination: destination.clone(),
+                                        risk_level,
+                                        payload_json,
+                                    },
+                                )?;
+                                let action_key =
+                                    format!("{}:{}", binding.server_id, binding.tool_name);
+                                record_audit_log(
+                                    &db,
+                                    Some(rec.id),
+                                    &agent_id,
+                                    &action_key,
+                                    "awaiting_approval",
+                                    &format!("Queued approval #{} for {destination}", rec.id),
+                                )?;
+                                rec
+                            };
                             traces.push(ToolCallTrace {
                                 server_id: binding.server_id.clone(),
                                 tool_name: binding.tool_name.clone(),
                                 status: "approval_required".into(),
                                 source_count: None,
-                                summary: "Paused — requires explicit user approval".into(),
+                                summary: format!("Paused — queued Approval #{}", approval.id),
                             });
+                            pending_approvals_created.push(approval);
                             json!({
                                 "error": "approval_required",
                                 "message": format!("Tool `{}` on `{}` requires user approval before execution.", binding.tool_name, binding.server_id)
@@ -899,6 +960,32 @@ impl Router {
                         }
                     }));
                 }
+            }
+
+            if !pending_approvals_created.is_empty() {
+                let citations: Vec<SourceCitation> = citations_by_server.into_values().collect();
+                let summary_lines: Vec<String> = pending_approvals_created
+                    .iter()
+                    .map(|a| format!("- **{}** (`{}:{}`) → {}", a.action_label, a.server_id, a.tool_name, a.destination))
+                    .collect();
+                let content = format!(
+                    "Execution paused for Governed Autonomy review.\n\n**Awaiting approval:**\n{}",
+                    summary_lines.join("\n")
+                );
+                let count = pending_approvals_created.len();
+                return Ok(AgenticChatResponse {
+                    content,
+                    model: active_model.to_string(),
+                    requested_tier: req.tier,
+                    tier: active_tier,
+                    usage: total_usage,
+                    cost_usd: total_cost_usd,
+                    fell_back,
+                    tool_calls: traces,
+                    citations,
+                    status_message: Some(format!("Awaiting approval · {count} action(s) paused")),
+                    pending_approvals: pending_approvals_created,
+                });
             }
 
             if active_model.provider == "gemini" && !gemini_response_parts.is_empty() {
@@ -2380,6 +2467,9 @@ mod tests {
             .router
             .chat_with_mcp(
                 AgenticChatRequest {
+                    agent_id: Some("my-subscription".into()),
+                    run_id: Some("Run #0100".into()),
+                    project_name: None,
                     tier: Tier::Primary,
                     model: None,
                     temperature: Some(0.2),
@@ -2451,6 +2541,9 @@ mod tests {
             .router
             .chat_with_mcp(
                 AgenticChatRequest {
+                    agent_id: None,
+                    run_id: None,
+                    project_name: None,
                     tier: Tier::Primary,
                     model: None,
                     temperature: None,
@@ -2472,6 +2565,9 @@ mod tests {
             .router
             .chat_with_mcp(
                 AgenticChatRequest {
+                    agent_id: None,
+                    run_id: None,
+                    project_name: None,
                     tier: Tier::Primary,
                     model: None,
                     temperature: None,
@@ -2490,5 +2586,71 @@ mod tests {
             err_budget,
             RouterError::ExecutionBudgetExceeded { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn chat_with_mcp_halts_and_queues_approval_for_ask_tool() {
+        let f = fixture().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_sheets",
+                            "type": "function",
+                            "function": {
+                                "name": "google_sheets__append_rows",
+                                "arguments": "{\"spreadsheetId\":\"sub_sheet\",\"range\":\"Sheet1!A1\",\"values\":[[\"Netflix\",\"419.00 THB\"]]}"
+                            }
+                        }]
+                    }
+                }],
+                "usage": { "prompt_tokens": 600, "completion_tokens": 50 }
+            })))
+            .expect(1)
+            .mount(&f.server)
+            .await;
+
+        let mcp = McpManager::from_config(&NexusConfig::default());
+        let resp = f
+            .router
+            .chat_with_mcp(
+                AgenticChatRequest {
+                    agent_id: Some("my-subscription".into()),
+                    run_id: Some("Run #0421".into()),
+                    project_name: Some("Personal Finance".into()),
+                    tier: Tier::Primary,
+                    model: None,
+                    temperature: Some(0.2),
+                    messages: vec![ChatMessage::user("Export my subscriptions to Google Sheets")],
+                    mcp_servers: vec!["google-sheets".into()],
+                    tool_permissions: BTreeMap::from([(
+                        "google-sheets:append_rows".into(),
+                        ToolPermission::Ask,
+                    )]),
+                    max_tool_calls: 5,
+                    execution_budget_usd: Some(0.50),
+                    background: false,
+                },
+                &mcp,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.pending_approvals.len(), 1);
+        let a = &resp.pending_approvals[0];
+        assert_eq!(a.agent_id, "my-subscription");
+        assert_eq!(a.run_id, "Run #0421");
+        assert_eq!(a.server_id, "google-sheets");
+        assert_eq!(a.tool_name, "append_rows");
+        assert_eq!(a.status, crate::approvals::ApprovalStatus::Pending);
+        assert_eq!(a.risk_level, crate::approvals::RiskLevel::High);
+        assert!(resp.status_message.as_deref().unwrap().contains("Awaiting approval"));
+
+        let db = f.db.lock().unwrap();
+        assert_eq!(crate::approvals::pending_approval_count(&db).unwrap(), 1);
     }
 }
