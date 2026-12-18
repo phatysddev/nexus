@@ -29,6 +29,7 @@ pub struct AgenticChatRequest {
     pub max_tool_calls: u32,
     pub execution_budget_usd: Option<f64>,
     pub background: bool,
+    pub local_only: bool,
 }
 
 /// Response from [`Router::chat_with_mcp`], including accumulated usage, traces, and citations.
@@ -84,9 +85,15 @@ impl Router {
             max_tool_calls: req.max_tool_calls,
             execution_budget_usd: req.execution_budget_usd,
         };
+        let local_only = self.is_local_only(req.local_only);
         let fallback = self.config.models.fallback.clone();
-        let (tier, model) =
-            self.select(req.tier, req.model.as_deref(), &fallback, req.background)?;
+        let (tier, model) = self.select_with_policy(
+            req.tier,
+            req.model.as_deref(),
+            &fallback,
+            req.background,
+            local_only,
+        )?;
 
         // Discover tools from configured MCP servers and build a sanitized function table.
         struct ToolBinding {
@@ -155,6 +162,17 @@ impl Router {
             })
             .collect();
 
+        let anthropic_tools: Vec<Value> = bindings
+            .iter()
+            .map(|(fn_name, b)| {
+                json!({
+                    "name": fn_name,
+                    "description": format!("[{}:{} | policy: {}] {}", b.server_id, b.tool_name, b.permission.as_str(), b.description),
+                    "input_schema": b.input_schema,
+                })
+            })
+            .collect();
+
         let mut active_model = model;
         let mut active_tier = tier;
         let mut fell_back = tier == Tier::Fallback;
@@ -169,6 +187,19 @@ impl Router {
             .iter()
             .filter(|m| m.role == Role::System)
             .map(|m| m.content.clone())
+            .collect();
+        let mut anthropic_messages: Vec<Value> = req
+            .messages
+            .iter()
+            .filter(|m| m.role != Role::System)
+            .map(|m| {
+                let role = if m.role == Role::Assistant {
+                    "assistant"
+                } else {
+                    "user"
+                };
+                json!({ "role": role, "content": m.content })
+            })
             .collect();
         let mut gemini_contents: Vec<Value> = req
             .messages
@@ -207,6 +238,11 @@ impl Router {
             if stop.stopped() {
                 return Err(RouterError::Stopped);
             }
+            if local_only && active_model.provider != "ollama" {
+                return Err(RouterError::LocalOnlyPolicyBlocked(format!(
+                    "Outbound call to `{active_model}` blocked by Local-only privacy mode."
+                )));
+            }
             let step_res = match active_model.provider.as_str() {
                 "openai" => {
                     self.openai_tool_turn(
@@ -227,44 +263,94 @@ impl Router {
                     )
                     .await
                 }
+                "anthropic" => {
+                    self.anthropic_tool_turn(
+                        &active_model,
+                        &system_prompt,
+                        &anthropic_messages,
+                        &anthropic_tools,
+                        req.temperature,
+                    )
+                    .await
+                }
+                "ollama" => {
+                    self.ollama_tool_turn(
+                        &active_model,
+                        &openai_messages,
+                        &openai_tools,
+                        req.temperature,
+                    )
+                    .await
+                }
                 other => Err(RouterError::UnsupportedProvider(other.to_string())),
             };
 
             let turn_out = match step_res {
                 Ok(out) => out,
-                Err(err) if turn == 0 => match self.fallback_for(&err, &active_model, &fallback) {
-                    Some(fb) => {
-                        tracing::warn!(error = %crate::redact::redact(&err.to_string()), from = %crate::redact::redact(&active_model.to_string()), to = %crate::redact::redact(&fb.to_string()), "agentic chat failed; falling back");
-                        active_model = fb;
-                        active_tier = Tier::Fallback;
-                        fell_back = true;
-                        match active_model.provider.as_str() {
-                            "openai" => {
-                                self.openai_tool_turn(
-                                    &active_model,
-                                    &openai_messages,
-                                    &openai_tools,
-                                    req.temperature,
-                                )
-                                .await?
-                            }
-                            "gemini" => {
-                                self.gemini_tool_turn(
-                                    &active_model,
-                                    &system_prompt,
-                                    &gemini_contents,
-                                    &gemini_decls,
-                                    req.temperature,
-                                )
-                                .await?
-                            }
-                            other => {
-                                return Err(RouterError::UnsupportedProvider(other.to_string()));
+                Err(err) if local_only => {
+                    return Err(match err {
+                        e @ RouterError::LocalOnlyPolicyBlocked(_) => e,
+                        other => RouterError::LocalOnlyPolicyBlocked(format!(
+                            "Local-only privacy mode blocked cloud providers and Ollama is unavailable: {other}"
+                        )),
+                    });
+                }
+                Err(err) if turn == 0 => {
+                    match self.fallback_for_policy(&err, &active_model, &fallback, local_only) {
+                        Some(fb) => {
+                            tracing::warn!(error = %crate::redact::redact(&err.to_string()), from = %crate::redact::redact(&active_model.to_string()), to = %crate::redact::redact(&fb.to_string()), "agentic chat failed; falling back");
+                            active_model = fb;
+                            active_tier = Tier::Fallback;
+                            fell_back = true;
+                            match active_model.provider.as_str() {
+                                "openai" => {
+                                    self.openai_tool_turn(
+                                        &active_model,
+                                        &openai_messages,
+                                        &openai_tools,
+                                        req.temperature,
+                                    )
+                                    .await?
+                                }
+                                "gemini" => {
+                                    self.gemini_tool_turn(
+                                        &active_model,
+                                        &system_prompt,
+                                        &gemini_contents,
+                                        &gemini_decls,
+                                        req.temperature,
+                                    )
+                                    .await?
+                                }
+                                "anthropic" => {
+                                    self.anthropic_tool_turn(
+                                        &active_model,
+                                        &system_prompt,
+                                        &anthropic_messages,
+                                        &anthropic_tools,
+                                        req.temperature,
+                                    )
+                                    .await?
+                                }
+                                "ollama" => {
+                                    self.ollama_tool_turn(
+                                        &active_model,
+                                        &openai_messages,
+                                        &openai_tools,
+                                        req.temperature,
+                                    )
+                                    .await?
+                                }
+                                other => {
+                                    return Err(RouterError::UnsupportedProvider(
+                                        other.to_string(),
+                                    ));
+                                }
                             }
                         }
+                        None => return Err(err),
                     }
-                    None => return Err(err),
-                },
+                }
                 Err(err) => return Err(err),
             };
 
@@ -324,14 +410,15 @@ impl Router {
 
             let calls = maybe_calls.unwrap_or_default();
             if let Some(assistant_msg) = maybe_assistant_msg {
-                if active_model.provider == "openai" {
-                    openai_messages.push(assistant_msg);
-                } else {
-                    gemini_contents.push(assistant_msg);
+                match active_model.provider.as_str() {
+                    "openai" | "ollama" => openai_messages.push(assistant_msg),
+                    "anthropic" => anthropic_messages.push(assistant_msg),
+                    _ => gemini_contents.push(assistant_msg),
                 }
             }
 
             let mut gemini_response_parts = Vec::new();
+            let mut anthropic_tool_results = Vec::new();
             let mut pending_approvals_created: Vec<ApprovalRecord> = Vec::new();
             for ToolCall {
                 id: call_id,
@@ -455,19 +542,35 @@ impl Router {
                     json!({ "error": "unknown_tool", "message": format!("Unknown tool `{fn_name}`") })
                 };
 
-                if active_model.provider == "openai" {
-                    openai_messages.push(json!({
-                        "role": "tool",
-                        "tool_call_id": call_id,
-                        "content": tool_payload.to_string(),
-                    }));
-                } else {
-                    gemini_response_parts.push(json!({
-                        "functionResponse": {
-                            "name": fn_name,
-                            "response": { "result": tool_payload }
-                        }
-                    }));
+                match active_model.provider.as_str() {
+                    "openai" => {
+                        openai_messages.push(json!({
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": tool_payload.to_string(),
+                        }));
+                    }
+                    "ollama" => {
+                        openai_messages.push(json!({
+                            "role": "tool",
+                            "content": tool_payload.to_string(),
+                        }));
+                    }
+                    "anthropic" => {
+                        anthropic_tool_results.push(json!({
+                            "type": "tool_result",
+                            "tool_use_id": call_id,
+                            "content": tool_payload.to_string(),
+                        }));
+                    }
+                    _ => {
+                        gemini_response_parts.push(json!({
+                            "functionResponse": {
+                                "name": fn_name,
+                                "response": { "result": tool_payload }
+                            }
+                        }));
+                    }
                 }
             }
 
@@ -506,6 +609,12 @@ impl Router {
                 gemini_contents.push(json!({
                     "role": "user",
                     "parts": gemini_response_parts,
+                }));
+            }
+            if active_model.provider == "anthropic" && !anthropic_tool_results.is_empty() {
+                anthropic_messages.push(json!({
+                    "role": "user",
+                    "content": anthropic_tool_results,
                 }));
             }
         }
@@ -569,6 +678,8 @@ pub struct ChatInput {
     pub model: Option<String>,
     #[serde(default)]
     pub temporary: bool,
+    #[serde(default)]
+    pub local_only: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -683,8 +794,9 @@ impl NexusRuntime {
 
         let mut req = ChatRequest::new(tier, messages);
         req.model = input.model.filter(|m| !m.trim().is_empty());
+        req.local_only = input.local_only;
 
-        let resp = self.router.chat(req).await?;
+        let resp = self.router().chat(req).await?;
 
         maybe_store_message(
             &self.db,
@@ -786,7 +898,8 @@ impl NexusRuntime {
             });
         let mut enhancer_req = ChatRequest::new(Tier::Primary, messages);
         enhancer_req.model = enhancer_model;
-        let enhanced = self.router.chat(enhancer_req).await?;
+        let router = self.router();
+        let enhanced = router.chat(enhancer_req).await?;
 
         let style_prompt = input
             .style_prompt
@@ -814,13 +927,13 @@ impl NexusRuntime {
                     .and_then(|a| a.meta.image_model.clone())
             });
 
-        let img = self
-            .router
+        let img = router
             .generate_image(ImageRequest {
                 prompt: final_prompt.clone(),
                 model: image_model,
                 size: input.size.filter(|s| !s.trim().is_empty()),
                 background: false,
+                local_only: false,
             })
             .await?;
 
@@ -975,9 +1088,9 @@ impl NexusRuntime {
 
         if agent.archetype() == AgentArchetype::Native && !agent.meta.mcp_servers.is_empty() {
             let mcp = self.mcp();
+            let router = self.router();
             let run_id = format!("Run #{:04}", now_unix() % 10000);
-            let resp = self
-                .router
+            let resp = router
                 .chat_with_mcp(
                     AgenticChatRequest {
                         agent_id: Some(agent.name.clone()),
@@ -992,6 +1105,7 @@ impl NexusRuntime {
                         max_tool_calls: agent.meta.max_tool_calls.unwrap_or(8),
                         execution_budget_usd: agent.meta.execution_budget_usd,
                         background: false,
+                        local_only: false,
                     },
                     &mcp,
                 )
@@ -1087,7 +1201,7 @@ impl NexusRuntime {
 
         let mut req = ChatRequest::new(tier, messages);
         req.model = agent.meta.model.clone();
-        let resp = self.router.chat(req).await?;
+        let resp = self.router().chat(req).await?;
 
         maybe_store_message(
             &self.db,

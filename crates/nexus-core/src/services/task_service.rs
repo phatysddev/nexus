@@ -142,13 +142,14 @@ impl NexusRuntime {
                 .iter()
                 .any(|a| a.is_enabled() && a.meta.adapter.is_some());
 
+        let router = self.router();
         let plan = build_execution_plan(PlanContext {
             goal_prompt: &input.goal_prompt,
             project_id: input.project_id.as_deref(),
             projects: &projects,
             agents: &agents,
             brain: &self.brain,
-            router: Some(&self.router),
+            router: Some(router.as_ref()),
             fallback_workspace: cfg.paths.root(),
             planning_model: &cfg.config.models.planning,
             synthetic,

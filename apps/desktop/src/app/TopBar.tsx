@@ -12,6 +12,7 @@ interface TopBarProps {
   settingsSection: SettingsSection;
   subBreadcrumb?: string | null;
   temporaryChat: boolean;
+  localOnlyActive: boolean;
   onToggleTemporaryChat: (next: boolean) => void;
 }
 
@@ -28,6 +29,7 @@ export function TopBar({
   settingsSection,
   subBreadcrumb,
   temporaryChat,
+  localOnlyActive,
   onToggleTemporaryChat,
 }: TopBarProps) {
   const baseSegments = getBreadcrumb(route, settingsSection);
@@ -99,7 +101,11 @@ export function TopBar({
         )}
 
         <StatusPill tone="mint" dot label="Local Runtime: Running" />
-        <StatusPill tone="neutral" label="Local-only" />
+        <StatusPill
+          tone={localOnlyActive ? "mint" : "neutral"}
+          dot={localOnlyActive}
+          label={localOnlyActive ? "Local-only" : "Cloud + Local"}
+        />
       </div>
     </header>
   );

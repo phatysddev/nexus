@@ -260,6 +260,11 @@ impl Default for Pricing {
                 "gemini/gemini-2.5-flash-image".into(),
                 p(0.0, 0.0, 0.0, 0.039),
             ),
+            ("anthropic/claude-sonnet-4-20250514".into(), p(3.00, 0.30, 15.00, 0.0)),
+            ("anthropic/claude-3-7-sonnet-latest".into(), p(3.00, 0.30, 15.00, 0.0)),
+            ("anthropic/claude-3-5-sonnet-latest".into(), p(3.00, 0.30, 15.00, 0.0)),
+            ("anthropic/claude-3-5-haiku-latest".into(), p(0.80, 0.08, 4.00, 0.0)),
+            ("anthropic/claude-opus-4-20250514".into(), p(15.00, 1.50, 75.00, 0.0)),
         ]);
         Self {
             prices,
@@ -274,6 +279,14 @@ impl Pricing {
     }
 
     pub fn price(&self, model: &str) -> ModelPrice {
+        if model.starts_with("ollama/") {
+            return ModelPrice {
+                input_per_m: 0.0,
+                cached_input_per_m: 0.0,
+                output_per_m: 0.0,
+                per_image: 0.0,
+            };
+        }
         self.prices.get(model).copied().unwrap_or_else(|| {
             tracing::warn!(model=%crate::redact::redact(model), "no price configured; using conservative estimate");
             self.unknown

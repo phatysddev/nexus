@@ -19,10 +19,29 @@ export interface ModelTiers {
   imageFallback: string;
 }
 
+export interface RoutingConfig {
+  modelAliases: Record<string, string>;
+  imageGen: string;
+  localInference: string;
+}
+
+export interface PrivacyConfig {
+  cloudModelUsage: boolean;
+  localOnlyRequests: boolean;
+}
+
+export type ProviderConnectionStatus =
+  | "connected"
+  | "available"
+  | "not_connected";
+
 export interface ProviderStatus {
   id: string;
   label: string;
   connected: boolean;
+  status: ProviderConnectionStatus;
+  enabled: boolean;
+  requiresApiKey: boolean;
   keySource: string | null;
   maskedKey: string | null;
   baseUrl: string | null;
@@ -36,7 +55,44 @@ export interface ProvidersStatus {
   authExists: boolean;
   authPermissionsOk: boolean;
   models: ModelTiers;
+  routing: RoutingConfig;
+  privacy: PrivacyConfig;
   providers: ProviderStatus[];
+}
+
+export interface OllamaModelInfo {
+  name: string;
+  modelId: string;
+  sizeBytes: number | null;
+  modifiedAt: string | null;
+  parameterSize: string | null;
+  quantizationLevel: string | null;
+  family: string | null;
+}
+
+export interface OllamaModelsResult {
+  available: boolean;
+  baseUrl: string;
+  models: OllamaModelInfo[];
+  message: string;
+}
+
+export interface UpdatePrivacyRoutingInput {
+  cloudModelUsage?: boolean;
+  localOnlyRequests?: boolean;
+  localInference?: string;
+  planningModel?: string;
+  primaryModel?: string;
+  imageGenModel?: string;
+}
+
+export interface ConfigureProviderInput {
+  provider: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  baseUrl?: string;
+  monthlyBudgetUsd?: number;
+  enabled?: boolean;
 }
 
 export interface ProviderTestResult {

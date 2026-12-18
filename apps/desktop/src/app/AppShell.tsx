@@ -39,6 +39,10 @@ function AppShell() {
 
   const inTauri = isTauriRuntime();
   const initialSelectionDone = useRef(false);
+  const localOnlyActive = Boolean(
+    providersStatus?.privacy?.localOnlyRequests ||
+      providersStatus?.privacy?.cloudModelUsage === false,
+  );
 
   const refreshAgents = useCallback(async () => {
     if (!inTauri) return;
@@ -185,6 +189,7 @@ function AppShell() {
           settingsSection={settingsSection}
           subBreadcrumb={subBreadcrumb}
           temporaryChat={temporaryChat}
+          localOnlyActive={localOnlyActive}
           onToggleTemporaryChat={setTemporaryChat}
         />
 

@@ -10,7 +10,9 @@ pub enum NexusError {
     #[error("{}", redact(&.0.to_string()))]
     Db(#[from] crate::db::DbError),
     #[error("{}", redact(&.0.to_string()))]
-    Router(#[from] crate::router::RouterError),
+    Router(crate::router::RouterError),
+    #[error("{}", redact(.0))]
+    LocalOnlyPolicyBlocked(String),
     #[error("{}", redact(&.0.to_string()))]
     Mcp(#[from] crate::mcp::McpError),
     #[error("{}", redact(&.0.to_string()))]
@@ -27,6 +29,17 @@ impl std::fmt::Debug for NexusError {
         std::fmt::Display::fmt(self, f)
     }
 }
+impl From<crate::router::RouterError> for NexusError {
+    fn from(err: crate::router::RouterError) -> Self {
+        match err {
+            crate::router::RouterError::LocalOnlyPolicyBlocked(msg) => {
+                Self::LocalOnlyPolicyBlocked(msg)
+            }
+            other => Self::Router(other),
+        }
+    }
+}
+
 impl From<String> for NexusError {
     fn from(s: String) -> Self {
         Self::Message(s)

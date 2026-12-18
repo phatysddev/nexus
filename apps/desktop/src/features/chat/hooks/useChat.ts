@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { type ChatMessage } from "../../../types";
-import { isTauriRuntime, planAndDispatchGoal, runAgent, runGenerativeAgent, sendChat } from "../api";
+import {
+  isTauriRuntime,
+  listOllamaModels,
+  planAndDispatchGoal,
+  runAgent,
+  runGenerativeAgent,
+  sendChat,
+} from "../api";
 import { type ChatViewProps, newId, type UiMessage } from "../chat";
 import { useArtifacts } from "./useArtifacts";
 
@@ -9,6 +16,8 @@ export function useChat({
   selectedAgent,
   onSelectAgent,
   models,
+  routing,
+  privacy,
   temporaryChat,
   initialDraft,
   onConsumeInitialDraft,
@@ -21,6 +30,7 @@ export function useChat({
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [selectedModel, setSelectedModel] = useState<string>("");
+  const [ollamaModelIds, setOllamaModelIds] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { copiedId, previewImage, setPreviewImage, handleCopyPath, handleReveal } =
@@ -28,6 +38,9 @@ export function useChat({
   const endRef = useRef<HTMLDivElement | null>(null);
 
   const inTauri = isTauriRuntime();
+  const localOnlyActive = Boolean(
+    privacy?.localOnlyRequests || privacy?.cloudModelUsage === false,
+  );
   const activeAgent = agents.find((a) => a.name === selectedAgent) ?? null;
   const enabledAgents = agents.filter((a) => a.enabled);
 
@@ -57,17 +70,43 @@ export function useChat({
     }
   }, [initialDraft, onConsumeInitialDraft]);
 
-  const modelChoices = Array.from(
+  useEffect(() => {
+    if (!inTauri) return;
+    void listOllamaModels()
+      .then((res) => setOllamaModelIds(res.models.map((m) => m.modelId)))
+      .catch(() => {});
+  }, [inTauri]);
+
+  useEffect(() => {
+    if (localOnlyActive && selectedModel && !selectedModel.startsWith("ollama/")) {
+      setSelectedModel("");
+    }
+  }, [localOnlyActive, selectedModel]);
+
+  const localChoices = Array.from(
     new Set(
-      [
-        models?.primary,
-        models?.triage,
-        models?.planning,
-        models?.multimodal,
-        models?.fallback,
-      ].filter((m): m is string => Boolean(m)),
+      [routing?.localInference, ...ollamaModelIds, "ollama/llama3.2"].filter(
+        (m): m is string => Boolean(m && m.startsWith("ollama/")),
+      ),
     ),
   );
+
+  const modelChoices = localOnlyActive
+    ? localChoices
+    : Array.from(
+        new Set(
+          [
+            models?.primary,
+            models?.triage,
+            models?.planning,
+            models?.multimodal,
+            models?.fallback,
+            "anthropic/claude-sonnet-4-20250514",
+            "anthropic/claude-3-5-haiku-latest",
+            ...localChoices,
+          ].filter((m): m is string => Boolean(m)),
+        ),
+      );
 
   const starterPrompt =
     activeAgent?.name === "pixel-gen-style"
@@ -211,6 +250,7 @@ export function useChat({
           messages: [...priorHistory, { role: "user", content: prompt }],
           model: selectedModel || undefined,
           temporary: temporaryChat,
+          localOnly: localOnlyActive,
         });
         setMessages((prev) => [
           ...prev,
@@ -252,7 +292,7 @@ export function useChat({
   }
 
   return {
-    selectedAgent, onSelectAgent, models, temporaryChat,
+    selectedAgent, onSelectAgent, models, routing, localOnlyActive, temporaryChat,
     onOpenApprovals, onOpenTasks, messages, setDraft, draft,
     selectedModel, setSelectedModel, sending, setError,
     error, copiedId, setPreviewImage, previewImage,

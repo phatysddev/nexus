@@ -62,6 +62,7 @@ export interface ChatInput {
   tier?: string;
   model?: string;
   temporary?: boolean;
+  localOnly?: boolean;
 }
 
 export interface RunAgentInput {

@@ -3,7 +3,9 @@ import {
   type ApprovalRecord,
   type GoalDispatchResult,
   type ModelTiers,
+  type PrivacyConfig,
   type Project,
+  type RoutingConfig,
   type SourceCitation,
   type ToolCallTrace,
 } from "../../types";
@@ -45,6 +47,8 @@ export interface ChatViewProps {
   selectedAgent: string | null;
   onSelectAgent: (name: string | null) => void;
   models: ModelTiers | null;
+  routing?: RoutingConfig | null;
+  privacy?: PrivacyConfig | null;
   temporaryChat: boolean;
   initialDraft?: string | null;
   onConsumeInitialDraft?: () => void;

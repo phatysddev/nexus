@@ -16,21 +16,30 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 
-/// The resolved config and raw-placeholder-aware manager are published together.
+/// The resolved config, raw-placeholder-aware manager, and live router are published together.
 pub(super) struct LiveConfig {
     pub(super) config: Config,
     pub(super) mcp: Arc<McpManager>,
+    pub(super) router: Arc<Router>,
 }
 
 impl LiveConfig {
-    fn new(config: Config) -> Self {
+    fn new(config: Config, db: Arc<Mutex<Database>>, fallback_router: Option<Arc<Router>>) -> Self {
         let mcp = match load_raw_mcp_servers(&config.paths.config_file()) {
             Ok(raw) => McpManager::with_raw_servers(&config.config, raw),
             Err(_) => McpManager::from_config(&config.config),
         };
+        let router = Router::from_config(&config, db)
+            .map(Arc::new)
+            .unwrap_or_else(|_| {
+                fallback_router.unwrap_or_else(|| {
+                    panic!("failed to construct initial NexusRuntime router")
+                })
+            });
         Self {
             config,
             mcp: Arc::new(mcp),
+            router,
         }
     }
 }
@@ -49,7 +58,7 @@ pub struct NexusRuntime {
 
     pub(super) brain: Brain,
     pub(super) db: Arc<Mutex<Database>>,
-    pub(super) router: Router,
+    pub(super) router: Arc<Router>,
 }
 
 impl NexusRuntime {
@@ -66,7 +75,7 @@ impl NexusRuntime {
 
         let db = Database::open(&config.paths.database_file())?;
         let db = Arc::new(Mutex::new(db));
-        let router = Router::from_config(&config, db.clone())?;
+        let router = Arc::new(Router::from_config(&config, db.clone())?);
 
         let mut logs = VecDeque::with_capacity(64);
         let started_at = now_unix();
@@ -78,7 +87,11 @@ impl NexusRuntime {
         });
 
         Ok(Self {
-            live: RwLock::new(Arc::new(LiveConfig::new(config.clone()))),
+            live: RwLock::new(Arc::new(LiveConfig::new(
+                config.clone(),
+                db.clone(),
+                Some(router.clone()),
+            ))),
             events,
             gate: ApprovalGate(db.clone()),
             scheduler: Mutex::new(None),
@@ -110,7 +123,11 @@ impl NexusRuntime {
     // Keep startup routing stable. Settings and tool calls read fresh snapshots.
     pub(super) fn refresh(&self) -> Arc<LiveConfig> {
         let cfg = Config::load(self.config.paths.clone()).unwrap_or_else(|_| self.config.clone());
-        let next = Arc::new(LiveConfig::new(cfg));
+        let next = Arc::new(LiveConfig::new(
+            cfg,
+            self.db.clone(),
+            Some(self.router.clone()),
+        ));
         *self.live.write().unwrap_or_else(|e| e.into_inner()) = next.clone();
         next
     }
@@ -119,6 +136,13 @@ impl NexusRuntime {
     }
     pub(super) fn mcp(&self) -> Arc<McpManager> {
         self.refresh().mcp.clone()
+    }
+    pub(super) fn router(&self) -> Arc<Router> {
+        self.live
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .router
+            .clone()
     }
     /// Return the last published snapshot without touching the filesystem.
     pub fn current_config(&self) -> NexusConfig {

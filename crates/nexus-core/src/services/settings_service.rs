@@ -1,6 +1,10 @@
 use super::{NexusRuntime, err_str};
-use crate::config::{KeySource, ModelTiers, NotificationsConfig, update_notifications_in_file};
-use crate::providers::router::{ProviderTestResult, resolve_model_id};
+use crate::config::{
+    AuthStore, KeySource, ModelTiers, NotificationsConfig, PrivacyConfig, RoutingConfig,
+    update_notifications_in_file, update_privacy_routing_in_file, update_provider_in_file,
+};
+use crate::providers::ollama::OllamaModelsResult;
+use crate::providers::router::{ProviderTestResult, list_ollama_models, resolve_model_id};
 use crate::redact::mask_key_prefix;
 use crate::scheduler::{
     NotificationEventKind, RuntimeEvent, format_notification_body, is_within_quiet_hours,
@@ -8,7 +12,7 @@ use crate::scheduler::{
 };
 use crate::storage::sqlite::BudgetStatus;
 use chrono::Timelike;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -36,6 +40,9 @@ pub struct ProviderStatus {
     pub id: String,
     pub label: String,
     pub connected: bool,
+    pub status: String,
+    pub enabled: bool,
+    pub requires_api_key: bool,
     pub key_source: Option<String>,
     pub masked_key: Option<String>,
     pub base_url: Option<String>,
@@ -51,7 +58,31 @@ pub struct ProvidersStatus {
     pub auth_exists: bool,
     pub auth_permissions_ok: bool,
     pub models: ModelTiers,
+    pub routing: RoutingConfig,
+    pub privacy: PrivacyConfig,
     pub providers: Vec<ProviderStatus>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdatePrivacyRoutingInput {
+    pub cloud_model_usage: Option<bool>,
+    pub local_only_requests: Option<bool>,
+    pub local_inference: Option<String>,
+    pub planning_model: Option<String>,
+    pub primary_model: Option<String>,
+    pub image_gen_model: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigureProviderInput {
+    pub provider: String,
+    pub api_key: Option<String>,
+    pub clear_api_key: Option<bool>,
+    pub base_url: Option<String>,
+    pub monthly_budget_usd: Option<f64>,
+    pub enabled: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -64,8 +95,9 @@ pub struct NotificationTestResult {
 
 impl NexusRuntime {
     pub fn get_budget_status(&self) -> Result<Vec<BudgetStatus>, crate::NexusError> {
+        let cfg = self.reload();
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let budget_cfg = &self.config.config.budget;
+        let budget_cfg = &cfg.config.budget;
 
         let mut providers = Vec::new();
         let mut seen = BTreeSet::new();
@@ -73,6 +105,17 @@ impl NexusRuntime {
             if seen.insert(p.to_string()) {
                 providers.push(p.to_string());
             }
+        }
+        let has_anthropic = cfg.resolve_api_key("anthropic").is_some()
+            || cfg
+                .config
+                .providers
+                .get("anthropic")
+                .and_then(|p| p.monthly_budget_usd)
+                .unwrap_or(0.0)
+                > 0.0;
+        if has_anthropic && seen.insert("anthropic".to_string()) {
+            providers.push("anthropic".to_string());
         }
         for p in budget_cfg.monthly_usd.keys() {
             if seen.insert(p.clone()) {
@@ -94,29 +137,64 @@ impl NexusRuntime {
         let auth_exists = auth_path.exists();
         let perms_ok = auth_permissions_ok(&auth_path);
 
-        let known = [("openai", "OpenAI"), ("gemini", "Google Gemini AI Studio")];
+        let known = [
+            ("openai", "OpenAI"),
+            ("gemini", "Google Gemini AI Studio"),
+            ("anthropic", "Anthropic"),
+            ("ollama", "Ollama (Local)"),
+        ];
 
         let mut providers = Vec::with_capacity(known.len());
         for (id, label) in known {
-            let resolved = cfg.resolve_api_key(id);
+            let requires_api_key = id != "ollama";
+            let provider_cfg = cfg.config.providers.get(id);
+            let enabled = provider_cfg.map(|p| p.is_enabled()).unwrap_or(true);
+            let resolved = if requires_api_key {
+                cfg.resolve_api_key(id)
+            } else {
+                None
+            };
             let key_source = resolved.as_ref().map(|r| match r.source {
                 KeySource::Env => "Env".to_string(),
                 KeySource::AuthFile => "auth.json".to_string(),
                 KeySource::ConfigFile => "config.jsonc".to_string(),
             });
             let masked_key = resolved.as_ref().map(|r| mask_key_prefix(&r.value));
-            let base_url = cfg
-                .config
-                .providers
-                .get(id)
-                .and_then(|p| p.base_url.clone())
-                .filter(|u| !u.trim().is_empty());
-            let monthly_cap_usd = cfg.config.budget.monthly_usd.get(id).copied();
+            let base_url = cfg.config.provider_base_url(id).map(str::to_string);
+            let monthly_cap_usd = if requires_api_key {
+                cfg.config
+                    .budget
+                    .monthly_usd
+                    .get(id)
+                    .copied()
+                    .or_else(|| provider_cfg.and_then(|p| p.monthly_budget_usd))
+            } else {
+                None
+            };
+            let connected = if requires_api_key {
+                resolved.is_some()
+            } else {
+                enabled
+            };
+            let status = if requires_api_key {
+                if resolved.is_some() {
+                    "connected"
+                } else {
+                    "not_connected"
+                }
+            } else if enabled {
+                "available"
+            } else {
+                "not_connected"
+            };
 
             providers.push(ProviderStatus {
                 id: id.to_string(),
                 label: label.to_string(),
-                connected: resolved.is_some(),
+                connected,
+                status: status.to_string(),
+                enabled,
+                requires_api_key,
                 key_source,
                 masked_key,
                 base_url,
@@ -135,6 +213,8 @@ impl NexusRuntime {
             auth_exists,
             auth_permissions_ok: perms_ok,
             models,
+            routing: cfg.config.routing,
+            privacy: cfg.config.privacy,
             providers,
         })
     }
@@ -145,6 +225,132 @@ impl NexusRuntime {
     ) -> Result<ProviderTestResult, crate::NexusError> {
         let cfg = self.reload();
         Ok(crate::router::test_provider_connection(&cfg, &provider).await)
+    }
+
+    pub async fn list_ollama_models(&self) -> Result<OllamaModelsResult, crate::NexusError> {
+        let cfg = self.reload();
+        Ok(list_ollama_models(&cfg).await)
+    }
+
+    pub fn update_privacy_routing_flags(
+        &self,
+        input: UpdatePrivacyRoutingInput,
+    ) -> Result<ProvidersStatus, crate::NexusError> {
+        let cfg = self.reload();
+        let mut privacy = cfg.config.privacy.clone();
+        let mut models = cfg.config.models.clone();
+        let mut routing = cfg.config.routing.clone();
+
+        if let Some(cloud) = input.cloud_model_usage {
+            privacy.cloud_model_usage = cloud;
+        }
+        if let Some(local_only) = input.local_only_requests {
+            privacy.local_only_requests = local_only;
+        }
+        if let Some(local_model) = input
+            .local_inference
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            routing.local_inference = if local_model.contains('/') {
+                local_model.to_string()
+            } else {
+                format!("ollama/{local_model}")
+            };
+        }
+        if let Some(planning) = input
+            .planning_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            models.planning = planning.to_string();
+        }
+        if let Some(primary) = input
+            .primary_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            models.primary = primary.to_string();
+        }
+        if let Some(image_gen) = input
+            .image_gen_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            models.image_gen = image_gen.to_string();
+            routing.image_gen = image_gen.to_string();
+        }
+
+        update_privacy_routing_in_file(
+            &cfg.paths.config_file(),
+            &privacy,
+            &models,
+            &routing,
+        )?;
+        let _ = self.refresh();
+        self.push_runtime_log(
+            "INFO",
+            "nexus_core::privacy",
+            &format!(
+                "Updated privacy/routing flags (cloudModelUsage={}, localOnlyRequests={}, localInference={})",
+                privacy.cloud_model_usage, privacy.local_only_requests, routing.local_inference
+            ),
+        );
+        self.get_providers_status()
+    }
+
+    pub fn configure_provider(
+        &self,
+        input: ConfigureProviderInput,
+    ) -> Result<ProvidersStatus, crate::NexusError> {
+        let provider_id = input.provider.trim().to_ascii_lowercase();
+        if !matches!(
+            provider_id.as_str(),
+            "openai" | "gemini" | "anthropic" | "ollama"
+        ) {
+            return Err(format!("Unsupported provider `{provider_id}`").into());
+        }
+
+        let cfg = self.reload();
+        if provider_id != "ollama" {
+            let auth_path = cfg.paths.auth_file();
+            let mut auth = AuthStore::load(&auth_path)?;
+            let mut changed = false;
+            if input.clear_api_key.unwrap_or(false) {
+                auth.remove_api_key(&provider_id);
+                changed = true;
+            } else if let Some(key) = input
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+            {
+                auth.set_api_key(&provider_id, key);
+                changed = true;
+            }
+            if changed {
+                auth.save(&auth_path)?;
+            }
+        }
+
+        update_provider_in_file(
+            &cfg.paths.config_file(),
+            &provider_id,
+            input.base_url.as_deref(),
+            input.monthly_budget_usd,
+            input.enabled,
+        )?;
+        let _ = self.refresh();
+        self.push_runtime_log(
+            "INFO",
+            "nexus_core::providers",
+            &format!("Updated configuration for provider `{provider_id}`"),
+        );
+        self.get_providers_status()
     }
 
     pub(super) fn dispatch_os_notification(

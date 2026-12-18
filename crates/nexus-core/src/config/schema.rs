@@ -12,6 +12,9 @@ pub type McpConfig = BTreeMap<String, McpServerConfig>;
 pub type AuthConfig = AuthStore;
 pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
+pub const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
+pub const DEFAULT_OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434";
+pub const DEFAULT_LOCAL_INFERENCE_MODEL: &str = "ollama/llama3.2";
 pub const DEFAULT_IMAGE_MODEL: &str = "openai/gpt-image-2.5-sunburst";
 pub const DEFAULT_RETIRED_OPENAI_IMAGE_MODEL: &str = "openai/gpt-image-1";
 pub const DEFAULT_ERROR_BODY_LIMIT: usize = 500;
@@ -24,6 +27,8 @@ pub fn default_provider_base_url(provider: &str) -> Option<&'static str> {
     match provider {
         "openai" => Some(DEFAULT_OPENAI_BASE_URL),
         "gemini" => Some(DEFAULT_GEMINI_BASE_URL),
+        "anthropic" => Some(DEFAULT_ANTHROPIC_BASE_URL),
+        "ollama" => Some(DEFAULT_OLLAMA_BASE_URL),
         _ => None,
     }
 }
@@ -76,6 +81,9 @@ pub struct NexusConfig {
     /// Global Governed Autonomy & action permission matrix.
     #[serde(default)]
     pub governance: GovernanceConfig,
+    /// Model privacy & local-only inference policy flags.
+    #[serde(default)]
+    pub privacy: PrivacyConfig,
     /// Desktop UI & Global Quick Bar preferences.
     #[serde(default)]
     pub preferences: PreferencesConfig,
@@ -89,6 +97,8 @@ impl Default for NexusConfig {
             ProviderConfig {
                 api_key: None,
                 base_url: Some(DEFAULT_OPENAI_BASE_URL.into()),
+                monthly_budget_usd: None,
+                enabled: None,
             },
         );
         providers.insert(
@@ -96,6 +106,26 @@ impl Default for NexusConfig {
             ProviderConfig {
                 api_key: None,
                 base_url: Some(DEFAULT_GEMINI_BASE_URL.into()),
+                monthly_budget_usd: None,
+                enabled: None,
+            },
+        );
+        providers.insert(
+            "anthropic".into(),
+            ProviderConfig {
+                api_key: None,
+                base_url: Some(DEFAULT_ANTHROPIC_BASE_URL.into()),
+                monthly_budget_usd: Some(0.0),
+                enabled: None,
+            },
+        );
+        providers.insert(
+            "ollama".into(),
+            ProviderConfig {
+                api_key: None,
+                base_url: Some(DEFAULT_OLLAMA_BASE_URL.into()),
+                monthly_budget_usd: None,
+                enabled: Some(true),
             },
         );
         Self {
@@ -110,6 +140,7 @@ impl Default for NexusConfig {
             notifications: NotificationsConfig::default(),
             external_adapters: BTreeMap::new(),
             governance: GovernanceConfig::default(),
+            privacy: PrivacyConfig::default(),
             preferences: PreferencesConfig::default(),
         }
     }
@@ -118,7 +149,7 @@ impl Default for NexusConfig {
 impl NexusConfig {
     /// Ensures built-in providers exist and fills any missing/blank `baseUrl` with defaults.
     pub fn apply_defaults(&mut self) {
-        for provider in ["openai", "gemini"] {
+        for provider in ["openai", "gemini", "anthropic", "ollama"] {
             let entry = self.providers.entry(provider.into()).or_default();
             let missing_or_blank = entry
                 .base_url
@@ -127,6 +158,22 @@ impl NexusConfig {
                 .unwrap_or(true);
             if missing_or_blank {
                 entry.base_url = default_provider_base_url(provider).map(str::to_string);
+            }
+            if provider == "ollama" && entry.enabled.is_none() {
+                entry.enabled = Some(true);
+            }
+            if provider == "anthropic" && entry.monthly_budget_usd.is_none() {
+                entry.monthly_budget_usd = Some(0.0);
+            }
+        }
+        for (provider, cfg) in &self.providers {
+            if let Some(cap) = cfg.monthly_budget_usd
+                && cap > 0.0
+            {
+                self.budget
+                    .monthly_usd
+                    .entry(provider.clone())
+                    .or_insert(cap);
             }
         }
     }
@@ -158,9 +205,21 @@ pub struct ProviderConfig {
     /// API key. Prefer `{env:VAR_NAME}` or `auth.json` over a literal value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
-    /// Optional custom endpoint (proxies, compatible gateways).
+    /// Optional custom endpoint (proxies, compatible gateways, local Ollama).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    /// Optional provider monthly budget cap in USD (e.g., Anthropic).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monthly_budget_usd: Option<f64>,
+    /// Whether this provider is enabled (used for local Ollama).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+impl ProviderConfig {
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
 }
 
 impl fmt::Debug for ProviderConfig {
@@ -168,6 +227,8 @@ impl fmt::Debug for ProviderConfig {
         f.debug_struct("ProviderConfig")
             .field("api_key", &self.api_key.as_deref().map(mask_secret))
             .field("base_url", &self.base_url)
+            .field("monthly_budget_usd", &self.monthly_budget_usd)
+            .field("enabled", &self.enabled)
             .finish()
     }
 }
@@ -200,6 +261,10 @@ impl Default for ModelTiers {
     }
 }
 
+fn default_local_inference() -> String {
+    DEFAULT_LOCAL_INFERENCE_MODEL.into()
+}
+
 /// Model alias mappings and routing overrides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
@@ -208,6 +273,9 @@ pub struct RoutingConfig {
     pub model_aliases: HashMap<String, String>,
     /// Default image generation model override (`provider/model`).
     pub image_gen: String,
+    /// Default local inference model (`ollama/<model>`).
+    #[serde(default = "default_local_inference")]
+    pub local_inference: String,
 }
 
 impl Default for RoutingConfig {
@@ -220,7 +288,36 @@ impl Default for RoutingConfig {
         Self {
             model_aliases,
             image_gen: DEFAULT_IMAGE_MODEL.into(),
+            local_inference: default_local_inference(),
         }
+    }
+}
+
+/// Model privacy & local-only inference policy flags.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct PrivacyConfig {
+    /// Allow routing requests to cloud providers (`openai`, `gemini`, `anthropic`).
+    #[serde(default = "default_true")]
+    pub cloud_model_usage: bool,
+    /// Strictly block all outbound cloud model calls and route exclusively to local Ollama.
+    #[serde(default)]
+    pub local_only_requests: bool,
+}
+
+impl Default for PrivacyConfig {
+    fn default() -> Self {
+        Self {
+            cloud_model_usage: true,
+            local_only_requests: false,
+        }
+    }
+}
+
+impl PrivacyConfig {
+    /// Returns `true` when cloud providers must be blocked in favor of local Ollama.
+    pub fn is_local_only_enforced(&self) -> bool {
+        self.local_only_requests || !self.cloud_model_usage
     }
 }
 

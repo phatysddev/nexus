@@ -159,6 +159,7 @@ pub async fn build_execution_plan(ctx: PlanContext<'_>) -> Result<ExecutionPlan,
                 messages: vec![ChatMessage::system(sys), ChatMessage::user(user_msg)],
                 model: None,
                 background: false,
+                local_only: false,
             })
             .await
             && let Some(parsed) = parse_llm_plan(&resp.content)

@@ -1,5 +1,6 @@
 export {
   isTauriRuntime,
+  listOllamaModels,
   planAndDispatchGoal,
   revealArtifact,
   runAgent,

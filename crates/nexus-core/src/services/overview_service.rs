@@ -64,8 +64,8 @@ impl NexusRuntime {
                     ChatMessage::system(ag.system_prompt.clone()),
                     ChatMessage::user(job.prompt.clone()),
                 ];
-                match self
-                    .router
+                let router = self.router();
+                match router
                     .chat_with_mcp(
                         AgenticChatRequest {
                             agent_id: Some(ag.name.clone()),
@@ -80,6 +80,7 @@ impl NexusRuntime {
                             max_tool_calls: ag.meta.max_tool_calls.unwrap_or(8),
                             execution_budget_usd: ag.meta.execution_budget_usd,
                             background: true,
+                            local_only: false,
                         },
                         &mcp,
                     )

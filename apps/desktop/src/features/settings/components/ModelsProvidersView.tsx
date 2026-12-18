@@ -2,6 +2,9 @@ import { ShieldCheck } from "lucide-react";
 import { BudgetBar, Card, StatusPill } from "../../../components/ui";
 import { type SettingsModel } from "../hooks/useSettings";
 import { PROVIDER_DISPLAY } from "../settings";
+import { ModelRoutingCard } from "./ModelRoutingCard";
+import { PrivacyRoutingCard } from "./PrivacyRoutingCard";
+import { ProviderConfigureDrawer } from "./ProviderConfigureDrawer";
 import { ProviderList } from "./ProviderList";
 
 export function ModelsProvidersView({ model }: { model: SettingsModel }) {
@@ -16,8 +19,8 @@ export function ModelsProvidersView({ model }: { model: SettingsModel }) {
               Monthly Budget Guard
             </div>
             <p className="mt-0.5 text-xs text-secondary">
-              Auto-downgrades planning to primary at 75%, pauses
-              background jobs at 90%.
+              Auto-downgrades planning to primary at 75%, pauses background
+              jobs at 90%.
             </p>
           </div>
           {budget[0]?.month && (
@@ -49,38 +52,14 @@ export function ModelsProvidersView({ model }: { model: SettingsModel }) {
         )}
       </Card>
 
+      {/* Model Routing & Defaults */}
+      <ModelRoutingCard model={model} />
+
       {/* Configured Providers */}
       <ProviderList model={model} />
 
-      {/* Model Routing Tiers */}
-      {providersStatus?.models && (
-        <Card as="section" variant="compact">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-            Model Routing Tiers
-          </div>
-          <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {[
-              ["triage", providersStatus.models.triage],
-              ["primary", providersStatus.models.primary],
-              ["planning", providersStatus.models.planning],
-              ["multimodal", providersStatus.models.multimodal],
-              ["imageGen", providersStatus.models.imageGen],
-              ["fallback", providersStatus.models.fallback],
-              ["imageFallback", providersStatus.models.imageFallback],
-            ].map(([tier, model]) => (
-              <div
-                key={tier}
-                className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs"
-              >
-                <dt className="font-mono text-muted">{tier}</dt>
-                <dd className="truncate font-mono text-primary">
-                  {model}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        </Card>
-      )}
+      {/* Privacy Flags */}
+      <PrivacyRoutingCard model={model} />
 
       {/* XDG Plaintext Storage Status */}
       <Card as="section">
@@ -118,9 +97,7 @@ export function ModelsProvidersView({ model }: { model: SettingsModel }) {
 
           <StatusPill
             tone={
-              providersStatus?.authPermissionsOk === false
-                ? "amber"
-                : "mint"
+              providersStatus?.authPermissionsOk === false ? "amber" : "mint"
             }
             dot
             label={
@@ -133,6 +110,8 @@ export function ModelsProvidersView({ model }: { model: SettingsModel }) {
           />
         </div>
       </Card>
+
+      <ProviderConfigureDrawer model={model} />
     </div>
   );
 }

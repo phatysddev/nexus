@@ -189,6 +189,10 @@ impl AuthStore {
             .insert(provider.to_string(), AuthEntry::Api { key: key.into() });
     }
 
+    pub fn remove_api_key(&mut self, provider: &str) {
+        self.entries.remove(provider);
+    }
+
     pub fn api_key(&self, provider: &str) -> Option<&str> {
         self.entries
             .get(provider)
@@ -313,6 +317,15 @@ fn default_config_jsonc() -> String {
     "gemini": {{
       "apiKey": "{{env:GEMINI_API_KEY}}",
       "baseUrl": "{DEFAULT_GEMINI_BASE_URL}"
+    }},
+    "anthropic": {{
+      "apiKey": "{{env:ANTHROPIC_API_KEY}}",
+      "baseUrl": "{DEFAULT_ANTHROPIC_BASE_URL}",
+      "monthlyBudgetUsd": 0.0
+    }},
+    "ollama": {{
+      "baseUrl": "{DEFAULT_OLLAMA_BASE_URL}",
+      "enabled": true
     }}
   }},
   "models": {{
@@ -334,9 +347,14 @@ fn default_config_jsonc() -> String {
   }},
   "routing": {{
     "imageGen": "{DEFAULT_IMAGE_MODEL}",
+    "localInference": "{DEFAULT_LOCAL_INFERENCE_MODEL}",
     "modelAliases": {{
       "{DEFAULT_RETIRED_OPENAI_IMAGE_MODEL}": "{DEFAULT_IMAGE_MODEL}"
     }}
+  }},
+  "privacy": {{
+    "cloudModelUsage": true,
+    "localOnlyRequests": false
   }},
   "runtime": {{
     "errorBodyLimit": {DEFAULT_ERROR_BODY_LIMIT}
@@ -590,6 +608,158 @@ pub fn update_runtime_settings_in_file(
         message: e.to_string(),
     })?;
     update_config_sections_with_env(path, &[("runtime", rt_val)], &|k| std::env::var(k).ok())
+}
+
+/// Updates `privacy`, `models`, and `routing` in `config.jsonc` while preserving `{env:...}` placeholders.
+pub fn update_privacy_routing_in_file(
+    path: &Path,
+    privacy: &PrivacyConfig,
+    models: &ModelTiers,
+    routing: &RoutingConfig,
+) -> Result<NexusConfig> {
+    update_privacy_routing_in_file_with_env(
+        path,
+        privacy,
+        models,
+        routing,
+        &|k| std::env::var(k).ok(),
+    )
+}
+
+pub fn update_privacy_routing_in_file_with_env(
+    path: &Path,
+    privacy: &PrivacyConfig,
+    models: &ModelTiers,
+    routing: &RoutingConfig,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<NexusConfig> {
+    let privacy_val = serde_json::to_value(privacy).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    let models_val = serde_json::to_value(models).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    let routing_val = serde_json::to_value(routing).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    update_config_sections_with_env(
+        path,
+        &[
+            ("privacy", privacy_val),
+            ("models", models_val),
+            ("routing", routing_val),
+        ],
+        env,
+    )
+}
+
+/// Updates `providers.<provider_id>` (and `budget.monthlyUsd.<provider_id>` if provided) in `config.jsonc`
+/// without overwriting any existing `{env:...}` `apiKey` placeholder.
+pub fn update_provider_in_file(
+    path: &Path,
+    provider_id: &str,
+    base_url: Option<&str>,
+    monthly_budget_usd: Option<f64>,
+    enabled: Option<bool>,
+) -> Result<NexusConfig> {
+    update_provider_in_file_with_env(
+        path,
+        provider_id,
+        base_url,
+        monthly_budget_usd,
+        enabled,
+        &|k| std::env::var(k).ok(),
+    )
+}
+
+pub fn update_provider_in_file_with_env(
+    path: &Path,
+    provider_id: &str,
+    base_url: Option<&str>,
+    monthly_budget_usd: Option<f64>,
+    enabled: Option<bool>,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<NexusConfig> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) if !t.trim().is_empty() => t,
+        Ok(_) => default_config_jsonc(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => default_config_jsonc(),
+        Err(e) => return Err(ConfigError::io(path, e)),
+    };
+
+    let mut value: serde_json::Value =
+        jsonc_parser::parse_to_serde_value(&text, &jsonc_parser::ParseOptions::default())
+            .map_err(|e| ConfigError::parse(path, e))?;
+
+    let root = value.as_object_mut().ok_or_else(|| {
+        ConfigError::parse(path, "root value in config.jsonc must be a JSON object")
+    })?;
+
+    if !root.contains_key("providers") || root.get("providers").is_some_and(|v| v.is_null()) {
+        root.insert(
+            "providers".to_string(),
+            serde_json::Value::Object(serde_json::Map::new()),
+        );
+    }
+    let providers_obj = root
+        .get_mut("providers")
+        .and_then(|v| v.as_object_mut())
+        .ok_or_else(|| ConfigError::parse(path, "`providers` in config.jsonc must be an object"))?;
+
+    let provider_entry = providers_obj
+        .entry(provider_id.to_string())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    let provider_obj = provider_entry.as_object_mut().ok_or_else(|| {
+        ConfigError::parse(
+            path,
+            format!("`providers.{provider_id}` in config.jsonc must be an object"),
+        )
+    })?;
+
+    if let Some(url) = base_url {
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
+            provider_obj.remove("baseUrl");
+        } else {
+            provider_obj.insert(
+                "baseUrl".to_string(),
+                serde_json::Value::String(trimmed.to_string()),
+            );
+        }
+    }
+    if let Some(en) = enabled {
+        provider_obj.insert("enabled".to_string(), serde_json::Value::Bool(en));
+    }
+    if let Some(cap) = monthly_budget_usd {
+        let sanitized = cap.max(0.0);
+        provider_obj.insert("monthlyBudgetUsd".to_string(), serde_json::json!(sanitized));
+        let budget_val = root
+            .entry("budget".to_string())
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(budget_obj) = budget_val.as_object_mut() {
+            let monthly_val = budget_obj
+                .entry("monthlyUsd".to_string())
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(monthly_obj) = monthly_val.as_object_mut() {
+                monthly_obj.insert(provider_id.to_string(), serde_json::json!(sanitized));
+            }
+        }
+    }
+
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| ConfigError::io(parent, e))?;
+    }
+    let mut json = serde_json::to_string_pretty(&value).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    json.push('\n');
+    fs::write(path, &json).map_err(|e| ConfigError::io(path, e))?;
+
+    parse_config(&json, path, env)
 }
 
 // ---------------------------------------------------------------------------
@@ -1084,6 +1254,46 @@ mod tests {
         assert_eq!(cfg.config.runtime.error_body_limit, 500);
         // Legacy models.imageGen override is still honored when routing.imageGen is default.
         assert_eq!(cfg.config.effective_image_gen(), "openai/gpt-image-2");
+        // v0.4 backward-compatible defaults for Anthropic, Ollama, localInference, and privacy.
+        assert_eq!(
+            cfg.config.providers["anthropic"].base_url.as_deref(),
+            Some(DEFAULT_ANTHROPIC_BASE_URL)
+        );
+        assert_eq!(
+            cfg.config.providers["anthropic"].monthly_budget_usd,
+            Some(0.0)
+        );
+        assert_eq!(
+            cfg.config.providers["ollama"].base_url.as_deref(),
+            Some(DEFAULT_OLLAMA_BASE_URL)
+        );
+        assert!(cfg.config.providers["ollama"].is_enabled());
+        assert_eq!(
+            cfg.config.routing.local_inference,
+            DEFAULT_LOCAL_INFERENCE_MODEL
+        );
+        assert!(cfg.config.privacy.cloud_model_usage);
+        assert!(!cfg.config.privacy.local_only_requests);
+    }
+
+    #[test]
+    fn anthropic_key_precedence_env_auth_config() {
+        let (_d, paths) = setup(
+            Some(r#"{ "providers": { "anthropic": { "apiKey": "sk-ant-config-123" } } }"#),
+            Some(r#"{ "anthropic": { "type": "api", "key": "sk-ant-auth-123" } }"#),
+        );
+        let cfg = Config::load_with_env(paths, &env_from(&[])).unwrap();
+        let env_hit = cfg
+            .resolve_api_key_with_env("anthropic", &env_from(&[("ANTHROPIC_API_KEY", "sk-ant-env-123")]))
+            .unwrap();
+        assert_eq!(env_hit.source, KeySource::Env);
+        assert_eq!(env_hit.value, "sk-ant-env-123");
+
+        let auth_hit = cfg
+            .resolve_api_key_with_env("anthropic", &env_from(&[]))
+            .unwrap();
+        assert_eq!(auth_hit.source, KeySource::AuthFile);
+        assert_eq!(auth_hit.value, "sk-ant-auth-123");
     }
 
     #[test]

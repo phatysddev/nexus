@@ -124,6 +124,14 @@
         "quickBarShortcut": "CommandOrControl+Shift+Space"
       }
     },
+    "privacy": {
+      "description": "Model privacy & local-only inference policy flags.",
+      "$ref": "#/$defs/PrivacyConfig",
+      "default": {
+        "cloudModelUsage": true,
+        "localOnlyRequests": false
+      }
+    },
     "providers": {
       "description": "Provider settings keyed by provider id (`openai`, `gemini`, ...).",
       "type": "object",
@@ -131,8 +139,16 @@
         "$ref": "#/$defs/ProviderConfig"
       },
       "default": {
+        "anthropic": {
+          "baseUrl": "https://api.anthropic.com/v1",
+          "monthlyBudgetUsd": 0.0
+        },
         "gemini": {
           "baseUrl": "https://generativelanguage.googleapis.com/v1beta"
+        },
+        "ollama": {
+          "baseUrl": "http://127.0.0.1:11434",
+          "enabled": true
         },
         "openai": {
           "baseUrl": "https://api.openai.com/v1"
@@ -144,6 +160,7 @@
       "$ref": "#/$defs/RoutingConfig",
       "default": {
         "imageGen": "openai/gpt-image-2.5-sunburst",
+        "localInference": "ollama/llama3.2",
         "modelAliases": {
           "openai/gpt-image-1": "openai/gpt-image-2.5-sunburst"
         }
@@ -447,6 +464,23 @@
       },
       "additionalProperties": false
     },
+    "PrivacyConfig": {
+      "description": "Model privacy & local-only inference policy flags.",
+      "type": "object",
+      "properties": {
+        "cloudModelUsage": {
+          "description": "Allow routing requests to cloud providers (`openai`, `gemini`, `anthropic`).",
+          "type": "boolean",
+          "default": true
+        },
+        "localOnlyRequests": {
+          "description": "Strictly block all outbound cloud model calls and route exclusively to local Ollama.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
     "ProviderConfig": {
       "type": "object",
       "properties": {
@@ -458,11 +492,26 @@
           ]
         },
         "baseUrl": {
-          "description": "Optional custom endpoint (proxies, compatible gateways).",
+          "description": "Optional custom endpoint (proxies, compatible gateways, local Ollama).",
           "type": [
             "string",
             "null"
           ]
+        },
+        "enabled": {
+          "description": "Whether this provider is enabled (used for local Ollama).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "monthlyBudgetUsd": {
+          "description": "Optional provider monthly budget cap in USD (e.g., Anthropic).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
         }
       },
       "additionalProperties": false
@@ -501,6 +550,11 @@
           "description": "Default image generation model override (`provider/model`).",
           "type": "string",
           "default": "openai/gpt-image-2.5-sunburst"
+        },
+        "localInference": {
+          "description": "Default local inference model (`ollama/<model>`).",
+          "type": "string",
+          "default": "ollama/llama3.2"
         },
         "modelAliases": {
           "description": "Model ID aliases mapped from `raw` → `target` (`provider/model`).",

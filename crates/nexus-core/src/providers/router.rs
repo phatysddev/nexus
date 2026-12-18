@@ -18,12 +18,22 @@ use base64::Engine;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::config::{BudgetConfig, Config, KeySource, ModelTiers, NexusConfig, ResolvedConfig};
+use crate::config::{
+    BudgetConfig, Config, DEFAULT_LOCAL_INFERENCE_MODEL, KeySource, ModelTiers, NexusConfig,
+    ResolvedConfig,
+};
 use crate::db::{BudgetLevel, Database, DbError};
 pub use crate::mcp::{SourceCitation, ToolCallTrace};
 use crate::redact::{mask_key_prefix, redact};
 
-use super::{ChatProvider, gemini::Gemini, openai::OpenAi};
+use super::{
+    ChatProvider,
+    anthropic::{ANTHROPIC_VERSION, Anthropic},
+    gemini::Gemini,
+    ollama::Ollama,
+    openai::OpenAi,
+};
+pub use super::ollama::{OllamaModelInfo, OllamaModelsResult, list_ollama_models};
 pub use crate::config::resolve_model_id;
 pub use crate::domain::chat::*;
 /// Resolves model aliases from `config.routing.modelAliases` and logs a warning
@@ -84,6 +94,8 @@ pub enum RouterError {
     UnsupportedProvider(String),
     #[error("no API key configured for provider `{0}`")]
     MissingApiKey(String),
+    #[error("{0}")]
+    LocalOnlyPolicyBlocked(String),
     #[error("{provider} budget is at the pause threshold; background request rejected")]
     BudgetPaused { provider: String },
     #[error("monthly budget exhausted for `{provider}` and no fallback is available")]
@@ -151,7 +163,12 @@ impl Router {
     /// Builds a router from loaded config, resolving keys (Env > auth.json > config.jsonc).
     pub fn from_config(cfg: &Config, db: Arc<Mutex<Database>>) -> Result<Self, RouterError> {
         let mut providers: Vec<String> = cfg.config.providers.keys().cloned().collect();
-        providers.extend(["openai".to_string(), "gemini".to_string()]);
+        providers.extend([
+            "openai".to_string(),
+            "gemini".to_string(),
+            "anthropic".to_string(),
+            "ollama".to_string(),
+        ]);
         let keys = providers
             .into_iter()
             .filter_map(|p| cfg.resolve_api_key(&p).map(|k| (p, k.value)))
@@ -224,15 +241,63 @@ impl Router {
             .ok_or_else(|| RouterError::MissingApiKey(provider.to_string()))
     }
 
-    /// Picks the effective tier + model after budget policy. Returns
+    pub fn is_local_only(&self, req_local_only: bool) -> bool {
+        req_local_only || self.config.privacy.is_local_only_enforced()
+    }
+
+    pub(crate) fn ensure_local_ollama_model(
+        &self,
+        override_model: Option<&str>,
+    ) -> Result<ModelRef, RouterError> {
+        let ollama_enabled = self
+            .config
+            .providers
+            .get("ollama")
+            .map(|p| p.is_enabled())
+            .unwrap_or(true);
+        if !ollama_enabled {
+            return Err(RouterError::LocalOnlyPolicyBlocked(
+                "Local-only privacy mode is active, but Ollama is disabled in configuration."
+                    .to_string(),
+            ));
+        }
+        if let Some(raw) = override_model.map(str::trim).filter(|s| !s.is_empty()) {
+            let resolved = normalize_model_id(&self.config, raw);
+            if let Ok(m) = ModelRef::parse(resolved)
+                && m.provider == "ollama"
+            {
+                return Ok(m);
+            }
+        }
+        let configured_local = self.config.routing.local_inference.trim();
+        let raw_local = if configured_local.is_empty() {
+            DEFAULT_LOCAL_INFERENCE_MODEL
+        } else {
+            configured_local
+        };
+        let resolved = normalize_model_id(&self.config, raw_local);
+        let parsed = ModelRef::parse(resolved)?;
+        if parsed.provider != "ollama" {
+            return Err(RouterError::LocalOnlyPolicyBlocked(format!(
+                "Local-only privacy mode requires an `ollama/<model>` target, got `{parsed}`."
+            )));
+        }
+        Ok(parsed)
+    }
+
+    /// Picks the effective tier + model after budget and local-only policy. Returns
     /// `(tier, model)` where `tier == Fallback` means budget forced a failover.
-    pub(crate) fn select(
+    pub(crate) fn select_with_policy(
         &self,
         tier: Tier,
         override_model: Option<&str>,
         fallback_model: &str,
         background: bool,
+        local_only: bool,
     ) -> Result<(Tier, ModelRef), RouterError> {
+        if self.is_local_only(local_only) {
+            return Ok((tier, self.ensure_local_ollama_model(override_model)?));
+        }
         let raw_initial = override_model.unwrap_or_else(|| tier.model(&self.config.models));
         let initial = ModelRef::parse(normalize_model_id(&self.config, raw_initial))?;
         let level = self.level(&initial.provider)?;
@@ -269,10 +334,23 @@ impl Router {
         used: &ModelRef,
         fallback_model: &str,
     ) -> Option<ModelRef> {
+        self.fallback_for_policy(err, used, fallback_model, false)
+    }
+
+    pub(crate) fn fallback_for_policy(
+        &self,
+        err: &RouterError,
+        used: &ModelRef,
+        fallback_model: &str,
+        local_only: bool,
+    ) -> Option<ModelRef> {
         if !err.is_retryable() {
             return None;
         }
         let fb = ModelRef::parse(resolve_model_id(&self.config, fallback_model)).ok()?;
+        if self.is_local_only(local_only) && fb.provider != "ollama" {
+            return None;
+        }
         let has_budget = self
             .level(&fb.provider)
             .map(|l| l < BudgetLevel::Exhausted)
@@ -283,21 +361,42 @@ impl Router {
     // --- chat ---------------------------------------------------------------
 
     pub async fn chat(&self, req: ChatRequest) -> Result<ChatResponse, RouterError> {
+        let local_only = self.is_local_only(req.local_only);
         let fallback = self.config.models.fallback.clone();
-        let (tier, model) =
-            self.select(req.tier, req.model.as_deref(), &fallback, req.background)?;
+        let (tier, model) = self.select_with_policy(
+            req.tier,
+            req.model.as_deref(),
+            &fallback,
+            req.background,
+            local_only,
+        )?;
         let mut fell_back = tier == Tier::Fallback;
-        let (model, tier, (content, usage)) = match self.chat_once(&model, &req.messages).await {
+        let (model, tier, (content, usage)) = match self
+            .chat_once_with_policy(&model, &req.messages, local_only)
+            .await
+        {
             Ok(out) => (model, tier, out),
-            Err(err) => match self.fallback_for(&err, &model, &fallback) {
-                Some(fb) => {
-                    tracing::warn!(error = %crate::redact::redact(&err.to_string()), from = %crate::redact::redact(&model.to_string()), to = %crate::redact::redact(&fb.to_string()), "chat failed; falling back");
-                    fell_back = true;
-                    let out = self.chat_once(&fb, &req.messages).await?;
-                    (fb, Tier::Fallback, out)
+            Err(err) => {
+                if local_only {
+                    return Err(match err {
+                        e @ RouterError::LocalOnlyPolicyBlocked(_) => e,
+                        other => RouterError::LocalOnlyPolicyBlocked(format!(
+                            "Local-only privacy mode blocked cloud providers and Ollama is unavailable: {other}"
+                        )),
+                    });
                 }
-                None => return Err(err),
-            },
+                match self.fallback_for_policy(&err, &model, &fallback, local_only) {
+                    Some(fb) => {
+                        tracing::warn!(error = %crate::redact::redact(&err.to_string()), from = %crate::redact::redact(&model.to_string()), to = %crate::redact::redact(&fb.to_string()), "chat failed; falling back");
+                        fell_back = true;
+                        let out = self
+                            .chat_once_with_policy(&fb, &req.messages, local_only)
+                            .await?;
+                        (fb, Tier::Fallback, out)
+                    }
+                    None => return Err(err),
+                }
+            }
         };
         let rec = self.db().record_usage_with_cache(
             &model.to_string(),
@@ -319,14 +418,23 @@ impl Router {
         })
     }
 
-    async fn chat_once(
+    async fn chat_once_with_policy(
         &self,
         model: &ModelRef,
         messages: &[ChatMessage],
+        local_only: bool,
     ) -> Result<(String, Usage), RouterError> {
+        if self.is_local_only(local_only) && model.provider != "ollama" {
+            return Err(RouterError::LocalOnlyPolicyBlocked(format!(
+                "Outbound call to `{}` blocked by Local-only privacy mode.",
+                model
+            )));
+        }
         match model.provider.as_str() {
             "openai" => OpenAi(self).complete(model, messages).await,
             "gemini" => Gemini(self).complete(model, messages).await,
+            "anthropic" => Anthropic(self).complete(model, messages).await,
+            "ollama" => Ollama(self).complete(model, messages).await,
             other => Err(RouterError::UnsupportedProvider(other.to_string())),
         }
     }
@@ -334,14 +442,21 @@ impl Router {
     // --- images -------------------------------------------------------------
 
     pub async fn generate_image(&self, req: ImageRequest) -> Result<ImageResponse, RouterError> {
+        if self.is_local_only(req.local_only) {
+            return Err(RouterError::LocalOnlyPolicyBlocked(
+                "Cloud image generation is blocked while Local-only privacy mode is active."
+                    .to_string(),
+            ));
+        }
         let fallback = self.config.models.image_fallback.clone();
         let default_img = self.config.effective_image_gen().to_string();
         let effective_override = req.model.as_deref().unwrap_or(&default_img);
-        let (tier, model) = self.select(
+        let (tier, model) = self.select_with_policy(
             Tier::ImageGen,
             Some(effective_override),
             &fallback,
             req.background,
+            false,
         )?;
         let mut fell_back = tier == Tier::Fallback;
         let (model, mut out) = match self.image_once(&model, &req).await {
@@ -391,12 +506,23 @@ impl Router {
         auth: (&str, String),
         body: &Value,
     ) -> Result<Value, RouterError> {
+        self.post_json_headers(model, url, &[auth], body).await
+    }
+
+    pub(crate) async fn post_json_headers(
+        &self,
+        model: &ModelRef,
+        url: String,
+        headers: &[(&str, String)],
+        body: &Value,
+    ) -> Result<Value, RouterError> {
         let name = model.to_string();
         let limit = self.config.runtime.error_body_limit;
-        let resp = self
-            .http
-            .post(&url)
-            .header(auth.0, auth.1)
+        let mut req = self.http.post(&url);
+        for (k, v) in headers {
+            req = req.header(*k, v);
+        }
+        let resp = req
             .json(body)
             .send()
             .await
@@ -420,6 +546,39 @@ impl Router {
             model: name,
             message: clean(&e.to_string(), limit),
         })
+    }
+
+    pub(crate) async fn post_stream_headers(
+        &self,
+        model: &ModelRef,
+        url: String,
+        headers: &[(&str, String)],
+        body: &Value,
+    ) -> Result<reqwest::Response, RouterError> {
+        let name = model.to_string();
+        let limit = self.config.runtime.error_body_limit;
+        let mut req = self.http.post(&url);
+        for (k, v) in headers {
+            req = req.header(*k, v);
+        }
+        let resp = req
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| RouterError::Network {
+                model: name.clone(),
+                message: clean(&e.to_string(), limit),
+            })?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(RouterError::Http {
+                model: name,
+                status: status.as_u16(),
+                body: clean(&text, limit),
+            });
+        }
+        Ok(resp)
     }
 
     pub(crate) fn invalid(model: &ModelRef, msg: &str) -> RouterError {
@@ -521,6 +680,23 @@ pub(crate) async fn test_provider_connection_with(
     env: &impl Fn(&str) -> Option<String>,
 ) -> ProviderTestResult {
     let provider_id = provider.trim().to_ascii_lowercase();
+    let limit = cfg.config.runtime.error_body_limit;
+
+    if provider_id == "ollama" {
+        let started = Instant::now();
+        let res = super::ollama::list_ollama_models_with(http, cfg).await;
+        let latency_ms = started.elapsed().as_millis() as u64;
+        return ProviderTestResult {
+            provider: provider_id,
+            ok: res.available,
+            status_code: res.available.then_some(200),
+            latency_ms,
+            key_source: None,
+            masked_key: None,
+            message: res.message,
+        };
+    }
+
     let resolved = cfg.resolve_api_key_with_env(&provider_id, env);
     let Some(resolved) = resolved else {
         return ProviderTestResult {
@@ -544,7 +720,7 @@ pub(crate) async fn test_provider_connection_with(
     );
     let masked_key = Some(mask_key_prefix(&resolved.value));
 
-    if !matches!(provider_id.as_str(), "openai" | "gemini") {
+    if !matches!(provider_id.as_str(), "openai" | "gemini" | "anthropic") {
         return ProviderTestResult {
             provider: provider_id.clone(),
             ok: false,
@@ -572,25 +748,33 @@ pub(crate) async fn test_provider_connection_with(
         };
     };
 
-    let (url, auth_header, auth_value) = match provider_id.as_str() {
+    let (url, headers): (String, Vec<(&'static str, String)>) = match provider_id.as_str() {
         "openai" => (
             format!("{base_url}/models"),
-            "authorization",
-            format!("Bearer {}", resolved.value),
+            vec![("authorization", format!("Bearer {}", resolved.value))],
         ),
         "gemini" => (
             format!("{base_url}/models?pageSize=1"),
-            "x-goog-api-key",
-            resolved.value.clone(),
+            vec![("x-goog-api-key", resolved.value.clone())],
+        ),
+        "anthropic" => (
+            format!("{base_url}/models?limit=1"),
+            vec![
+                ("x-api-key", resolved.value.clone()),
+                ("anthropic-version", ANTHROPIC_VERSION.to_string()),
+            ],
         ),
         _ => unreachable!(),
     };
 
     let started = Instant::now();
-    let response = http.get(&url).header(auth_header, auth_value).send().await;
+    let mut req = http.get(&url);
+    for (k, v) in &headers {
+        req = req.header(*k, v);
+    }
+    let response = req.send().await;
     let latency_ms = started.elapsed().as_millis() as u64;
 
-    let limit = cfg.config.runtime.error_body_limit;
     match response {
         Ok(resp) => {
             let status = resp.status();
@@ -669,12 +853,13 @@ mod tests {
     async fn fixture() -> Fixture {
         let server = MockServer::start().await;
         let mut config = NexusConfig::default();
-        for p in ["openai", "gemini"] {
+        for p in ["openai", "gemini", "anthropic", "ollama"] {
             config.providers.insert(
                 p.into(),
                 ProviderConfig {
                     api_key: None,
                     base_url: Some(server.uri()),
+                    ..Default::default()
                 },
             );
         }
@@ -1026,6 +1211,7 @@ mod tests {
             ProviderConfig {
                 api_key: None,
                 base_url: Some(server.uri()),
+                ..Default::default()
             },
         );
         let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
@@ -1043,7 +1229,13 @@ mod tests {
             Err(RouterError::InvalidModel(_))
         ));
         let mut req = ChatRequest::new(Tier::Primary, msgs());
-        req.model = Some("anthropic/claude".into());
+        req.model = Some("anthropic/claude-3-5-sonnet-latest".into());
+        assert!(matches!(
+            router.chat(req).await,
+            Err(RouterError::MissingApiKey(ref p)) if p == "anthropic"
+        ));
+        let mut req = ChatRequest::new(Tier::Primary, msgs());
+        req.model = Some("unknown/model".into());
         assert!(matches!(
             router.chat(req).await,
             Err(RouterError::UnsupportedProvider(_))
@@ -1298,6 +1490,7 @@ mod tests {
             ProviderConfig {
                 api_key: None,
                 base_url: Some(format!("{}/custom-v1", server.uri())),
+                ..Default::default()
             },
         );
         config
@@ -1384,6 +1577,7 @@ mod tests {
                 ProviderConfig {
                     api_key: None,
                     base_url: Some(server.uri()),
+                    ..Default::default()
                 },
             );
         }
@@ -1533,6 +1727,7 @@ mod tests {
                     max_tool_calls: 5,
                     execution_budget_usd: Some(0.50),
                     background: false,
+                    local_only: false,
                 },
                 &mcp,
             )
@@ -1601,6 +1796,7 @@ mod tests {
                     max_tool_calls: 0,
                     execution_budget_usd: Some(1.0),
                     background: false,
+                    local_only: false,
                 },
                 &mcp,
             )
@@ -1628,6 +1824,7 @@ mod tests {
                     max_tool_calls: 5,
                     execution_budget_usd: Some(0.001),
                     background: false,
+                    local_only: false,
                 },
                 &mcp,
             )
@@ -1687,6 +1884,7 @@ mod tests {
                     max_tool_calls: 5,
                     execution_budget_usd: Some(0.50),
                     background: false,
+                    local_only: false,
                 },
                 &mcp,
             )
@@ -1710,5 +1908,191 @@ mod tests {
 
         let db = f.db.lock().unwrap();
         assert_eq!(crate::approvals::pending_approval_count(&db).unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn local_only_requests_blocks_all_cloud_providers_and_routes_to_ollama() {
+        let server = MockServer::start().await;
+        let mut config = NexusConfig::default();
+        for p in ["openai", "gemini", "anthropic", "ollama"] {
+            config.providers.insert(
+                p.into(),
+                ProviderConfig {
+                    base_url: Some(server.uri()),
+                    enabled: (p == "ollama").then_some(true),
+                    ..Default::default()
+                },
+            );
+        }
+        config.privacy.local_only_requests = true;
+        config.routing.local_inference = "ollama/llama3.2".into();
+
+        let keys = BTreeMap::from([
+            ("openai".into(), OPENAI_KEY.into()),
+            ("gemini".into(), GEMINI_KEY.into()),
+            ("anthropic".into(), "sk-ant-api03-testkey123456".into()),
+        ]);
+        let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+        let router = Router::with_http_client(test_http(), config, keys, db);
+
+        // Cloud endpoints MUST receive 0 calls even when a cloud model override is passed.
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/messages"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/models/gemini-2.5-flash-lite:generateContent"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .and(body_partial_json(json!({ "model": "llama3.2" })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "message": { "role": "assistant", "content": "strictly local" },
+                "prompt_eval_count": 12,
+                "eval_count": 6
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut req = ChatRequest::new(Tier::Planning, msgs());
+        req.model = Some("openai/gpt-6.2-sol".into());
+        let resp = router.chat(req).await.unwrap();
+        assert_eq!(resp.model, "ollama/llama3.2");
+        assert_eq!(resp.content, "strictly local");
+        assert_eq!(resp.cost_usd, 0.0);
+
+        // Image generation is also blocked under local-only policy.
+        let img_err = router
+            .generate_image(ImageRequest::new("castle"))
+            .await
+            .unwrap_err();
+        assert!(matches!(img_err, RouterError::LocalOnlyPolicyBlocked(_)));
+    }
+
+    #[tokio::test]
+    async fn local_only_fails_closed_when_ollama_unavailable_never_falling_back_to_cloud() {
+        let server = MockServer::start().await;
+        let mut config = NexusConfig::default();
+        for p in ["openai", "gemini", "anthropic", "ollama"] {
+            config.providers.insert(
+                p.into(),
+                ProviderConfig {
+                    base_url: Some(server.uri()),
+                    enabled: (p == "ollama").then_some(true),
+                    ..Default::default()
+                },
+            );
+        }
+        config.privacy.cloud_model_usage = false;
+        let keys = BTreeMap::from([
+            ("openai".into(), OPENAI_KEY.into()),
+            ("gemini".into(), GEMINI_KEY.into()),
+        ]);
+        let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+        let router = Router::with_http_client(test_http(), config, keys, db);
+
+        // Cloud fallback must NEVER be called.
+        Mock::given(method("POST"))
+            .and(path("/models/gemini-3.8-flash:generateContent"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        // Ollama returns 503 Service Unavailable.
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("ollama down"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let err = router
+            .chat(ChatRequest::new(Tier::Primary, msgs()))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, RouterError::LocalOnlyPolicyBlocked(_)),
+            "expected LocalOnlyPolicyBlocked, got {err:?}"
+        );
+        let nexus_err = crate::NexusError::from(err);
+        assert!(matches!(nexus_err, crate::NexusError::LocalOnlyPolicyBlocked(_)));
+    }
+
+    #[tokio::test]
+    async fn test_provider_connection_supports_anthropic_and_ollama() {
+        use crate::config::{AuthStore, NexusPaths};
+        use wiremock::matchers::query_param;
+
+        let server = MockServer::start().await;
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        paths.ensure_dirs().unwrap();
+
+        let mut config = NexusConfig::default();
+        for p in ["anthropic", "ollama"] {
+            config.providers.insert(
+                p.into(),
+                ProviderConfig {
+                    base_url: Some(server.uri()),
+                    enabled: (p == "ollama").then_some(true),
+                    ..Default::default()
+                },
+            );
+        }
+        let mut auth = AuthStore::default();
+        let ant_key = "sk-ant-api03-secretvalue12345";
+        auth.set_api_key("anthropic", ant_key);
+        auth.save(&paths.auth_file()).unwrap();
+
+        let cfg = Config {
+            paths,
+            config,
+            auth,
+        };
+        let http = test_http();
+        let no_env = |_: &str| None;
+
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .and(query_param("limit", "1"))
+            .and(header("x-api-key", ant_key))
+            .and(header("anthropic-version", ANTHROPIC_VERSION))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [] })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let ant_res = test_provider_connection_with(&http, &cfg, "anthropic", &no_env).await;
+        assert!(ant_res.ok, "{ant_res:?}");
+        assert_eq!(ant_res.masked_key.as_deref(), Some("sk-ant-••••••••"));
+        assert_eq!(ant_res.key_source.as_deref(), Some("auth.json"));
+
+        Mock::given(method("GET"))
+            .and(path("/api/tags"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "models": [{ "name": "llama3.2:latest" }]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let ollama_res = test_provider_connection_with(&http, &cfg, "ollama", &no_env).await;
+        assert!(ollama_res.ok, "{ollama_res:?}");
+        assert!(ollama_res.message.contains("1 local model"));
+        assert_eq!(ollama_res.masked_key, None);
     }
 }

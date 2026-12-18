@@ -14,14 +14,15 @@ pub const REDACTED: &str = "[REDACTED]";
 static SECRET_PATTERNS: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
         r"(?x)
-        sk-[A-Za-z0-9_\-]{8,} | \bsk-[A-Za-z0-9_\-]+        # OpenAI / Anthropic style keys (sk-..., sk-proj-...)
-        | AIza[0-9A-Za-z_\-]{10,} | \bAIza[0-9A-Za-z_\-]+    # Google / Gemini API keys
+        sk-ant-[A-Za-z0-9_\-]{6,} | \bsk-ant-[A-Za-z0-9_\-]+   # Anthropic API keys (sk-ant-...)
+        | sk-[A-Za-z0-9_\-]{8,} | \bsk-[A-Za-z0-9_\-]+          # OpenAI / generic sk-* keys (sk-..., sk-proj-...)
+        | AIza[0-9A-Za-z_\-]{10,} | \bAIza[0-9A-Za-z_\-]+       # Google / Gemini API keys
         ",
     )
     .ok()
 });
 
-/// Masks API key patterns (`sk-*`, `AIza*`) with `[REDACTED]`.
+/// Masks API key patterns (`sk-ant-*`, `sk-*`, `AIza*`) with `[REDACTED]`.
 pub fn redact(input: &str) -> Cow<'_, str> {
     match SECRET_PATTERNS.as_ref() {
         Some(pattern) => pattern.replace_all(input, REDACTED),
@@ -38,6 +39,8 @@ pub(crate) fn mask_secret(secret: &str) -> &'static str {
 pub fn mask_key_prefix(raw: &str) -> String {
     if raw.is_empty() {
         String::new()
+    } else if raw.starts_with("sk-ant-") {
+        "sk-ant-••••••••".to_string()
     } else if raw.starts_with("sk-") {
         "sk-••••••••".to_string()
     } else if raw.starts_with("AIza") {
@@ -55,6 +58,12 @@ mod tests {
     fn redacts_openai_keys() {
         let s = "auth failed for key sk-proj-AbCdEf123456_789 at openai";
         assert_eq!(redact(s), "auth failed for key [REDACTED] at openai");
+    }
+
+    #[test]
+    fn redacts_anthropic_keys() {
+        let s = "invalid x-api-key sk-ant-api03-AbCdEf123456_789 at anthropic";
+        assert_eq!(redact(s), "invalid x-api-key [REDACTED] at anthropic");
     }
 
     #[test]
@@ -79,6 +88,7 @@ mod tests {
     #[test]
     fn masks_key_prefixes_for_display() {
         assert_eq!(mask_key_prefix(""), "");
+        assert_eq!(mask_key_prefix("sk-ant-api03-secret123456"), "sk-ant-••••••••");
         assert_eq!(mask_key_prefix("sk-proj-secret123456"), "sk-••••••••");
         assert_eq!(mask_key_prefix("AIzaSyA1b2C3d4E5f6"), "AIza••••••••");
         assert_eq!(mask_key_prefix("custom-token-value"), "••••••••");

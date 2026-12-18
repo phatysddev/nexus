@@ -18,9 +18,11 @@ import type {
   BackupResult,
   BudgetStatus,
   CacheClearResult,
+  ConfigureProviderInput,
   EmergencyStopReport,
   NotificationsConfig,
   NotificationTestResult,
+  OllamaModelsResult,
   PrivacySettings,
   ProvidersStatus,
   ProviderTestResult,
@@ -30,6 +32,7 @@ import type {
   RuntimeStatus,
   StorageBreakdown,
   SystemInfo,
+  UpdatePrivacyRoutingInput,
 } from "../types/settings";
 import type {
   CreateTaskInput,
@@ -78,6 +81,9 @@ interface Commands {
   get_budget_status: Command<BudgetStatus[]>;
   get_providers_status: Command<ProvidersStatus>;
   test_provider_connection: Command<ProviderTestResult, { provider: string }>;
+  list_ollama_models: Command<OllamaModelsResult>;
+  update_privacy_routing_flags: Command<ProvidersStatus, { input: UpdatePrivacyRoutingInput }>;
+  configure_provider: Command<ProvidersStatus, { input: ConfigureProviderInput }>;
   chat: Command<ChatOutput, { input: ChatInput }>;
   run_agent: Command<AgentRunOutput, { input: RunAgentInput }>;
   run_generative_agent: Command<AgentRunOutput, { input: RunGenerativeAgentInput }>;
@@ -223,6 +229,22 @@ export async function testProviderConnection(
   provider: string,
 ): Promise<ProviderTestResult> {
   return invoke("test_provider_connection", { provider });
+}
+
+export async function listOllamaModels(): Promise<OllamaModelsResult> {
+  return invoke("list_ollama_models");
+}
+
+export async function updatePrivacyRoutingFlags(
+  input: UpdatePrivacyRoutingInput,
+): Promise<ProvidersStatus> {
+  return invoke("update_privacy_routing_flags", { input });
+}
+
+export async function configureProvider(
+  input: ConfigureProviderInput,
+): Promise<ProvidersStatus> {
+  return invoke("configure_provider", { input });
 }
 
 export async function sendChat(params: ChatInput): Promise<ChatOutput> {

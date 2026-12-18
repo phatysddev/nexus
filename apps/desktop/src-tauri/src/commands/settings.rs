@@ -1,4 +1,6 @@
 use super::*;
+use nexus_core::router::OllamaModelsResult;
+
 #[tauri::command]
 pub fn get_providers_status(state: State<'_, AppState>) -> Result<ProvidersStatus, String> {
     state.0.get_providers_status().map_err(ipc_error)
@@ -13,6 +15,27 @@ pub async fn test_provider_connection(
         .test_provider_connection(provider)
         .await
         .map_err(ipc_error)
+}
+#[tauri::command]
+pub async fn list_ollama_models(state: State<'_, AppState>) -> Result<OllamaModelsResult, String> {
+    state.0.list_ollama_models().await.map_err(ipc_error)
+}
+#[tauri::command]
+pub fn update_privacy_routing_flags(
+    state: State<'_, AppState>,
+    input: UpdatePrivacyRoutingInput,
+) -> Result<ProvidersStatus, String> {
+    state
+        .0
+        .update_privacy_routing_flags(input)
+        .map_err(ipc_error)
+}
+#[tauri::command]
+pub fn configure_provider(
+    state: State<'_, AppState>,
+    input: ConfigureProviderInput,
+) -> Result<ProvidersStatus, String> {
+    state.0.configure_provider(input).map_err(ipc_error)
 }
 #[tauri::command]
 pub fn get_notifications_config(state: State<'_, AppState>) -> Result<NotificationsConfig, String> {

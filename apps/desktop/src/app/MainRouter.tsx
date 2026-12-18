@@ -88,6 +88,8 @@ export function MainRouter({
           selectedAgent={selectedAgent}
           onSelectAgent={onSelectAgent}
           models={providersStatus?.models ?? null}
+          routing={providersStatus?.routing ?? null}
+          privacy={providersStatus?.privacy ?? null}
           temporaryChat={temporaryChat}
           initialDraft={quickAskDraft}
           onConsumeInitialDraft={onClearQuickAskDraft}

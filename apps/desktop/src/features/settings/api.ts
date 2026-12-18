@@ -1,5 +1,6 @@
 export {
   clearCache,
+  configureProvider,
   createBackup,
   detectExternalAdapter,
   emergencyStopAll,
@@ -12,6 +13,7 @@ export {
   isTauriRuntime,
   listMcpServers,
   listMcpTools,
+  listOllamaModels,
   openConfigDir,
   restartBridge,
   sendTestNotification,
@@ -20,6 +22,7 @@ export {
   testProviderConnection,
   updateMcpServerConfig,
   updateNotificationsConfig,
+  updatePrivacyRoutingFlags,
   updatePrivacySettings,
   updateRuntimeSettings,
 } from "../../lib/tauri";

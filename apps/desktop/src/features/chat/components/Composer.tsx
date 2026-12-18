@@ -1,9 +1,9 @@
-import { ArrowUp, AtSign, ChevronDown, Paperclip } from "lucide-react";
+import { ArrowUp, AtSign, ChevronDown, Lock, Paperclip } from "lucide-react";
 import { type ChatModel } from "../hooks/useChat";
 
 export function Composer({ model }: { model: ChatModel }) {
   const {
-    selectedAgent, onSelectAgent, models, setDraft,
+    selectedAgent, onSelectAgent, models, routing, localOnlyActive, setDraft,
     draft, selectedModel, setSelectedModel, sending,
     activeAgent, enabledAgents, modelChoices, submitPrompt,
     handleKeyDown,
@@ -83,7 +83,11 @@ export function Composer({ model }: { model: ChatModel }) {
                 className="h-8 appearance-none bg-transparent pr-5 font-mono text-[11px] text-secondary outline-none disabled:opacity-50"
               >
                 <option value="" className="bg-surface text-primary">
-                  Auto ({models?.primary ?? "primary"})
+                  Auto (
+                  {localOnlyActive
+                    ? routing?.localInference ?? "ollama/llama3.2"
+                    : models?.primary ?? "primary"}
+                  )
                 </option>
                 {modelChoices.map((m) => (
                   <option
@@ -100,6 +104,13 @@ export function Composer({ model }: { model: ChatModel }) {
                 strokeWidth={1.75}
               />
             </div>
+
+            {localOnlyActive && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-mint/30 bg-mint-bg px-2 py-0.5 text-[11px] font-medium text-mint">
+                <Lock className="h-3 w-3" strokeWidth={1.75} />
+                <span>Local-only</span>
+              </span>
+            )}
           </div>
 
           <button

@@ -91,6 +91,8 @@ pub struct ChatRequest {
     pub model: Option<String>,
     /// Background/proactive job: rejected when the provider is at the pause threshold.
     pub background: bool,
+    /// Request-level local-only flag: blocks all cloud providers and routes exclusively to Ollama.
+    pub local_only: bool,
 }
 
 impl ChatRequest {
@@ -100,6 +102,7 @@ impl ChatRequest {
             messages,
             model: None,
             background: false,
+            local_only: false,
         }
     }
 }
@@ -132,6 +135,8 @@ pub struct ImageRequest {
     /// e.g. `1024x1024` (OpenAI only).
     pub size: Option<String>,
     pub background: bool,
+    /// Request-level local-only flag: blocks cloud image generation.
+    pub local_only: bool,
 }
 
 impl ImageRequest {
@@ -141,6 +146,7 @@ impl ImageRequest {
             model: None,
             size: None,
             background: false,
+            local_only: false,
         }
     }
 }

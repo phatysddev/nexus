@@ -1,4 +1,6 @@
+mod anthropic;
 mod gemini;
+pub mod ollama;
 mod openai;
 pub mod router;
 pub use crate::domain::chat::*;

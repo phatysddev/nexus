@@ -13,4 +13,6 @@ export interface SettingsLayoutProps {
 export const PROVIDER_DISPLAY: Record<string, string> = {
   openai: "OpenAI",
   gemini: "Google Gemini AI Studio",
+  anthropic: "Anthropic",
+  ollama: "Ollama (Local)",
 };
