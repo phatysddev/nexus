@@ -8,11 +8,11 @@ use std::time::UNIX_EPOCH;
 use base64::Engine;
 use nexus_core::agents::{Agent, AgentArchetype, AgentFrontmatter, AgentRegistry};
 use nexus_core::brain::{Brain, BrainDoc, BrainScope, PROFILE_DOC};
-use nexus_core::config::{Config, KeySource, ModelTiers, NexusPaths};
+use nexus_core::config::{Config, KeySource, ModelTiers, NexusConfig, NexusPaths};
 use nexus_core::db::{BudgetStatus, Database};
 use nexus_core::redact::{mask_key_prefix, redact};
 use nexus_core::router::{
-    ChatMessage, ChatRequest, ImageRequest, ProviderTestResult, Router, Tier, resolve_image_model,
+    ChatMessage, ChatRequest, ImageRequest, ProviderTestResult, Router, Tier, resolve_model_id,
     save_image_artifact,
 };
 use serde::{Deserialize, Serialize};
@@ -35,7 +35,8 @@ impl AppState {
         let brain = Brain::new(config.paths.brain_dir());
         brain.ensure_defaults().map_err(err_str)?;
 
-        AgentRegistry::seed_defaults(&config.paths.agents_dir()).map_err(err_str)?;
+        AgentRegistry::seed_defaults_with_config(&config.paths.agents_dir(), &config.config)
+            .map_err(err_str)?;
 
         let db = Database::open(&config.paths.database_file()).map_err(err_str)?;
         let db = Arc::new(Mutex::new(db));
@@ -203,15 +204,26 @@ pub struct AgentSummary {
 }
 
 impl AgentSummary {
-    fn from_agent(a: &Agent, default_image_model: &str) -> Self {
+    fn from_agent(a: &Agent, config: &NexusConfig) -> Self {
+        let resolved_model = a
+            .meta
+            .model
+            .as_deref()
+            .map(|m| resolve_model_id(config, m).to_string());
+        let resolved_enhancer_model = a
+            .meta
+            .prompt_enhancer_model
+            .as_deref()
+            .map(|m| resolve_model_id(config, m).to_string());
         let resolved_image_model = a
             .meta
             .image_model
             .as_deref()
-            .map(|m| resolve_image_model(m).to_string())
+            .map(|m| resolve_model_id(config, m).to_string())
             .or_else(|| {
-                (a.archetype() == AgentArchetype::Generative)
-                    .then(|| resolve_image_model(default_image_model).to_string())
+                (a.archetype() == AgentArchetype::Generative).then(|| {
+                    resolve_model_id(config, config.effective_image_gen()).to_string()
+                })
             });
 
         Self {
@@ -220,8 +232,8 @@ impl AgentSummary {
             archetype: archetype_str(a.archetype()).to_string(),
             enabled: a.is_enabled(),
             tier: a.meta.tier.clone(),
-            model: a.meta.model.clone(),
-            prompt_enhancer_model: a.meta.prompt_enhancer_model.clone(),
+            model: resolved_model,
+            prompt_enhancer_model: resolved_enhancer_model,
             image_model: resolved_image_model,
             style_prompt: a.meta.style_prompt.clone(),
             style_references: a.meta.style_references.clone(),
@@ -447,10 +459,9 @@ pub fn list_agents(state: State<'_, AppState>) -> Result<Vec<AgentSummary>, Stri
     for err in errors {
         tracing::warn!(error = %err, "skipped invalid agent file");
     }
-    let default_image_model = &state.config.config.models.image_gen;
     Ok(reg
         .list()
-        .map(|a| AgentSummary::from_agent(a, default_image_model))
+        .map(|a| AgentSummary::from_agent(a, &state.config.config))
         .collect())
 }
 
@@ -516,7 +527,7 @@ pub fn save_agent(
     let reloaded = nexus_core::agents::parse_agent(&raw, &saved_path).map_err(err_str)?;
     Ok(AgentSummary::from_agent(
         &reloaded,
-        &state.config.config.models.image_gen,
+        &state.config.config,
     ))
 }
 
@@ -664,13 +675,16 @@ pub fn get_providers_status(state: State<'_, AppState>) -> Result<ProvidersStatu
         });
     }
 
+    let mut models = cfg.config.models.clone();
+    models.image_gen = resolve_model_id(&cfg.config, cfg.config.effective_image_gen()).to_string();
+
     Ok(ProvidersStatus {
         config_dir: cfg.paths.root().display().to_string(),
         config_path: cfg.paths.config_file().display().to_string(),
         auth_path: auth_path.display().to_string(),
         auth_exists,
         auth_permissions_ok: perms_ok,
-        models: cfg.config.models.clone(),
+        models,
         providers,
     })
 }
@@ -1105,7 +1119,7 @@ mod tests {
             source: PathBuf::from("pixel-gen-style.md"),
         };
 
-        let summary = AgentSummary::from_agent(&agent, "openai/gpt-image-2.5-sunburst");
+        let summary = AgentSummary::from_agent(&agent, &NexusConfig::default());
         assert_eq!(
             summary.image_model.as_deref(),
             Some("openai/gpt-image-2.5-sunburst")

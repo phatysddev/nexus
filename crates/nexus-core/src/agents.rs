@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::config::NexusConfig;
 use crate::redact::redact;
+use crate::router::resolve_model_id;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
@@ -142,6 +144,36 @@ impl Agent {
 
 pub const PIXEL_GEN_STYLE: &str = "pixel-gen-style";
 
+/// Renders the default `pixel-gen-style.md` template using the configured models.
+pub fn pixel_gen_style_template_for_config(config: &NexusConfig) -> String {
+    let enhancer = resolve_model_id(config, &config.models.primary);
+    let image_model = resolve_model_id(config, config.effective_image_gen());
+    format!(
+        r#"---
+name: pixel-gen-style
+description: Generates consistent pixel-art game assets that follow the project's Art Bible.
+archetype: generative
+tier: imageGen
+prompt_enhancer_model: {enhancer}
+image_model: {image_model}
+style_prompt: >-
+  pixel art, 32x32 sprite scaled up, limited 16-colour palette, crisp 1px outline,
+  top-left lighting, no anti-aliasing, transparent background
+brain:
+  - projects/game-art-bible.md
+---
+You are **Pixel Gen Style**, a pixel-art prompt engineer for a game studio.
+
+Rewrite the user's request into a single, detailed image-generation prompt that:
+1. Strictly follows the Art Bible provided in context (palette, proportions, lighting).
+2. Describes subject, pose, silhouette, key colours and accessories.
+3. Ends with the style prompt.
+
+Reply with the final prompt only — no commentary.
+"#
+    )
+}
+
 pub const PIXEL_GEN_STYLE_TEMPLATE: &str = r#"---
 name: pixel-gen-style
 description: Generates consistent pixel-art game assets that follow the project's Art Bible.
@@ -227,15 +259,21 @@ pub struct AgentRegistry {
 }
 
 impl AgentRegistry {
-    /// Writes default agent templates that do not yet exist.
+    /// Writes default agent templates that do not yet exist using default config.
     pub fn seed_defaults(dir: &Path) -> Result<()> {
+        Self::seed_defaults_with_config(dir, &NexusConfig::default())
+    }
+
+    /// Writes default agent templates that do not yet exist using models from `config`.
+    pub fn seed_defaults_with_config(dir: &Path, config: &NexusConfig) -> Result<()> {
         fs::create_dir_all(dir).map_err(|source| AgentError::Io {
             path: dir.into(),
             source,
         })?;
         let path = dir.join(format!("{PIXEL_GEN_STYLE}.md"));
         if !path.exists() {
-            fs::write(&path, PIXEL_GEN_STYLE_TEMPLATE).map_err(|source| AgentError::Io {
+            let content = pixel_gen_style_template_for_config(config);
+            fs::write(&path, content).map_err(|source| AgentError::Io {
                 path: path.clone(),
                 source,
             })?;
@@ -421,6 +459,27 @@ mod tests {
         fs::write(&p, "---\n---\ncustom").unwrap();
         AgentRegistry::seed_defaults(d.path()).unwrap();
         assert_eq!(fs::read_to_string(p).unwrap(), "---\n---\ncustom");
+    }
+
+    #[test]
+    fn seeding_uses_configured_default_image_model() {
+        let d = TempDir::new().unwrap();
+        let mut cfg = NexusConfig::default();
+        cfg.routing.image_gen = "openai/gpt-image-2.6-sunburst".into();
+        cfg.models.primary = "openai/gpt-6.2-sol".into();
+
+        AgentRegistry::seed_defaults_with_config(d.path(), &cfg).unwrap();
+        let (reg, errs) = AgentRegistry::load_dir(d.path()).unwrap();
+        assert!(errs.is_empty());
+        let seeded = reg.get(PIXEL_GEN_STYLE).unwrap();
+        assert_eq!(
+            seeded.meta.image_model.as_deref(),
+            Some("openai/gpt-image-2.6-sunburst")
+        );
+        assert_eq!(
+            seeded.meta.prompt_enhancer_model.as_deref(),
+            Some("openai/gpt-6.2-sol")
+        );
     }
 
     #[test]

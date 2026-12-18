@@ -18,35 +18,31 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::config::{BudgetConfig, Config, KeySource, ModelTiers, NexusConfig};
+use crate::config::{BudgetConfig, Config, KeySource, ModelTiers, NexusConfig, ResolvedConfig};
 use crate::db::{BudgetLevel, Database, DbError};
 use crate::redact::{mask_key_prefix, redact};
 
-pub const OPENAI_DEFAULT_BASE: &str = "https://api.openai.com/v1";
-pub const GEMINI_DEFAULT_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
-const RETIRED_OPENAI_IMAGE_MODEL: &str = "openai/gpt-image-1";
-const REPLACEMENT_OPENAI_IMAGE_MODEL: &str = "openai/gpt-image-2.5-sunburst";
-const ERROR_BODY_LIMIT: usize = 500;
-
-/// Pure resolver that maps retired image models (e.g. `openai/gpt-image-1`)
-/// to their active successor without side effects.
-pub fn resolve_image_model(model: &str) -> &str {
-    if model == RETIRED_OPENAI_IMAGE_MODEL {
-        REPLACEMENT_OPENAI_IMAGE_MODEL
-    } else {
-        model
-    }
+/// Pure resolver that maps configured `routing.modelAliases` (e.g.
+/// `openai/gpt-image-1` -> `openai/gpt-image-2.5-sunburst`) without side effects.
+pub fn resolve_model_id<'a>(config: &'a ResolvedConfig, raw_model: &'a str) -> &'a str {
+    config
+        .routing
+        .model_aliases
+        .get(raw_model)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_model)
 }
 
-/// Maps retired image models (e.g. `openai/gpt-image-1`) to their active successor
-/// and logs a warning so pre-existing local configs and agent markdown files keep working.
-fn normalize_image_model(model: &str) -> &str {
-    let resolved = resolve_image_model(model);
-    if resolved != model {
+/// Resolves model aliases from `config.routing.modelAliases` and logs a warning
+/// when an alias is applied so pre-existing local configs and agent markdown files keep working.
+fn normalize_model_id<'a>(config: &'a ResolvedConfig, raw_model: &'a str) -> &'a str {
+    let resolved = resolve_model_id(config, raw_model);
+    if resolved != raw_model {
         tracing::warn!(
-            from = model,
+            from = raw_model,
             to = resolved,
-            "remapping retired OpenAI image model"
+            "remapping aliased model"
         );
     }
     resolved
@@ -299,10 +295,10 @@ impl RouterError {
     }
 }
 
-fn clean(s: &str) -> String {
+fn clean(s: &str, limit: usize) -> String {
     let r = redact(s);
-    let mut out: String = r.chars().take(ERROR_BODY_LIMIT).collect();
-    if r.chars().count() > ERROR_BODY_LIMIT {
+    let mut out: String = r.chars().take(limit).collect();
+    if r.chars().count() > limit {
         out.push('…');
     }
     out
@@ -344,13 +340,14 @@ impl Router {
         keys: BTreeMap<String, String>,
         db: Arc<Mutex<Database>>,
     ) -> Result<Self, RouterError> {
+        let error_body_limit = config.runtime.error_body_limit;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(180))
             .connect_timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| RouterError::Network {
                 model: "-".into(),
-                message: clean(&e.to_string()),
+                message: clean(&e.to_string(), error_body_limit),
             })?;
         Ok(Self::with_http_client(http, config, keys, db))
     }
@@ -388,21 +385,11 @@ impl Router {
     }
 
     fn base_url(&self, provider: &str) -> Result<String, RouterError> {
-        let configured = self
+        let url = self
             .config
-            .providers
-            .get(provider)
-            .and_then(|p| p.base_url.clone());
-        let default = match provider {
-            "openai" => OPENAI_DEFAULT_BASE,
-            "gemini" => GEMINI_DEFAULT_BASE,
-            other => return Err(RouterError::UnsupportedProvider(other.to_string())),
-        };
-        Ok(configured
-            .filter(|u| !u.is_empty())
-            .unwrap_or_else(|| default.to_string())
-            .trim_end_matches('/')
-            .to_string())
+            .provider_base_url(provider)
+            .ok_or_else(|| RouterError::UnsupportedProvider(provider.to_string()))?;
+        Ok(url.trim_end_matches('/').to_string())
     }
 
     fn key(&self, provider: &str) -> Result<&str, RouterError> {
@@ -422,8 +409,8 @@ impl Router {
         fallback_model: &str,
         background: bool,
     ) -> Result<(Tier, ModelRef), RouterError> {
-        let initial =
-            ModelRef::parse(override_model.unwrap_or_else(|| tier.model(&self.config.models)))?;
+        let raw_initial = override_model.unwrap_or_else(|| tier.model(&self.config.models));
+        let initial = ModelRef::parse(normalize_model_id(&self.config, raw_initial))?;
         let level = self.level(&initial.provider)?;
         if background && level >= BudgetLevel::Pause {
             return Err(RouterError::BudgetPaused {
@@ -434,13 +421,14 @@ impl Router {
             Some(_) => (tier, initial),
             None => {
                 let t = tier.downgraded(level);
-                (t, ModelRef::parse(t.model(&self.config.models))?)
+                let resolved = normalize_model_id(&self.config, t.model(&self.config.models));
+                (t, ModelRef::parse(resolved)?)
             }
         };
         if self.level(&model.provider)? < BudgetLevel::Exhausted {
             return Ok((tier, model));
         }
-        let fb = ModelRef::parse(fallback_model)?;
+        let fb = ModelRef::parse(normalize_model_id(&self.config, fallback_model))?;
         if fb != model && self.level(&fb.provider)? < BudgetLevel::Exhausted {
             tracing::info!(from = %model, to = %fb, "budget exhausted; routing to fallback");
             return Ok((Tier::Fallback, fb));
@@ -460,7 +448,7 @@ impl Router {
         if !err.is_retryable() {
             return None;
         }
-        let fb = ModelRef::parse(fallback_model).ok()?;
+        let fb = ModelRef::parse(resolve_model_id(&self.config, fallback_model)).ok()?;
         let has_budget = self
             .level(&fb.provider)
             .map(|l| l < BudgetLevel::Exhausted)
@@ -522,17 +510,12 @@ impl Router {
     // --- images -------------------------------------------------------------
 
     pub async fn generate_image(&self, req: ImageRequest) -> Result<ImageResponse, RouterError> {
-        let fallback = normalize_image_model(&self.config.models.image_fallback).to_string();
-        let effective_override = match req.model.as_deref() {
-            Some(m) => Some(normalize_image_model(m)),
-            None if self.config.models.image_gen == RETIRED_OPENAI_IMAGE_MODEL => {
-                Some(normalize_image_model(&self.config.models.image_gen))
-            }
-            None => None,
-        };
+        let fallback = self.config.models.image_fallback.clone();
+        let default_img = self.config.effective_image_gen().to_string();
+        let effective_override = req.model.as_deref().unwrap_or(&default_img);
         let (tier, model) = self.select(
             Tier::ImageGen,
-            effective_override,
+            Some(effective_override),
             &fallback,
             req.background,
         )?;
@@ -585,6 +568,7 @@ impl Router {
         body: &Value,
     ) -> Result<Value, RouterError> {
         let name = model.to_string();
+        let limit = self.config.runtime.error_body_limit;
         let resp = self
             .http
             .post(&url)
@@ -594,23 +578,23 @@ impl Router {
             .await
             .map_err(|e| RouterError::Network {
                 model: name.clone(),
-                message: clean(&e.to_string()),
+                message: clean(&e.to_string(), limit),
             })?;
         let status = resp.status();
         let text = resp.text().await.map_err(|e| RouterError::Network {
             model: name.clone(),
-            message: clean(&e.to_string()),
+            message: clean(&e.to_string(), limit),
         })?;
         if !status.is_success() {
             return Err(RouterError::Http {
                 model: name,
                 status: status.as_u16(),
-                body: clean(&text),
+                body: clean(&text, limit),
             });
         }
         serde_json::from_str(&text).map_err(|e| RouterError::InvalidResponse {
             model: name,
-            message: clean(&e.to_string()),
+            message: clean(&e.to_string(), limit),
         })
     }
 
@@ -857,7 +841,7 @@ pub async fn test_provider_connection(cfg: &Config, provider: &str) -> ProviderT
                 latency_ms: 0,
                 key_source: None,
                 masked_key: None,
-                message: clean(&err.to_string()),
+                message: clean(&err.to_string(), cfg.config.runtime.error_body_limit),
             };
         }
     };
@@ -894,31 +878,33 @@ pub(crate) async fn test_provider_connection_with(
     );
     let masked_key = Some(mask_key_prefix(&resolved.value));
 
-    let default_base = match provider_id.as_str() {
-        "openai" => OPENAI_DEFAULT_BASE,
-        "gemini" => GEMINI_DEFAULT_BASE,
-        _ => {
-            return ProviderTestResult {
-                provider: provider_id.clone(),
-                ok: false,
-                status_code: None,
-                latency_ms: 0,
-                key_source,
-                masked_key,
-                message: format!("Unsupported provider `{provider_id}`"),
-            };
-        }
-    };
+    if !matches!(provider_id.as_str(), "openai" | "gemini") {
+        return ProviderTestResult {
+            provider: provider_id.clone(),
+            ok: false,
+            status_code: None,
+            latency_ms: 0,
+            key_source,
+            masked_key,
+            message: format!("Unsupported provider `{provider_id}`"),
+        };
+    }
 
-    let base_url = cfg
+    let Some(base_url) = cfg
         .config
-        .providers
-        .get(&provider_id)
-        .and_then(|p| p.base_url.as_deref())
-        .map(str::trim)
-        .filter(|u| !u.is_empty())
-        .unwrap_or(default_base)
-        .trim_end_matches('/');
+        .provider_base_url(&provider_id)
+        .map(|u| u.trim_end_matches('/'))
+    else {
+        return ProviderTestResult {
+            provider: provider_id.clone(),
+            ok: false,
+            status_code: None,
+            latency_ms: 0,
+            key_source,
+            masked_key,
+            message: format!("Unsupported provider `{provider_id}`"),
+        };
+    };
 
     let (url, auth_header, auth_value) = match provider_id.as_str() {
         "openai" => (
@@ -938,6 +924,7 @@ pub(crate) async fn test_provider_connection_with(
     let response = http.get(&url).header(auth_header, auth_value).send().await;
     let latency_ms = started.elapsed().as_millis() as u64;
 
+    let limit = cfg.config.runtime.error_body_limit;
     match response {
         Ok(resp) => {
             let status = resp.status();
@@ -954,7 +941,7 @@ pub(crate) async fn test_provider_connection_with(
                 }
             } else {
                 let body = resp.text().await.unwrap_or_default();
-                let cleaned = clean(&body);
+                let cleaned = clean(&body, limit);
                 let message = if cleaned.is_empty() {
                     format!("HTTP {code}")
                 } else {
@@ -978,7 +965,7 @@ pub(crate) async fn test_provider_connection_with(
             latency_ms,
             key_source,
             masked_key,
-            message: clean(&err.to_string()),
+            message: clean(&err.to_string(), limit),
         },
     }
 }
@@ -1609,6 +1596,107 @@ mod tests {
             Tier::ImageGen.downgraded(BudgetLevel::Pause),
             Tier::ImageGen
         );
+    }
+
+    #[test]
+    fn resolve_model_id_applies_default_and_custom_aliases() {
+        let mut cfg = NexusConfig::default();
+        assert_eq!(
+            resolve_model_id(&cfg, "openai/gpt-image-1"),
+            "openai/gpt-image-2.5-sunburst"
+        );
+        assert_eq!(
+            resolve_model_id(&cfg, "openai/gpt-6.1-terra"),
+            "openai/gpt-6.1-terra"
+        );
+
+        cfg.routing
+            .model_aliases
+            .insert("openai/legacy-chat".into(), "openai/gpt-6.2-sol".into());
+        assert_eq!(
+            resolve_model_id(&cfg, "openai/legacy-chat"),
+            "openai/gpt-6.2-sol"
+        );
+    }
+
+    #[tokio::test]
+    async fn custom_aliases_base_url_and_error_body_limit_are_honored() {
+        let server = MockServer::start().await;
+        let mut config = NexusConfig::default();
+        config.providers.insert(
+            "openai".into(),
+            ProviderConfig {
+                api_key: None,
+                base_url: Some(format!("{}/custom-v1", server.uri())),
+            },
+        );
+        config
+            .routing
+            .model_aliases
+            .insert("openai/legacy-chat".into(), "openai/gpt-6.1-terra".into());
+        config
+            .routing
+            .model_aliases
+            .insert("openai/gpt-image-1".into(), "openai/gpt-image-2.6-sunburst".into());
+        config.runtime.error_body_limit = 12;
+
+        let keys = BTreeMap::from([("openai".into(), OPENAI_KEY.into())]);
+        let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+        let router = Router::with_http_client(test_http(), config, keys, db);
+
+        Mock::given(method("POST"))
+            .and(path("/custom-v1/chat/completions"))
+            .and(body_partial_json(json!({ "model": "gpt-6.1-terra" })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "role": "assistant", "content": "aliased ok" } }],
+                "usage": { "prompt_tokens": 10, "completion_tokens": 5 }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut chat_req = ChatRequest::new(Tier::Primary, msgs());
+        chat_req.model = Some("openai/legacy-chat".into());
+        let chat_resp = router.chat(chat_req).await.unwrap();
+        assert_eq!(chat_resp.model, "openai/gpt-6.1-terra");
+        assert_eq!(chat_resp.content, "aliased ok");
+
+        Mock::given(method("POST"))
+            .and(path("/custom-v1/images/generations"))
+            .and(body_partial_json(
+                json!({ "model": "gpt-image-2.6-sunburst", "prompt": "castle" }),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{ "b64_json": b64(PNG) }],
+                "output_format": "png"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut img_req = ImageRequest::new("castle");
+        img_req.model = Some("openai/gpt-image-1".into());
+        let img_resp = router.generate_image(img_req).await.unwrap();
+        assert_eq!(img_resp.model, "openai/gpt-image-2.6-sunburst");
+
+        server.reset().await;
+        Mock::given(method("POST"))
+            .and(path("/custom-v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(400).set_body_string("12345678901234567890"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let err = router
+            .chat(ChatRequest::new(Tier::Primary, msgs()))
+            .await
+            .unwrap_err();
+        match err {
+            RouterError::Http { body, .. } => assert_eq!(body, "123456789012…"),
+            other => panic!("expected Http error, got {other:?}"),
+        }
     }
 
     #[tokio::test]

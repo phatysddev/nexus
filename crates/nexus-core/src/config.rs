@@ -9,7 +9,7 @@
 //! - Generate `schema.json` from the Rust types via `schemars`.
 //! - Resolve API keys with precedence: Environment > `auth.json` > `config.jsonc`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs;
 use std::io::Write;
@@ -27,6 +27,24 @@ pub const CONFIG_DIR_ENV: &str = "NEXUS_CONFIG_DIR";
 pub const CONFIG_FILE: &str = "config.jsonc";
 pub const AUTH_FILE: &str = "auth.json";
 pub const SCHEMA_FILE: &str = "schema.json";
+
+pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
+pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
+pub const DEFAULT_IMAGE_MODEL: &str = "openai/gpt-image-2.5-sunburst";
+pub const DEFAULT_RETIRED_OPENAI_IMAGE_MODEL: &str = "openai/gpt-image-1";
+pub const DEFAULT_ERROR_BODY_LIMIT: usize = 500;
+
+/// Alias for [`NexusConfig`] with defaults resolved for runtime consumers.
+pub type ResolvedConfig = NexusConfig;
+
+/// Default endpoint URL for built-in providers.
+pub fn default_provider_base_url(provider: &str) -> Option<&'static str> {
+    match provider {
+        "openai" => Some(DEFAULT_OPENAI_BASE_URL),
+        "gemini" => Some(DEFAULT_GEMINI_BASE_URL),
+        _ => None,
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -177,18 +195,73 @@ pub struct NexusConfig {
     pub models: ModelTiers,
     /// Monthly budget caps and thresholds.
     pub budget: BudgetConfig,
+    /// Model alias mappings and routing overrides.
+    pub routing: RoutingConfig,
+    /// Runtime operational limits.
+    pub runtime: RuntimeConfig,
 }
 
 impl Default for NexusConfig {
     fn default() -> Self {
         let mut providers = BTreeMap::new();
-        providers.insert("openai".into(), ProviderConfig::default());
-        providers.insert("gemini".into(), ProviderConfig::default());
+        providers.insert(
+            "openai".into(),
+            ProviderConfig {
+                api_key: None,
+                base_url: Some(DEFAULT_OPENAI_BASE_URL.into()),
+            },
+        );
+        providers.insert(
+            "gemini".into(),
+            ProviderConfig {
+                api_key: None,
+                base_url: Some(DEFAULT_GEMINI_BASE_URL.into()),
+            },
+        );
         Self {
             schema: Some(format!("./{SCHEMA_FILE}")),
             providers,
             models: ModelTiers::default(),
             budget: BudgetConfig::default(),
+            routing: RoutingConfig::default(),
+            runtime: RuntimeConfig::default(),
+        }
+    }
+}
+
+impl NexusConfig {
+    /// Ensures built-in providers exist and fills any missing/blank `baseUrl` with defaults.
+    pub fn apply_defaults(&mut self) {
+        for provider in ["openai", "gemini"] {
+            let entry = self.providers.entry(provider.into()).or_default();
+            let missing_or_blank = entry
+                .base_url
+                .as_deref()
+                .map(|u| u.trim().is_empty())
+                .unwrap_or(true);
+            if missing_or_blank {
+                entry.base_url = default_provider_base_url(provider).map(str::to_string);
+            }
+        }
+    }
+
+    /// Resolves the trimmed base URL for `provider`, falling back to built-in defaults.
+    pub fn provider_base_url(&self, provider: &str) -> Option<&str> {
+        self.providers
+            .get(provider)
+            .and_then(|p| p.base_url.as_deref())
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .or_else(|| default_provider_base_url(provider))
+    }
+
+    /// Effective default image generation model, preferring an explicit `routing.imageGen` override.
+    pub fn effective_image_gen(&self) -> &str {
+        let routing_img = self.routing.image_gen.trim();
+        if !routing_img.is_empty() && routing_img != DEFAULT_IMAGE_MODEL {
+            routing_img
+        } else {
+            &self.models.image_gen
         }
     }
 }
@@ -234,9 +307,49 @@ impl Default for ModelTiers {
             primary: "openai/gpt-6.1-terra".into(),
             planning: "openai/gpt-6.2-sol".into(),
             multimodal: "gemini/gemini-2.5-flash-lite".into(),
-            image_gen: "openai/gpt-image-2.5-sunburst".into(),
+            image_gen: DEFAULT_IMAGE_MODEL.into(),
             fallback: "gemini/gemini-3.8-flash".into(),
             image_fallback: "gemini/gemini-2.5-flash-image".into(),
+        }
+    }
+}
+
+/// Model alias mappings and routing overrides.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct RoutingConfig {
+    /// Model ID aliases mapped from `raw` → `target` (`provider/model`).
+    pub model_aliases: HashMap<String, String>,
+    /// Default image generation model override (`provider/model`).
+    pub image_gen: String,
+}
+
+impl Default for RoutingConfig {
+    fn default() -> Self {
+        let mut model_aliases = HashMap::new();
+        model_aliases.insert(
+            DEFAULT_RETIRED_OPENAI_IMAGE_MODEL.into(),
+            DEFAULT_IMAGE_MODEL.into(),
+        );
+        Self {
+            model_aliases,
+            image_gen: DEFAULT_IMAGE_MODEL.into(),
+        }
+    }
+}
+
+/// Runtime operational limits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct RuntimeConfig {
+    /// Maximum character count retained from upstream error bodies.
+    pub error_body_limit: usize,
+}
+
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        Self {
+            error_body_limit: DEFAULT_ERROR_BODY_LIMIT,
         }
     }
 }
@@ -462,7 +575,10 @@ pub fn parse_config(
         jsonc_parser::parse_to_serde_value(text, &jsonc_parser::ParseOptions::default())
             .map_err(|e| ConfigError::parse(source, e))?;
     interpolate_value(&mut value, env);
-    serde_json::from_value(value).map_err(|e| ConfigError::parse(source, e))
+    let mut cfg: NexusConfig =
+        serde_json::from_value(value).map_err(|e| ConfigError::parse(source, e))?;
+    cfg.apply_defaults();
+    Ok(cfg)
 }
 
 /// Generates the JSON Schema for `config.jsonc`.
@@ -483,15 +599,21 @@ fn default_config_jsonc() -> String {
 {{
   "$schema": "./{SCHEMA_FILE}",
   "providers": {{
-    "openai": {{ "apiKey": "{{env:OPENAI_API_KEY}}" }},
-    "gemini": {{ "apiKey": "{{env:GEMINI_API_KEY}}" }}
+    "openai": {{
+      "apiKey": "{{env:OPENAI_API_KEY}}",
+      "baseUrl": "{DEFAULT_OPENAI_BASE_URL}"
+    }},
+    "gemini": {{
+      "apiKey": "{{env:GEMINI_API_KEY}}",
+      "baseUrl": "{DEFAULT_GEMINI_BASE_URL}"
+    }}
   }},
   "models": {{
     "triage": "openai/gpt-6-luna",
     "primary": "openai/gpt-6.1-terra",
     "planning": "openai/gpt-6.2-sol",
     "multimodal": "gemini/gemini-2.5-flash-lite",
-    "imageGen": "openai/gpt-image-2.5-sunburst",
+    "imageGen": "{DEFAULT_IMAGE_MODEL}",
     "fallback": "gemini/gemini-3.8-flash",
     "imageFallback": "gemini/gemini-2.5-flash-image"
   }},
@@ -502,6 +624,15 @@ fn default_config_jsonc() -> String {
     }},
     "downgradeThreshold": 0.75,
     "pauseThreshold": 0.9
+  }},
+  "routing": {{
+    "imageGen": "{DEFAULT_IMAGE_MODEL}",
+    "modelAliases": {{
+      "{DEFAULT_RETIRED_OPENAI_IMAGE_MODEL}": "{DEFAULT_IMAGE_MODEL}"
+    }}
+  }},
+  "runtime": {{
+    "errorBodyLimit": {DEFAULT_ERROR_BODY_LIMIT}
   }}
 }}
 "#
@@ -944,8 +1075,102 @@ mod tests {
         let parsed = parse_config(&raw, Path::new("config.jsonc"), &env_from(&[])).unwrap();
         assert_eq!(parsed.models, ModelTiers::default());
         assert_eq!(parsed.budget, BudgetConfig::default());
+        assert_eq!(parsed.routing, RoutingConfig::default());
+        assert_eq!(parsed.runtime, RuntimeConfig::default());
+        assert_eq!(
+            parsed.providers["openai"].base_url.as_deref(),
+            Some(DEFAULT_OPENAI_BASE_URL)
+        );
+        assert_eq!(
+            parsed.providers["gemini"].base_url.as_deref(),
+            Some(DEFAULT_GEMINI_BASE_URL)
+        );
         assert_eq!(parsed.budget.monthly_usd.get("openai"), Some(&40.0));
         assert_eq!(parsed.budget.monthly_usd.get("gemini"), Some(&10.0));
+    }
+
+    #[test]
+    fn backward_compatible_when_routing_runtime_and_base_url_omitted() {
+        let (_d, paths) = setup(
+            Some(
+                r#"{
+                    "providers": {
+                        "openai": { "apiKey": "sk-legacy-123" }
+                    },
+                    "models": {
+                        "imageGen": "openai/gpt-image-2"
+                    }
+                }"#,
+            ),
+            None,
+        );
+        let cfg = Config::load_with_env(paths, &env_from(&[])).unwrap();
+        assert_eq!(
+            cfg.config.providers["openai"].base_url.as_deref(),
+            Some(DEFAULT_OPENAI_BASE_URL)
+        );
+        assert_eq!(
+            cfg.config.providers["gemini"].base_url.as_deref(),
+            Some(DEFAULT_GEMINI_BASE_URL)
+        );
+        assert_eq!(
+            cfg.config.routing.model_aliases.get("openai/gpt-image-1").map(String::as_str),
+            Some("openai/gpt-image-2.5-sunburst")
+        );
+        assert_eq!(
+            cfg.config.routing.image_gen,
+            "openai/gpt-image-2.5-sunburst"
+        );
+        assert_eq!(cfg.config.runtime.error_body_limit, 500);
+        // Legacy models.imageGen override is still honored when routing.imageGen is default.
+        assert_eq!(cfg.config.effective_image_gen(), "openai/gpt-image-2");
+    }
+
+    #[test]
+    fn parses_custom_base_url_routing_and_runtime_limits() {
+        let (_d, paths) = setup(
+            Some(
+                r#"{
+                    "providers": {
+                        "openai": { "baseUrl": "https://openai.proxy.local/v1/" },
+                        "gemini": { "baseUrl": "https://gemini.proxy.local/v1beta" }
+                    },
+                    "routing": {
+                        "imageGen": "openai/gpt-image-2.6-sunburst",
+                        "modelAliases": {
+                            "openai/gpt-image-1": "openai/gpt-image-2.6-flare",
+                            "openai/legacy-chat": "openai/gpt-6.1-terra"
+                        }
+                    },
+                    "runtime": {
+                        "errorBodyLimit": 120
+                    }
+                }"#,
+            ),
+            None,
+        );
+        let cfg = Config::load_with_env(paths, &env_from(&[])).unwrap();
+        assert_eq!(
+            cfg.config.provider_base_url("openai"),
+            Some("https://openai.proxy.local/v1/")
+        );
+        assert_eq!(
+            cfg.config.provider_base_url("gemini"),
+            Some("https://gemini.proxy.local/v1beta")
+        );
+        assert_eq!(
+            cfg.config.effective_image_gen(),
+            "openai/gpt-image-2.6-sunburst"
+        );
+        assert_eq!(
+            cfg.config
+                .routing
+                .model_aliases
+                .get("openai/legacy-chat")
+                .map(String::as_str),
+            Some("openai/gpt-6.1-terra")
+        );
+        assert_eq!(cfg.config.runtime.error_body_limit, 120);
     }
 
     #[test]
@@ -978,6 +1203,8 @@ mod tests {
         let props = &schema["properties"];
         assert!(props["providers"].is_object() && props["models"].is_object());
         assert!(props["budget"].is_object());
+        assert!(props["routing"].is_object());
+        assert!(props["runtime"].is_object());
         assert!(props["$schema"].is_object());
     }
 
@@ -995,6 +1222,8 @@ mod tests {
         assert!(props["providers"].is_object());
         assert!(props["models"].is_object());
         assert!(props["budget"].is_object());
+        assert!(props["routing"].is_object());
+        assert!(props["runtime"].is_object());
     }
 
     // --- path resolution ------------------------------------------------------------

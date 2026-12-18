@@ -44,8 +44,29 @@
         "$ref": "#/$defs/ProviderConfig"
       },
       "default": {
-        "gemini": {},
-        "openai": {}
+        "gemini": {
+          "baseUrl": "https://generativelanguage.googleapis.com/v1beta"
+        },
+        "openai": {
+          "baseUrl": "https://api.openai.com/v1"
+        }
+      }
+    },
+    "routing": {
+      "description": "Model alias mappings and routing overrides.",
+      "$ref": "#/$defs/RoutingConfig",
+      "default": {
+        "imageGen": "openai/gpt-image-2.5-sunburst",
+        "modelAliases": {
+          "openai/gpt-image-1": "openai/gpt-image-2.5-sunburst"
+        }
+      }
+    },
+    "runtime": {
+      "description": "Runtime operational limits.",
+      "$ref": "#/$defs/RuntimeConfig",
+      "default": {
+        "errorBodyLimit": 500
       }
     }
   },
@@ -133,6 +154,42 @@
             "string",
             "null"
           ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "RoutingConfig": {
+      "description": "Model alias mappings and routing overrides.",
+      "type": "object",
+      "properties": {
+        "imageGen": {
+          "description": "Default image generation model override (`provider/model`).",
+          "type": "string",
+          "default": "openai/gpt-image-2.5-sunburst"
+        },
+        "modelAliases": {
+          "description": "Model ID aliases mapped from `raw` → `target` (`provider/model`).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {
+            "openai/gpt-image-1": "openai/gpt-image-2.5-sunburst"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuntimeConfig": {
+      "description": "Runtime operational limits.",
+      "type": "object",
+      "properties": {
+        "errorBodyLimit": {
+          "description": "Maximum character count retained from upstream error bodies.",
+          "type": "integer",
+          "format": "uint",
+          "default": 500,
+          "minimum": 0
         }
       },
       "additionalProperties": false
