@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::mcp::ToolPermission;
+use super::project::WorkspaceAccess;
 /// Agent archetype defined in SRS §2.2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -31,6 +32,78 @@ impl AutonomyLevel {
             Self::Manual => "manual",
             Self::Adaptive => "adaptive",
             Self::Autonomous => "autonomous",
+        }
+    }
+}
+
+/// Supported external coding agent CLI / bridge adapters (BYOA).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalAdapterKind {
+    #[default]
+    Codex,
+    ClaudeCode,
+    Antigravity,
+}
+
+impl ExternalAdapterKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::ClaudeCode => "claude_code",
+            Self::Antigravity => "antigravity",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex CLI",
+            Self::ClaudeCode => "Claude Code",
+            Self::Antigravity => "Antigravity",
+        }
+    }
+
+    pub fn default_binaries(self) -> &'static [&'static str] {
+        match self {
+            Self::Codex => &["codex"],
+            Self::ClaudeCode => &["claude"],
+            Self::Antigravity => &["agy", "antigravity"],
+        }
+    }
+}
+
+/// Where an external agent executes (`local` CLI vs `cloud` runtime).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ExecutionRuntime {
+    #[default]
+    Local,
+    Cloud,
+}
+
+impl ExecutionRuntime {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Cloud => "cloud",
+        }
+    }
+}
+
+/// Session isolation lifecycle strategy for external agent runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStrategy {
+    #[default]
+    NewPerRun,
+    ReuseWorkspace,
+}
+
+impl SessionStrategy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NewPerRun => "new_per_run",
+            Self::ReuseWorkspace => "reuse_workspace",
         }
     }
 }
@@ -148,6 +221,33 @@ pub struct AgentFrontmatter {
     /// Monthly generation budget cap note.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation_budget_cap: Option<String>,
+    /// External agent adapter (`codex`, `claude_code`, `antigravity`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<ExternalAdapterKind>,
+    /// Execution runtime (`local` or `cloud`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_runtime: Option<ExecutionRuntime>,
+    /// Linked project id in the Projects library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// Scoped workspace root directory path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_path: Option<String>,
+    /// Workspace access policy (`read_only`, `worktree`, `direct`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_access: Option<WorkspaceAccess>,
+    /// Optional explicit executable path override for the external CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_path: Option<String>,
+    /// Execution timeout in minutes (default 30 for external agents).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_mins: Option<u32>,
+    /// Maximum concurrent runs allowed (default 1 for external agents).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_runs: Option<u32>,
+    /// Session strategy (`new_per_run` or `reuse_workspace`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_strategy: Option<SessionStrategy>,
 }
 
 /// A fully parsed agent.
@@ -167,6 +267,8 @@ impl Agent {
         }
         if self.meta.image_model.is_some() || self.meta.tier.as_deref() == Some("imageGen") {
             AgentArchetype::Generative
+        } else if self.meta.adapter.is_some() {
+            AgentArchetype::External
         } else {
             AgentArchetype::Native
         }

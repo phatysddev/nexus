@@ -643,4 +643,67 @@ mod tests {
         );
         assert!(saved_path.exists());
     }
+
+    #[test]
+    fn external_wizard_fields_roundtrip() {
+        use crate::domain::project::WorkspaceAccess;
+
+        let d = TempDir::new().unwrap();
+        let agent = Agent {
+            name: "sec-audit-codex".into(),
+            meta: AgentFrontmatter {
+                name: Some("sec-audit-codex".into()),
+                description: "Read-only Codex security auditor".into(),
+                archetype: Some(AgentArchetype::External),
+                enabled: Some(true),
+                brain: vec!["projects/proovexa.md".into()],
+                category: Some("Security Audit".into()),
+                capabilities: vec!["static-analysis".into(), "owasp-check".into()],
+                adapter: Some(ExternalAdapterKind::Codex),
+                execution_runtime: Some(ExecutionRuntime::Local),
+                project_id: Some("proovexa".into()),
+                workspace_path: Some("/tmp/proovexa".into()),
+                workspace_access: Some(WorkspaceAccess::ReadOnly),
+                executable_path: Some("/usr/local/bin/codex".into()),
+                timeout_mins: Some(30),
+                max_concurrent_runs: Some(1),
+                session_strategy: Some(SessionStrategy::NewPerRun),
+                autonomy: Some(AutonomyLevel::Adaptive),
+                mcp_servers: vec!["google-sheets".into()],
+                tool_permissions: BTreeMap::from([
+                    ("filesystem:read".into(), ToolPermission::Allow),
+                    ("filesystem:write".into(), ToolPermission::Deny),
+                    ("google-sheets:append_rows".into(), ToolPermission::Ask),
+                ]),
+                ..Default::default()
+            },
+            system_prompt: "Audit Proovexa in read-only mode.".into(),
+            source: d.path().join("sec-audit-codex.md"),
+        };
+
+        let saved_path = AgentRegistry::save_agent(d.path(), &agent).unwrap();
+        let raw = fs::read_to_string(&saved_path).unwrap();
+        assert!(!raw.contains(": null"), "should omit null fields: {raw}");
+
+        let (reg, errs) = AgentRegistry::load_dir(d.path()).unwrap();
+        assert!(errs.is_empty());
+        let loaded = reg.get("sec-audit-codex").unwrap();
+        assert_eq!(loaded.archetype(), AgentArchetype::External);
+        assert_eq!(loaded.meta.adapter, Some(ExternalAdapterKind::Codex));
+        assert_eq!(loaded.meta.execution_runtime, Some(ExecutionRuntime::Local));
+        assert_eq!(loaded.meta.project_id.as_deref(), Some("proovexa"));
+        assert_eq!(loaded.meta.workspace_path.as_deref(), Some("/tmp/proovexa"));
+        assert_eq!(loaded.meta.workspace_access, Some(WorkspaceAccess::ReadOnly));
+        assert_eq!(
+            loaded.meta.executable_path.as_deref(),
+            Some("/usr/local/bin/codex")
+        );
+        assert_eq!(loaded.meta.timeout_mins, Some(30));
+        assert_eq!(loaded.meta.max_concurrent_runs, Some(1));
+        assert_eq!(loaded.meta.session_strategy, Some(SessionStrategy::NewPerRun));
+        assert_eq!(
+            loaded.meta.tool_permissions.get("filesystem:write"),
+            Some(&ToolPermission::Deny)
+        );
+    }
 }

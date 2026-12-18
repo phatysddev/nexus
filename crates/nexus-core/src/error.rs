@@ -19,6 +19,8 @@ pub enum NexusError {
     Brain(#[from] crate::brain::BrainError),
     #[error("{}", redact(&.0.to_string()))]
     Agent(#[from] crate::agents::AgentError),
+    #[error("{}", redact(&.0.to_string()))]
+    Orchestrator(#[from] crate::orchestrator::OrchestratorError),
 }
 impl std::fmt::Debug for NexusError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

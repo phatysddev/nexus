@@ -6,7 +6,9 @@ import { isTauriRuntime, saveAgent } from "../api";
 export function useAgents({
   agents,
   memories,
+  projects,
   onRefreshAgents,
+  onRefreshProjects,
   onRefreshTelemetry,
   onChatWithAgent,
   onWizardModeChange,
@@ -20,6 +22,7 @@ export function useAgents({
   const [wizardMode, setWizardMode] = useState<
     | { kind: "choose" }
     | { kind: "native"; agent: AgentSummary | null }
+    | { kind: "external"; agent: AgentSummary | null }
     | { kind: "generative"; agent: AgentSummary | null }
     | null
   >(null);
@@ -47,6 +50,8 @@ export function useAgents({
   function openEditWizard(agent: AgentSummary) {
     if (agent.archetype === "generative" || Boolean(agent.imageModel)) {
       setWizardMode({ kind: "generative", agent });
+    } else if (agent.archetype === "external" || Boolean(agent.adapter)) {
+      setWizardMode({ kind: "external", agent });
     } else {
       setWizardMode({ kind: "native", agent });
     }
@@ -99,6 +104,15 @@ export function useAgents({
         outputDestination: agent.outputDestination,
         referenceImagePolicy: agent.referenceImagePolicy,
         generationBudgetCap: agent.generationBudgetCap,
+        adapter: agent.adapter,
+        executionRuntime: agent.executionRuntime,
+        projectId: agent.projectId,
+        workspacePath: agent.workspacePath,
+        workspaceAccess: agent.workspaceAccess,
+        executablePath: agent.executablePath,
+        timeoutMins: agent.timeoutMins,
+        maxConcurrentRuns: agent.maxConcurrentRuns,
+        sessionStrategy: agent.sessionStrategy,
       });
       await onRefreshAgents();
     } catch (e) {
@@ -109,8 +123,8 @@ export function useAgents({
   }
 
   return {
-    memories, onRefreshAgents, onRefreshTelemetry, onChatWithAgent,
-    onWizardModeChange, setTab, tab, search,
+    memories, projects, onRefreshAgents, onRefreshProjects, onRefreshTelemetry,
+    onChatWithAgent, onWizardModeChange, setTab, tab, search,
     setSearch, typeFilter, setTypeFilter, setSelectedName,
     setWizardMode, wizardMode, toggling, error,
     activeSelection, filteredAgents, openCreateWizard, openEditWizard,

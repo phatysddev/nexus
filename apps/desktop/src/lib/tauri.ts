@@ -1,11 +1,19 @@
 import { invoke as invokeCommand } from "@tauri-apps/api/core";
 import { listen as listenEvent } from "@tauri-apps/api/event";
-import type { AgentSummary, SaveAgentInput } from "../types/agent";
+import type {
+  AdapterConnectionTestResult,
+  AdapterDetectionResult,
+  AgentSummary,
+  ExternalAdapterKind,
+  SandboxValidationResult,
+  SaveAgentInput,
+} from "../types/agent";
 import type { ApprovalDecision, ApprovalRecord, ApprovalResolutionResult } from "../types/approval";
 import type { BrainScope, MemoryEntry, SaveMemoryInput } from "../types/brain";
 import type { AgentRunOutput, ChatInput, ChatOutput, RunAgentInput, RunGenerativeAgentInput } from "../types/chat";
 import type { McpConnectionTestResult, McpServerSummary, McpTool, NativeSyntheticTestRequest, NativeSyntheticTestResult, UpdateMcpServerInput } from "../types/mcp";
 import type { JobRunRecord, OverviewSummary } from "../types/overview";
+import type { Project, SaveProjectInput, WorkspaceAccess } from "../types/project";
 import type { BudgetStatus, NotificationsConfig, NotificationTestResult, ProvidersStatus, ProviderTestResult } from "../types/settings";
 
 interface RuntimeEvents {
@@ -58,6 +66,28 @@ interface Commands {
   send_test_notification: Command<NotificationTestResult>;
   get_overview_summary: Command<OverviewSummary>;
   run_scheduled_job_now: Command<JobRunRecord, { jobId: string }>;
+  list_projects: Command<Project[]>;
+  save_project: Command<Project, { input: SaveProjectInput }>;
+  delete_project: Command<void, { id: string }>;
+  pick_directory: Command<string | null>;
+  detect_external_adapter: Command<
+    AdapterDetectionResult,
+    { adapter: ExternalAdapterKind; executablePath: string | null; synthetic?: boolean }
+  >;
+  test_external_adapter: Command<
+    AdapterConnectionTestResult,
+    { adapter: ExternalAdapterKind; executablePath: string | null; synthetic?: boolean }
+  >;
+  validate_external_sandbox: Command<
+    SandboxValidationResult,
+    {
+      adapter: ExternalAdapterKind;
+      workspacePath: string | null;
+      workspaceAccess: WorkspaceAccess | null;
+      executablePath: string | null;
+      synthetic?: boolean;
+    }
+  >;
 }
 
 async function invoke<K extends keyof Commands>(
@@ -220,4 +250,60 @@ export async function getOverviewSummary(): Promise<OverviewSummary> {
 
 export async function runScheduledJobNow(jobId: string): Promise<JobRunRecord> {
   return invoke("run_scheduled_job_now", { jobId });
+}
+
+export async function listProjects(): Promise<Project[]> {
+  return invoke("list_projects");
+}
+
+export async function saveProject(input: SaveProjectInput): Promise<Project> {
+  return invoke("save_project", { input });
+}
+
+export async function deleteProject(id: string): Promise<void> {
+  return invoke("delete_project", { id });
+}
+
+export async function pickDirectory(): Promise<string | null> {
+  return invoke("pick_directory");
+}
+
+export async function detectExternalAdapter(
+  adapter: ExternalAdapterKind,
+  executablePath?: string | null,
+  synthetic = false,
+): Promise<AdapterDetectionResult> {
+  return invoke("detect_external_adapter", {
+    adapter,
+    executablePath: executablePath ?? null,
+    synthetic,
+  });
+}
+
+export async function testExternalAdapter(
+  adapter: ExternalAdapterKind,
+  executablePath?: string | null,
+  synthetic = false,
+): Promise<AdapterConnectionTestResult> {
+  return invoke("test_external_adapter", {
+    adapter,
+    executablePath: executablePath ?? null,
+    synthetic,
+  });
+}
+
+export async function validateExternalSandbox(params: {
+  adapter: ExternalAdapterKind;
+  workspacePath?: string | null;
+  workspaceAccess?: WorkspaceAccess | null;
+  executablePath?: string | null;
+  synthetic?: boolean;
+}): Promise<SandboxValidationResult> {
+  return invoke("validate_external_sandbox", {
+    adapter: params.adapter,
+    workspacePath: params.workspacePath ?? null,
+    workspaceAccess: params.workspaceAccess ?? null,
+    executablePath: params.executablePath ?? null,
+    synthetic: params.synthetic ?? false,
+  });
 }

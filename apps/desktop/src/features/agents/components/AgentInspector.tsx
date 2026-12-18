@@ -114,6 +114,36 @@ export function AgentInspector({ model }: { model: AgentsModel }) {
                 </dd>
               </div>
             )}
+            {activeSelection.adapter && (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-muted">Adapter</dt>
+                  <dd className="font-mono text-mint">
+                    {activeSelection.adapter} ({activeSelection.executionRuntime ?? "local"})
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-muted">Workspace Access</dt>
+                  <dd className="font-mono text-primary">
+                    {activeSelection.workspaceAccess ?? "read_only"}
+                  </dd>
+                </div>
+                {activeSelection.workspacePath && (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-muted">Workspace</dt>
+                    <dd className="truncate font-mono text-secondary">
+                      {activeSelection.workspacePath}
+                    </dd>
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-muted">Timeout / Conc.</dt>
+                  <dd className="font-mono text-secondary">
+                    {activeSelection.timeoutMins ?? 30}m · {activeSelection.maxConcurrentRuns ?? 1}x
+                  </dd>
+                </div>
+              </>
+            )}
           </dl>
 
           {activeSelection.mcpServers.length > 0 && (

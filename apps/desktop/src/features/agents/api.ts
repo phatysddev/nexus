@@ -1,8 +1,12 @@
 export {
+  detectExternalAdapter,
   isTauriRuntime,
   listMcpServers,
+  pickDirectory,
   revealArtifact,
   runGenerativeAgent,
   saveAgent,
-  testNativeAgent
+  testExternalAdapter,
+  testNativeAgent,
+  validateExternalSandbox,
 } from "../../lib/tauri";

@@ -56,6 +56,13 @@ pub fn run() {
             commands::send_test_notification,
             commands::get_overview_summary,
             commands::run_scheduled_job_now,
+            commands::list_projects,
+            commands::save_project,
+            commands::delete_project,
+            commands::pick_directory,
+            commands::detect_external_adapter,
+            commands::test_external_adapter,
+            commands::validate_external_sandbox,
         ]);
 
     if let Err(err) = builder.run(tauri::generate_context!()) {

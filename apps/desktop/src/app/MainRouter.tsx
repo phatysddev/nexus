@@ -3,13 +3,14 @@ import { ApprovalsView } from "../features/approvals/ApprovalsView";
 import { ChatView } from "../features/chat/ChatView";
 import { KnowledgeView } from "../features/knowledge/KnowledgeView";
 import { OverviewView } from "../features/overview/OverviewView";
-import { ProjectsShellView } from "../features/projects/ProjectsShellView";
+import { ProjectsView } from "../features/projects/ProjectsView";
 import { SettingsLayout } from "../features/settings/SettingsLayout";
 import { TasksShellView } from "../features/tasks/TasksShellView";
 import type {
   AgentSummary,
   BudgetStatus,
   MemoryEntry,
+  Project,
   ProvidersStatus,
 } from "../types";
 import type { RouteId, SettingsSection } from "./routes";
@@ -22,6 +23,7 @@ interface MainRouterProps {
   agents: AgentSummary[];
   selectedAgent: string | null;
   memories: MemoryEntry[];
+  projects: Project[];
   budget: BudgetStatus[];
   providersStatus: ProvidersStatus | null;
   pendingApprovals: number;
@@ -35,6 +37,7 @@ interface MainRouterProps {
   onWizardModeChange: (label: string | null) => void;
   onRefreshAgents: () => Promise<void>;
   onRefreshMemories: () => Promise<void>;
+  onRefreshProjects: () => Promise<void>;
   onRefreshTelemetry: () => Promise<void>;
   onRefreshApprovals: () => Promise<void>;
 }
@@ -47,6 +50,7 @@ export function MainRouter({
   agents,
   selectedAgent,
   memories,
+  projects,
   budget,
   providersStatus,
   pendingApprovals,
@@ -60,6 +64,7 @@ export function MainRouter({
   onWizardModeChange,
   onRefreshAgents,
   onRefreshMemories,
+  onRefreshProjects,
   onRefreshTelemetry,
   onRefreshApprovals,
 }: MainRouterProps) {
@@ -94,7 +99,9 @@ export function MainRouter({
         <AgentsView
           agents={agents}
           memories={memories}
+          projects={projects}
           onRefreshAgents={onRefreshAgents}
+          onRefreshProjects={onRefreshProjects}
           onRefreshTelemetry={onRefreshTelemetry}
           onChatWithAgent={onChatWithAgent}
           onWizardModeChange={onWizardModeChange}
@@ -104,7 +111,14 @@ export function MainRouter({
       {route === "approvals" && (
         <ApprovalsView onResolved={onRefreshApprovals} />
       )}
-      {route === "projects" && <ProjectsShellView />}
+      {route === "projects" && (
+        <ProjectsView
+          projects={projects}
+          memories={memories}
+          onRefreshProjects={onRefreshProjects}
+          onRefreshMemories={onRefreshMemories}
+        />
+      )}
       {route === "knowledge" && (
         <KnowledgeView
           memories={memories}

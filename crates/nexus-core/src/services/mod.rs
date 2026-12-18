@@ -9,6 +9,7 @@ pub mod chat_service;
 pub use chat_service::*;
 pub mod overview_service;
 pub use overview_service::*;
+pub mod project_service;
 pub mod registry_service;
 pub use registry_service::*;
 pub mod settings_service;

@@ -80,26 +80,32 @@ export function AgentTypeSelector({ model }: { model: AgentsModel }) {
             </div>
           </Button>
 
-          <div className="flex flex-col justify-between rounded-xl border border-border-subtle bg-surface/60 p-5 opacity-75">
+          <Button
+            onClick={() => {
+              setWizardMode({ kind: "external", agent: null });
+              onWizardModeChange("Create external agent");
+            }}
+            variant="choiceCard"
+          >
             <div>
               <div className="flex items-center justify-between">
-                <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-border-subtle bg-canvas text-muted">
+                <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-mint/40 bg-mint-bg text-mint">
                   <Terminal className="h-5 w-5" strokeWidth={1.75} />
                 </div>
-                <StatusPill tone="neutral" label="Milestone 3" />
+                <StatusPill tone="mint" label="Milestone 3" />
               </div>
               <h2 className="mt-4 text-base font-semibold text-primary">
                 External Agent (BYOA)
               </h2>
               <p className="mt-1.5 text-[13px] leading-relaxed text-secondary">
                 Orchestrate Codex, Claude Code, or Antigravity via local CLI
-                adapters and isolated git worktrees.
+                adapters and isolated read-only or worktree sandboxes.
               </p>
             </div>
-            <div className="mt-4 font-mono text-[11px] text-muted">
-              Coming in Milestone 3
+            <div className="mt-4 font-mono text-[11px] text-mint">
+              e.g., Security Audit →
             </div>
-          </div>
+          </Button>
         </div>
       </div>
     </div>

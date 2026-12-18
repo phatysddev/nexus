@@ -33,3 +33,5 @@ mod approvals;
 pub use approvals::*;
 mod overview;
 pub use overview::*;
+mod projects;
+pub use projects::*;

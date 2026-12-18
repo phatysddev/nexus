@@ -1,5 +1,9 @@
 use super::NexusRuntime;
 use crate::config::{NexusConfig, ToolPermission};
+use crate::domain::agent::{
+    ExecutionRuntime, ExternalAdapterKind, SessionStrategy,
+};
+use crate::domain::project::WorkspaceAccess;
 use crate::providers::router::resolve_model_id;
 use crate::storage::agent_store::{
     Agent, AgentArchetype, AgentFrontmatter, AgentRegistry, AutonomyLevel,
@@ -105,6 +109,15 @@ pub struct AgentSummary {
     pub output_destination: Option<String>,
     pub reference_image_policy: Option<String>,
     pub generation_budget_cap: Option<String>,
+    pub adapter: Option<ExternalAdapterKind>,
+    pub execution_runtime: Option<ExecutionRuntime>,
+    pub project_id: Option<String>,
+    pub workspace_path: Option<String>,
+    pub workspace_access: Option<WorkspaceAccess>,
+    pub executable_path: Option<String>,
+    pub timeout_mins: Option<u32>,
+    pub max_concurrent_runs: Option<u32>,
+    pub session_strategy: Option<SessionStrategy>,
 }
 
 impl AgentSummary {
@@ -171,6 +184,15 @@ impl AgentSummary {
             output_destination: a.meta.output_destination.clone(),
             reference_image_policy: a.meta.reference_image_policy.clone(),
             generation_budget_cap: a.meta.generation_budget_cap.clone(),
+            adapter: a.meta.adapter,
+            execution_runtime: a.meta.execution_runtime,
+            project_id: a.meta.project_id.clone(),
+            workspace_path: a.meta.workspace_path.clone(),
+            workspace_access: a.meta.workspace_access,
+            executable_path: a.meta.executable_path.clone(),
+            timeout_mins: a.meta.timeout_mins,
+            max_concurrent_runs: a.meta.max_concurrent_runs,
+            session_strategy: a.meta.session_strategy,
         }
     }
 }
@@ -221,6 +243,15 @@ pub struct SaveAgentInput {
     pub output_destination: Option<String>,
     pub reference_image_policy: Option<String>,
     pub generation_budget_cap: Option<String>,
+    pub adapter: Option<ExternalAdapterKind>,
+    pub execution_runtime: Option<ExecutionRuntime>,
+    pub project_id: Option<String>,
+    pub workspace_path: Option<String>,
+    pub workspace_access: Option<WorkspaceAccess>,
+    pub executable_path: Option<String>,
+    pub timeout_mins: Option<u32>,
+    pub max_concurrent_runs: Option<u32>,
+    pub session_strategy: Option<SessionStrategy>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -271,6 +302,7 @@ impl NexusRuntime {
                 .collect()
         };
 
+        let is_external = archetype == Some(AgentArchetype::External) || input.adapter.is_some();
         let name = input.name.trim().to_string();
         let agent = Agent {
             name: name.clone(),
@@ -309,6 +341,21 @@ impl NexusRuntime {
                 output_destination: clean_opt(input.output_destination),
                 reference_image_policy: clean_opt(input.reference_image_policy),
                 generation_budget_cap: clean_opt(input.generation_budget_cap),
+                adapter: input.adapter,
+                execution_runtime: input.execution_runtime.or_else(|| {
+                    is_external.then_some(ExecutionRuntime::Local)
+                }),
+                project_id: clean_opt(input.project_id),
+                workspace_path: clean_opt(input.workspace_path),
+                workspace_access: input.workspace_access.or_else(|| {
+                    is_external.then_some(WorkspaceAccess::ReadOnly)
+                }),
+                executable_path: clean_opt(input.executable_path),
+                timeout_mins: input.timeout_mins.or_else(|| is_external.then_some(30)),
+                max_concurrent_runs: input.max_concurrent_runs.or_else(|| is_external.then_some(1)),
+                session_strategy: input.session_strategy.or_else(|| {
+                    is_external.then_some(SessionStrategy::NewPerRun)
+                }),
                 ..Default::default()
             },
             system_prompt: input.system_prompt.trim().to_string(),

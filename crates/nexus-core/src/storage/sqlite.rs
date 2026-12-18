@@ -99,6 +99,22 @@ CREATE TABLE IF NOT EXISTS activity_log (
 CREATE INDEX IF NOT EXISTS idx_activity_log_ts ON activity_log(ts DESC);
 "#;
 
+const PROJECTS_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS projects (
+    id             TEXT    PRIMARY KEY,
+    name           TEXT    NOT NULL,
+    root_path      TEXT    NOT NULL,
+    git_connected  INTEGER NOT NULL DEFAULT 0,
+    default_access TEXT    NOT NULL DEFAULT 'read_only',
+    description    TEXT    NOT NULL DEFAULT '',
+    brain_doc      TEXT,
+    linked_agents  TEXT    NOT NULL DEFAULT '[]',
+    created_at     INTEGER NOT NULL,
+    updated_at     INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_projects_updated ON projects(updated_at DESC);
+"#;
+
 pub fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -150,6 +166,10 @@ impl Database {
         if version < 2 {
             ensure_cached_tokens_column(&tx)?;
             tx.pragma_update(None, "user_version", 2)?;
+        }
+        if version < 3 {
+            tx.execute_batch(PROJECTS_SCHEMA)?;
+            tx.pragma_update(None, "user_version", 3)?;
         }
         tx.commit()?;
         Ok(Self {

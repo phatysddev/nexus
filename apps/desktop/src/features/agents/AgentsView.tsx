@@ -4,14 +4,15 @@ import { AgentInspector } from "./components/AgentInspector";
 import { AgentList } from "./components/AgentList";
 import { AgentTypeSelector } from "./components/AgentTypeSelector";
 import { useAgents } from "./hooks/useAgents";
+import { ExternalAgentWizard } from "./wizards/ExternalAgentWizard";
 import { GenerativeAgentWizard } from "./wizards/GenerativeAgentWizard";
 import { NativeAgentWizard } from "./wizards/NativeAgentWizard";
 
 export function AgentsView(props: AgentsViewProps) {
   const model = useAgents(props);
   const {
-    memories, onRefreshAgents, onRefreshTelemetry, setSelectedName,
-    wizardMode, closeWizard,
+    memories, projects, onRefreshAgents, onRefreshProjects, onRefreshTelemetry,
+    setSelectedName, wizardMode, closeWizard,
   } = model;
 
   if (wizardMode?.kind === "choose") {
@@ -28,6 +29,25 @@ export function AgentsView(props: AgentsViewProps) {
         onCancel={closeWizard}
         onSaved={async (saved) => {
           await onRefreshAgents();
+          setSelectedName(saved.name);
+          closeWizard();
+        }}
+      />
+    );
+  }
+
+  if (wizardMode?.kind === "external") {
+    return (
+      <ExternalAgentWizard
+        initialAgent={wizardMode.agent}
+        memories={memories}
+        projects={projects}
+        onCancel={closeWizard}
+        onSaved={async (saved) => {
+          await onRefreshAgents();
+          if (onRefreshProjects) {
+            await onRefreshProjects();
+          }
           setSelectedName(saved.name);
           closeWizard();
         }}

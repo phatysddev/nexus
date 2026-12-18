@@ -24,6 +24,14 @@
         "pauseThreshold": 0.9
       }
     },
+    "externalAdapters": {
+      "description": "Per-adapter overrides for external CLI agents (`codex`, `claude_code`, `antigravity`).",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/ExternalAdapterConfig"
+      },
+      "default": {}
+    },
     "mcpServers": {
       "description": "Configured MCP servers keyed by server id (`gmail`, `google-sheets`, ...).",
       "type": "object",
@@ -170,6 +178,32 @@
           "type": "number",
           "format": "double",
           "default": 0.9
+        }
+      },
+      "additionalProperties": false
+    },
+    "ExternalAdapterConfig": {
+      "description": "Optional per-adapter overrides in `config.jsonc` (`externalAdapters.<id>`).",
+      "type": "object",
+      "properties": {
+        "executablePath": {
+          "description": "Custom executable path overriding PATH / `which` / `where` lookup.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extraArgs": {
+          "description": "Extra CLI arguments appended when invoking this adapter.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "synthetic": {
+          "description": "Run this adapter in deterministic synthetic/fixture mode.",
+          "type": "boolean",
+          "default": false
         }
       },
       "additionalProperties": false

@@ -7,9 +7,10 @@ import {
   isTauriRuntime,
   listAgents,
   listMemories,
+  listProjects,
   subscribe,
 } from "../lib/tauri";
-import type { AgentSummary, BudgetStatus, MemoryEntry, ProvidersStatus } from "../types";
+import type { AgentSummary, BudgetStatus, MemoryEntry, Project, ProvidersStatus } from "../types";
 import { MainRouter } from "./MainRouter";
 import type { RouteId, SettingsSection } from "./routes";
 import { Sidebar } from "./Sidebar";
@@ -27,6 +28,7 @@ function AppShell() {
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
   const [budget, setBudget] = useState<BudgetStatus[]>([]);
   const [providersStatus, setProvidersStatus] =
     useState<ProvidersStatus | null>(null);
@@ -56,6 +58,15 @@ function AppShell() {
     if (!inTauri) return;
     try {
       setMemories(await listMemories());
+    } catch {
+      // Handled per-view.
+    }
+  }, [inTauri]);
+
+  const refreshProjects = useCallback(async () => {
+    if (!inTauri) return;
+    try {
+      setProjects(await listProjects());
     } catch {
       // Handled per-view.
     }
@@ -91,6 +102,7 @@ function AppShell() {
     void getCoreVersion().then(setCoreVersion).catch(() => {});
     void refreshAgents();
     void refreshMemories();
+    void refreshProjects();
     void refreshTelemetry();
 
     const unlistenCreated = subscribe("approval:created", refreshApprovals);
@@ -109,6 +121,7 @@ function AppShell() {
     refreshAgents,
     refreshApprovals,
     refreshMemories,
+    refreshProjects,
     refreshTelemetry,
   ]);
 
@@ -162,6 +175,7 @@ function AppShell() {
           agents={agents}
           selectedAgent={selectedAgent}
           memories={memories}
+          projects={projects}
           budget={budget}
           providersStatus={providersStatus}
           pendingApprovals={pendingApprovals}
@@ -178,6 +192,7 @@ function AppShell() {
           onWizardModeChange={setSubBreadcrumb}
           onRefreshAgents={refreshAgents}
           onRefreshMemories={refreshMemories}
+          onRefreshProjects={refreshProjects}
           onRefreshTelemetry={refreshTelemetry}
           onRefreshApprovals={refreshApprovals}
         />

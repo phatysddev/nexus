@@ -69,6 +69,9 @@ pub struct NexusConfig {
     /// Desktop & in-app notification preferences and Quiet Hours.
     #[serde(default)]
     pub notifications: NotificationsConfig,
+    /// Per-adapter overrides for external CLI agents (`codex`, `claude_code`, `antigravity`).
+    #[serde(default)]
+    pub external_adapters: BTreeMap<String, ExternalAdapterConfig>,
 }
 
 impl Default for NexusConfig {
@@ -98,6 +101,7 @@ impl Default for NexusConfig {
             mcp_servers: default_mcp_servers(),
             schedules: default_scheduled_jobs(),
             notifications: NotificationsConfig::default(),
+            external_adapters: BTreeMap::new(),
         }
     }
 }
@@ -459,6 +463,21 @@ impl Default for NotificationsConfig {
             quiet_hours: QuietHoursConfig::default(),
         }
     }
+}
+
+/// Optional per-adapter overrides in `config.jsonc` (`externalAdapters.<id>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct ExternalAdapterConfig {
+    /// Custom executable path overriding PATH / `which` / `where` lookup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub executable_path: Option<String>,
+    /// Extra CLI arguments appended when invoking this adapter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_args: Vec<String>,
+    /// Run this adapter in deterministic synthetic/fixture mode.
+    #[serde(default)]
+    pub synthetic: bool,
 }
 
 // ---------------------------------------------------------------------------
