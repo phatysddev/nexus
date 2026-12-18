@@ -1,8 +1,16 @@
 use super::*;
+use crate::state::PendingUpdate;
+use nexus_core::config::{UpdateChannel, UpdateConfig};
+use nexus_core::services::doctor::{DiagnosticCheck, DiagnosticStatus, DoctorReport};
 use nexus_core::storage::maintenance::{BackupResult, CacheClearResult, StorageBreakdown};
 use serde::Serialize;
 use tauri::{Emitter, Manager};
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use tauri_plugin_autostart::ManagerExt as AutostartExt;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
 use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_updater::UpdaterExt;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -10,6 +18,50 @@ struct QuickBarHandoffPayload {
     route: String,
     prompt: Option<String>,
     agent: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub available: bool,
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub release_notes: Option<String>,
+    pub published_at: Option<String>,
+    pub blocked_by_local_only: bool,
+    pub message: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgressEvent {
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: u8,
+    pub finished: bool,
+}
+
+fn endpoint_for_channel(cfg: &UpdateConfig) -> Result<tauri::Url, String> {
+    if let Some(raw) = cfg
+        .endpoint_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return tauri::Url::parse(raw).map_err(err_str);
+    }
+    let url = match cfg.channel {
+        UpdateChannel::Stable => {
+            "https://github.com/nexus-ai-os/nexus/releases/latest/download/latest.json"
+        }
+        UpdateChannel::Beta => {
+            "https://github.com/nexus-ai-os/nexus/releases/download/beta/latest.json"
+        }
+        UpdateChannel::Development => {
+            "https://github.com/nexus-ai-os/nexus/releases/download/nightly/latest.json"
+        }
+    };
+    tauri::Url::parse(url).map_err(err_str)
 }
 
 #[tauri::command]
@@ -93,4 +145,262 @@ pub fn clear_cache(state: State<'_, AppState>) -> Result<CacheClearResult, Strin
 #[tauri::command]
 pub fn get_system_info(state: State<'_, AppState>) -> Result<SystemInfo, String> {
     state.0.get_system_info().map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn get_update_settings(state: State<'_, AppState>) -> Result<UpdateConfig, String> {
+    state.0.get_update_settings().map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn update_update_settings(
+    state: State<'_, AppState>,
+    input: UpdateConfig,
+) -> Result<UpdateConfig, String> {
+    state.0.update_update_settings(input).map_err(ipc_error)
+}
+
+#[tauri::command]
+pub async fn check_for_updates(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pending: State<'_, PendingUpdate>,
+    manual: Option<bool>,
+) -> Result<UpdateCheckResult, String> {
+    let cfg = state.0.current_config();
+    let current_version = nexus_core::VERSION.to_string();
+    if cfg.privacy.is_local_only_enforced() && !manual.unwrap_or(false) {
+        return Ok(UpdateCheckResult {
+            available: false,
+            current_version,
+            latest_version: None,
+            release_notes: None,
+            published_at: None,
+            blocked_by_local_only: true,
+            message: "Paused (Local-only mode)".into(),
+        });
+    }
+
+    let endpoint = endpoint_for_channel(&cfg.updates)?;
+    let updater = app
+        .updater_builder()
+        .endpoints(vec![endpoint])
+        .map_err(err_str)?
+        .build()
+        .map_err(err_str)?;
+
+    let maybe_update = updater.check().await.map_err(err_str)?;
+    let result = match &maybe_update {
+        Some(update) => UpdateCheckResult {
+            available: true,
+            current_version: update.current_version.clone(),
+            latest_version: Some(update.version.clone()),
+            release_notes: update.body.clone(),
+            published_at: update.date.map(|d| d.to_string()),
+            blocked_by_local_only: false,
+            message: format!("Update available: v{}", update.version),
+        },
+        None => UpdateCheckResult {
+            available: false,
+            current_version,
+            latest_version: None,
+            release_notes: None,
+            published_at: None,
+            blocked_by_local_only: false,
+            message: "Up to date".into(),
+        },
+    };
+
+    *pending.0.lock().unwrap_or_else(|e| e.into_inner()) = maybe_update;
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn download_and_install_update(
+    app: AppHandle,
+    pending: State<'_, PendingUpdate>,
+) -> Result<(), String> {
+    let update = {
+        let mut guard = pending.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.take()
+    }
+    .ok_or_else(|| "No pending update available. Run Check for updates first.".to_string())?;
+
+    let mut downloaded_bytes = 0u64;
+    let app_progress = app.clone();
+    let app_finish = app.clone();
+
+    update
+        .download_and_install(
+            move |chunk_length, content_length| {
+                downloaded_bytes = downloaded_bytes.saturating_add(chunk_length as u64);
+                let percent = content_length
+                    .filter(|t| *t > 0)
+                    .map(|total| ((downloaded_bytes.saturating_mul(100)) / total).min(99) as u8)
+                    .unwrap_or(0);
+                let _ = app_progress.emit(
+                    "updater:progress",
+                    UpdateProgressEvent {
+                        downloaded_bytes,
+                        total_bytes: content_length,
+                        percent,
+                        finished: false,
+                    },
+                );
+            },
+            move || {
+                let _ = app_finish.emit(
+                    "updater:progress",
+                    UpdateProgressEvent {
+                        downloaded_bytes,
+                        total_bytes: Some(downloaded_bytes),
+                        percent: 100,
+                        finished: true,
+                    },
+                );
+            },
+        )
+        .await
+        .map_err(err_str)?;
+
+    Ok(())
+}
+
+#[tauri::command]
+pub fn restart_app(app: AppHandle) {
+    app.restart();
+}
+
+#[tauri::command]
+pub async fn run_system_doctor(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<DoctorReport, String> {
+    let mut checks = state.0.run_core_diagnostics().await.checks;
+    let cfg = state.0.current_config();
+
+    #[cfg(target_os = "macos")]
+    {
+        let shortcut = cfg.preferences.quick_bar_shortcut.clone();
+        let registered = app.global_shortcut().is_registered(shortcut.as_str());
+        checks.push(DiagnosticCheck {
+            id: "macos_accessibility_shortcut".into(),
+            category: "os".into(),
+            label: "macOS Global Shortcut & Accessibility".into(),
+            status: if registered {
+                DiagnosticStatus::Pass
+            } else {
+                DiagnosticStatus::Warn
+            },
+            detail: if registered {
+                format!("Global Quick Bar shortcut `{shortcut}` registered")
+            } else {
+                format!("Shortcut `{shortcut}` is not active; check macOS Accessibility permissions")
+            },
+            remediation_hint: (!registered).then(|| {
+                "Allow NEXUS in System Settings > Privacy & Security > Accessibility.".into()
+            }),
+            os_settings_target: Some("macos_accessibility".into()),
+        });
+        checks.push(DiagnosticCheck {
+            id: "macos_notifications".into(),
+            category: "os".into(),
+            label: "macOS Notification Center".into(),
+            status: if cfg.notifications.desktop_enabled {
+                DiagnosticStatus::Pass
+            } else {
+                DiagnosticStatus::Warn
+            },
+            detail: if cfg.notifications.desktop_enabled {
+                "Desktop notifications enabled via macOS Notification Center".into()
+            } else {
+                "Desktop OS notifications are disabled in NEXUS Notifications settings".into()
+            },
+            remediation_hint: Some(
+                "Verify NEXUS alerts are allowed in System Settings > Notifications.".into(),
+            ),
+            os_settings_target: Some("macos_notifications".into()),
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let autostart_ok = app.autolaunch().is_enabled().unwrap_or(false);
+        let display_srv = std::env::var("WAYLAND_DISPLAY")
+            .map(|w| format!("Wayland ({w})"))
+            .or_else(|_| std::env::var("DISPLAY").map(|x| format!("X11 ({x})")))
+            .unwrap_or_else(|_| "Headless / unknown display server".into());
+        let shortcut = cfg.preferences.quick_bar_shortcut.clone();
+        let registered = app.global_shortcut().is_registered(shortcut.as_str());
+        checks.push(DiagnosticCheck {
+            id: "linux_desktop_env".into(),
+            category: "os".into(),
+            label: "Linux Display, Autostart & Notifications".into(),
+            status: if registered {
+                DiagnosticStatus::Pass
+            } else {
+                DiagnosticStatus::Warn
+            },
+            detail: format!(
+                "Display: {display_srv} · autostart={} · shortcut_registered={registered}",
+                autostart_ok
+            ),
+            remediation_hint: (!registered).then(|| {
+                "On Wayland, global shortcuts may require desktop portal permissions.".into()
+            }),
+            os_settings_target: None,
+        });
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let autostart_ok = app.autolaunch().is_enabled().unwrap_or(false);
+        let shortcut = cfg.preferences.quick_bar_shortcut.clone();
+        let registered = app.global_shortcut().is_registered(shortcut.as_str());
+        checks.push(DiagnosticCheck {
+            id: "windows_shell".into(),
+            category: "os".into(),
+            label: "Windows Autostart, WebView2 & Notifications".into(),
+            status: if registered {
+                DiagnosticStatus::Pass
+            } else {
+                DiagnosticStatus::Warn
+            },
+            detail: format!(
+                "WebView2 active · autostart={} · shortcut_registered={registered}",
+                autostart_ok
+            ),
+            remediation_hint: (!registered).then(|| {
+                "Verify shortcut conflicts or Windows Startup & Notification settings.".into()
+            }),
+            os_settings_target: Some("windows_notifications".into()),
+        });
+    }
+
+    Ok(DoctorReport::from_checks(checks))
+}
+
+#[tauri::command]
+pub fn open_os_settings(app: AppHandle, target: String) -> Result<(), String> {
+    let uri = match target.trim() {
+        "macos_accessibility" => {
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        }
+        "macos_notifications" => "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
+        "windows_notifications" => "ms-settings:notifications",
+        "windows_startup" => "ms-settings:startupapps",
+        other => return Err(format!("unsupported OS settings target: {other}")),
+    };
+    app.opener().open_url(uri, None::<&str>).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") {
+        return Err("only https:// URLs can be opened externally".into());
+    }
+    app.opener()
+        .open_url(trimmed, None::<&str>)
+        .map_err(err_str)
 }

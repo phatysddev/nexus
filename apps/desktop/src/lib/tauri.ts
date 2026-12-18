@@ -43,6 +43,7 @@ import type {
   BudgetStatus,
   CacheClearResult,
   ConfigureProviderInput,
+  DoctorReport,
   EmergencyStopReport,
   NotificationsConfig,
   NotificationTestResult,
@@ -56,6 +57,9 @@ import type {
   RuntimeStatus,
   StorageBreakdown,
   SystemInfo,
+  UpdateCheckResult,
+  UpdateConfig,
+  UpdateProgressEvent,
   UpdatePrivacyRoutingInput,
 } from "../types/settings";
 import type {
@@ -79,6 +83,7 @@ interface RuntimeEvents {
   "quickbar:handoff": QuickBarHandoff;
   "mcp:oauth_completed": GoogleOAuthCompletedEvent;
   "runtime:status": string;
+  "updater:progress": UpdateProgressEvent;
 }
 
 function ipcError(reason: unknown): string {
@@ -197,6 +202,14 @@ interface Commands {
   create_backup: Command<BackupResult>;
   clear_cache: Command<CacheClearResult>;
   get_system_info: Command<SystemInfo>;
+  get_update_settings: Command<UpdateConfig>;
+  update_update_settings: Command<UpdateConfig, { input: UpdateConfig }>;
+  check_for_updates: Command<UpdateCheckResult, { manual: boolean | null }>;
+  download_and_install_update: Command<void>;
+  restart_app: Command<void>;
+  run_system_doctor: Command<DoctorReport>;
+  open_os_settings: Command<void, { target: string }>;
+  open_external_url: Command<void, { url: string }>;
 }
 
 async function invoke<K extends keyof Commands>(
@@ -595,4 +608,40 @@ export async function clearCache(): Promise<CacheClearResult> {
 
 export async function getSystemInfo(): Promise<SystemInfo> {
   return invoke("get_system_info");
+}
+
+export async function getUpdateSettings(): Promise<UpdateConfig> {
+  return invoke("get_update_settings");
+}
+
+export async function updateUpdateSettings(
+  input: UpdateConfig,
+): Promise<UpdateConfig> {
+  return invoke("update_update_settings", { input });
+}
+
+export async function checkForUpdates(
+  manual?: boolean | null,
+): Promise<UpdateCheckResult> {
+  return invoke("check_for_updates", { manual: manual ?? null });
+}
+
+export async function downloadAndInstallUpdate(): Promise<void> {
+  return invoke("download_and_install_update");
+}
+
+export async function restartApp(): Promise<void> {
+  return invoke("restart_app");
+}
+
+export async function runSystemDoctor(): Promise<DoctorReport> {
+  return invoke("run_system_doctor");
+}
+
+export async function openOsSettings(target: string): Promise<void> {
+  return invoke("open_os_settings", { target });
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  return invoke("open_external_url", { url });
 }

@@ -705,6 +705,18 @@ pub fn update_runtime_settings_in_file(
     update_config_sections_with_env(path, &[("runtime", rt_val)], &|k| std::env::var(k).ok())
 }
 
+/// Updates `updates` in `config.jsonc` while preserving `{env:...}` placeholders.
+pub fn update_update_settings_in_file(
+    path: &Path,
+    updates: &UpdateConfig,
+) -> Result<NexusConfig> {
+    let upd_val = serde_json::to_value(updates).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    update_config_sections_with_env(path, &[("updates", upd_val)], &|k| std::env::var(k).ok())
+}
+
 /// Updates `orchestrator.adapters.<adapter_id>` in `config.jsonc` while preserving `{env:...}` placeholders.
 pub fn update_external_adapter_config_in_file(
     path: &Path,

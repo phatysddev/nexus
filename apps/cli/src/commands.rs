@@ -1,10 +1,12 @@
 use nexus_core::NexusRuntime;
 use nexus_core::bridge::notify_running_bridge_emergency_stop;
+use nexus_core::config::NexusPaths;
 use nexus_core::domain::brain::BrainScope;
 use nexus_core::domain::usage::BudgetLevel;
 use nexus_core::mcp::StartGoogleOAuthInput;
 use nexus_core::orchestrator::worktree::Strategy;
 use nexus_core::providers::router::ChatMessage;
+use nexus_core::services::doctor::{DiagnosticStatus, run_core_diagnostics};
 use nexus_core::services::{ChatInput, RunAgentInput, SearchBrainInput};
 use serde_json::{Value, json};
 
@@ -51,7 +53,42 @@ pub async fn dispatch(runtime: &NexusRuntime, command: Command, as_json: bool) -
             AuthCommand::Revoke => run_auth_revoke(runtime, as_json).await,
         },
         Command::Stop => run_stop(runtime, as_json).await,
+        Command::Doctor => unreachable!("handled prior to runtime initialization"),
     }
+}
+
+pub async fn run_doctor(as_json: bool) -> Result<bool, String> {
+    let paths = NexusPaths::resolve().map_err(|e| e.to_string())?;
+    let report = run_core_diagnostics(&paths, None).await;
+    let all_ok = report.failed == 0;
+
+    if as_json {
+        print_json(&json!(report))?;
+        return Ok(all_ok);
+    }
+
+    print_redacted(&format!(
+        "NEXUS v{} — System Doctor ({} passed, {} warned, {} failed)",
+        nexus_core::VERSION,
+        report.passed,
+        report.warned,
+        report.failed
+    ));
+    for check in &report.checks {
+        let badge = match check.status {
+            DiagnosticStatus::Pass => "PASS",
+            DiagnosticStatus::Warn => "WARN",
+            DiagnosticStatus::Fail => "FAIL",
+        };
+        print_redacted(&format!(
+            "  [{badge}] {} ({}) — {}",
+            check.label, check.id, check.detail
+        ));
+        if let Some(hint) = &check.remediation_hint {
+            print_redacted(&format!("         hint: {hint}"));
+        }
+    }
+    Ok(all_ok)
 }
 
 async fn run_status(runtime: &NexusRuntime, as_json: bool) -> Result<(), String> {

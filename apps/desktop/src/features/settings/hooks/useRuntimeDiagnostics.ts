@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type {
   AdapterDetectionResult,
+  DoctorReport,
   ExternalAdapterKind,
   RuntimeConfig,
   RuntimeLogEntry,
@@ -10,8 +11,10 @@ import {
   getRuntimeLogs,
   getRuntimeStatus,
   isTauriRuntime,
+  openOsSettings,
   restartBridge,
   runAdapterPreflight,
+  runSystemDoctor,
   updateExternalAdapterConfig,
   updateRuntimeSettings,
 } from "../api";
@@ -25,6 +28,8 @@ export function useRuntimeDiagnostics() {
     [],
   );
   const [checkingAdapters, setCheckingAdapters] = useState(false);
+  const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null);
+  const [runningDoctor, setRunningDoctor] = useState(false);
   const [savingAdapter, setSavingAdapter] =
     useState<ExternalAdapterKind | null>(null);
   const [saving, setSaving] = useState(false);
@@ -91,10 +96,32 @@ export function useRuntimeDiagnostics() {
     }
   }
 
+  const runDoctor = useCallback(async () => {
+    if (!inTauri) return;
+    setRunningDoctor(true);
+    try {
+      setDoctorReport(await runSystemDoctor());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setRunningDoctor(false);
+    }
+  }, [inTauri]);
+
+  async function handleOpenOsSettings(target: string) {
+    if (!inTauri) return;
+    try {
+      await openOsSettings(target);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   useEffect(() => {
     void refreshStatusAndLogs("");
     void checkAdapters();
-  }, [refreshStatusAndLogs, checkAdapters]);
+    void runDoctor();
+  }, [refreshStatusAndLogs, checkAdapters, runDoctor]);
 
   async function saveRuntimeConfig(next: RuntimeConfig) {
     if (!inTauri) return;
@@ -149,6 +176,8 @@ export function useRuntimeDiagnostics() {
     setLogFilter,
     adapterHealth,
     checkingAdapters,
+    doctorReport,
+    runningDoctor,
     savingAdapter,
     saving,
     restarting,
@@ -157,6 +186,8 @@ export function useRuntimeDiagnostics() {
     error,
     refreshStatusAndLogs,
     checkAdapters,
+    runDoctor,
+    handleOpenOsSettings,
     saveAdapterOverride,
     saveRuntimeConfig,
     handleRestartBridge,

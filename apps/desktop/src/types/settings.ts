@@ -224,3 +224,47 @@ export interface QuickBarHandoff {
   prompt: string | null;
   agent: string | null;
 }
+
+export type UpdateChannel = "stable" | "beta" | "development";
+
+export interface UpdateConfig {
+  channel: UpdateChannel;
+  autoCheckOnStartup: boolean;
+  endpointOverride?: string | null;
+}
+
+export interface UpdateCheckResult {
+  available: boolean;
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseNotes: string | null;
+  publishedAt: string | null;
+  blockedByLocalOnly: boolean;
+  message: string;
+}
+
+export interface UpdateProgressEvent {
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number;
+  finished: boolean;
+}
+
+export type DiagnosticStatus = "pass" | "warn" | "fail";
+
+export interface DiagnosticCheck {
+  id: string;
+  category: string;
+  label: string;
+  status: DiagnosticStatus;
+  detail: string;
+  remediationHint?: string | null;
+  osSettingsTarget?: string | null;
+}
+
+export interface DoctorReport {
+  passed: number;
+  warned: number;
+  failed: number;
+  checks: DiagnosticCheck[];
+}

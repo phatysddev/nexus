@@ -2,6 +2,7 @@ import { Card, ToggleSwitch } from "../../components/ui";
 import { AdapterHealthCard } from "./components/AdapterHealthCard";
 import { RuntimeBridgeCard } from "./components/RuntimeBridgeCard";
 import { RuntimeLogsCard } from "./components/RuntimeLogsCard";
+import { SystemDoctorCard } from "./components/SystemDoctorCard";
 import { useRuntimeDiagnostics } from "./hooks/useRuntimeDiagnostics";
 
 export function RuntimeView() {
@@ -12,6 +13,8 @@ export function RuntimeView() {
     setLogFilter,
     adapterHealth,
     checkingAdapters,
+    doctorReport,
+    runningDoctor,
     savingAdapter,
     saving,
     restarting,
@@ -20,6 +23,8 @@ export function RuntimeView() {
     error,
     refreshStatusAndLogs,
     checkAdapters,
+    runDoctor,
+    handleOpenOsSettings,
     saveAdapterOverride,
     saveRuntimeConfig,
     handleRestartBridge,
@@ -181,6 +186,13 @@ export function RuntimeView() {
         savingAdapter={savingAdapter}
         onRecheck={() => void checkAdapters()}
         onSaveAdapter={saveAdapterOverride}
+      />
+
+      <SystemDoctorCard
+        report={doctorReport}
+        running={runningDoctor}
+        onRunDiagnostics={() => void runDoctor()}
+        onOpenOsSettings={(target) => void handleOpenOsSettings(target)}
       />
 
       <RuntimeLogsCard

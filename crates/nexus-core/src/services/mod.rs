@@ -11,6 +11,8 @@ pub mod runtime_service;
 pub use runtime_service::*;
 pub mod chat_service;
 pub use chat_service::*;
+pub mod doctor;
+pub use doctor::*;
 pub mod overview_service;
 pub use overview_service::*;
 pub mod project_service;

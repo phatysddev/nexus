@@ -65,7 +65,7 @@ export function Sidebar({
   version,
   pendingApprovals = 0,
 }: SidebarProps) {
-  const displayVersion = version ? `v${version}` : "v0.4.0";
+  const displayVersion = version ? `v${version}` : "v0.4.1";
 
   return (
     <aside className="flex w-[220px] shrink-0 select-none flex-col border-r border-border-subtle bg-sidebar">

@@ -33,6 +33,8 @@ pub enum Command {
     Auth(AuthArgs),
     /// Trigger Global Emergency Stop (cancel running tasks and notify active bridge if running)
     Stop,
+    /// Run cross-platform NEXUS system diagnostics (exit code 1 on any failure)
+    Doctor,
 }
 
 #[derive(Debug, Args)]

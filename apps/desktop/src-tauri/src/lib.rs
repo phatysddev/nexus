@@ -27,6 +27,8 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
@@ -49,6 +51,7 @@ pub fn run() {
                 tracing::warn!(shortcut = %shortcut, error = %err, "failed to register global quickbar shortcut");
             }
             app.manage(state::AppState(runtime.clone()));
+            app.manage(state::PendingUpdate(std::sync::Mutex::new(None)));
             tray::install(app, runtime.paths().root().to_path_buf())?;
             tauri::async_runtime::spawn(async move {
                 if let Err(err) = runtime.start_brain_watcher().await {
@@ -133,6 +136,14 @@ commands::list_worktrees,commands::get_worktree_diff,commands::cleanup_worktree,
             commands::create_backup,
             commands::clear_cache,
             commands::get_system_info,
+            commands::get_update_settings,
+            commands::update_update_settings,
+            commands::check_for_updates,
+            commands::download_and_install_update,
+            commands::restart_app,
+            commands::run_system_doctor,
+            commands::open_os_settings,
+            commands::open_external_url,
         ]);
 
     if let Err(err) = builder.run(tauri::generate_context!()) {

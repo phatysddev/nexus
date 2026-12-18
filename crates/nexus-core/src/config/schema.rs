@@ -105,6 +105,9 @@ pub struct NexusConfig {
     /// Semantic Personal Brain indexing & hybrid retrieval configuration.
     #[serde(default)]
     pub memory: MemoryConfig,
+    /// Desktop auto-updater channel and startup behavior.
+    #[serde(default)]
+    pub updates: UpdateConfig,
 }
 
 impl Default for NexusConfig {
@@ -162,6 +165,7 @@ impl Default for NexusConfig {
             preferences: PreferencesConfig::default(),
             orchestrator: Default::default(),
             memory: MemoryConfig::default(),
+            updates: UpdateConfig::default(),
         }
     }
 }
@@ -895,6 +899,51 @@ pub struct ExternalAdapterConfig {
     /// Run this adapter in deterministic synthetic/fixture mode.
     #[serde(default)]
     pub synthetic: bool,
+}
+
+/// Release update channel for the desktop auto-updater.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Beta,
+    Development,
+}
+
+impl UpdateChannel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Beta => "beta",
+            Self::Development => "development",
+        }
+    }
+}
+
+/// Desktop auto-updater configuration (`updates` in `config.jsonc`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct UpdateConfig {
+    /// Update channel (`stable`, `beta`, or `development`).
+    #[serde(default)]
+    pub channel: UpdateChannel,
+    /// Automatically check for updates on desktop startup (skipped in local-only mode).
+    #[serde(default = "default_true")]
+    pub auto_check_on_startup: bool,
+    /// Optional custom updater manifest URL overriding the built-in release endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_override: Option<String>,
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            channel: UpdateChannel::Stable,
+            auto_check_on_startup: true,
+            endpoint_override: None,
+        }
+    }
 }
 
 impl Default for ExternalAdapterConfig {

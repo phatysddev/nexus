@@ -27,13 +27,16 @@ fn cli_status_budget_brain_agents_and_stop_work_headlessly() {
     // 1. status (human + json)
     let (ok, stdout, stderr) = run_nexus(root, &["status"]);
     assert!(ok, "stderr: {stderr}");
-    assert!(stdout.contains("NEXUS v0.4.0"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("NEXUS v{}", nexus_core::VERSION)),
+        "{stdout}"
+    );
     assert!(stdout.contains("Pending Approvals: 0"), "{stdout}");
 
     let (ok, stdout, stderr) = run_nexus(root, &["status", "--json"]);
     assert!(ok, "stderr: {stderr}");
     let status_json: Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(status_json["version"], "0.4.0");
+    assert_eq!(status_json["version"], nexus_core::VERSION);
     assert_eq!(status_json["pendingApprovals"], 0);
     assert!(status_json["providers"].is_array());
 
@@ -213,4 +216,28 @@ fn cli_agents_detect_verbose_json_returns_preflight_diagnostics() {
         assert!(entry.get("executableOk").is_some(), "{entry}");
         assert!(entry.get("remediationHint").is_some(), "{entry}");
     }
+}
+
+#[test]
+fn cli_doctor_json_reports_checks_and_exits_nonzero_on_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    // Initialize default config and database via `nexus status`.
+    let (ok, _stdout, stderr) = run_nexus(root, &["status", "--json"]);
+    assert!(ok, "stderr: {stderr}");
+
+    let (ok, stdout, stderr) = run_nexus(root, &["doctor", "--json"]);
+    assert!(ok, "expected exit 0 for healthy config, stderr: {stderr}, stdout: {stdout}");
+    let report: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["failed"], 0);
+    assert_eq!(report["checks"].as_array().unwrap().len(), 8);
+
+    // Corrupt config.jsonc and verify `nexus doctor --json` exits non-zero (1).
+    let paths = NexusPaths::from_root(root);
+    std::fs::write(paths.config_file(), "{ invalid jsonc").unwrap();
+    let (ok_fail, stdout_fail, _stderr_fail) = run_nexus(root, &["doctor", "--json"]);
+    assert!(!ok_fail, "expected exit 1 on failed check: {stdout_fail}");
+    let fail_report: Value = serde_json::from_str(&stdout_fail).unwrap();
+    assert!(fail_report["failed"].as_u64().unwrap() >= 1);
 }

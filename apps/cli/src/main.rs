@@ -26,6 +26,17 @@ impl EventEmitter for CliEventEmitter {
 #[tokio::main]
 async fn main() -> ExitCode {
     let parsed = Cli::parse();
+    if matches!(parsed.command, crate::cli::Command::Doctor) {
+        return match commands::run_doctor(parsed.json).await {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(err) => {
+                eprint_redacted(&err);
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     let runtime = match NexusRuntime::initialize(Arc::new(CliEventEmitter)) {
         Ok(rt) => rt,
         Err(err) => {
