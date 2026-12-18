@@ -4,7 +4,9 @@
 //! budget guard, database, MCP, scheduler) lives here. This crate must remain
 //! UI-agnostic and must never depend on `tauri`.
 //!
-//! Phase 1 (bootstrap): only crate metadata is exposed.
+
+pub mod config;
+pub mod redact;
 
 /// Crate version, useful for diagnostics in front-ends.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
