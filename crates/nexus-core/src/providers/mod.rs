@@ -1,0 +1,26 @@
+mod gemini;
+mod openai;
+pub mod router;
+pub use crate::domain::chat::*;
+pub use router::{Router, RouterError};
+use serde_json::Value;
+pub(crate) trait ChatProvider {
+    async fn complete(
+        &self,
+        model: &ModelRef,
+        messages: &[ChatMessage],
+    ) -> Result<(String, Usage), RouterError>;
+}
+pub(crate) struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub args: Value,
+}
+pub(crate) enum ToolTurnOutcome {
+    Text(String, Usage),
+    ToolCalls {
+        assistant_msg: Value,
+        calls: Vec<ToolCall>,
+        usage: Usage,
+    },
+}

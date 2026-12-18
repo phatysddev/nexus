@@ -15,86 +15,28 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 
-use crate::approvals::{
-    ApprovalRecord, NewApproval, build_approval_payload, classify_tool_approval, create_approval,
-    record_audit_log,
-};
-use crate::config::{
-    BudgetConfig, Config, KeySource, ModelTiers, NexusConfig, ResolvedConfig, ToolPermission,
-};
+use crate::config::{BudgetConfig, Config, KeySource, ModelTiers, NexusConfig, ResolvedConfig};
 use crate::db::{BudgetLevel, Database, DbError};
-use crate::mcp::McpManager;
 pub use crate::mcp::{SourceCitation, ToolCallTrace};
 use crate::redact::{mask_key_prefix, redact};
 
-/// Pure resolver that maps configured `routing.modelAliases` (e.g.
-/// `openai/gpt-image-1` -> `openai/gpt-image-2.5-sunburst`) without side effects.
-pub fn resolve_model_id<'a>(config: &'a ResolvedConfig, raw_model: &'a str) -> &'a str {
-    config
-        .routing
-        .model_aliases
-        .get(raw_model)
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(raw_model)
-}
-
+use super::{ChatProvider, gemini::Gemini, openai::OpenAi};
+pub use crate::config::resolve_model_id;
+pub use crate::domain::chat::*;
 /// Resolves model aliases from `config.routing.modelAliases` and logs a warning
 /// when an alias is applied so pre-existing local configs and agent markdown files keep working.
 fn normalize_model_id<'a>(config: &'a ResolvedConfig, raw_model: &'a str) -> &'a str {
     let resolved = resolve_model_id(config, raw_model);
     if resolved != raw_model {
-        tracing::warn!(
-            from = raw_model,
-            to = resolved,
-            "remapping aliased model"
-        );
+        tracing::warn!(from = %redact(raw_model), to = %redact(resolved), "remapping aliased model");
     }
     resolved
 }
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Tier {
-    Triage,
-    Primary,
-    Planning,
-    Multimodal,
-    ImageGen,
-    Fallback,
-}
-
 impl Tier {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Tier::Triage => "triage",
-            Tier::Primary => "primary",
-            Tier::Planning => "planning",
-            Tier::Multimodal => "multimodal",
-            Tier::ImageGen => "imageGen",
-            Tier::Fallback => "fallback",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Self> {
-        Some(match s {
-            "triage" => Tier::Triage,
-            "primary" => Tier::Primary,
-            "planning" => Tier::Planning,
-            "multimodal" => Tier::Multimodal,
-            "imageGen" | "image_gen" => Tier::ImageGen,
-            "fallback" => Tier::Fallback,
-            _ => return None,
-        })
-    }
-
     pub fn model(self, m: &ModelTiers) -> &str {
         match self {
             Tier::Triage => &m.triage,
@@ -118,13 +60,6 @@ impl Tier {
     }
 }
 
-/// `provider/model`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelRef {
-    pub provider: String,
-    pub model: String,
-}
-
 impl ModelRef {
     pub fn parse(s: &str) -> Result<Self, RouterError> {
         match s.split_once('/') {
@@ -137,137 +72,12 @@ impl ModelRef {
     }
 }
 
-impl std::fmt::Display for ModelRef {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}/{}", self.provider, self.model)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    System,
-    User,
-    Assistant,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChatMessage {
-    pub role: Role,
-    pub content: String,
-}
-
-impl ChatMessage {
-    pub fn system(c: impl Into<String>) -> Self {
-        Self {
-            role: Role::System,
-            content: c.into(),
-        }
-    }
-    pub fn user(c: impl Into<String>) -> Self {
-        Self {
-            role: Role::User,
-            content: c.into(),
-        }
-    }
-    pub fn assistant(c: impl Into<String>) -> Self {
-        Self {
-            role: Role::Assistant,
-            content: c.into(),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct ChatRequest {
-    pub tier: Tier,
-    /// System messages first (static content on top maximises prompt-cache hits).
-    pub messages: Vec<ChatMessage>,
-    /// Explicit `provider/model` overriding the tier (no tier downgrade applies).
-    pub model: Option<String>,
-    /// Background/proactive job: rejected when the provider is at the pause threshold.
-    pub background: bool,
-}
-
-impl ChatRequest {
-    pub fn new(tier: Tier, messages: Vec<ChatMessage>) -> Self {
-        Self {
-            tier,
-            messages,
-            model: None,
-            background: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Usage {
-    pub input_tokens: u64,
-    pub cached_tokens: u64,
-    pub output_tokens: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatResponse {
-    pub content: String,
-    /// Model that actually answered (`provider/model`).
-    pub model: String,
-    pub requested_tier: Tier,
-    pub tier: Tier,
-    pub usage: Usage,
-    pub cost_usd: f64,
-    pub fell_back: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct ImageRequest {
-    pub prompt: String,
-    pub model: Option<String>,
-    /// e.g. `1024x1024` (OpenAI only).
-    pub size: Option<String>,
-    pub background: bool,
-}
-
-impl ImageRequest {
-    pub fn new(prompt: impl Into<String>) -> Self {
-        Self {
-            prompt: prompt.into(),
-            model: None,
-            size: None,
-            background: false,
-        }
-    }
-}
-
-#[derive(Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImageResponse {
-    #[serde(skip)]
-    pub bytes: Vec<u8>,
-    pub mime_type: String,
-    pub model: String,
-    pub revised_prompt: Option<String>,
-    pub cost_usd: f64,
-    pub fell_back: bool,
-}
-
-impl std::fmt::Debug for ImageResponse {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ImageResponse")
-            .field("bytes", &format_args!("<{} bytes>", self.bytes.len()))
-            .field("mime_type", &self.mime_type)
-            .field("model", &self.model)
-            .field("revised_prompt", &self.revised_prompt)
-            .field("cost_usd", &self.cost_usd)
-            .field("fell_back", &self.fell_back)
-            .finish()
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum RouterError {
+    #[error("agent stopped")]
+    Stopped,
+    #[error("agent exceeded max duration ({0} minutes)")]
+    DeadlineExceeded(u32),
     #[error("invalid model reference `{0}` (expected `provider/model`)")]
     InvalidModel(String),
     #[error("unsupported provider `{0}`")]
@@ -298,41 +108,6 @@ pub enum RouterError {
     Db(#[from] DbError),
 }
 
-/// Request for a Native Agent run with MCP tool calling and execution limits.
-#[derive(Debug, Clone)]
-pub struct AgenticChatRequest {
-    pub agent_id: Option<String>,
-    pub run_id: Option<String>,
-    pub project_name: Option<String>,
-    pub tier: Tier,
-    pub model: Option<String>,
-    pub temperature: Option<f32>,
-    /// System messages first (static content on top maximises prompt-cache hits).
-    pub messages: Vec<ChatMessage>,
-    pub mcp_servers: Vec<String>,
-    pub tool_permissions: BTreeMap<String, ToolPermission>,
-    pub max_tool_calls: u32,
-    pub execution_budget_usd: Option<f64>,
-    pub background: bool,
-}
-
-/// Response from [`Router::chat_with_mcp`], including accumulated usage, traces, and citations.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgenticChatResponse {
-    pub content: String,
-    pub model: String,
-    pub requested_tier: Tier,
-    pub tier: Tier,
-    pub usage: Usage,
-    pub cost_usd: f64,
-    pub fell_back: bool,
-    pub tool_calls: Vec<ToolCallTrace>,
-    pub citations: Vec<SourceCitation>,
-    pub status_message: Option<String>,
-    pub pending_approvals: Vec<ApprovalRecord>,
-}
-
 impl RouterError {
     /// 429, 5xx and network failures are worth retrying on another provider.
     pub fn is_retryable(&self) -> bool {
@@ -357,18 +132,9 @@ fn clean(s: &str, limit: usize) -> String {
 // Router
 // ---------------------------------------------------------------------------
 
-enum ToolTurnOutcome {
-    Text(String, Usage),
-    ToolCalls {
-        assistant_msg: Value,
-        calls: Vec<(String, String, Value)>,
-        usage: Usage,
-    },
-}
-
 pub struct Router {
     http: reqwest::Client,
-    config: NexusConfig,
+    pub(crate) config: NexusConfig,
     keys: BTreeMap<String, String>,
     db: Arc<Mutex<Database>>,
 }
@@ -432,7 +198,7 @@ impl Router {
         &self.config.budget
     }
 
-    fn db(&self) -> MutexGuard<'_, Database> {
+    pub(crate) fn db(&self) -> MutexGuard<'_, Database> {
         // A poisoned lock only means another thread panicked mid-call; the
         // SQLite connection itself is still consistent.
         self.db.lock().unwrap_or_else(|e| e.into_inner())
@@ -442,7 +208,7 @@ impl Router {
         Ok(self.db().budget_status(provider, self.budget())?.level)
     }
 
-    fn base_url(&self, provider: &str) -> Result<String, RouterError> {
+    pub(crate) fn base_url(&self, provider: &str) -> Result<String, RouterError> {
         let url = self
             .config
             .provider_base_url(provider)
@@ -450,7 +216,7 @@ impl Router {
         Ok(url.trim_end_matches('/').to_string())
     }
 
-    fn key(&self, provider: &str) -> Result<&str, RouterError> {
+    pub(crate) fn key(&self, provider: &str) -> Result<&str, RouterError> {
         self.keys
             .get(provider)
             .map(String::as_str)
@@ -460,7 +226,7 @@ impl Router {
 
     /// Picks the effective tier + model after budget policy. Returns
     /// `(tier, model)` where `tier == Fallback` means budget forced a failover.
-    fn select(
+    pub(crate) fn select(
         &self,
         tier: Tier,
         override_model: Option<&str>,
@@ -488,7 +254,7 @@ impl Router {
         }
         let fb = ModelRef::parse(normalize_model_id(&self.config, fallback_model))?;
         if fb != model && self.level(&fb.provider)? < BudgetLevel::Exhausted {
-            tracing::info!(from = %model, to = %fb, "budget exhausted; routing to fallback");
+            tracing::info!(from = %crate::redact::redact(&model.to_string()), to = %crate::redact::redact(&fb.to_string()), "budget exhausted; routing to fallback");
             return Ok((Tier::Fallback, fb));
         }
         Err(RouterError::BudgetExhausted {
@@ -497,7 +263,7 @@ impl Router {
     }
 
     /// Fallback candidate if `err` is retryable and the fallback differs and has budget.
-    fn fallback_for(
+    pub(crate) fn fallback_for(
         &self,
         err: &RouterError,
         used: &ModelRef,
@@ -525,7 +291,7 @@ impl Router {
             Ok(out) => (model, tier, out),
             Err(err) => match self.fallback_for(&err, &model, &fallback) {
                 Some(fb) => {
-                    tracing::warn!(error = %err, from = %model, to = %fb, "chat failed; falling back");
+                    tracing::warn!(error = %crate::redact::redact(&err.to_string()), from = %crate::redact::redact(&model.to_string()), to = %crate::redact::redact(&fb.to_string()), "chat failed; falling back");
                     fell_back = true;
                     let out = self.chat_once(&fb, &req.messages).await?;
                     (fb, Tier::Fallback, out)
@@ -553,462 +319,14 @@ impl Router {
         })
     }
 
-    /// Runs an agentic tool-calling loop with connected MCP servers, enforcing
-    /// `max_tool_calls` and `execution_budget_usd` while logging each turn to SQLite.
-    pub async fn chat_with_mcp(
-        &self,
-        req: AgenticChatRequest,
-        mcp: &McpManager,
-    ) -> Result<AgenticChatResponse, RouterError> {
-        let fallback = self.config.models.fallback.clone();
-        let (tier, model) =
-            self.select(req.tier, req.model.as_deref(), &fallback, req.background)?;
-
-        // Discover tools from configured MCP servers and build a sanitized function table.
-        struct ToolBinding {
-            server_id: String,
-            tool_name: String,
-            description: String,
-            input_schema: Value,
-            permission: ToolPermission,
-        }
-
-        let mut bindings: BTreeMap<String, ToolBinding> = BTreeMap::new();
-        for server_id in &req.mcp_servers {
-            let tools = match mcp.list_tools(server_id).await {
-                Ok(t) => t,
-                Err(err) => {
-                    tracing::warn!(server = %server_id, error = %err, "skipping unavailable MCP server");
-                    continue;
-                }
-            };
-            for tool in tools {
-                let scoped_key = format!("{server_id}:{}", tool.name);
-                let permission = req
-                    .tool_permissions
-                    .get(&scoped_key)
-                    .or_else(|| req.tool_permissions.get(&tool.name))
-                    .copied()
-                    .unwrap_or(tool.permission);
-                let fn_name = format!(
-                    "{}__{}",
-                    server_id.replace('-', "_"),
-                    tool.name.replace('-', "_")
-                );
-                bindings.insert(
-                    fn_name,
-                    ToolBinding {
-                        server_id: server_id.clone(),
-                        tool_name: tool.name,
-                        description: tool.description,
-                        input_schema: tool.input_schema,
-                        permission,
-                    },
-                );
-            }
-        }
-
-        let openai_tools: Vec<Value> = bindings
-            .iter()
-            .map(|(fn_name, b)| {
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": fn_name,
-                        "description": format!("[{}:{} | policy: {}] {}", b.server_id, b.tool_name, b.permission.as_str(), b.description),
-                        "parameters": b.input_schema,
-                    }
-                })
-            })
-            .collect();
-
-        let gemini_decls: Vec<Value> = bindings
-            .iter()
-            .map(|(fn_name, b)| {
-                json!({
-                    "name": fn_name,
-                    "description": format!("[{}:{} | policy: {}] {}", b.server_id, b.tool_name, b.permission.as_str(), b.description),
-                    "parameters": b.input_schema,
-                })
-            })
-            .collect();
-
-        let mut active_model = model;
-        let mut active_tier = tier;
-        let mut fell_back = tier == Tier::Fallback;
-
-        let mut openai_messages: Vec<Value> = req
-            .messages
-            .iter()
-            .map(|m| json!({ "role": m.role, "content": m.content }))
-            .collect();
-        let system_prompt: Vec<String> = req
-            .messages
-            .iter()
-            .filter(|m| m.role == Role::System)
-            .map(|m| m.content.clone())
-            .collect();
-        let mut gemini_contents: Vec<Value> = req
-            .messages
-            .iter()
-            .filter(|m| m.role != Role::System)
-            .map(|m| {
-                let role = if m.role == Role::Assistant {
-                    "model"
-                } else {
-                    "user"
-                };
-                json!({ "role": role, "parts": [{ "text": m.content }] })
-            })
-            .collect();
-
-        let mut total_usage = Usage::default();
-        let mut total_cost_usd = 0.0_f64;
-        let mut tool_calls_executed: u32 = 0;
-        let mut traces: Vec<ToolCallTrace> = Vec::new();
-        let mut citations_by_server: BTreeMap<String, SourceCitation> = BTreeMap::new();
-        let run_id = req
-            .run_id
-            .clone()
-            .unwrap_or_else(|| format!("Run #{:04}", crate::db::now_unix() % 10000));
-        let agent_id = req
-            .agent_id
-            .clone()
-            .unwrap_or_else(|| "native-agent".to_string());
-        let project_name = req
-            .project_name
-            .clone()
-            .unwrap_or_else(|| "Personal Workspace".to_string());
-
-        let max_turns = req.max_tool_calls.saturating_add(4);
-        for turn in 0..max_turns {
-            let step_res = match active_model.provider.as_str() {
-                "openai" => {
-                    self.openai_tool_turn(
-                        &active_model,
-                        &openai_messages,
-                        &openai_tools,
-                        req.temperature,
-                    )
-                    .await
-                }
-                "gemini" => {
-                    self.gemini_tool_turn(
-                        &active_model,
-                        &system_prompt,
-                        &gemini_contents,
-                        &gemini_decls,
-                        req.temperature,
-                    )
-                    .await
-                }
-                other => Err(RouterError::UnsupportedProvider(other.to_string())),
-            };
-
-            let turn_out = match step_res {
-                Ok(out) => out,
-                Err(err) if turn == 0 => match self.fallback_for(&err, &active_model, &fallback) {
-                    Some(fb) => {
-                        tracing::warn!(error = %err, from = %active_model, to = %fb, "agentic chat failed; falling back");
-                        active_model = fb;
-                        active_tier = Tier::Fallback;
-                        fell_back = true;
-                        match active_model.provider.as_str() {
-                            "openai" => {
-                                self.openai_tool_turn(
-                                    &active_model,
-                                    &openai_messages,
-                                    &openai_tools,
-                                    req.temperature,
-                                )
-                                .await?
-                            }
-                            "gemini" => {
-                                self.gemini_tool_turn(
-                                    &active_model,
-                                    &system_prompt,
-                                    &gemini_contents,
-                                    &gemini_decls,
-                                    req.temperature,
-                                )
-                                .await?
-                            }
-                            other => return Err(RouterError::UnsupportedProvider(other.to_string())),
-                        }
-                    }
-                    None => return Err(err),
-                },
-                Err(err) => return Err(err),
-            };
-
-            let (usage, maybe_calls, maybe_assistant_msg, maybe_text) = match turn_out {
-                ToolTurnOutcome::Text(text, u) => (u, None, None, Some(text)),
-                ToolTurnOutcome::ToolCalls {
-                    assistant_msg,
-                    calls,
-                    usage,
-                } => (usage, Some(calls), Some(assistant_msg), None),
-            };
-
-            let rec = self.db().record_usage_with_cache(
-                &active_model.to_string(),
-                active_tier.as_str(),
-                "chat",
-                usage.input_tokens,
-                usage.cached_tokens,
-                usage.output_tokens,
-                0,
-            )?;
-            total_usage.input_tokens += usage.input_tokens;
-            total_usage.cached_tokens += usage.cached_tokens;
-            total_usage.output_tokens += usage.output_tokens;
-            total_cost_usd += rec.cost_usd;
-
-            if let Some(limit) = req.execution_budget_usd
-                && total_cost_usd > limit
-            {
-                return Err(RouterError::ExecutionBudgetExceeded {
-                    spent_usd: total_cost_usd,
-                    limit_usd: limit,
-                });
-            }
-
-            if let Some(text) = maybe_text {
-                let citations: Vec<SourceCitation> = citations_by_server.into_values().collect();
-                let status_message = if let Some(gmail_cit) =
-                    citations.iter().find(|c| c.server_id == "gmail")
-                {
-                    Some(format!(
-                        "Analyzing authorized Gmail receipts · {} sources",
-                        gmail_cit.count
-                    ))
-                } else if !traces.is_empty() {
-                    Some(format!("Executed {} MCP tool call(s)", traces.len()))
-                } else {
-                    None
-                };
-
-                return Ok(AgenticChatResponse {
-                    content: text,
-                    model: active_model.to_string(),
-                    requested_tier: req.tier,
-                    tier: active_tier,
-                    usage: total_usage,
-                    cost_usd: total_cost_usd,
-                    fell_back,
-                    tool_calls: traces,
-                    citations,
-                    status_message,
-                    pending_approvals: Vec::new(),
-                });
-            }
-
-            let calls = maybe_calls.unwrap_or_default();
-            if let Some(assistant_msg) = maybe_assistant_msg {
-                if active_model.provider == "openai" {
-                    openai_messages.push(assistant_msg);
-                } else {
-                    gemini_contents.push(assistant_msg);
-                }
-            }
-
-            let mut gemini_response_parts = Vec::new();
-            let mut pending_approvals_created: Vec<ApprovalRecord> = Vec::new();
-            for (call_id, fn_name, args) in calls {
-                tool_calls_executed += 1;
-                if tool_calls_executed > req.max_tool_calls {
-                    return Err(RouterError::MaxToolCallsExceeded {
-                        limit: req.max_tool_calls,
-                    });
-                }
-
-                let tool_payload = if let Some(binding) = bindings.get(&fn_name) {
-                    match binding.permission {
-                        ToolPermission::Deny => {
-                            traces.push(ToolCallTrace {
-                                server_id: binding.server_id.clone(),
-                                tool_name: binding.tool_name.clone(),
-                                status: "denied".into(),
-                                source_count: None,
-                                summary: "Blocked by deny policy".into(),
-                            });
-                            json!({
-                                "error": "permission_denied",
-                                "message": format!("Tool `{}` on `{}` is denied by policy.", binding.tool_name, binding.server_id)
-                            })
-                        }
-                        ToolPermission::Ask => {
-                            let (action_label, destination, risk_level) = classify_tool_approval(
-                                &binding.server_id,
-                                &binding.tool_name,
-                                &args,
-                            );
-                            let payload_json = build_approval_payload(
-                                &binding.server_id,
-                                &binding.tool_name,
-                                &args,
-                            );
-                            let approval = {
-                                let db = self.db();
-                                let rec = create_approval(
-                                    &db,
-                                    NewApproval {
-                                        run_id: run_id.clone(),
-                                        agent_id: agent_id.clone(),
-                                        project_name: project_name.clone(),
-                                        server_id: binding.server_id.clone(),
-                                        tool_name: binding.tool_name.clone(),
-                                        action_label: action_label.clone(),
-                                        destination: destination.clone(),
-                                        risk_level,
-                                        payload_json,
-                                    },
-                                )?;
-                                let action_key =
-                                    format!("{}:{}", binding.server_id, binding.tool_name);
-                                record_audit_log(
-                                    &db,
-                                    Some(rec.id),
-                                    &agent_id,
-                                    &action_key,
-                                    "awaiting_approval",
-                                    &format!("Queued approval #{} for {destination}", rec.id),
-                                )?;
-                                rec
-                            };
-                            traces.push(ToolCallTrace {
-                                server_id: binding.server_id.clone(),
-                                tool_name: binding.tool_name.clone(),
-                                status: "approval_required".into(),
-                                source_count: None,
-                                summary: format!("Paused — queued Approval #{}", approval.id),
-                            });
-                            pending_approvals_created.push(approval);
-                            json!({
-                                "error": "approval_required",
-                                "message": format!("Tool `{}` on `{}` requires user approval before execution.", binding.tool_name, binding.server_id)
-                            })
-                        }
-                        ToolPermission::Allow => {
-                            match mcp
-                                .call_tool(&binding.server_id, &binding.tool_name, args, false)
-                                .await
-                            {
-                                Ok(res) => {
-                                    let count = res
-                                        .structured
-                                        .as_ref()
-                                        .and_then(|s| s.get("count"))
-                                        .and_then(Value::as_u64)
-                                        .map(|n| n as usize);
-                                    if let Some(c) = count {
-                                        let label = if binding.server_id == "gmail" {
-                                            "Gmail receipts".to_string()
-                                        } else {
-                                            binding.server_id.clone()
-                                        };
-                                        citations_by_server.insert(
-                                            binding.server_id.clone(),
-                                            SourceCitation {
-                                                label,
-                                                count: c,
-                                                server_id: binding.server_id.clone(),
-                                            },
-                                        );
-                                    }
-                                    traces.push(ToolCallTrace {
-                                        server_id: binding.server_id.clone(),
-                                        tool_name: binding.tool_name.clone(),
-                                        status: if res.is_error { "error" } else { "ok" }.into(),
-                                        source_count: count,
-                                        summary: count
-                                            .map(|c| format!("Returned {c} record(s)"))
-                                            .unwrap_or_else(|| "Completed".into()),
-                                    });
-                                    res.structured
-                                        .unwrap_or_else(|| json!({ "content": res.content }))
-                                }
-                                Err(err) => {
-                                    let msg = err.to_string();
-                                    traces.push(ToolCallTrace {
-                                        server_id: binding.server_id.clone(),
-                                        tool_name: binding.tool_name.clone(),
-                                        status: "error".into(),
-                                        source_count: None,
-                                        summary: msg.clone(),
-                                    });
-                                    json!({ "error": "tool_execution_failed", "message": msg })
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    json!({ "error": "unknown_tool", "message": format!("Unknown tool `{fn_name}`") })
-                };
-
-                if active_model.provider == "openai" {
-                    openai_messages.push(json!({
-                        "role": "tool",
-                        "tool_call_id": call_id,
-                        "content": tool_payload.to_string(),
-                    }));
-                } else {
-                    gemini_response_parts.push(json!({
-                        "functionResponse": {
-                            "name": fn_name,
-                            "response": { "result": tool_payload }
-                        }
-                    }));
-                }
-            }
-
-            if !pending_approvals_created.is_empty() {
-                let citations: Vec<SourceCitation> = citations_by_server.into_values().collect();
-                let summary_lines: Vec<String> = pending_approvals_created
-                    .iter()
-                    .map(|a| format!("- **{}** (`{}:{}`) → {}", a.action_label, a.server_id, a.tool_name, a.destination))
-                    .collect();
-                let content = format!(
-                    "Execution paused for Governed Autonomy review.\n\n**Awaiting approval:**\n{}",
-                    summary_lines.join("\n")
-                );
-                let count = pending_approvals_created.len();
-                return Ok(AgenticChatResponse {
-                    content,
-                    model: active_model.to_string(),
-                    requested_tier: req.tier,
-                    tier: active_tier,
-                    usage: total_usage,
-                    cost_usd: total_cost_usd,
-                    fell_back,
-                    tool_calls: traces,
-                    citations,
-                    status_message: Some(format!("Awaiting approval · {count} action(s) paused")),
-                    pending_approvals: pending_approvals_created,
-                });
-            }
-
-            if active_model.provider == "gemini" && !gemini_response_parts.is_empty() {
-                gemini_contents.push(json!({
-                    "role": "user",
-                    "parts": gemini_response_parts,
-                }));
-            }
-        }
-
-        Err(RouterError::MaxToolCallsExceeded {
-            limit: req.max_tool_calls,
-        })
-    }
-
     async fn chat_once(
         &self,
         model: &ModelRef,
         messages: &[ChatMessage],
     ) -> Result<(String, Usage), RouterError> {
         match model.provider.as_str() {
-            "openai" => self.openai_chat(model, messages).await,
-            "gemini" => self.gemini_chat(model, messages).await,
+            "openai" => OpenAi(self).complete(model, messages).await,
+            "gemini" => Gemini(self).complete(model, messages).await,
             other => Err(RouterError::UnsupportedProvider(other.to_string())),
         }
     }
@@ -1030,7 +348,7 @@ impl Router {
             Ok(out) => (model, out),
             Err(err) => match self.fallback_for(&err, &model, &fallback) {
                 Some(fb) => {
-                    tracing::warn!(error = %err, from = %model, to = %fb, "image generation failed; falling back");
+                    tracing::warn!(error = %crate::redact::redact(&err.to_string()), from = %crate::redact::redact(&model.to_string()), to = %crate::redact::redact(&fb.to_string()), "image generation failed; falling back");
                     fell_back = true;
                     let out = self.image_once(&fb, &req).await?;
                     (fb, out)
@@ -1066,7 +384,7 @@ impl Router {
 
     // --- HTTP plumbing --------------------------------------------------------
 
-    async fn post_json(
+    pub(crate) async fn post_json(
         &self,
         model: &ModelRef,
         url: String,
@@ -1104,283 +422,14 @@ impl Router {
         })
     }
 
-    fn invalid(model: &ModelRef, msg: &str) -> RouterError {
+    pub(crate) fn invalid(model: &ModelRef, msg: &str) -> RouterError {
         RouterError::InvalidResponse {
             model: model.to_string(),
             message: msg.to_string(),
         }
     }
-
-    // --- OpenAI ----------------------------------------------------------------
-
-    fn openai_auth(&self) -> Result<(&'static str, String), RouterError> {
-        Ok(("authorization", format!("Bearer {}", self.key("openai")?)))
-    }
-
-    async fn openai_chat(
-        &self,
-        model: &ModelRef,
-        messages: &[ChatMessage],
-    ) -> Result<(String, Usage), RouterError> {
-        let body = json!({ "model": model.model, "messages": messages });
-        let url = format!("{}/chat/completions", self.base_url("openai")?);
-        let v = self
-            .post_json(model, url, self.openai_auth()?, &body)
-            .await?;
-        let content = v["choices"][0]["message"]["content"]
-            .as_str()
-            .ok_or_else(|| Self::invalid(model, "missing choices[0].message.content"))?
-            .to_string();
-        let usage = Usage {
-            input_tokens: v["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
-            cached_tokens: v["usage"]["prompt_tokens_details"]["cached_tokens"]
-                .as_u64()
-                .unwrap_or(0),
-            output_tokens: v["usage"]["completion_tokens"].as_u64().unwrap_or(0),
-        };
-        Ok((content, usage))
-    }
-
-    async fn openai_tool_turn(
-        &self,
-        model: &ModelRef,
-        messages: &[Value],
-        tools: &[Value],
-        temperature: Option<f32>,
-    ) -> Result<ToolTurnOutcome, RouterError> {
-        let mut body = json!({
-            "model": model.model,
-            "messages": messages,
-        });
-        if !tools.is_empty() {
-            body["tools"] = Value::Array(tools.to_vec());
-        }
-        if let Some(temp) = temperature {
-            body["temperature"] = json!(temp);
-        }
-        let url = format!("{}/chat/completions", self.base_url("openai")?);
-        let v = self
-            .post_json(model, url, self.openai_auth()?, &body)
-            .await?;
-        let usage = Usage {
-            input_tokens: v["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
-            cached_tokens: v["usage"]["prompt_tokens_details"]["cached_tokens"]
-                .as_u64()
-                .unwrap_or(0),
-            output_tokens: v["usage"]["completion_tokens"].as_u64().unwrap_or(0),
-        };
-        let msg = &v["choices"][0]["message"];
-        if let Some(tool_calls) = msg.get("tool_calls").and_then(Value::as_array)
-            && !tool_calls.is_empty()
-        {
-            let mut parsed = Vec::with_capacity(tool_calls.len());
-            for tc in tool_calls {
-                let id = tc["id"].as_str().unwrap_or("call_0").to_string();
-                let fn_name = tc["function"]["name"]
-                    .as_str()
-                    .ok_or_else(|| Self::invalid(model, "missing tool_calls[].function.name"))?
-                    .to_string();
-                let raw_args = tc["function"]["arguments"].as_str().unwrap_or("{}");
-                let args: Value = serde_json::from_str(raw_args).unwrap_or_else(|_| json!({}));
-                parsed.push((id, fn_name, args));
-            }
-            return Ok(ToolTurnOutcome::ToolCalls {
-                assistant_msg: msg.clone(),
-                calls: parsed,
-                usage,
-            });
-        }
-        let content = msg["content"]
-            .as_str()
-            .ok_or_else(|| Self::invalid(model, "missing choices[0].message.content"))?
-            .to_string();
-        Ok(ToolTurnOutcome::Text(content, usage))
-    }
-
-    async fn openai_image(
-        &self,
-        model: &ModelRef,
-        req: &ImageRequest,
-    ) -> Result<ImageResponse, RouterError> {
-        let body = json!({
-            "model": model.model,
-            "prompt": req.prompt,
-            "n": 1,
-            "size": req.size.as_deref().unwrap_or("1024x1024"),
-        });
-        let url = format!("{}/images/generations", self.base_url("openai")?);
-        let v = self
-            .post_json(model, url, self.openai_auth()?, &body)
-            .await?;
-        let item = &v["data"][0];
-        let b64 = item["b64_json"]
-            .as_str()
-            .ok_or_else(|| Self::invalid(model, "missing data[0].b64_json"))?;
-        let bytes = decode_b64(model, b64)?;
-        Ok(ImageResponse {
-            bytes,
-            mime_type: format!("image/{}", v["output_format"].as_str().unwrap_or("png")),
-            model: model.to_string(),
-            revised_prompt: item["revised_prompt"].as_str().map(str::to_string),
-            cost_usd: 0.0,
-            fell_back: false,
-        })
-    }
-
-    // --- Gemini -----------------------------------------------------------------
-
-    fn gemini_url(&self, model: &ModelRef) -> Result<String, RouterError> {
-        Ok(format!(
-            "{}/models/{}:generateContent",
-            self.base_url("gemini")?,
-            model.model
-        ))
-    }
-
-    fn gemini_auth(&self) -> Result<(&'static str, String), RouterError> {
-        Ok(("x-goog-api-key", self.key("gemini")?.to_string()))
-    }
-
-    async fn gemini_chat(
-        &self,
-        model: &ModelRef,
-        messages: &[ChatMessage],
-    ) -> Result<(String, Usage), RouterError> {
-        let system: Vec<&str> = messages
-            .iter()
-            .filter(|m| m.role == Role::System)
-            .map(|m| m.content.as_str())
-            .collect();
-        let contents: Vec<Value> = messages
-            .iter()
-            .filter(|m| m.role != Role::System)
-            .map(|m| {
-                let role = if m.role == Role::Assistant {
-                    "model"
-                } else {
-                    "user"
-                };
-                json!({ "role": role, "parts": [{ "text": m.content }] })
-            })
-            .collect();
-        let mut body = json!({ "contents": contents });
-        if !system.is_empty() {
-            body["systemInstruction"] = json!({ "parts": [{ "text": system.join("\n\n") }] });
-        }
-        let v = self
-            .post_json(model, self.gemini_url(model)?, self.gemini_auth()?, &body)
-            .await?;
-        let parts = v["candidates"][0]["content"]["parts"]
-            .as_array()
-            .ok_or_else(|| Self::invalid(model, "missing candidates[0].content.parts"))?;
-        let content: String = parts.iter().filter_map(|p| p["text"].as_str()).collect();
-        let usage = Usage {
-            input_tokens: v["usageMetadata"]["promptTokenCount"].as_u64().unwrap_or(0),
-            cached_tokens: v["usageMetadata"]["cachedContentTokenCount"]
-                .as_u64()
-                .unwrap_or(0),
-            output_tokens: v["usageMetadata"]["candidatesTokenCount"]
-                .as_u64()
-                .unwrap_or(0),
-        };
-        Ok((content, usage))
-    }
-
-    async fn gemini_tool_turn(
-        &self,
-        model: &ModelRef,
-        system: &[String],
-        contents: &[Value],
-        decls: &[Value],
-        temperature: Option<f32>,
-    ) -> Result<ToolTurnOutcome, RouterError> {
-        let mut body = json!({ "contents": contents });
-        if !system.is_empty() {
-            body["systemInstruction"] = json!({ "parts": [{ "text": system.join("\n\n") }] });
-        }
-        if !decls.is_empty() {
-            body["tools"] = json!([{ "functionDeclarations": decls }]);
-        }
-        if let Some(temp) = temperature {
-            body["generationConfig"] = json!({ "temperature": temp });
-        }
-        let v = self
-            .post_json(model, self.gemini_url(model)?, self.gemini_auth()?, &body)
-            .await?;
-        let usage = Usage {
-            input_tokens: v["usageMetadata"]["promptTokenCount"].as_u64().unwrap_or(0),
-            cached_tokens: v["usageMetadata"]["cachedContentTokenCount"]
-                .as_u64()
-                .unwrap_or(0),
-            output_tokens: v["usageMetadata"]["candidatesTokenCount"]
-                .as_u64()
-                .unwrap_or(0),
-        };
-        let content_obj = &v["candidates"][0]["content"];
-        let parts = content_obj["parts"]
-            .as_array()
-            .ok_or_else(|| Self::invalid(model, "missing candidates[0].content.parts"))?;
-        let fn_calls: Vec<(String, String, Value)> = parts
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, p)| {
-                let fc = p.get("functionCall")?;
-                let name = fc.get("name")?.as_str()?.to_string();
-                let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
-                Some((format!("gemini_call_{idx}"), name, args))
-            })
-            .collect();
-        if !fn_calls.is_empty() {
-            return Ok(ToolTurnOutcome::ToolCalls {
-                assistant_msg: content_obj.clone(),
-                calls: fn_calls,
-                usage,
-            });
-        }
-        let text: String = parts.iter().filter_map(|p| p["text"].as_str()).collect();
-        Ok(ToolTurnOutcome::Text(text, usage))
-    }
-
-    async fn gemini_image(
-        &self,
-        model: &ModelRef,
-        prompt: &str,
-    ) -> Result<ImageResponse, RouterError> {
-        let body = json!({
-            "contents": [{ "role": "user", "parts": [{ "text": prompt }] }],
-            "generationConfig": { "responseModalities": ["TEXT", "IMAGE"] },
-        });
-        let v = self
-            .post_json(model, self.gemini_url(model)?, self.gemini_auth()?, &body)
-            .await?;
-        let parts = v["candidates"][0]["content"]["parts"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let inline = parts
-            .iter()
-            .find_map(|p| p.get("inlineData").or_else(|| p.get("inline_data")))
-            .ok_or_else(|| Self::invalid(model, "no inlineData image part in response"))?;
-        let data = inline["data"]
-            .as_str()
-            .ok_or_else(|| Self::invalid(model, "inlineData.data missing"))?;
-        let text: String = parts.iter().filter_map(|p| p["text"].as_str()).collect();
-        Ok(ImageResponse {
-            bytes: decode_b64(model, data)?,
-            mime_type: inline["mimeType"]
-                .as_str()
-                .or(inline["mime_type"].as_str())
-                .unwrap_or("image/png")
-                .to_string(),
-            model: model.to_string(),
-            revised_prompt: (!text.is_empty()).then_some(text),
-            cost_usd: 0.0,
-            fell_back: false,
-        })
-    }
 }
-
-fn decode_b64(model: &ModelRef, data: &str) -> Result<Vec<u8>, RouterError> {
+pub(super) fn decode_b64(model: &ModelRef, data: &str) -> Result<Vec<u8>, RouterError> {
     base64::engine::general_purpose::STANDARD
         .decode(data.trim())
         .map_err(|e| Router::invalid(model, &format!("invalid base64 image data: {e}")))
@@ -1595,7 +644,11 @@ pub(crate) async fn test_provider_connection_with(
 mod tests {
     use super::*;
     use crate::config::ProviderConfig;
+    use crate::config::ToolPermission;
     use crate::db::{UsageRecord, now_unix};
+    use crate::mcp::McpManager;
+    use crate::services::chat_service::*;
+    use serde_json::json;
     use wiremock::matchers::{body_partial_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -2251,10 +1304,10 @@ mod tests {
             .routing
             .model_aliases
             .insert("openai/legacy-chat".into(), "openai/gpt-6.1-terra".into());
-        config
-            .routing
-            .model_aliases
-            .insert("openai/gpt-image-1".into(), "openai/gpt-image-2.6-sunburst".into());
+        config.routing.model_aliases.insert(
+            "openai/gpt-image-1".into(),
+            "openai/gpt-image-2.6-sunburst".into(),
+        );
         config.runtime.error_body_limit = 12;
 
         let keys = BTreeMap::from([("openai".into(), OPENAI_KEY.into())]);
@@ -2299,9 +1352,7 @@ mod tests {
         server.reset().await;
         Mock::given(method("POST"))
             .and(path("/custom-v1/chat/completions"))
-            .respond_with(
-                ResponseTemplate::new(400).set_body_string("12345678901234567890"),
-            )
+            .respond_with(ResponseTemplate::new(400).set_body_string("12345678901234567890"))
             .expect(1)
             .mount(&server)
             .await;
@@ -2360,8 +1411,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let openai_res =
-            test_provider_connection_with(&http, &cfg, "openai", &no_env).await;
+        let openai_res = test_provider_connection_with(&http, &cfg, "openai", &no_env).await;
         assert!(openai_res.ok, "{openai_res:?}");
         assert_eq!(openai_res.status_code, Some(200));
         assert_eq!(openai_res.key_source.as_deref(), Some("auth.json"));
@@ -2376,8 +1426,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let gemini_res =
-            test_provider_connection_with(&http, &cfg, "gemini", &no_env).await;
+        let gemini_res = test_provider_connection_with(&http, &cfg, "gemini", &no_env).await;
         assert!(gemini_res.ok, "{gemini_res:?}");
         assert_eq!(gemini_res.status_code, Some(200));
         assert_eq!(gemini_res.key_source.as_deref(), Some("auth.json"));
@@ -2407,8 +1456,7 @@ mod tests {
             config: NexusConfig::default(),
             auth: AuthStore::default(),
         };
-        let missing_res =
-            test_provider_connection_with(&http, &empty_cfg, "openai", &no_env).await;
+        let missing_res = test_provider_connection_with(&http, &empty_cfg, "openai", &no_env).await;
         assert!(!missing_res.ok);
         assert_eq!(missing_res.status_code, None);
         assert_eq!(missing_res.masked_key, None);
@@ -2558,7 +1606,10 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(matches!(err_calls, RouterError::MaxToolCallsExceeded { limit: 0 }));
+        assert!(matches!(
+            err_calls,
+            RouterError::MaxToolCallsExceeded { limit: 0 }
+        ));
 
         // 2. execution_budget_usd = 0.001 rejects after first turn cost (~$0.0175)
         let err_budget = f
@@ -2625,7 +1676,9 @@ mod tests {
                     tier: Tier::Primary,
                     model: None,
                     temperature: Some(0.2),
-                    messages: vec![ChatMessage::user("Export my subscriptions to Google Sheets")],
+                    messages: vec![ChatMessage::user(
+                        "Export my subscriptions to Google Sheets",
+                    )],
                     mcp_servers: vec!["google-sheets".into()],
                     tool_permissions: BTreeMap::from([(
                         "google-sheets:append_rows".into(),
@@ -2648,7 +1701,12 @@ mod tests {
         assert_eq!(a.tool_name, "append_rows");
         assert_eq!(a.status, crate::approvals::ApprovalStatus::Pending);
         assert_eq!(a.risk_level, crate::approvals::RiskLevel::High);
-        assert!(resp.status_message.as_deref().unwrap().contains("Awaiting approval"));
+        assert!(
+            resp.status_message
+                .as_deref()
+                .unwrap()
+                .contains("Awaiting approval")
+        );
 
         let db = f.db.lock().unwrap();
         assert_eq!(crate::approvals::pending_approval_count(&db).unwrap(), 1);

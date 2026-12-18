@@ -1,0 +1,36 @@
+use super::*;
+#[tauri::command]
+pub fn get_providers_status(state: State<'_, AppState>) -> Result<ProvidersStatus, String> {
+    state.0.get_providers_status().map_err(ipc_error)
+}
+#[tauri::command]
+pub async fn test_provider_connection(
+    state: State<'_, AppState>,
+    provider: String,
+) -> Result<ProviderTestResult, String> {
+    state
+        .0
+        .test_provider_connection(provider)
+        .await
+        .map_err(ipc_error)
+}
+#[tauri::command]
+pub fn get_notifications_config(state: State<'_, AppState>) -> Result<NotificationsConfig, String> {
+    state.0.get_notifications_config().map_err(ipc_error)
+}
+#[tauri::command]
+pub fn update_notifications_config(
+    state: State<'_, AppState>,
+    input: NotificationsConfig,
+) -> Result<NotificationsConfig, String> {
+    state
+        .0
+        .update_notifications_config(input)
+        .map_err(ipc_error)
+}
+#[tauri::command]
+pub fn send_test_notification(
+    state: State<'_, AppState>,
+) -> Result<NotificationTestResult, String> {
+    state.0.send_test_notification().map_err(ipc_error)
+}

@@ -9,14 +9,25 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Arc;
 
+use crate::domain::approval::ApprovalRecord;
 use chrono::Timelike;
-use rusqlite::params;
-use serde::{Deserialize, Serialize};
+pub enum RuntimeEvent<'a> {
+    ApprovalCreated(&'a ApprovalRecord),
+    ApprovalResolved(&'a ApprovalRecord),
+    ActivityUpdated,
+    JobCompleted(&'a JobRunRecord),
+    Status(&'a str),
+}
+pub trait EventEmitter: Send + Sync {
+    fn emit(&self, event: RuntimeEvent<'_>);
+    fn notify(&self, title: &str, body: &str) -> Result<(), String>;
+}
+
 use tokio_cron_scheduler::{Job, JobScheduler};
 
 use crate::agents::Agent;
 use crate::config::{NexusConfig, NotificationsConfig, QuietHoursConfig, ScheduledJobConfig};
-use crate::db::{Database, DbError, now_unix};
+use crate::db::{Database, DbError};
 use crate::redact::redact;
 
 #[derive(Debug, thiserror::Error)]
@@ -133,171 +144,8 @@ pub fn format_notification_body(cfg: &NotificationsConfig, raw_body: &str) -> St
     }
 }
 
-// ---------------------------------------------------------------------------
-// SQLite Job Runs & Activity Log DTOs
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct JobRunRecord {
-    pub id: i64,
-    pub job_id: String,
-    pub agent_id: String,
-    pub cron: String,
-    pub status: String,
-    pub summary: String,
-    pub started_at: i64,
-    pub finished_at: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ActivityRecord {
-    pub id: i64,
-    pub ts: i64,
-    pub kind: String,
-    pub agent_id: String,
-    pub title: String,
-    pub detail: String,
-    pub status: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScheduledJobView {
-    pub id: String,
-    pub label: String,
-    pub agent_id: String,
-    pub cron: String,
-    pub prompt: String,
-    pub enabled: bool,
-    pub last_status: Option<String>,
-    pub last_run_at: Option<i64>,
-    pub last_summary: Option<String>,
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn record_job_run(
-    db: &Database,
-    job_id: &str,
-    agent_id: &str,
-    cron: &str,
-    status: &str,
-    summary: &str,
-    started_at: i64,
-    finished_at: i64,
-) -> Result<JobRunRecord, DbError> {
-    let clean_summary = redact(summary).into_owned();
-    db.conn().execute(
-        "INSERT INTO job_runs (job_id, agent_id, cron, status, summary, started_at, finished_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![
-            job_id,
-            agent_id,
-            cron,
-            status,
-            clean_summary,
-            started_at,
-            finished_at
-        ],
-    )?;
-    Ok(JobRunRecord {
-        id: db.conn().last_insert_rowid(),
-        job_id: job_id.to_string(),
-        agent_id: agent_id.to_string(),
-        cron: cron.to_string(),
-        status: status.to_string(),
-        summary: clean_summary,
-        started_at,
-        finished_at,
-    })
-}
-
-pub fn recent_job_runs(db: &Database, limit: usize) -> Result<Vec<JobRunRecord>, DbError> {
-    let mut stmt = db.conn().prepare(
-        "SELECT id, job_id, agent_id, cron, status, summary, started_at, finished_at
-         FROM job_runs
-         ORDER BY finished_at DESC, id DESC
-         LIMIT ?1",
-    )?;
-    let rows = stmt
-        .query_map(params![limit as i64], |r| {
-            Ok(JobRunRecord {
-                id: r.get(0)?,
-                job_id: r.get(1)?,
-                agent_id: r.get(2)?,
-                cron: r.get(3)?,
-                status: r.get(4)?,
-                summary: r.get(5)?,
-                started_at: r.get(6)?,
-                finished_at: r.get(7)?,
-            })
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    Ok(rows)
-}
-
-pub fn record_activity(
-    db: &Database,
-    kind: &str,
-    agent_id: &str,
-    title: &str,
-    detail: &str,
-    status: &str,
-) -> Result<ActivityRecord, DbError> {
-    let ts = now_unix();
-    let clean_title = redact(title).into_owned();
-    let clean_detail = redact(detail).into_owned();
-    db.conn().execute(
-        "INSERT INTO activity_log (ts, kind, agent_id, title, detail, status)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![ts, kind, agent_id, clean_title, clean_detail, status],
-    )?;
-    Ok(ActivityRecord {
-        id: db.conn().last_insert_rowid(),
-        ts,
-        kind: kind.to_string(),
-        agent_id: agent_id.to_string(),
-        title: clean_title,
-        detail: clean_detail,
-        status: status.to_string(),
-    })
-}
-
-pub fn recent_activity(db: &Database, limit: usize) -> Result<Vec<ActivityRecord>, DbError> {
-    let mut stmt = db.conn().prepare(
-        "SELECT id, ts, kind, agent_id, title, detail, status
-         FROM activity_log
-         ORDER BY ts DESC, id DESC
-         LIMIT ?1",
-    )?;
-    let rows = stmt
-        .query_map(params![limit as i64], |r| {
-            Ok(ActivityRecord {
-                id: r.get(0)?,
-                ts: r.get(1)?,
-                kind: r.get(2)?,
-                agent_id: r.get(3)?,
-                title: r.get(4)?,
-                detail: r.get(5)?,
-                status: r.get(6)?,
-            })
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    Ok(rows)
-}
-
-/// Counts job runs + activity items recorded in the last 24 hours.
-pub fn tasks_today_count(db: &Database) -> Result<usize, DbError> {
-    let since = now_unix() - 86_400;
-    let count: i64 = db.conn().query_row(
-        "SELECT COUNT(*) FROM job_runs WHERE finished_at >= ?1",
-        params![since],
-        |r| r.get(0),
-    )?;
-    Ok(count.max(0) as usize)
-}
-
+pub use crate::domain::schedule::*;
+pub use crate::storage::activity_repo::*;
 /// Merges scheduled jobs from `config.schedules` and agent frontmatter `schedule`
 /// fields (deduplicating by `agent_id` when an explicit config schedule exists).
 pub fn collect_scheduled_jobs(config: &NexusConfig, agents: &[Agent]) -> Vec<ScheduledJobConfig> {
@@ -305,7 +153,12 @@ pub fn collect_scheduled_jobs(config: &NexusConfig, agents: &[Agent]) -> Vec<Sch
     let mut covered_agents: BTreeSet<String> = jobs.iter().map(|j| j.agent_id.clone()).collect();
 
     for agent in agents {
-        if let Some(cron) = agent.meta.schedule.as_deref().map(str::trim).filter(|c| !c.is_empty())
+        if let Some(cron) = agent
+            .meta
+            .schedule
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
             && !covered_agents.contains(&agent.name)
         {
             covered_agents.insert(agent.name.clone());
@@ -389,7 +242,10 @@ impl ProactiveScheduler {
                 })
             })
             .map_err(|e| {
-                SchedulerError::Cron(format!("invalid cron `{}` for `{}`: {e}", job_cfg.cron, job_cfg.id))
+                SchedulerError::Cron(format!(
+                    "invalid cron `{}` for `{}`: {e}",
+                    job_cfg.cron, job_cfg.id
+                ))
             })?;
 
             scheduler
@@ -422,6 +278,7 @@ impl ProactiveScheduler {
 mod tests {
     use super::*;
     use crate::agents::{AgentFrontmatter, MY_SUBSCRIPTION};
+    use crate::db::now_unix;
     use std::path::PathBuf;
 
     #[test]
@@ -562,7 +419,9 @@ mod tests {
     #[tokio::test]
     async fn proactive_scheduler_starts_and_shuts_down() {
         let jobs = NexusConfig::default().schedules;
-        let sched = ProactiveScheduler::start(jobs, |_job| async {}).await.unwrap();
+        let sched = ProactiveScheduler::start(jobs, |_job| async {})
+            .await
+            .unwrap();
         sched.shutdown().await.unwrap();
     }
 }

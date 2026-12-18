@@ -7,12 +7,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
-use crate::config::{NexusConfig, ToolPermission};
+use crate::config::NexusConfig;
+use crate::config::resolve_model_id;
+pub use crate::domain::agent::*;
 use crate::redact::redact;
-use crate::router::resolve_model_id;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
@@ -33,181 +31,6 @@ pub enum AgentError {
 }
 
 pub type Result<T> = std::result::Result<T, AgentError>;
-
-/// Agent archetype defined in SRS §2.2.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum AgentArchetype {
-    #[default]
-    Native,
-    External,
-    Generative,
-}
-
-/// Autonomy level defined in SRS §2.5.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum AutonomyLevel {
-    Manual,
-    #[default]
-    Adaptive,
-    Autonomous,
-}
-
-impl AutonomyLevel {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Manual => "manual",
-            Self::Adaptive => "adaptive",
-            Self::Autonomous => "autonomous",
-        }
-    }
-}
-
-/// YAML frontmatter of an agent file.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub struct AgentFrontmatter {
-    /// Agent id; defaults to the file stem.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(default)]
-    pub description: String,
-    /// Agent archetype (`native`, `external`, `generative`). Accepts `kind` or `type` alias.
-    #[serde(
-        default,
-        alias = "type",
-        alias = "kind",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub archetype: Option<AgentArchetype>,
-    /// Preferred provider id (e.g. `openai`, `gemini`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    /// Routing tier (`triage`, `primary`, `planning`, `multimodal`, `imageGen`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tier: Option<String>,
-    /// Explicit `provider/model` for chat/synthesis, overriding the tier default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    /// Smart Routing triage `provider/model` used for cheap receipt/item filtering.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub triage_model: Option<String>,
-    /// Sampling temperature for native chat/synthesis (`0.0` - `1.0`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub temperature: Option<f32>,
-    /// Model used to rewrite user requests into image prompts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_enhancer_model: Option<String>,
-    /// Image generation model (`provider/model`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_model: Option<String>,
-    /// Style suffix applied to every image prompt.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub style_prompt: Option<String>,
-    /// Style reference paths or URLs for generative agents.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub style_references: Vec<String>,
-    /// Whether the agent is active in the registry (defaults to `true`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    /// Brain docs to inject as context (relative to `brain/`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub brain: Vec<String>,
-    /// Optional agent category label (e.g. `Game Assets`, `Personal Finance`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub category: Option<String>,
-    /// Generative output type (`Image Generation` or `Asset Variants`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_type: Option<String>,
-    /// Capability tags for discovery and routing.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub capabilities: Vec<String>,
-    /// Example prompts demonstrating when to route to this agent.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub routing_examples: Vec<String>,
-    /// Preferred aspect ratio (e.g. `1:1 (1024x1024)`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub aspect_ratio: Option<String>,
-    /// Preferred output format (`PNG`, `WEBP`, `Structured summary`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_format: Option<String>,
-    /// Preferred currency for native financial/subscription agents (default `THB`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preferred_currency: Option<String>,
-    /// Whether to include source citations in responses.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub include_source_references: Option<bool>,
-    /// Whether to explicitly report uncertainty or missing data.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub report_uncertainty: Option<bool>,
-    /// Governed autonomy policy (`manual`, `adaptive`, `autonomous`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub autonomy: Option<AutonomyLevel>,
-    /// Per-run maximum tool call iterations.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_tool_calls: Option<u32>,
-    /// Per-run maximum duration in minutes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_duration_mins: Option<u32>,
-    /// Per-run USD execution budget ceiling.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub execution_budget_usd: Option<f64>,
-    /// Connected MCP server ids (e.g. `gmail`, `google-sheets`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub mcp_servers: Vec<String>,
-    /// Optional cron expression for proactive agent scheduling (e.g. `0 0 9 1 * *`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub schedule: Option<String>,
-    /// Per-tool permission overrides keyed by `server:tool` or `tool`.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub tool_permissions: BTreeMap<String, ToolPermission>,
-    /// Background preference (`Transparent`, `Solid Dark`, `Scene`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub background: Option<String>,
-    /// Number of images generated per run.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub images_per_run: Option<u8>,
-    /// Artifact destination subdirectory under `artifacts/`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_destination: Option<String>,
-    /// Reference image access policy (`allowed` or `ask`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reference_image_policy: Option<String>,
-    /// Monthly generation budget cap note.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub generation_budget_cap: Option<String>,
-}
-
-/// A fully parsed agent.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Agent {
-    pub name: String,
-    pub meta: AgentFrontmatter,
-    pub system_prompt: String,
-    pub source: PathBuf,
-}
-
-impl Agent {
-    /// Effective archetype, inferring `Generative` when image fields are set.
-    pub fn archetype(&self) -> AgentArchetype {
-        if let Some(kind) = self.meta.archetype {
-            return kind;
-        }
-        if self.meta.image_model.is_some() || self.meta.tier.as_deref() == Some("imageGen") {
-            AgentArchetype::Generative
-        } else {
-            AgentArchetype::Native
-        }
-    }
-
-    pub fn is_enabled(&self) -> bool {
-        self.meta.enabled.unwrap_or(true)
-    }
-}
-
-pub const PIXEL_GEN_STYLE: &str = "pixel-gen-style";
-pub const MY_SUBSCRIPTION: &str = "my-subscription";
 
 /// Renders the default `my-subscription.md` template using Smart Routing models from `config`.
 pub fn my_subscription_template_for_config(config: &NexusConfig) -> String {
@@ -443,13 +266,13 @@ impl AgentRegistry {
             match parsed {
                 Ok(agent) => {
                     if reg.agents.contains_key(&agent.name) {
-                        tracing::warn!(name = %agent.name, "duplicate agent name; keeping first");
+                        tracing::warn!(name = %crate::redact::redact(&agent.name.to_string()), "duplicate agent name; keeping first");
                     } else {
                         reg.agents.insert(agent.name.clone(), agent);
                     }
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, "skipping invalid agent file");
+                    tracing::warn!(error = %crate::redact::redact(&e.to_string()), "skipping invalid agent file");
                     errors.push(e);
                 }
             }
@@ -512,6 +335,7 @@ impl AgentRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::ToolPermission;
     use tempfile::TempDir;
 
     #[test]

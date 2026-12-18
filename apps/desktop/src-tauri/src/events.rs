@@ -1,0 +1,24 @@
+use nexus_core::scheduler::{EventEmitter, RuntimeEvent};
+use tauri::{AppHandle, Emitter};
+use tauri_plugin_notification::NotificationExt;
+pub struct DesktopEvents(pub AppHandle);
+impl EventEmitter for DesktopEvents {
+    fn emit(&self, event: RuntimeEvent<'_>) {
+        let _ = match event {
+            RuntimeEvent::ActivityUpdated => self.0.emit("activity:updated", ()),
+            RuntimeEvent::ApprovalCreated(a) => self.0.emit("approval:created", a),
+            RuntimeEvent::ApprovalResolved(a) => self.0.emit("approval:resolved", a),
+            RuntimeEvent::JobCompleted(j) => self.0.emit("job:completed", j),
+            RuntimeEvent::Status(s) => self.0.emit("runtime:status", s),
+        };
+    }
+    fn notify(&self, title: &str, body: &str) -> Result<(), String> {
+        self.0
+            .notification()
+            .builder()
+            .title(title)
+            .body(body)
+            .show()
+            .map_err(crate::error::err_str)
+    }
+}

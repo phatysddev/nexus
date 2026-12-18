@@ -1,0 +1,136 @@
+use super::mcp::McpToolCallResult;
+use serde::{Deserialize, Serialize};
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RiskLevel {
+    High,
+    Medium,
+}
+
+impl RiskLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Medium => "medium",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "high" => Self::High,
+            _ => Self::Medium,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalStatus {
+    Pending,
+    ApprovedOnce,
+    ApprovedScoped,
+    Denied,
+}
+
+impl ApprovalStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::ApprovedOnce => "approved_once",
+            Self::ApprovedScoped => "approved_scoped",
+            Self::Denied => "denied",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "approved_once" => Self::ApprovedOnce,
+            "approved_scoped" => Self::ApprovedScoped,
+            "denied" => Self::Denied,
+            _ => Self::Pending,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    ApproveOnce,
+    ApproveScoped,
+    Deny,
+}
+
+impl ApprovalDecision {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "approve_once" | "approveonce" => Ok(Self::ApproveOnce),
+            "approve_scoped" | "approvescoped" => Ok(Self::ApproveScoped),
+            "deny" => Ok(Self::Deny),
+            other => Err(format!("unknown approval decision `{other}`")),
+        }
+    }
+
+    pub fn target_status(self) -> ApprovalStatus {
+        match self {
+            Self::ApproveOnce => ApprovalStatus::ApprovedOnce,
+            Self::ApproveScoped => ApprovalStatus::ApprovedScoped,
+            Self::Deny => ApprovalStatus::Denied,
+        }
+    }
+}
+
+/// Persistent approval request row in SQLite `approvals`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalRecord {
+    pub id: i64,
+    pub run_id: String,
+    pub agent_id: String,
+    pub project_name: String,
+    pub server_id: String,
+    pub tool_name: String,
+    pub action_label: String,
+    pub destination: String,
+    pub risk_level: RiskLevel,
+    pub status: ApprovalStatus,
+    pub payload_json: String,
+    pub created_at: i64,
+    pub resolved_at: Option<i64>,
+}
+
+/// Parameters required to enqueue a new pending approval.
+#[derive(Debug, Clone)]
+pub struct NewApproval {
+    pub run_id: String,
+    pub agent_id: String,
+    pub project_name: String,
+    pub server_id: String,
+    pub tool_name: String,
+    pub action_label: String,
+    pub destination: String,
+    pub risk_level: RiskLevel,
+    pub payload_json: String,
+}
+
+/// Audit trail entry in SQLite `audit_log`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEntry {
+    pub id: i64,
+    pub ts: i64,
+    pub approval_id: Option<i64>,
+    pub agent_id: String,
+    pub action: String,
+    pub outcome: String,
+    pub detail: String,
+}
+
+/// Outcome returned when resolving (and optionally executing) an approval.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalResolutionResult {
+    pub approval: ApprovalRecord,
+    pub executed: bool,
+    pub execution_outcome: String,
+    pub tool_result: Option<McpToolCallResult>,
+}

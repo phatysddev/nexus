@@ -1,0 +1,173 @@
+use super::err_str;
+use crate::config::{Config, NexusConfig, NexusPaths, load_raw_mcp_servers};
+use crate::governance::approvals::ApprovalGate;
+use crate::mcp::McpManager;
+use crate::providers::router::Router;
+use crate::scheduler::{EventEmitter, ProactiveScheduler, RuntimeEvent, collect_scheduled_jobs};
+use crate::storage::agent_store::AgentRegistry;
+use crate::storage::brain_store::Brain;
+use crate::storage::sqlite::Database;
+use std::path::Path;
+use std::sync::{Arc, Mutex, RwLock};
+
+/// The resolved config and raw-placeholder-aware manager are published together.
+pub(super) struct LiveConfig {
+    pub(super) config: Config,
+    pub(super) mcp: Arc<McpManager>,
+}
+
+impl LiveConfig {
+    fn new(config: Config) -> Self {
+        let mcp = match load_raw_mcp_servers(&config.paths.config_file()) {
+            Ok(raw) => McpManager::with_raw_servers(&config.config, raw),
+            Err(_) => McpManager::from_config(&config.config),
+        };
+        Self {
+            config,
+            mcp: Arc::new(mcp),
+        }
+    }
+}
+
+pub struct NexusRuntime {
+    pub(super) config: Config,
+    pub(super) events: Arc<dyn EventEmitter>,
+    pub(super) gate: ApprovalGate,
+    live: RwLock<Arc<LiveConfig>>,
+    scheduler: Mutex<Option<ProactiveScheduler>>,
+
+    pub(super) brain: Brain,
+    pub(super) db: Arc<Mutex<Database>>,
+    pub(super) router: Router,
+}
+
+impl NexusRuntime {
+    pub fn initialize(events: Arc<dyn EventEmitter>) -> Result<Self, crate::NexusError> {
+        Self::at(NexusPaths::resolve()?, events)
+    }
+    pub fn at(paths: NexusPaths, events: Arc<dyn EventEmitter>) -> Result<Self, crate::NexusError> {
+        let config = Config::init(paths)?;
+
+        let brain = Brain::new(config.paths.brain_dir());
+        brain.ensure_defaults()?;
+
+        AgentRegistry::seed_defaults_with_config(&config.paths.agents_dir(), &config.config)?;
+
+        let db = Database::open(&config.paths.database_file())?;
+        let db = Arc::new(Mutex::new(db));
+        let router = Router::from_config(&config, db.clone())?;
+
+        Ok(Self {
+            live: RwLock::new(Arc::new(LiveConfig::new(config.clone()))),
+            events,
+            gate: ApprovalGate(db.clone()),
+            scheduler: Mutex::new(None),
+            config,
+            brain,
+            db,
+            router,
+        })
+    }
+}
+
+impl NexusRuntime {
+    pub fn paths(&self) -> &NexusPaths {
+        &self.config.paths
+    }
+    pub fn artifact_path(&self, path: String) -> Result<std::path::PathBuf, crate::NexusError> {
+        let artifacts_root = self.config.paths.artifacts_dir().canonicalize()?;
+        let target = Path::new(&path).canonicalize()?;
+        if !target.starts_with(&artifacts_root) {
+            return Err("artifact path is outside the NEXUS artifacts directory".into());
+        }
+        Ok(target)
+    }
+    // Keep startup routing stable. Settings and tool calls read fresh snapshots.
+    pub(super) fn refresh(&self) -> Arc<LiveConfig> {
+        let cfg = Config::load(self.config.paths.clone()).unwrap_or_else(|_| self.config.clone());
+        let next = Arc::new(LiveConfig::new(cfg));
+        *self.live.write().unwrap_or_else(|e| e.into_inner()) = next.clone();
+        next
+    }
+    pub(super) fn reload(&self) -> Config {
+        self.refresh().config.clone()
+    }
+    pub(super) fn mcp(&self) -> Arc<McpManager> {
+        self.refresh().mcp.clone()
+    }
+    /// Return the last published snapshot without touching the filesystem.
+    pub fn current_config(&self) -> NexusConfig {
+        self.live
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .config
+            .config
+            .clone()
+    }
+    pub async fn start_scheduler(self: &Arc<Self>) -> Result<(), crate::NexusError> {
+        let agents = AgentRegistry::load_dir(&self.config.paths.agents_dir())
+            .map(|(reg, _)| reg.list().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        let jobs = collect_scheduled_jobs(&self.config.config, &agents);
+        let weak = Arc::downgrade(self);
+        let scheduler = ProactiveScheduler::start(jobs, move |job| {
+            let runtime = weak.upgrade();
+            async move {
+                if let Some(runtime) = runtime
+                    && let Err(err) = runtime.execute_scheduled_job(job).await
+                {
+                    tracing::warn!(error=%err_str(err),"scheduled proactive job failed");
+                }
+            }
+        })
+        .await?;
+        *self.scheduler.lock().unwrap_or_else(|e| e.into_inner()) = Some(scheduler);
+        self.events.emit(RuntimeEvent::Status("ready"));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ScheduledJobConfig;
+
+    #[derive(Default)]
+    struct Events(Mutex<Vec<String>>);
+    impl EventEmitter for Events {
+        fn emit(&self, event: RuntimeEvent<'_>) {
+            if let RuntimeEvent::JobCompleted(run) = event {
+                self.0.lock().unwrap().push(run.job_id.clone());
+            }
+        }
+        fn notify(&self, _title: &str, _body: &str) -> Result<(), String> {
+            panic!("desktop notifications are disabled in this fixture")
+        }
+    }
+    #[tokio::test]
+    async fn runtime_reloads_preferences_records_jobs_and_reopens_legacy_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        let events = Arc::new(Events::default());
+        let runtime = NexusRuntime::at(paths.clone(), events.clone()).unwrap();
+        let mut prefs = runtime.get_notifications_config().unwrap();
+        prefs.desktop_enabled = false;
+        runtime.update_notifications_config(prefs.clone()).unwrap();
+        assert_eq!(runtime.current_config().notifications, prefs);
+        let job = ScheduledJobConfig {
+            id: "offline".into(),
+            agent_id: "missing-agent".into(),
+            ..Default::default()
+        };
+        let run = runtime.execute_scheduled_job(job).await.unwrap();
+        assert_eq!(run.status, "failed");
+        assert_eq!(runtime.current_config().notifications, prefs);
+        assert_eq!(*events.0.lock().unwrap(), ["offline"]);
+        drop(runtime);
+        let runtime = NexusRuntime::at(paths, events).unwrap();
+        let overview = serde_json::to_value(runtime.get_overview_summary().unwrap()).unwrap();
+        assert_eq!(overview["recentActivity"][0]["status"], "failed");
+        assert!(overview["pendingApprovalItems"].is_array());
+        assert!(overview["scheduledJobs"].is_array());
+    }
+}

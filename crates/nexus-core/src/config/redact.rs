@@ -11,20 +11,22 @@ use regex::Regex;
 /// Replacement text used for any detected secret.
 pub const REDACTED: &str = "[REDACTED]";
 
-// Static, compile-time-known patterns: `expect` is acceptable here (AGENTS.md §3).
-static SECRET_PATTERNS: LazyLock<Regex> = LazyLock::new(|| {
+static SECRET_PATTERNS: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
         r"(?x)
-        sk-[A-Za-z0-9_\-]{8,}        # OpenAI / Anthropic style keys (sk-..., sk-proj-...)
-        | AIza[0-9A-Za-z_\-]{10,}    # Google / Gemini API keys
+        sk-[A-Za-z0-9_\-]{8,} | \bsk-[A-Za-z0-9_\-]+        # OpenAI / Anthropic style keys (sk-..., sk-proj-...)
+        | AIza[0-9A-Za-z_\-]{10,} | \bAIza[0-9A-Za-z_\-]+    # Google / Gemini API keys
         ",
     )
-    .expect("static secret regex must compile")
+    .ok()
 });
 
 /// Masks API key patterns (`sk-*`, `AIza*`) with `[REDACTED]`.
 pub fn redact(input: &str) -> Cow<'_, str> {
-    SECRET_PATTERNS.replace_all(input, REDACTED)
+    match SECRET_PATTERNS.as_ref() {
+        Some(pattern) => pattern.replace_all(input, REDACTED),
+        None => Cow::Borrowed(REDACTED),
+    }
 }
 
 /// Masks a known secret value for display (e.g. in `Debug` impls).

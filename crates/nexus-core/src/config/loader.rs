@@ -9,7 +9,7 @@
 //! - Generate `schema.json` from the Rust types via `schemars`.
 //! - Resolve API keys with precedence: Environment > `auth.json` > `config.jsonc`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io::Write;
@@ -17,8 +17,6 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use crate::redact::{mask_secret, redact};
 
@@ -28,24 +26,7 @@ pub const CONFIG_FILE: &str = "config.jsonc";
 pub const AUTH_FILE: &str = "auth.json";
 pub const SCHEMA_FILE: &str = "schema.json";
 
-pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
-pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
-pub const DEFAULT_IMAGE_MODEL: &str = "openai/gpt-image-2.5-sunburst";
-pub const DEFAULT_RETIRED_OPENAI_IMAGE_MODEL: &str = "openai/gpt-image-1";
-pub const DEFAULT_ERROR_BODY_LIMIT: usize = 500;
-
-/// Alias for [`NexusConfig`] with defaults resolved for runtime consumers.
-pub type ResolvedConfig = NexusConfig;
-
-/// Default endpoint URL for built-in providers.
-pub fn default_provider_base_url(provider: &str) -> Option<&'static str> {
-    match provider {
-        "openai" => Some(DEFAULT_OPENAI_BASE_URL),
-        "gemini" => Some(DEFAULT_GEMINI_BASE_URL),
-        _ => None,
-    }
-}
-
+use super::schema::*;
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
@@ -178,536 +159,6 @@ fn platform_config_base(env: &impl Fn(&str) -> Option<PathBuf>) -> Result<PathBu
     Ok(home.join(".config"))
 }
 
-// ---------------------------------------------------------------------------
-// Config schema (config.jsonc)
-// ---------------------------------------------------------------------------
-
-/// Root of `config.jsonc`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
-pub struct NexusConfig {
-    /// Path/URL of the JSON schema (editor autocomplete only).
-    #[serde(rename = "$schema", skip_serializing_if = "Option::is_none")]
-    pub schema: Option<String>,
-    /// Provider settings keyed by provider id (`openai`, `gemini`, ...).
-    pub providers: BTreeMap<String, ProviderConfig>,
-    /// Model assignment per routing tier.
-    pub models: ModelTiers,
-    /// Monthly budget caps and thresholds.
-    pub budget: BudgetConfig,
-    /// Model alias mappings and routing overrides.
-    pub routing: RoutingConfig,
-    /// Runtime operational limits.
-    pub runtime: RuntimeConfig,
-    /// Configured MCP servers keyed by server id (`gmail`, `google-sheets`, ...).
-    #[serde(default = "default_mcp_servers")]
-    pub mcp_servers: BTreeMap<String, McpServerConfig>,
-    /// Proactive scheduled jobs.
-    #[serde(default = "default_scheduled_jobs")]
-    pub schedules: Vec<ScheduledJobConfig>,
-    /// Desktop & in-app notification preferences and Quiet Hours.
-    #[serde(default)]
-    pub notifications: NotificationsConfig,
-}
-
-impl Default for NexusConfig {
-    fn default() -> Self {
-        let mut providers = BTreeMap::new();
-        providers.insert(
-            "openai".into(),
-            ProviderConfig {
-                api_key: None,
-                base_url: Some(DEFAULT_OPENAI_BASE_URL.into()),
-            },
-        );
-        providers.insert(
-            "gemini".into(),
-            ProviderConfig {
-                api_key: None,
-                base_url: Some(DEFAULT_GEMINI_BASE_URL.into()),
-            },
-        );
-        Self {
-            schema: Some(format!("./{SCHEMA_FILE}")),
-            providers,
-            models: ModelTiers::default(),
-            budget: BudgetConfig::default(),
-            routing: RoutingConfig::default(),
-            runtime: RuntimeConfig::default(),
-            mcp_servers: default_mcp_servers(),
-            schedules: default_scheduled_jobs(),
-            notifications: NotificationsConfig::default(),
-        }
-    }
-}
-
-impl NexusConfig {
-    /// Ensures built-in providers exist and fills any missing/blank `baseUrl` with defaults.
-    pub fn apply_defaults(&mut self) {
-        for provider in ["openai", "gemini"] {
-            let entry = self.providers.entry(provider.into()).or_default();
-            let missing_or_blank = entry
-                .base_url
-                .as_deref()
-                .map(|u| u.trim().is_empty())
-                .unwrap_or(true);
-            if missing_or_blank {
-                entry.base_url = default_provider_base_url(provider).map(str::to_string);
-            }
-        }
-    }
-
-    /// Resolves the trimmed base URL for `provider`, falling back to built-in defaults.
-    pub fn provider_base_url(&self, provider: &str) -> Option<&str> {
-        self.providers
-            .get(provider)
-            .and_then(|p| p.base_url.as_deref())
-            .map(str::trim)
-            .filter(|u| !u.is_empty())
-            .or_else(|| default_provider_base_url(provider))
-    }
-
-    /// Effective default image generation model, preferring an explicit `routing.imageGen` override.
-    pub fn effective_image_gen(&self) -> &str {
-        let routing_img = self.routing.image_gen.trim();
-        if !routing_img.is_empty() && routing_img != DEFAULT_IMAGE_MODEL {
-            routing_img
-        } else {
-            &self.models.image_gen
-        }
-    }
-}
-
-#[derive(Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
-pub struct ProviderConfig {
-    /// API key. Prefer `{env:VAR_NAME}` or `auth.json` over a literal value.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub api_key: Option<String>,
-    /// Optional custom endpoint (proxies, compatible gateways).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub base_url: Option<String>,
-}
-
-impl fmt::Debug for ProviderConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ProviderConfig")
-            .field("api_key", &self.api_key.as_deref().map(mask_secret))
-            .field("base_url", &self.base_url)
-            .finish()
-    }
-}
-
-/// Model per routing tier, as `provider/model`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
-pub struct ModelTiers {
-    pub triage: String,
-    pub primary: String,
-    pub planning: String,
-    pub multimodal: String,
-    pub image_gen: String,
-    pub fallback: String,
-    /// Image model used when `imageGen` fails with 429/5xx.
-    pub image_fallback: String,
-}
-
-impl Default for ModelTiers {
-    fn default() -> Self {
-        Self {
-            triage: "openai/gpt-6-luna".into(),
-            primary: "openai/gpt-6.1-terra".into(),
-            planning: "openai/gpt-6.2-sol".into(),
-            multimodal: "gemini/gemini-2.5-flash-lite".into(),
-            image_gen: DEFAULT_IMAGE_MODEL.into(),
-            fallback: "gemini/gemini-3.8-flash".into(),
-            image_fallback: "gemini/gemini-2.5-flash-image".into(),
-        }
-    }
-}
-
-/// Model alias mappings and routing overrides.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
-pub struct RoutingConfig {
-    /// Model ID aliases mapped from `raw` → `target` (`provider/model`).
-    pub model_aliases: HashMap<String, String>,
-    /// Default image generation model override (`provider/model`).
-    pub image_gen: String,
-}
-
-impl Default for RoutingConfig {
-    fn default() -> Self {
-        let mut model_aliases = HashMap::new();
-        model_aliases.insert(
-            DEFAULT_RETIRED_OPENAI_IMAGE_MODEL.into(),
-            DEFAULT_IMAGE_MODEL.into(),
-        );
-        Self {
-            model_aliases,
-            image_gen: DEFAULT_IMAGE_MODEL.into(),
-        }
-    }
-}
-
-/// Runtime operational limits.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
-pub struct RuntimeConfig {
-    /// Maximum character count retained from upstream error bodies.
-    pub error_body_limit: usize,
-}
-
-impl Default for RuntimeConfig {
-    fn default() -> Self {
-        Self {
-            error_body_limit: DEFAULT_ERROR_BODY_LIMIT,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
-pub struct BudgetConfig {
-    /// Monthly cap per provider id in USD.
-    pub monthly_usd: BTreeMap<String, f64>,
-    /// Fraction (0–1) at which `planning` downgrades to `primary`.
-    pub downgrade_threshold: f64,
-    /// Fraction (0–1) at which background jobs pause and chat drops to `triage`.
-    pub pause_threshold: f64,
-}
-
-impl Default for BudgetConfig {
-    fn default() -> Self {
-        Self {
-            monthly_usd: BTreeMap::from([("openai".into(), 40.0), ("gemini".into(), 10.0)]),
-            downgrade_threshold: 0.75,
-            pause_threshold: 0.90,
-        }
-    }
-}
-
-/// Per-tool execution permission policy for an MCP server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum ToolPermission {
-    Allow,
-    #[default]
-    Ask,
-    Deny,
-}
-
-impl ToolPermission {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Allow => "allow",
-            Self::Ask => "ask",
-            Self::Deny => "deny",
-        }
-    }
-}
-
-/// Configuration for a single MCP server (`mcpServers.<id>` in `config.jsonc`).
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
-pub struct McpServerConfig {
-    /// Human-readable display label.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    /// Short description shown in Plugins & Connections.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    /// Whether this MCP server is enabled.
-    pub enabled: bool,
-    /// Use built-in synthetic/mock responses instead of spawning a stdio process.
-    pub synthetic: bool,
-    /// Executable command for stdio JSON-RPC 2.0 transport.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
-    /// Command-line arguments passed to `command`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub args: Vec<String>,
-    /// Environment variables passed to the stdio child process (supports `{env:VAR}`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub env: BTreeMap<String, String>,
-    /// Explicit permission overrides keyed by MCP tool name.
-    #[serde(default)]
-    pub permissions: BTreeMap<String, ToolPermission>,
-    /// Fallback permission for tools not listed in `permissions`.
-    pub default_permission: ToolPermission,
-}
-
-impl Default for McpServerConfig {
-    fn default() -> Self {
-        Self {
-            label: None,
-            description: None,
-            enabled: true,
-            synthetic: false,
-            command: None,
-            args: Vec::new(),
-            env: BTreeMap::new(),
-            permissions: BTreeMap::new(),
-            default_permission: ToolPermission::Ask,
-        }
-    }
-}
-
-impl fmt::Debug for McpServerConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let masked_env: BTreeMap<&str, &str> = self
-            .env
-            .iter()
-            .map(|(k, v)| (k.as_str(), mask_secret(v)))
-            .collect();
-        f.debug_struct("McpServerConfig")
-            .field("label", &self.label)
-            .field("description", &self.description)
-            .field("enabled", &self.enabled)
-            .field("synthetic", &self.synthetic)
-            .field("command", &self.command)
-            .field("args", &self.args)
-            .field("env", &masked_env)
-            .field("permissions", &self.permissions)
-            .field("default_permission", &self.default_permission)
-            .finish()
-    }
-}
-
-impl McpServerConfig {
-    /// Resolves the effective permission for `tool_name`.
-    pub fn permission_for(&self, tool_name: &str) -> ToolPermission {
-        self.permissions
-            .get(tool_name)
-            .copied()
-            .unwrap_or(self.default_permission)
-    }
-}
-
-/// Built-in default MCP server definitions (`gmail` and `google-sheets`).
-pub fn default_mcp_servers() -> BTreeMap<String, McpServerConfig> {
-    let gmail_permissions = BTreeMap::from([
-        ("search_messages".into(), ToolPermission::Allow),
-        ("read_message".into(), ToolPermission::Allow),
-        ("create_draft".into(), ToolPermission::Ask),
-        ("send_email".into(), ToolPermission::Deny),
-        ("delete_email".into(), ToolPermission::Deny),
-    ]);
-    let sheets_permissions = BTreeMap::from([
-        ("append_rows".into(), ToolPermission::Ask),
-        ("update_sheet".into(), ToolPermission::Ask),
-    ]);
-
-    BTreeMap::from([
-        (
-            "gmail".into(),
-            McpServerConfig {
-                label: Some("Gmail".into()),
-                description: Some(
-                    "Search and read receipt emails for subscription tracking and summaries.".into(),
-                ),
-                enabled: true,
-                synthetic: true,
-                command: None,
-                args: Vec::new(),
-                env: BTreeMap::new(),
-                permissions: gmail_permissions,
-                default_permission: ToolPermission::Ask,
-            },
-        ),
-        (
-            "google-sheets".into(),
-            McpServerConfig {
-                label: Some("Google Sheets".into()),
-                description: Some(
-                    "Append structured rows and update spreadsheets for reports and audits.".into(),
-                ),
-                enabled: true,
-                synthetic: true,
-                command: None,
-                args: Vec::new(),
-                env: BTreeMap::new(),
-                permissions: sheets_permissions,
-                default_permission: ToolPermission::Ask,
-            },
-        ),
-    ])
-}
-
-/// Configuration for a recurring proactive job.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
-pub struct ScheduledJobConfig {
-    pub id: String,
-    pub label: String,
-    pub agent_id: String,
-    /// 5-field or 6-field cron expression (e.g. `0 0 9 1 * *`).
-    pub cron: String,
-    pub prompt: String,
-    pub enabled: bool,
-}
-
-impl Default for ScheduledJobConfig {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            label: String::new(),
-            agent_id: String::new(),
-            cron: "0 0 9 1 * *".into(),
-            prompt: String::new(),
-            enabled: true,
-        }
-    }
-}
-
-/// Default scheduled proactive jobs.
-pub fn default_scheduled_jobs() -> Vec<ScheduledJobConfig> {
-    vec![ScheduledJobConfig {
-        id: "my-subscription-monthly".into(),
-        label: "Monthly Subscription Receipt Check".into(),
-        agent_id: "my-subscription".into(),
-        cron: "0 0 9 1 * *".into(),
-        prompt: "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?".into(),
-        enabled: true,
-    }]
-}
-
-/// Quiet Hours schedule for suppressing non-urgent OS notifications.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
-pub struct QuietHoursConfig {
-    pub enabled: bool,
-    /// Start time in 24-hour `HH:MM` format (default `23:00`).
-    pub start: String,
-    /// End time in 24-hour `HH:MM` format (default `07:00`).
-    pub end: String,
-    /// Allow urgent alerts (approval required / critical errors) during Quiet Hours.
-    pub urgent_override: bool,
-}
-
-impl Default for QuietHoursConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            start: "23:00".into(),
-            end: "07:00".into(),
-            urgent_override: true,
-        }
-    }
-}
-
-/// Notification delivery, category toggles, and Quiet Hours configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
-pub struct NotificationsConfig {
-    pub desktop_enabled: bool,
-    pub in_app_enabled: bool,
-    pub hide_sensitive_previews: bool,
-    pub agent_completed: bool,
-    pub agent_failed: bool,
-    pub approval_required: bool,
-    pub runtime_disconnected: bool,
-    pub task_reminders: bool,
-    pub scheduled_digest: bool,
-    pub quiet_hours: QuietHoursConfig,
-}
-
-impl Default for NotificationsConfig {
-    fn default() -> Self {
-        Self {
-            desktop_enabled: true,
-            in_app_enabled: true,
-            hide_sensitive_previews: true,
-            agent_completed: true,
-            agent_failed: true,
-            approval_required: true,
-            runtime_disconnected: true,
-            task_reminders: true,
-            scheduled_digest: true,
-            quiet_hours: QuietHoursConfig::default(),
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// auth.json
-// ---------------------------------------------------------------------------
-
-/// Contents of `auth.json`: provider id → credential.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(transparent)]
-pub struct AuthStore {
-    pub entries: BTreeMap<String, AuthEntry>,
-}
-
-#[derive(Clone, PartialEq, Serialize, JsonSchema)]
-#[serde(tag = "type", rename_all = "camelCase")]
-pub enum AuthEntry {
-    /// A plain API key.
-    Api { key: String },
-}
-
-impl<'de> Deserialize<'de> for AuthEntry {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct RawAuthObject {
-            #[serde(alias = "apiKey", alias = "api_key")]
-            key: String,
-        }
-
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum RawAuthEntry {
-            Tagged {
-                #[serde(rename = "type")]
-                kind: String,
-                #[serde(alias = "apiKey", alias = "api_key")]
-                key: String,
-            },
-            Object(RawAuthObject),
-            Plain(String),
-        }
-
-        match RawAuthEntry::deserialize(deserializer)? {
-            RawAuthEntry::Tagged { kind, key } => {
-                if kind.eq_ignore_ascii_case("api") {
-                    Ok(Self::Api { key })
-                } else {
-                    Err(serde::de::Error::custom(format!(
-                        "unsupported auth entry type `{kind}`"
-                    )))
-                }
-            }
-            RawAuthEntry::Object(RawAuthObject { key }) | RawAuthEntry::Plain(key) => {
-                Ok(Self::Api { key })
-            }
-        }
-    }
-}
-
-impl AuthEntry {
-    pub fn key(&self) -> &str {
-        match self {
-            Self::Api { key } => key,
-        }
-    }
-}
-
-impl fmt::Debug for AuthEntry {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Api { key } => f
-                .debug_struct("Api")
-                .field("key", &mask_secret(key))
-                .finish(),
-        }
-    }
-}
-
 impl AuthStore {
     /// Loads `auth.json`; a missing file yields an empty store. On Unix, loose
     /// permissions are tightened to `0600`.
@@ -769,7 +220,7 @@ fn enforce_private_permissions(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let meta = fs::metadata(path).map_err(|e| ConfigError::io(path, e))?;
     if meta.permissions().mode() & 0o077 != 0 {
-        tracing::warn!(path = %path.display(), "tightening auth file permissions to 0600");
+        tracing::warn!(path = %crate::redact::redact(&path.display().to_string()), "tightening auth file permissions to 0600");
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))
             .map_err(|e| ConfigError::io(path, e))?;
     }
@@ -786,17 +237,19 @@ fn enforce_private_permissions(_path: &Path) -> Result<()> {
 // Parsing & interpolation
 // ---------------------------------------------------------------------------
 
-static ENV_PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}").expect("static env regex must compile")
-});
+static ENV_PLACEHOLDER: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}").ok());
 
 /// Replaces every `{env:VAR}` in `input`. Unset variables become empty strings.
 pub fn interpolate_env(input: &str, env: &impl Fn(&str) -> Option<String>) -> String {
-    ENV_PLACEHOLDER
+    let Some(pattern) = ENV_PLACEHOLDER.as_ref() else {
+        return input.to_owned();
+    };
+    pattern
         .replace_all(input, |caps: &regex::Captures<'_>| {
             let name = &caps[1];
             env(name).unwrap_or_else(|| {
-                tracing::warn!(var = name, "config references unset environment variable");
+                tracing::warn!(var = %redact(name), "config references unset environment variable");
                 String::new()
             })
         })
@@ -1506,7 +959,9 @@ mod tests {
     #[test]
     fn parse_errors_redact_both_openai_and_gemini_keys() {
         let (_d, paths) = setup(
-            Some(r#"{ "unknownOpenai": "sk-proj-secret123456", "unknownGemini": "AIzaSySecret12345678" }"#),
+            Some(
+                r#"{ "unknownOpenai": "sk-proj-secret123456", "unknownGemini": "AIzaSySecret12345678" }"#,
+            ),
             None,
         );
         let err = Config::load_with_env(paths, &env_from(&[]))
@@ -1570,7 +1025,11 @@ mod tests {
             Some(DEFAULT_GEMINI_BASE_URL)
         );
         assert_eq!(
-            cfg.config.routing.model_aliases.get("openai/gpt-image-1").map(String::as_str),
+            cfg.config
+                .routing
+                .model_aliases
+                .get("openai/gpt-image-1")
+                .map(String::as_str),
             Some("openai/gpt-image-2.5-sunburst")
         );
         assert_eq!(
@@ -1649,7 +1108,11 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(
-                fs::metadata(paths.auth_file()).unwrap().permissions().mode() & 0o777,
+                fs::metadata(paths.auth_file())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
                 0o600
             );
         }
@@ -1671,7 +1134,10 @@ mod tests {
         let on_disk = fs::read_to_string(&root_schema_path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", root_schema_path.display()));
         let expected = config_schema_json().unwrap();
-        assert_eq!(on_disk, expected, "repo-root schema.json is out of sync with NexusConfig");
+        assert_eq!(
+            on_disk, expected,
+            "repo-root schema.json is out of sync with NexusConfig"
+        );
 
         let parsed: serde_json::Value = serde_json::from_str(&on_disk).unwrap();
         let props = &parsed["properties"];
@@ -1696,7 +1162,10 @@ mod tests {
         let gmail = &cfg.config.mcp_servers["gmail"];
         assert!(gmail.enabled);
         assert!(gmail.synthetic);
-        assert_eq!(gmail.permission_for("search_messages"), ToolPermission::Allow);
+        assert_eq!(
+            gmail.permission_for("search_messages"),
+            ToolPermission::Allow
+        );
         assert_eq!(gmail.permission_for("read_message"), ToolPermission::Allow);
         assert_eq!(gmail.permission_for("create_draft"), ToolPermission::Ask);
         assert_eq!(gmail.permission_for("send_email"), ToolPermission::Deny);
@@ -1778,13 +1247,9 @@ mod tests {
             ("OPENAI_API_KEY", "sk-live-openai-1234567890"),
             ("GOOGLE_SECRET", "gsec-123"),
         ]);
-        let cfg = update_mcp_server_in_file_with_env(
-            &paths.config_file(),
-            "gmail",
-            &updated_gmail,
-            &env,
-        )
-        .unwrap();
+        let cfg =
+            update_mcp_server_in_file_with_env(&paths.config_file(), "gmail", &updated_gmail, &env)
+                .unwrap();
         assert_eq!(
             cfg.mcp_servers["gmail"].command.as_deref(),
             Some("gmail-mcp")
@@ -1802,7 +1267,10 @@ mod tests {
 
     #[test]
     fn legacy_config_omitting_schedules_and_notifications_gets_defaults() {
-        let (_d, paths) = setup(Some(r#"{ "models": { "primary": "openai/gpt-6.1-terra" } }"#), None);
+        let (_d, paths) = setup(
+            Some(r#"{ "models": { "primary": "openai/gpt-6.1-terra" } }"#),
+            None,
+        );
         let cfg = Config::load_with_env(paths, &env_from(&[])).unwrap();
         assert_eq!(cfg.config.schedules.len(), 1);
         assert_eq!(cfg.config.schedules[0].id, "my-subscription-monthly");

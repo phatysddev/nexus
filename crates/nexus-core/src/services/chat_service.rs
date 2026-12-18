@@ -1,0 +1,1191 @@
+use super::{NexusRuntime, err_str};
+use crate::scheduler::{NotificationEventKind, RuntimeEvent, record_activity};
+use crate::storage::agent_store::{AgentArchetype, AgentRegistry};
+use crate::storage::brain_store::PROFILE_DOC;
+use crate::storage::sqlite::{Database, now_unix};
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use std::sync::Mutex;
+
+use crate::config::ToolPermission;
+use crate::governance::{approvals::*, limits::*};
+use crate::mcp::McpManager;
+use crate::providers::{router::*, *};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+/// Request for a Native Agent run with MCP tool calling and execution limits.
+#[derive(Debug, Clone)]
+pub struct AgenticChatRequest {
+    pub agent_id: Option<String>,
+    pub run_id: Option<String>,
+    pub project_name: Option<String>,
+    pub tier: Tier,
+    pub model: Option<String>,
+    pub temperature: Option<f32>,
+    /// System messages first (static content on top maximises prompt-cache hits).
+    pub messages: Vec<ChatMessage>,
+    pub mcp_servers: Vec<String>,
+    pub tool_permissions: BTreeMap<String, ToolPermission>,
+    pub max_tool_calls: u32,
+    pub execution_budget_usd: Option<f64>,
+    pub background: bool,
+}
+
+/// Response from [`Router::chat_with_mcp`], including accumulated usage, traces, and citations.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgenticChatResponse {
+    pub content: String,
+    pub model: String,
+    pub requested_tier: Tier,
+    pub tier: Tier,
+    pub usage: Usage,
+    pub cost_usd: f64,
+    pub fell_back: bool,
+    pub tool_calls: Vec<ToolCallTrace>,
+    pub citations: Vec<SourceCitation>,
+    pub status_message: Option<String>,
+    pub pending_approvals: Vec<ApprovalRecord>,
+}
+
+impl Router {
+    /// Runs an agentic tool-calling loop with connected MCP servers, enforcing
+    /// `max_tool_calls` and `execution_budget_usd` while logging each turn to SQLite.
+    pub async fn chat_with_mcp(
+        &self,
+        req: AgenticChatRequest,
+        mcp: &McpManager,
+    ) -> Result<AgenticChatResponse, RouterError> {
+        self.chat_with_controls(req, mcp, None, &StopSignal::default())
+            .await
+    }
+    /// A caller may opt into a deadline and signal cancellation between tool calls.
+    pub async fn chat_with_controls(
+        &self,
+        req: AgenticChatRequest,
+        mcp: &McpManager,
+        max_duration_mins: Option<u32>,
+        stop: &StopSignal,
+    ) -> Result<AgenticChatResponse, RouterError> {
+        with_deadline(max_duration_mins, self.run_turns(req, mcp, stop))
+            .await
+            .map_err(|_| RouterError::DeadlineExceeded(max_duration_mins.unwrap_or_default()))?
+    }
+    async fn run_turns(
+        &self,
+        req: AgenticChatRequest,
+        mcp: &McpManager,
+        stop: &StopSignal,
+    ) -> Result<AgenticChatResponse, RouterError> {
+        if stop.stopped() {
+            return Err(RouterError::Stopped);
+        }
+        let limits = RunLimits {
+            max_tool_calls: req.max_tool_calls,
+            execution_budget_usd: req.execution_budget_usd,
+        };
+        let fallback = self.config.models.fallback.clone();
+        let (tier, model) =
+            self.select(req.tier, req.model.as_deref(), &fallback, req.background)?;
+
+        // Discover tools from configured MCP servers and build a sanitized function table.
+        struct ToolBinding {
+            server_id: String,
+            tool_name: String,
+            description: String,
+            input_schema: Value,
+            permission: ToolPermission,
+        }
+
+        let mut bindings: BTreeMap<String, ToolBinding> = BTreeMap::new();
+        for server_id in &req.mcp_servers {
+            let tools = match mcp.list_tools(server_id).await {
+                Ok(t) => t,
+                Err(err) => {
+                    tracing::warn!(server = %crate::redact::redact(&server_id.to_string()), error = %crate::redact::redact(&err.to_string()), "skipping unavailable MCP server");
+                    continue;
+                }
+            };
+            for tool in tools {
+                let permission = crate::mcp::policy::effective_permission(
+                    &req.tool_permissions,
+                    server_id,
+                    &tool,
+                );
+                let fn_name = format!(
+                    "{}__{}",
+                    server_id.replace('-', "_"),
+                    tool.name.replace('-', "_")
+                );
+                bindings.insert(
+                    fn_name,
+                    ToolBinding {
+                        server_id: server_id.clone(),
+                        tool_name: tool.name,
+                        description: tool.description,
+                        input_schema: tool.input_schema,
+                        permission,
+                    },
+                );
+            }
+        }
+
+        let openai_tools: Vec<Value> = bindings
+            .iter()
+            .map(|(fn_name, b)| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": fn_name,
+                        "description": format!("[{}:{} | policy: {}] {}", b.server_id, b.tool_name, b.permission.as_str(), b.description),
+                        "parameters": b.input_schema,
+                    }
+                })
+            })
+            .collect();
+
+        let gemini_decls: Vec<Value> = bindings
+            .iter()
+            .map(|(fn_name, b)| {
+                json!({
+                    "name": fn_name,
+                    "description": format!("[{}:{} | policy: {}] {}", b.server_id, b.tool_name, b.permission.as_str(), b.description),
+                    "parameters": b.input_schema,
+                })
+            })
+            .collect();
+
+        let mut active_model = model;
+        let mut active_tier = tier;
+        let mut fell_back = tier == Tier::Fallback;
+
+        let mut openai_messages: Vec<Value> = req
+            .messages
+            .iter()
+            .map(|m| json!({ "role": m.role, "content": m.content }))
+            .collect();
+        let system_prompt: Vec<String> = req
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::System)
+            .map(|m| m.content.clone())
+            .collect();
+        let mut gemini_contents: Vec<Value> = req
+            .messages
+            .iter()
+            .filter(|m| m.role != Role::System)
+            .map(|m| {
+                let role = if m.role == Role::Assistant {
+                    "model"
+                } else {
+                    "user"
+                };
+                json!({ "role": role, "parts": [{ "text": m.content }] })
+            })
+            .collect();
+
+        let mut total_usage = Usage::default();
+        let mut total_cost_usd = 0.0_f64;
+        let mut tool_calls_executed: u32 = 0;
+        let mut traces: Vec<ToolCallTrace> = Vec::new();
+        let mut citations_by_server: BTreeMap<String, SourceCitation> = BTreeMap::new();
+        let run_id = req
+            .run_id
+            .clone()
+            .unwrap_or_else(|| format!("Run #{:04}", crate::db::now_unix() % 10000));
+        let agent_id = req
+            .agent_id
+            .clone()
+            .unwrap_or_else(|| "native-agent".to_string());
+        let project_name = req
+            .project_name
+            .clone()
+            .unwrap_or_else(|| "Personal Workspace".to_string());
+
+        let max_turns = req.max_tool_calls.saturating_add(4);
+        for turn in 0..max_turns {
+            if stop.stopped() {
+                return Err(RouterError::Stopped);
+            }
+            let step_res = match active_model.provider.as_str() {
+                "openai" => {
+                    self.openai_tool_turn(
+                        &active_model,
+                        &openai_messages,
+                        &openai_tools,
+                        req.temperature,
+                    )
+                    .await
+                }
+                "gemini" => {
+                    self.gemini_tool_turn(
+                        &active_model,
+                        &system_prompt,
+                        &gemini_contents,
+                        &gemini_decls,
+                        req.temperature,
+                    )
+                    .await
+                }
+                other => Err(RouterError::UnsupportedProvider(other.to_string())),
+            };
+
+            let turn_out = match step_res {
+                Ok(out) => out,
+                Err(err) if turn == 0 => match self.fallback_for(&err, &active_model, &fallback) {
+                    Some(fb) => {
+                        tracing::warn!(error = %crate::redact::redact(&err.to_string()), from = %crate::redact::redact(&active_model.to_string()), to = %crate::redact::redact(&fb.to_string()), "agentic chat failed; falling back");
+                        active_model = fb;
+                        active_tier = Tier::Fallback;
+                        fell_back = true;
+                        match active_model.provider.as_str() {
+                            "openai" => {
+                                self.openai_tool_turn(
+                                    &active_model,
+                                    &openai_messages,
+                                    &openai_tools,
+                                    req.temperature,
+                                )
+                                .await?
+                            }
+                            "gemini" => {
+                                self.gemini_tool_turn(
+                                    &active_model,
+                                    &system_prompt,
+                                    &gemini_contents,
+                                    &gemini_decls,
+                                    req.temperature,
+                                )
+                                .await?
+                            }
+                            other => {
+                                return Err(RouterError::UnsupportedProvider(other.to_string()));
+                            }
+                        }
+                    }
+                    None => return Err(err),
+                },
+                Err(err) => return Err(err),
+            };
+
+            let (usage, maybe_calls, maybe_assistant_msg, maybe_text) = match turn_out {
+                ToolTurnOutcome::Text(text, u) => (u, None, None, Some(text)),
+                ToolTurnOutcome::ToolCalls {
+                    assistant_msg,
+                    calls,
+                    usage,
+                } => (usage, Some(calls), Some(assistant_msg), None),
+            };
+
+            let rec = self.db().record_usage_with_cache(
+                &active_model.to_string(),
+                active_tier.as_str(),
+                "chat",
+                usage.input_tokens,
+                usage.cached_tokens,
+                usage.output_tokens,
+                0,
+            )?;
+            total_usage.input_tokens += usage.input_tokens;
+            total_usage.cached_tokens += usage.cached_tokens;
+            total_usage.output_tokens += usage.output_tokens;
+            total_cost_usd += rec.cost_usd;
+
+            limits.check_cost(total_cost_usd)?;
+
+            if let Some(text) = maybe_text {
+                let citations: Vec<SourceCitation> = citations_by_server.into_values().collect();
+                let status_message =
+                    if let Some(gmail_cit) = citations.iter().find(|c| c.server_id == "gmail") {
+                        Some(format!(
+                            "Analyzing authorized Gmail receipts · {} sources",
+                            gmail_cit.count
+                        ))
+                    } else if !traces.is_empty() {
+                        Some(format!("Executed {} MCP tool call(s)", traces.len()))
+                    } else {
+                        None
+                    };
+
+                return Ok(AgenticChatResponse {
+                    content: text,
+                    model: active_model.to_string(),
+                    requested_tier: req.tier,
+                    tier: active_tier,
+                    usage: total_usage,
+                    cost_usd: total_cost_usd,
+                    fell_back,
+                    tool_calls: traces,
+                    citations,
+                    status_message,
+                    pending_approvals: Vec::new(),
+                });
+            }
+
+            let calls = maybe_calls.unwrap_or_default();
+            if let Some(assistant_msg) = maybe_assistant_msg {
+                if active_model.provider == "openai" {
+                    openai_messages.push(assistant_msg);
+                } else {
+                    gemini_contents.push(assistant_msg);
+                }
+            }
+
+            let mut gemini_response_parts = Vec::new();
+            let mut pending_approvals_created: Vec<ApprovalRecord> = Vec::new();
+            for ToolCall {
+                id: call_id,
+                name: fn_name,
+                args,
+            } in calls
+            {
+                if stop.stopped() {
+                    return Err(RouterError::Stopped);
+                }
+                tool_calls_executed += 1;
+                limits.check_calls(tool_calls_executed)?;
+
+                let tool_payload = if let Some(binding) = bindings.get(&fn_name) {
+                    match binding.permission {
+                        ToolPermission::Deny => {
+                            traces.push(ToolCallTrace {
+                                server_id: binding.server_id.clone(),
+                                tool_name: binding.tool_name.clone(),
+                                status: "denied".into(),
+                                source_count: None,
+                                summary: "Blocked by deny policy".into(),
+                            });
+                            json!({
+                                "error": "permission_denied",
+                                "message": format!("Tool `{}` on `{}` is denied by policy.", binding.tool_name, binding.server_id)
+                            })
+                        }
+                        ToolPermission::Ask => {
+                            let (action_label, destination, risk_level) = classify_tool_approval(
+                                &binding.server_id,
+                                &binding.tool_name,
+                                &args,
+                            );
+                            let payload_json = build_approval_payload(
+                                &binding.server_id,
+                                &binding.tool_name,
+                                &args,
+                            );
+                            let approval = ApprovalGate::queue(
+                                &self.db(),
+                                NewApproval {
+                                    run_id: run_id.clone(),
+                                    agent_id: agent_id.clone(),
+                                    project_name: project_name.clone(),
+                                    server_id: binding.server_id.clone(),
+                                    tool_name: binding.tool_name.clone(),
+                                    action_label: action_label.clone(),
+                                    destination: destination.clone(),
+                                    risk_level,
+                                    payload_json,
+                                },
+                            )?;
+                            traces.push(ToolCallTrace {
+                                server_id: binding.server_id.clone(),
+                                tool_name: binding.tool_name.clone(),
+                                status: "approval_required".into(),
+                                source_count: None,
+                                summary: format!("Paused — queued Approval #{}", approval.id),
+                            });
+                            pending_approvals_created.push(approval);
+                            json!({
+                                "error": "approval_required",
+                                "message": format!("Tool `{}` on `{}` requires user approval before execution.", binding.tool_name, binding.server_id)
+                            })
+                        }
+                        ToolPermission::Allow => {
+                            match mcp
+                                .call_tool(&binding.server_id, &binding.tool_name, args, false)
+                                .await
+                            {
+                                Ok(res) => {
+                                    let count = res
+                                        .structured
+                                        .as_ref()
+                                        .and_then(|s| s.get("count"))
+                                        .and_then(Value::as_u64)
+                                        .map(|n| n as usize);
+                                    if let Some(c) = count {
+                                        let label = if binding.server_id == "gmail" {
+                                            "Gmail receipts".to_string()
+                                        } else {
+                                            binding.server_id.clone()
+                                        };
+                                        citations_by_server.insert(
+                                            binding.server_id.clone(),
+                                            SourceCitation {
+                                                label,
+                                                count: c,
+                                                server_id: binding.server_id.clone(),
+                                            },
+                                        );
+                                    }
+                                    traces.push(ToolCallTrace {
+                                        server_id: binding.server_id.clone(),
+                                        tool_name: binding.tool_name.clone(),
+                                        status: if res.is_error { "error" } else { "ok" }.into(),
+                                        source_count: count,
+                                        summary: count
+                                            .map(|c| format!("Returned {c} record(s)"))
+                                            .unwrap_or_else(|| "Completed".into()),
+                                    });
+                                    res.structured
+                                        .unwrap_or_else(|| json!({ "content": res.content }))
+                                }
+                                Err(err) => {
+                                    let msg = err_str(err);
+                                    traces.push(ToolCallTrace {
+                                        server_id: binding.server_id.clone(),
+                                        tool_name: binding.tool_name.clone(),
+                                        status: "error".into(),
+                                        source_count: None,
+                                        summary: msg.clone(),
+                                    });
+                                    json!({ "error": "tool_execution_failed", "message": msg })
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    json!({ "error": "unknown_tool", "message": format!("Unknown tool `{fn_name}`") })
+                };
+
+                if active_model.provider == "openai" {
+                    openai_messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": tool_payload.to_string(),
+                    }));
+                } else {
+                    gemini_response_parts.push(json!({
+                        "functionResponse": {
+                            "name": fn_name,
+                            "response": { "result": tool_payload }
+                        }
+                    }));
+                }
+            }
+
+            if !pending_approvals_created.is_empty() {
+                let citations: Vec<SourceCitation> = citations_by_server.into_values().collect();
+                let summary_lines: Vec<String> = pending_approvals_created
+                    .iter()
+                    .map(|a| {
+                        format!(
+                            "- **{}** (`{}:{}`) → {}",
+                            a.action_label, a.server_id, a.tool_name, a.destination
+                        )
+                    })
+                    .collect();
+                let content = format!(
+                    "Execution paused for Governed Autonomy review.\n\n**Awaiting approval:**\n{}",
+                    summary_lines.join("\n")
+                );
+                let count = pending_approvals_created.len();
+                return Ok(AgenticChatResponse {
+                    content,
+                    model: active_model.to_string(),
+                    requested_tier: req.tier,
+                    tier: active_tier,
+                    usage: total_usage,
+                    cost_usd: total_cost_usd,
+                    fell_back,
+                    tool_calls: traces,
+                    citations,
+                    status_message: Some(format!("Awaiting approval · {count} action(s) paused")),
+                    pending_approvals: pending_approvals_created,
+                });
+            }
+
+            if active_model.provider == "gemini" && !gemini_response_parts.is_empty() {
+                gemini_contents.push(json!({
+                    "role": "user",
+                    "parts": gemini_response_parts,
+                }));
+            }
+        }
+
+        Err(RouterError::MaxToolCallsExceeded {
+            limit: req.max_tool_calls,
+        })
+    }
+}
+fn sanitize_subdir(name: &str) -> String {
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if safe.is_empty() {
+        "generated".to_string()
+    } else {
+        safe
+    }
+}
+
+struct PendingMessage<'a> {
+    conversation_id: &'a str,
+    role: &'a str,
+    content: &'a str,
+    model: Option<&'a str>,
+    agent: Option<&'a str>,
+    cost_usd: f64,
+}
+
+fn maybe_store_message(db: &Mutex<Database>, temporary: bool, msg: PendingMessage<'_>) {
+    if temporary {
+        return;
+    }
+    let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+    if let Err(e) = guard.insert_message(
+        msg.conversation_id,
+        msg.role,
+        msg.content,
+        msg.model,
+        msg.agent,
+        msg.cost_usd,
+    ) {
+        tracing::warn!(error = %err_str(e), "failed to store chat message");
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatInput {
+    pub conversation_id: String,
+    pub messages: Vec<ChatMessage>,
+    pub tier: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub temporary: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatOutput {
+    pub content: String,
+    pub model: String,
+    pub requested_tier: String,
+    pub tier: String,
+    pub brain_sources: Vec<String>,
+    pub input_tokens: u64,
+    pub cached_tokens: u64,
+    pub output_tokens: u64,
+    pub cost_usd: f64,
+    pub fell_back: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunAgentInput {
+    pub conversation_id: String,
+    pub agent_name: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub history: Vec<ChatMessage>,
+    #[serde(default)]
+    pub temporary: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunGenerativeAgentInput {
+    pub conversation_id: Option<String>,
+    pub agent_name: Option<String>,
+    pub prompt: String,
+    #[serde(default)]
+    pub history: Vec<ChatMessage>,
+    #[serde(default)]
+    pub temporary: bool,
+    pub system_prompt: Option<String>,
+    pub style_prompt: Option<String>,
+    pub prompt_enhancer_model: Option<String>,
+    pub image_model: Option<String>,
+    pub brain: Option<Vec<String>>,
+    pub artifact_subdir: Option<String>,
+    pub size: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRunOutput {
+    pub agent: String,
+    pub content: String,
+    pub model: String,
+    pub tier: String,
+    pub image_model: Option<String>,
+    pub image_mime_type: Option<String>,
+    pub enhanced_prompt: Option<String>,
+    pub image_data_url: Option<String>,
+    pub artifact_path: Option<String>,
+    pub brain_sources: Vec<String>,
+    pub input_tokens: u64,
+    pub cached_tokens: u64,
+    pub output_tokens: u64,
+    pub cost_usd: f64,
+    pub fell_back: bool,
+    pub status_message: Option<String>,
+    pub tool_calls: Vec<ToolCallTrace>,
+    pub citations: Vec<SourceCitation>,
+    pub pending_approvals: Vec<ApprovalRecord>,
+}
+
+impl NexusRuntime {
+    pub async fn chat(&self, input: ChatInput) -> Result<ChatOutput, crate::NexusError> {
+        let tier = match input.tier.as_deref() {
+            Some(t) => Tier::parse(t).ok_or_else(|| format!("unknown tier `{t}`"))?,
+            None => Tier::Primary,
+        };
+
+        let mut messages = Vec::new();
+        let mut brain_sources = Vec::new();
+        if let Ok(profile) = self.brain.read(PROFILE_DOC) {
+            let trimmed = profile.trim();
+            if !trimmed.is_empty() {
+                brain_sources.push(PROFILE_DOC.to_string());
+                messages.push(ChatMessage::system(format!(
+                "You are NEXUS, a helpful personal AI assistant.\n\n<brain path=\"{PROFILE_DOC}\">\n{trimmed}\n</brain>"
+            )));
+            }
+        }
+        messages.extend(input.messages.iter().cloned());
+
+        if let Some(last_user) = input
+            .messages
+            .iter()
+            .rev()
+            .find(|m| matches!(m.role, crate::router::Role::User))
+        {
+            maybe_store_message(
+                &self.db,
+                input.temporary,
+                PendingMessage {
+                    conversation_id: &input.conversation_id,
+                    role: "user",
+                    content: &last_user.content,
+                    model: None,
+                    agent: None,
+                    cost_usd: 0.0,
+                },
+            );
+        }
+
+        let mut req = ChatRequest::new(tier, messages);
+        req.model = input.model.filter(|m| !m.trim().is_empty());
+
+        let resp = self.router.chat(req).await?;
+
+        maybe_store_message(
+            &self.db,
+            input.temporary,
+            PendingMessage {
+                conversation_id: &input.conversation_id,
+                role: "assistant",
+                content: &resp.content,
+                model: Some(&resp.model),
+                agent: None,
+                cost_usd: resp.cost_usd,
+            },
+        );
+
+        Ok(ChatOutput {
+            content: resp.content,
+            model: resp.model,
+            requested_tier: resp.requested_tier.as_str().to_string(),
+            tier: resp.tier.as_str().to_string(),
+            brain_sources,
+            input_tokens: resp.usage.input_tokens,
+            cached_tokens: resp.usage.cached_tokens,
+            output_tokens: resp.usage.output_tokens,
+            cost_usd: resp.cost_usd,
+            fell_back: resp.fell_back,
+        })
+    }
+
+    async fn execute_generative_pipeline(
+        &self,
+        input: RunGenerativeAgentInput,
+    ) -> Result<AgentRunOutput, crate::NexusError> {
+        let loaded_agent = if let Some(name) = input.agent_name.as_deref() {
+            let (reg, _errors) = AgentRegistry::load_dir(&self.config.paths.agents_dir())?;
+            reg.get(name).ok().cloned()
+        } else {
+            None
+        };
+
+        let agent_label = input
+            .agent_name
+            .clone()
+            .or_else(|| loaded_agent.as_ref().map(|a| a.name.clone()))
+            .unwrap_or_else(|| "generative-preview".to_string());
+
+        let brain_docs = input
+            .brain
+            .or_else(|| loaded_agent.as_ref().map(|a| a.meta.brain.clone()))
+            .unwrap_or_default();
+        let brain_sources: Vec<String> = brain_docs
+            .iter()
+            .filter(|doc| self.brain.exists(doc))
+            .cloned()
+            .collect();
+        let brain_ctx = self.brain.context_for(&brain_docs)?;
+
+        let system_prompt = input
+            .system_prompt
+            .or_else(|| loaded_agent.as_ref().map(|a| a.system_prompt.clone()))
+            .unwrap_or_default();
+
+        let mut sys_parts = Vec::new();
+        if !system_prompt.trim().is_empty() {
+            sys_parts.push(system_prompt.trim().to_string());
+        }
+        if !brain_ctx.trim().is_empty() {
+            sys_parts.push(brain_ctx.trim().to_string());
+        }
+
+        let mut messages = Vec::new();
+        if !sys_parts.is_empty() {
+            messages.push(ChatMessage::system(sys_parts.join("\n\n")));
+        }
+        messages.extend(input.history.iter().cloned());
+        messages.push(ChatMessage::user(&input.prompt));
+
+        if let Some(conv_id) = input.conversation_id.as_deref() {
+            maybe_store_message(
+                &self.db,
+                input.temporary,
+                PendingMessage {
+                    conversation_id: conv_id,
+                    role: "user",
+                    content: &input.prompt,
+                    model: None,
+                    agent: Some(&agent_label),
+                    cost_usd: 0.0,
+                },
+            );
+        }
+
+        let enhancer_model = input
+            .prompt_enhancer_model
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| {
+                loaded_agent
+                    .as_ref()
+                    .and_then(|a| a.meta.prompt_enhancer_model.clone())
+            });
+        let mut enhancer_req = ChatRequest::new(Tier::Primary, messages);
+        enhancer_req.model = enhancer_model;
+        let enhanced = self.router.chat(enhancer_req).await?;
+
+        let style_prompt = input
+            .style_prompt
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                loaded_agent
+                    .as_ref()
+                    .and_then(|a| a.meta.style_prompt.clone())
+            });
+
+        let mut final_prompt = enhanced.content.trim().to_string();
+        if let Some(style) = style_prompt.as_deref() {
+            let style = style.trim();
+            if !style.is_empty() && !final_prompt.to_lowercase().contains(&style.to_lowercase()) {
+                final_prompt = format!("{final_prompt}, {style}");
+            }
+        }
+
+        let image_model = input
+            .image_model
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| {
+                loaded_agent
+                    .as_ref()
+                    .and_then(|a| a.meta.image_model.clone())
+            });
+
+        let img = self
+            .router
+            .generate_image(ImageRequest {
+                prompt: final_prompt.clone(),
+                model: image_model,
+                size: input.size.filter(|s| !s.trim().is_empty()),
+                background: false,
+            })
+            .await?;
+
+        let subdir = input
+            .artifact_subdir
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                loaded_agent
+                    .as_ref()
+                    .and_then(|a| a.meta.output_destination.clone())
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or_else(|| {
+                if agent_label == "pixel-gen-style" {
+                    "Pixel-Gen".to_string()
+                } else {
+                    sanitize_subdir(&agent_label)
+                }
+            });
+        let artifact_dir = self
+            .config
+            .paths
+            .artifacts_dir()
+            .join(sanitize_subdir(&subdir));
+        let artifact_path = save_image_artifact(&artifact_dir, &img, &agent_label)?;
+        let artifact_str = artifact_path.display().to_string();
+
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&img.bytes);
+        let data_url = format!("data:{};base64,{b64}", img.mime_type);
+
+        let total_cost = enhanced.cost_usd + img.cost_usd;
+        let fell_back = enhanced.fell_back || img.fell_back;
+        let reply_text = format!(
+            "Generated image via {} (prompt enhanced by {}).",
+            img.model, enhanced.model
+        );
+
+        if let Some(conv_id) = input.conversation_id.as_deref() {
+            maybe_store_message(
+                &self.db,
+                input.temporary,
+                PendingMessage {
+                    conversation_id: conv_id,
+                    role: "assistant",
+                    content: &reply_text,
+                    model: Some(&img.model),
+                    agent: Some(&agent_label),
+                    cost_usd: total_cost,
+                },
+            );
+        }
+
+        Ok(AgentRunOutput {
+            agent: agent_label,
+            content: reply_text,
+            model: enhanced.model,
+            tier: enhanced.tier.as_str().to_string(),
+            image_model: Some(img.model),
+            image_mime_type: Some(img.mime_type),
+            enhanced_prompt: Some(final_prompt),
+            image_data_url: Some(data_url),
+            artifact_path: Some(artifact_str),
+            brain_sources,
+            input_tokens: enhanced.usage.input_tokens,
+            cached_tokens: enhanced.usage.cached_tokens,
+            output_tokens: enhanced.usage.output_tokens,
+            cost_usd: total_cost,
+            fell_back,
+            status_message: None,
+            tool_calls: Vec::new(),
+            citations: Vec::new(),
+            pending_approvals: Vec::new(),
+        })
+    }
+
+    pub async fn run_generative_agent(
+        &self,
+        input: RunGenerativeAgentInput,
+    ) -> Result<AgentRunOutput, crate::NexusError> {
+        self.execute_generative_pipeline(input).await
+    }
+
+    pub async fn run_agent(
+        &self,
+        input: RunAgentInput,
+    ) -> Result<AgentRunOutput, crate::NexusError> {
+        let (reg, _errors) = AgentRegistry::load_dir(&self.config.paths.agents_dir())?;
+        let agent = reg.get(&input.agent_name)?.clone();
+
+        if agent.archetype() == AgentArchetype::Generative {
+            return self
+                .execute_generative_pipeline(RunGenerativeAgentInput {
+                    conversation_id: Some(input.conversation_id),
+                    agent_name: Some(agent.name),
+                    prompt: input.prompt,
+                    history: input.history,
+                    temporary: input.temporary,
+                    system_prompt: None,
+                    style_prompt: None,
+                    prompt_enhancer_model: None,
+                    image_model: None,
+                    brain: None,
+                    artifact_subdir: None,
+                    size: None,
+                })
+                .await;
+        }
+
+        let brain_sources: Vec<String> = agent
+            .meta
+            .brain
+            .iter()
+            .filter(|doc| self.brain.exists(doc))
+            .cloned()
+            .collect();
+        let brain_ctx = self.brain.context_for(&agent.meta.brain)?;
+
+        let mut sys_parts = Vec::new();
+        if !agent.system_prompt.is_empty() {
+            sys_parts.push(agent.system_prompt.clone());
+        }
+        if !brain_ctx.trim().is_empty() {
+            sys_parts.push(brain_ctx.trim().to_string());
+        }
+
+        let mut messages = Vec::new();
+        if !sys_parts.is_empty() {
+            messages.push(ChatMessage::system(sys_parts.join("\n\n")));
+        }
+        messages.extend(input.history.iter().cloned());
+        messages.push(ChatMessage::user(&input.prompt));
+
+        maybe_store_message(
+            &self.db,
+            input.temporary,
+            PendingMessage {
+                conversation_id: &input.conversation_id,
+                role: "user",
+                content: &input.prompt,
+                model: None,
+                agent: Some(&agent.name),
+                cost_usd: 0.0,
+            },
+        );
+
+        let tier = agent
+            .meta
+            .tier
+            .as_deref()
+            .and_then(Tier::parse)
+            .unwrap_or(Tier::Primary);
+
+        if agent.archetype() == AgentArchetype::Native && !agent.meta.mcp_servers.is_empty() {
+            let mcp = self.mcp();
+            let run_id = format!("Run #{:04}", now_unix() % 10000);
+            let resp = self
+                .router
+                .chat_with_mcp(
+                    AgenticChatRequest {
+                        agent_id: Some(agent.name.clone()),
+                        run_id: Some(run_id),
+                        project_name: None,
+                        tier,
+                        model: agent.meta.model.clone(),
+                        temperature: agent.meta.temperature,
+                        messages,
+                        mcp_servers: agent.meta.mcp_servers.clone(),
+                        tool_permissions: agent.meta.tool_permissions.clone(),
+                        max_tool_calls: agent.meta.max_tool_calls.unwrap_or(8),
+                        execution_budget_usd: agent.meta.execution_budget_usd,
+                        background: false,
+                    },
+                    &mcp,
+                )
+                .await?;
+
+            for approval in &resp.pending_approvals {
+                self.events.emit(RuntimeEvent::ApprovalCreated(approval));
+            }
+
+            let cfg = self.reload();
+            {
+                let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                if resp.pending_approvals.is_empty() {
+                    let _ = record_activity(
+                        &db,
+                        "agent_run",
+                        &agent.name,
+                        &format!("@{} completed request", agent.name),
+                        resp.status_message
+                            .as_deref()
+                            .unwrap_or("Completed native agent run"),
+                        "ok",
+                    );
+                } else {
+                    let _ = record_activity(
+                        &db,
+                        "approval_required",
+                        &agent.name,
+                        &format!("@{} paused for approval", agent.name),
+                        &resp.pending_approvals[0].action_label,
+                        "pending",
+                    );
+                }
+            }
+            self.events.emit(RuntimeEvent::ActivityUpdated);
+
+            if !resp.pending_approvals.is_empty() {
+                let first = &resp.pending_approvals[0];
+                self.dispatch_os_notification(
+                    &cfg.config.notifications,
+                    NotificationEventKind::ApprovalRequired,
+                    true,
+                    &format!("Approval required · @{}", agent.name),
+                    &format!("{} ({})", first.action_label, first.destination),
+                );
+            } else {
+                self.dispatch_os_notification(
+                    &cfg.config.notifications,
+                    NotificationEventKind::AgentCompleted,
+                    false,
+                    &format!("@{} completed", agent.name),
+                    resp.status_message
+                        .as_deref()
+                        .unwrap_or("Agent run completed."),
+                );
+            }
+
+            maybe_store_message(
+                &self.db,
+                input.temporary,
+                PendingMessage {
+                    conversation_id: &input.conversation_id,
+                    role: "assistant",
+                    content: &resp.content,
+                    model: Some(&resp.model),
+                    agent: Some(&agent.name),
+                    cost_usd: resp.cost_usd,
+                },
+            );
+
+            return Ok(AgentRunOutput {
+                agent: agent.name,
+                content: resp.content,
+                model: resp.model,
+                tier: resp.tier.as_str().to_string(),
+                image_model: None,
+                image_mime_type: None,
+                enhanced_prompt: None,
+                image_data_url: None,
+                artifact_path: None,
+                brain_sources,
+                input_tokens: resp.usage.input_tokens,
+                cached_tokens: resp.usage.cached_tokens,
+                output_tokens: resp.usage.output_tokens,
+                cost_usd: resp.cost_usd,
+                fell_back: resp.fell_back,
+                status_message: resp.status_message,
+                tool_calls: resp.tool_calls,
+                citations: resp.citations,
+                pending_approvals: resp.pending_approvals,
+            });
+        }
+
+        let mut req = ChatRequest::new(tier, messages);
+        req.model = agent.meta.model.clone();
+        let resp = self.router.chat(req).await?;
+
+        maybe_store_message(
+            &self.db,
+            input.temporary,
+            PendingMessage {
+                conversation_id: &input.conversation_id,
+                role: "assistant",
+                content: &resp.content,
+                model: Some(&resp.model),
+                agent: Some(&agent.name),
+                cost_usd: resp.cost_usd,
+            },
+        );
+
+        Ok(AgentRunOutput {
+            agent: agent.name,
+            content: resp.content,
+            model: resp.model,
+            tier: resp.tier.as_str().to_string(),
+            image_model: None,
+            image_mime_type: None,
+            enhanced_prompt: None,
+            image_data_url: None,
+            artifact_path: None,
+            brain_sources,
+            input_tokens: resp.usage.input_tokens,
+            cached_tokens: resp.usage.cached_tokens,
+            output_tokens: resp.usage.output_tokens,
+            cost_usd: resp.cost_usd,
+            fell_back: resp.fell_back,
+            status_message: None,
+            tool_calls: Vec::new(),
+            citations: Vec::new(),
+            pending_approvals: Vec::new(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        agents::{Agent, AgentFrontmatter},
+        config::NexusConfig,
+        services::AgentSummary,
+    };
+    use std::path::PathBuf;
+
+    #[test]
+    fn temporary_chat_skips_database_persistence() {
+        let db = Mutex::new(Database::open_in_memory().unwrap());
+
+        maybe_store_message(
+            &db,
+            true,
+            PendingMessage {
+                conversation_id: "conv-temp",
+                role: "user",
+                content: "secret ephemeral message",
+                model: None,
+                agent: None,
+                cost_usd: 0.0,
+            },
+        );
+        assert_eq!(db.lock().unwrap().message_count().unwrap(), 0);
+
+        maybe_store_message(
+            &db,
+            false,
+            PendingMessage {
+                conversation_id: "conv-saved",
+                role: "user",
+                content: "persisted message",
+                model: None,
+                agent: Some("pixel-gen-style"),
+                cost_usd: 0.0,
+            },
+        );
+        assert_eq!(db.lock().unwrap().message_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn agent_summary_resolves_retired_image_model() {
+        let agent = Agent {
+            name: "pixel-gen-style".into(),
+            meta: AgentFrontmatter {
+                image_model: Some("openai/gpt-image-1".into()),
+                archetype: Some(AgentArchetype::Generative),
+                ..Default::default()
+            },
+            system_prompt: String::new(),
+            source: PathBuf::from("pixel-gen-style.md"),
+        };
+
+        let summary = AgentSummary::from_agent(&agent, &NexusConfig::default());
+        assert_eq!(
+            summary.image_model.as_deref(),
+            Some("openai/gpt-image-2.5-sunburst")
+        );
+    }
+}

@@ -1,0 +1,380 @@
+//! SQLite persistence: API usage log, message history, and the Budget Guard.
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::Connection;
+
+#[derive(Debug, thiserror::Error)]
+pub enum DbError {
+    #[error("database error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("could not create database directory {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+pub type Result<T> = std::result::Result<T, DbError>;
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS api_usage (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts            INTEGER NOT NULL,              -- unix seconds (UTC)
+    provider      TEXT    NOT NULL,
+    model         TEXT    NOT NULL,
+    tier          TEXT    NOT NULL,
+    kind          TEXT    NOT NULL,              -- 'chat' | 'image'
+    input_tokens  INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    images        INTEGER NOT NULL DEFAULT 0,
+    cost_usd      REAL    NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_api_usage_provider_ts ON api_usage(provider, ts);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts              INTEGER NOT NULL,
+    conversation_id TEXT    NOT NULL,
+    role            TEXT    NOT NULL,
+    content         TEXT    NOT NULL,
+    model           TEXT,
+    agent           TEXT,
+    cost_usd        REAL    NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
+
+CREATE TABLE IF NOT EXISTS approvals (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id       TEXT    NOT NULL,
+    agent_id     TEXT    NOT NULL,
+    project_name TEXT    NOT NULL DEFAULT 'Personal Workspace',
+    server_id    TEXT    NOT NULL,
+    tool_name    TEXT    NOT NULL,
+    action_label TEXT    NOT NULL,
+    destination  TEXT    NOT NULL,
+    risk_level   TEXT    NOT NULL,
+    status       TEXT    NOT NULL DEFAULT 'pending',
+    payload_json TEXT    NOT NULL DEFAULT '{}',
+    created_at   INTEGER NOT NULL,
+    resolved_at  INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_approvals_status_created ON approvals(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts          INTEGER NOT NULL,
+    approval_id INTEGER,
+    agent_id    TEXT    NOT NULL,
+    action      TEXT    NOT NULL,
+    outcome     TEXT    NOT NULL,
+    detail      TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON audit_log(ts DESC);
+
+CREATE TABLE IF NOT EXISTS job_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id      TEXT    NOT NULL,
+    agent_id    TEXT    NOT NULL,
+    cron        TEXT    NOT NULL,
+    status      TEXT    NOT NULL,
+    summary     TEXT    NOT NULL,
+    started_at  INTEGER NOT NULL,
+    finished_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_job_runs_job_finished ON job_runs(job_id, finished_at DESC);
+
+CREATE TABLE IF NOT EXISTS activity_log (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts       INTEGER NOT NULL,
+    kind     TEXT    NOT NULL,
+    agent_id TEXT    NOT NULL,
+    title    TEXT    NOT NULL,
+    detail   TEXT    NOT NULL,
+    status   TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_activity_log_ts ON activity_log(ts DESC);
+"#;
+
+pub fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+pub use super::usage_repo::{ModelPrice, Pricing, budget_level};
+pub use crate::domain::usage::*;
+// ---------------------------------------------------------------------------
+// Database
+// ---------------------------------------------------------------------------
+
+pub struct Database {
+    pub(super) conn: Connection,
+    pub(super) pricing: Pricing,
+}
+
+impl std::fmt::Debug for Database {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Database").finish_non_exhaustive()
+    }
+}
+
+impl Database {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| DbError::Io {
+                path: parent.into(),
+                source,
+            })?;
+        }
+        Self::init(Connection::open(path)?)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> Result<Self> {
+        conn.pragma_update(None, "journal_mode", "WAL").ok(); // not supported in-memory; harmless
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        let tx = conn.unchecked_transaction()?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 1 {
+            tx.execute_batch(SCHEMA)?;
+            tx.pragma_update(None, "user_version", 1)?;
+        }
+        if version < 2 {
+            ensure_cached_tokens_column(&tx)?;
+            tx.pragma_update(None, "user_version", 2)?;
+        }
+        tx.commit()?;
+        Ok(Self {
+            conn,
+            pricing: Pricing::default(),
+        })
+    }
+
+    pub fn pricing(&self) -> &Pricing {
+        &self.pricing
+    }
+
+    pub fn pricing_mut(&mut self) -> &mut Pricing {
+        &mut self.pricing
+    }
+
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+}
+fn ensure_cached_tokens_column(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(api_usage)")?;
+    let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
+    let mut has_cached = false;
+    for col in cols {
+        if col? == "cached_tokens" {
+            has_cached = true;
+            break;
+        }
+    }
+    if !has_cached {
+        conn.execute(
+            "ALTER TABLE api_usage ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::BudgetConfig;
+    use tempfile::TempDir;
+
+    // 2026-12-15T00:00:00Z and 2026-11-15T00:00:00Z
+    const DEC: i64 = 1_797_292_800;
+    const NOV: i64 = 1_794_700_800;
+
+    fn usage(ts: i64, provider: &str, cost: f64) -> UsageRecord {
+        UsageRecord {
+            ts,
+            provider: provider.into(),
+            model: format!("{provider}/m"),
+            tier: "primary".into(),
+            kind: "chat".into(),
+            input_tokens: 0,
+            cached_tokens: 0,
+            output_tokens: 0,
+            images: 0,
+            cost_usd: cost,
+        }
+    }
+
+    #[test]
+    fn cost_calculation_with_cached_tokens() {
+        let p = Pricing::default();
+        // 1M input tokens, 800k cached (0.625/M) + 200k uncached (1.25/M) = 0.50 + 0.25 = 0.75
+        let c = p.cost_with_cache("openai/gpt-6.1-terra", 1_000_000, 800_000, 0, 0);
+        assert!((c - 0.75).abs() < 1e-9);
+        // Clamp cached_tokens > input_tokens safely without underflow.
+        let clamped = p.cost_with_cache("gemini/gemini-3.8-flash", 1_000_000, 2_000_000, 0, 0);
+        assert!((clamped - 0.075).abs() < 1e-9);
+    }
+
+    #[test]
+    fn record_and_read_usage_with_cached_tokens() {
+        let db = Database::open_in_memory().unwrap();
+        let r = db
+            .record_usage_with_cache(
+                "openai/gpt-6.1-terra",
+                "primary",
+                "chat",
+                1_000_000,
+                500_000,
+                0,
+                0,
+            )
+            .unwrap();
+        assert_eq!(r.cached_tokens, 500_000);
+        assert!((r.cost_usd - (0.625 + 0.3125)).abs() < 1e-9);
+        let recent = db.recent_usage(10).unwrap();
+        assert_eq!(recent, vec![r]);
+    }
+
+    #[test]
+    fn migrates_legacy_api_usage_table_without_cached_tokens() {
+        let d = TempDir::new().unwrap();
+        let path = d.path().join("legacy.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE api_usage (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts INTEGER NOT NULL,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    tier TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    input_tokens INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    images INTEGER NOT NULL DEFAULT 0,
+                    cost_usd REAL NOT NULL DEFAULT 0
+                );",
+            )
+            .unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        let rec = db
+            .record_usage_with_cache(
+                "gemini/gemini-3.8-flash",
+                "fallback",
+                "chat",
+                1000,
+                400,
+                100,
+                0,
+            )
+            .unwrap();
+        assert_eq!(rec.cached_tokens, 400);
+        assert_eq!(db.recent_usage(5).unwrap(), vec![rec]);
+    }
+
+    #[test]
+    fn record_and_read_usage() {
+        let db = Database::open_in_memory().unwrap();
+        let r = db
+            .record_usage("gemini/gemini-3.8-flash", "fallback", "chat", 1000, 500, 0)
+            .unwrap();
+        assert_eq!(r.provider, "gemini");
+        let recent = db.recent_usage(10).unwrap();
+        assert_eq!(recent, vec![r]);
+    }
+
+    #[test]
+    fn monthly_spend_filters_by_provider_and_month() {
+        let db = Database::open_in_memory().unwrap();
+        assert_eq!(db.month_of(DEC).unwrap(), "2026-12");
+        db.insert_usage(&usage(DEC, "openai", 10.0)).unwrap();
+        db.insert_usage(&usage(DEC + 60, "openai", 5.5)).unwrap();
+        db.insert_usage(&usage(NOV, "openai", 100.0)).unwrap();
+        db.insert_usage(&usage(DEC, "gemini", 2.0)).unwrap();
+        assert!((db.monthly_spend("openai", "2026-12").unwrap() - 15.5).abs() < 1e-9);
+        assert!((db.monthly_spend("gemini", "2026-12").unwrap() - 2.0).abs() < 1e-9);
+        assert_eq!(db.monthly_spend("openai", "2026-10").unwrap(), 0.0);
+    }
+
+    #[test]
+    fn budget_levels_follow_thresholds() {
+        let cfg = BudgetConfig::default(); // openai $40, gemini $10
+        let db = Database::open_in_memory().unwrap();
+        let level = |db: &Database, p: &str| db.budget_status_at(p, &cfg, DEC).unwrap().level;
+
+        assert_eq!(level(&db, "openai"), BudgetLevel::Normal);
+        db.insert_usage(&usage(DEC, "openai", 29.0)).unwrap(); // 72.5%
+        assert_eq!(level(&db, "openai"), BudgetLevel::Normal);
+        db.insert_usage(&usage(DEC, "openai", 1.0)).unwrap(); // 75%
+        assert_eq!(level(&db, "openai"), BudgetLevel::Downgrade);
+        db.insert_usage(&usage(DEC, "openai", 6.0)).unwrap(); // 90%
+        assert_eq!(level(&db, "openai"), BudgetLevel::Pause);
+        db.insert_usage(&usage(DEC, "openai", 4.0)).unwrap(); // 100%
+        let s = db.budget_status_at("openai", &cfg, DEC).unwrap();
+        assert_eq!(s.level, BudgetLevel::Exhausted);
+        assert_eq!(s.cap_usd, Some(40.0));
+        assert!((s.fraction - 1.0).abs() < 1e-9);
+        assert!((s.percentage() - 100.0).abs() < 1e-9);
+
+        db.insert_usage(&usage(DEC, "gemini", 8.0)).unwrap(); // 80% of $10
+        let gs = db.budget_status_at("gemini", &cfg, DEC).unwrap();
+        assert_eq!(gs.level, BudgetLevel::Downgrade);
+        assert!((gs.percentage() - 80.0).abs() < 1e-9);
+        // Next month resets.
+        assert_eq!(
+            db.budget_status_at("openai", &cfg, DEC + 31 * 86_400)
+                .unwrap()
+                .level,
+            BudgetLevel::Normal
+        );
+    }
+
+    #[test]
+    fn uncapped_provider_is_always_normal() {
+        let db = Database::open_in_memory().unwrap();
+        db.insert_usage(&usage(DEC, "local", 1e6)).unwrap();
+        let s = db
+            .budget_status_at("local", &BudgetConfig::default(), DEC)
+            .unwrap();
+        assert_eq!((s.cap_usd, s.level), (None, BudgetLevel::Normal));
+    }
+
+    #[test]
+    fn messages_roundtrip_and_persist_on_disk() {
+        let d = TempDir::new().unwrap();
+        let path = d.path().join("sub/nexus.db");
+        {
+            let db = Database::open(&path).unwrap();
+            db.insert_message("c1", "user", "hi", None, Some("pixel-gen-style"), 0.0)
+                .unwrap();
+            db.insert_message(
+                "c1",
+                "assistant",
+                "hello",
+                Some("openai/gpt-6.1-terra"),
+                None,
+                0.01,
+            )
+            .unwrap();
+            db.insert_message("c2", "user", "other", None, None, 0.0)
+                .unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        let conv = db.conversation("c1").unwrap();
+        assert_eq!(conv.len(), 2);
+        assert_eq!(conv[0].agent.as_deref(), Some("pixel-gen-style"));
+        assert_eq!(conv[1].model.as_deref(), Some("openai/gpt-6.1-terra"));
+        assert_eq!(db.message_count().unwrap(), 3);
+    }
+}
