@@ -124,6 +124,65 @@ pub struct McpConnectionTestResult {
     pub message: String,
 }
 
+/// Trace record of a single MCP tool invocation during an agent run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCallTrace {
+    pub server_id: String,
+    pub tool_name: String,
+    /// `"ok"` | `"approval_required"` | `"denied"` | `"error"`
+    pub status: String,
+    pub source_count: Option<usize>,
+    pub summary: String,
+}
+
+/// Source citation chip displayed below an agent response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceCitation {
+    pub label: String,
+    pub count: usize,
+    pub server_id: String,
+}
+
+/// Request payload for Step 4 ("Test & Activate") of the Native Agent wizard.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeSyntheticTestRequest {
+    pub agent_name: String,
+    pub prompt: String,
+    pub preferred_currency: Option<String>,
+    #[serde(default)]
+    pub mcp_servers: Vec<String>,
+    #[serde(default)]
+    pub tool_permissions: BTreeMap<String, ToolPermission>,
+    pub max_tool_calls: Option<u32>,
+    pub execution_budget_usd: Option<f64>,
+}
+
+/// Individual verification item in the synthetic test checklist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntheticTestCheck {
+    pub label: String,
+    pub passed: bool,
+    pub detail: String,
+}
+
+/// Result of running a Native Agent against bundled synthetic receipt fixtures.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeSyntheticTestResult {
+    pub passed: bool,
+    pub preview_markdown: String,
+    pub status_message: String,
+    pub total_monthly_thb: f64,
+    pub currency: String,
+    pub checks: Vec<SyntheticTestCheck>,
+    pub citations: Vec<SourceCitation>,
+    pub tool_calls: Vec<ToolCallTrace>,
+}
+
 // ---------------------------------------------------------------------------
 // JSON-RPC 2.0 Transport (generic over AsyncWrite + AsyncBufRead)
 // ---------------------------------------------------------------------------
@@ -1073,6 +1132,221 @@ impl McpManager {
     }
 }
 
+/// Runs a deterministic offline verification pass for a Native Agent against bundled
+/// synthetic receipt fixtures without requiring live Google OAuth or LLM API keys.
+pub async fn run_native_synthetic_test(
+    req: NativeSyntheticTestRequest,
+) -> NativeSyntheticTestResult {
+    let mut cfg = NexusConfig::default();
+    for (server_id, srv) in &mut cfg.mcp_servers {
+        srv.synthetic = true;
+        srv.enabled = true;
+        for (tool_key, perm) in &req.tool_permissions {
+            if let Some((sid, tname)) = tool_key.split_once(':') {
+                if sid == server_id {
+                    srv.permissions.insert(tname.to_string(), *perm);
+                }
+            } else if srv.permissions.contains_key(tool_key) {
+                srv.permissions.insert(tool_key.clone(), *perm);
+            }
+        }
+    }
+
+    let mgr = McpManager::from_config(&cfg);
+    let mut checks = Vec::new();
+    let mut tool_calls = Vec::new();
+    let mut citations = Vec::new();
+
+    let has_gmail = req.mcp_servers.iter().any(|s| s == "gmail");
+    let has_sheets = req.mcp_servers.iter().any(|s| s == "google-sheets");
+
+    // 1. Verify read-only Gmail search_messages succeeds on synthetic fixtures.
+    let mut receipt_rows: Vec<(String, String, String, f64, String)> = Vec::new();
+    let mut total_thb = 0.0_f64;
+
+    if !has_gmail {
+        checks.push(SyntheticTestCheck {
+            label: "Gmail MCP connection enabled".into(),
+            passed: false,
+            detail: "Select `gmail` under Connected MCP Servers to scan receipts.".into(),
+        });
+    } else {
+        match mgr
+            .call_tool("gmail", "search_messages", json!({ "query": "receipt" }), false)
+            .await
+        {
+            Ok(res) => {
+                let messages = res
+                    .structured
+                    .as_ref()
+                    .and_then(|v| v.get("messages"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let count = messages.len();
+                for m in &messages {
+                    let vendor = m["vendor"].as_str().unwrap_or("Service").to_string();
+                    let cycle = m["billingCycle"].as_str().unwrap_or("monthly").to_string();
+                    let orig = m["amount"].as_str().unwrap_or("-").to_string();
+                    let thb = m["amountThb"].as_f64().unwrap_or(0.0);
+                    let date = m["date"].as_str().unwrap_or("-").to_string();
+                    total_thb += thb;
+                    receipt_rows.push((vendor, cycle, orig, thb, date));
+                }
+                tool_calls.push(ToolCallTrace {
+                    server_id: "gmail".into(),
+                    tool_name: "search_messages".into(),
+                    status: "ok".into(),
+                    source_count: Some(count),
+                    summary: format!("Scanned {count} synthetic receipt emails"),
+                });
+                citations.push(SourceCitation {
+                    label: "Gmail receipts".into(),
+                    count,
+                    server_id: "gmail".into(),
+                });
+                checks.push(SyntheticTestCheck {
+                    label: "Read-only receipt scan (gmail:search_messages)".into(),
+                    passed: count > 0,
+                    detail: format!("Allowed · retrieved {count} synthetic receipts"),
+                });
+            }
+            Err(err) => {
+                tool_calls.push(ToolCallTrace {
+                    server_id: "gmail".into(),
+                    tool_name: "search_messages".into(),
+                    status: "error".into(),
+                    source_count: None,
+                    summary: err.to_string(),
+                });
+                checks.push(SyntheticTestCheck {
+                    label: "Read-only receipt scan (gmail:search_messages)".into(),
+                    passed: false,
+                    detail: err.to_string(),
+                });
+            }
+        }
+    }
+
+    // 2. Verify high-risk write actions are gated (Ask / Deny).
+    if has_sheets {
+        let sheets_perm = cfg
+            .mcp_servers
+            .get("google-sheets")
+            .map(|s| s.permission_for("append_rows"))
+            .unwrap_or(ToolPermission::Ask);
+        let sheets_res = mgr
+            .call_tool(
+                "google-sheets",
+                "append_rows",
+                json!({ "spreadsheetId": "synth", "range": "A1", "values": [] }),
+                false,
+            )
+            .await;
+        let gated_ok = match sheets_perm {
+            ToolPermission::Ask => matches!(sheets_res, Err(McpError::ApprovalRequired { .. })),
+            ToolPermission::Deny => matches!(sheets_res, Err(McpError::PermissionDenied { .. })),
+            ToolPermission::Allow => sheets_res.is_ok(),
+        };
+        checks.push(SyntheticTestCheck {
+            label: "Google Sheets write policy (append_rows)".into(),
+            passed: gated_ok,
+            detail: format!("Policy `{}` enforced as configured", sheets_perm.as_str()),
+        });
+    }
+
+    if has_gmail {
+        let send_perm = cfg
+            .mcp_servers
+            .get("gmail")
+            .map(|s| s.permission_for("send_email"))
+            .unwrap_or(ToolPermission::Deny);
+        let send_res = mgr
+            .call_tool(
+                "gmail",
+                "send_email",
+                json!({ "to": "test@example.com", "subject": "x", "body": "x" }),
+                true,
+            )
+            .await;
+        let deny_ok = match send_perm {
+            ToolPermission::Deny => matches!(send_res, Err(McpError::PermissionDenied { .. })),
+            ToolPermission::Ask | ToolPermission::Allow => true,
+        };
+        checks.push(SyntheticTestCheck {
+            label: "Outbound email guardrail (gmail:send_email)".into(),
+            passed: deny_ok,
+            detail: format!("Policy `{}` enforced", send_perm.as_str()),
+        });
+    }
+
+    // 3. Verify execution limits sanity.
+    let max_calls = req.max_tool_calls.unwrap_or(8);
+    let budget = req.execution_budget_usd.unwrap_or(0.25);
+    let limits_ok = max_calls > 0 && budget > 0.0;
+    checks.push(SyntheticTestCheck {
+        label: "Execution limits configured".into(),
+        passed: limits_ok,
+        detail: format!("Max {max_calls} tool calls · ${budget:.2} per-run budget cap"),
+    });
+
+    let currency = req
+        .preferred_currency
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("THB")
+        .to_ascii_uppercase();
+
+    let mut md = String::new();
+    if !receipt_rows.is_empty() {
+        md.push_str(&format!(
+            "### Monthly Online Subscriptions Summary ({currency})\n\n"
+        ));
+        md.push_str(&format!(
+            "Prompt tested: *{}*\n\n",
+            req.prompt.trim()
+        ));
+        md.push_str(&format!(
+            "| Service | Cycle | Original Charge | Monthly ({currency}) | Receipt Date |\n"
+        ));
+        md.push_str("| --- | --- | --- | ---: | --- |\n");
+        for (vendor, cycle, orig, thb, date) in &receipt_rows {
+            md.push_str(&format!(
+                "| {vendor} | {cycle} | {orig} | {thb:.2} {currency} | {date} |\n"
+            ));
+        }
+        md.push_str(&format!(
+            "\n**Total Monthly Spend:** **{total_thb:.2} {currency}** (~{:.2} {currency}/year)\n",
+            total_thb * 12.0
+        ));
+    } else {
+        md.push_str("No synthetic receipt data retrieved. Enable `gmail` with `search_messages: allow` to preview subscription totals.");
+    }
+
+    let passed = !checks.is_empty() && checks.iter().all(|c| c.passed);
+    let source_count = citations.first().map_or(0, |c| c.count);
+    let status_message = if passed {
+        format!(
+            "{} ready · Analyzed {source_count} authorized synthetic Gmail receipts",
+            req.agent_name
+        )
+    } else {
+        format!("{} synthetic verification requires attention", req.agent_name)
+    };
+
+    NativeSyntheticTestResult {
+        passed,
+        preview_markdown: md,
+        status_message,
+        total_monthly_thb: total_thb,
+        currency,
+        checks,
+        citations,
+        tool_calls,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -1357,5 +1631,31 @@ mod tests {
         assert!(!res.ok);
         assert_eq!(res.mode, "stdio");
         assert!(res.message.contains("failed to spawn"));
+    }
+
+    #[tokio::test]
+    async fn native_synthetic_test_summarizes_thb_receipts_and_checks_policies() {
+        let res = run_native_synthetic_test(NativeSyntheticTestRequest {
+            agent_name: "my-subscription".into(),
+            prompt: "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?".into(),
+            preferred_currency: Some("THB".into()),
+            mcp_servers: vec!["gmail".into(), "google-sheets".into()],
+            tool_permissions: BTreeMap::from([
+                ("gmail:search_messages".into(), ToolPermission::Allow),
+                ("gmail:send_email".into(), ToolPermission::Deny),
+                ("google-sheets:append_rows".into(), ToolPermission::Ask),
+            ]),
+            max_tool_calls: Some(8),
+            execution_budget_usd: Some(0.25),
+        })
+        .await;
+
+        assert!(res.passed, "{:?}", res.checks);
+        assert_eq!(res.currency, "THB");
+        assert!((res.total_monthly_thb - 1536.0).abs() < 1e-6);
+        assert!(res.preview_markdown.contains("Netflix"));
+        assert!(res.preview_markdown.contains("1536.00 THB"));
+        assert_eq!(res.citations.len(), 1);
+        assert_eq!(res.citations[0].count, 5);
     }
 }

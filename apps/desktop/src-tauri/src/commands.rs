@@ -6,18 +6,21 @@ use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 use base64::Engine;
-use nexus_core::agents::{Agent, AgentArchetype, AgentFrontmatter, AgentRegistry};
+use nexus_core::agents::{Agent, AgentArchetype, AgentFrontmatter, AgentRegistry, AutonomyLevel};
 use nexus_core::brain::{Brain, BrainDoc, BrainScope, PROFILE_DOC};
 use nexus_core::config::{
     Config, KeySource, McpServerConfig, ModelTiers, NexusConfig, NexusPaths, ToolPermission,
     load_raw_mcp_servers, update_mcp_server_in_file,
 };
 use nexus_core::db::{BudgetStatus, Database};
-use nexus_core::mcp::{McpConnectionTestResult, McpManager, McpServerSummary, McpTool};
+use nexus_core::mcp::{
+    McpConnectionTestResult, McpManager, McpServerSummary, McpTool, NativeSyntheticTestRequest,
+    NativeSyntheticTestResult, SourceCitation, ToolCallTrace, run_native_synthetic_test,
+};
 use nexus_core::redact::{mask_key_prefix, redact};
 use nexus_core::router::{
-    ChatMessage, ChatRequest, ImageRequest, ProviderTestResult, Router, Tier, resolve_model_id,
-    save_image_artifact,
+    AgenticChatRequest, ChatMessage, ChatRequest, ImageRequest, ProviderTestResult, Router, Tier,
+    resolve_model_id, save_image_artifact,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -185,8 +188,11 @@ pub struct AgentSummary {
     pub description: String,
     pub archetype: String,
     pub enabled: bool,
+    pub provider: Option<String>,
     pub tier: Option<String>,
     pub model: Option<String>,
+    pub triage_model: Option<String>,
+    pub temperature: Option<f32>,
     pub prompt_enhancer_model: Option<String>,
     pub image_model: Option<String>,
     pub style_prompt: Option<String>,
@@ -200,6 +206,15 @@ pub struct AgentSummary {
     pub routing_examples: Vec<String>,
     pub aspect_ratio: Option<String>,
     pub output_format: Option<String>,
+    pub preferred_currency: Option<String>,
+    pub include_source_references: Option<bool>,
+    pub report_uncertainty: Option<bool>,
+    pub autonomy: Option<AutonomyLevel>,
+    pub max_tool_calls: Option<u32>,
+    pub max_duration_mins: Option<u32>,
+    pub execution_budget_usd: Option<f64>,
+    pub mcp_servers: Vec<String>,
+    pub tool_permissions: BTreeMap<String, ToolPermission>,
     pub background: Option<String>,
     pub images_per_run: Option<u8>,
     pub output_destination: Option<String>,
@@ -212,6 +227,11 @@ impl AgentSummary {
         let resolved_model = a
             .meta
             .model
+            .as_deref()
+            .map(|m| resolve_model_id(config, m).to_string());
+        let resolved_triage_model = a
+            .meta
+            .triage_model
             .as_deref()
             .map(|m| resolve_model_id(config, m).to_string());
         let resolved_enhancer_model = a
@@ -235,8 +255,11 @@ impl AgentSummary {
             description: a.meta.description.clone(),
             archetype: archetype_str(a.archetype()).to_string(),
             enabled: a.is_enabled(),
+            provider: a.meta.provider.clone(),
             tier: a.meta.tier.clone(),
             model: resolved_model,
+            triage_model: resolved_triage_model,
+            temperature: a.meta.temperature,
             prompt_enhancer_model: resolved_enhancer_model,
             image_model: resolved_image_model,
             style_prompt: a.meta.style_prompt.clone(),
@@ -250,6 +273,15 @@ impl AgentSummary {
             routing_examples: a.meta.routing_examples.clone(),
             aspect_ratio: a.meta.aspect_ratio.clone(),
             output_format: a.meta.output_format.clone(),
+            preferred_currency: a.meta.preferred_currency.clone(),
+            include_source_references: a.meta.include_source_references,
+            report_uncertainty: a.meta.report_uncertainty,
+            autonomy: a.meta.autonomy,
+            max_tool_calls: a.meta.max_tool_calls,
+            max_duration_mins: a.meta.max_duration_mins,
+            execution_budget_usd: a.meta.execution_budget_usd,
+            mcp_servers: a.meta.mcp_servers.clone(),
+            tool_permissions: a.meta.tool_permissions.clone(),
             background: a.meta.background.clone(),
             images_per_run: a.meta.images_per_run,
             output_destination: a.meta.output_destination.clone(),
@@ -266,8 +298,11 @@ pub struct SaveAgentInput {
     #[serde(default)]
     pub description: String,
     pub archetype: Option<String>,
+    pub provider: Option<String>,
     pub tier: Option<String>,
     pub model: Option<String>,
+    pub triage_model: Option<String>,
+    pub temperature: Option<f32>,
     pub prompt_enhancer_model: Option<String>,
     pub image_model: Option<String>,
     pub style_prompt: Option<String>,
@@ -286,6 +321,17 @@ pub struct SaveAgentInput {
     pub routing_examples: Vec<String>,
     pub aspect_ratio: Option<String>,
     pub output_format: Option<String>,
+    pub preferred_currency: Option<String>,
+    pub include_source_references: Option<bool>,
+    pub report_uncertainty: Option<bool>,
+    pub autonomy: Option<AutonomyLevel>,
+    pub max_tool_calls: Option<u32>,
+    pub max_duration_mins: Option<u32>,
+    pub execution_budget_usd: Option<f64>,
+    #[serde(default)]
+    pub mcp_servers: Vec<String>,
+    #[serde(default)]
+    pub tool_permissions: BTreeMap<String, ToolPermission>,
     pub background: Option<String>,
     pub images_per_run: Option<u8>,
     pub output_destination: Option<String>,
@@ -412,6 +458,9 @@ pub struct AgentRunOutput {
     pub output_tokens: u64,
     pub cost_usd: f64,
     pub fell_back: bool,
+    pub status_message: Option<String>,
+    pub tool_calls: Vec<ToolCallTrace>,
+    pub citations: Vec<SourceCitation>,
 }
 
 // ---------------------------------------------------------------------------
@@ -497,8 +546,11 @@ pub fn save_agent(
             name: Some(name),
             description: input.description.trim().to_string(),
             archetype,
+            provider: clean_opt(input.provider),
             tier: clean_opt(input.tier),
             model: clean_opt(input.model),
+            triage_model: clean_opt(input.triage_model),
+            temperature: input.temperature,
             prompt_enhancer_model: clean_opt(input.prompt_enhancer_model),
             image_model: clean_opt(input.image_model),
             style_prompt: clean_opt(input.style_prompt),
@@ -511,6 +563,15 @@ pub fn save_agent(
             routing_examples: clean_vec(input.routing_examples),
             aspect_ratio: clean_opt(input.aspect_ratio),
             output_format: clean_opt(input.output_format),
+            preferred_currency: clean_opt(input.preferred_currency),
+            include_source_references: input.include_source_references,
+            report_uncertainty: input.report_uncertainty,
+            autonomy: input.autonomy,
+            max_tool_calls: input.max_tool_calls,
+            max_duration_mins: input.max_duration_mins,
+            execution_budget_usd: input.execution_budget_usd,
+            mcp_servers: clean_vec(input.mcp_servers),
+            tool_permissions: input.tool_permissions,
             background: clean_opt(input.background),
             images_per_run: input.images_per_run,
             output_destination: clean_opt(input.output_destination),
@@ -949,6 +1010,9 @@ async fn execute_generative_pipeline(
         output_tokens: enhanced.usage.output_tokens,
         cost_usd: total_cost,
         fell_back,
+        status_message: None,
+        tool_calls: Vec::new(),
+        citations: Vec::new(),
     })
 }
 
@@ -1036,6 +1100,63 @@ pub async fn run_agent(
         .as_deref()
         .and_then(Tier::parse)
         .unwrap_or(Tier::Primary);
+
+    if agent.archetype() == AgentArchetype::Native && !agent.meta.mcp_servers.is_empty() {
+        let mcp = load_mcp_manager(&state);
+        let resp = state
+            .router
+            .chat_with_mcp(
+                AgenticChatRequest {
+                    tier,
+                    model: agent.meta.model.clone(),
+                    temperature: agent.meta.temperature,
+                    messages,
+                    mcp_servers: agent.meta.mcp_servers.clone(),
+                    tool_permissions: agent.meta.tool_permissions.clone(),
+                    max_tool_calls: agent.meta.max_tool_calls.unwrap_or(8),
+                    execution_budget_usd: agent.meta.execution_budget_usd,
+                    background: false,
+                },
+                &mcp,
+            )
+            .await
+            .map_err(err_str)?;
+
+        maybe_store_message(
+            &state.db,
+            input.temporary,
+            PendingMessage {
+                conversation_id: &input.conversation_id,
+                role: "assistant",
+                content: &resp.content,
+                model: Some(&resp.model),
+                agent: Some(&agent.name),
+                cost_usd: resp.cost_usd,
+            },
+        );
+
+        return Ok(AgentRunOutput {
+            agent: agent.name,
+            content: resp.content,
+            model: resp.model,
+            tier: resp.tier.as_str().to_string(),
+            image_model: None,
+            image_mime_type: None,
+            enhanced_prompt: None,
+            image_data_url: None,
+            artifact_path: None,
+            brain_sources,
+            input_tokens: resp.usage.input_tokens,
+            cached_tokens: resp.usage.cached_tokens,
+            output_tokens: resp.usage.output_tokens,
+            cost_usd: resp.cost_usd,
+            fell_back: resp.fell_back,
+            status_message: resp.status_message,
+            tool_calls: resp.tool_calls,
+            citations: resp.citations,
+        });
+    }
+
     let mut req = ChatRequest::new(tier, messages);
     req.model = agent.meta.model.clone();
     let resp = state.router.chat(req).await.map_err(err_str)?;
@@ -1069,7 +1190,17 @@ pub async fn run_agent(
         output_tokens: resp.usage.output_tokens,
         cost_usd: resp.cost_usd,
         fell_back: resp.fell_back,
+        status_message: None,
+        tool_calls: Vec::new(),
+        citations: Vec::new(),
     })
+}
+
+#[tauri::command]
+pub async fn test_native_agent(
+    input: NativeSyntheticTestRequest,
+) -> Result<NativeSyntheticTestResult, String> {
+    Ok(run_native_synthetic_test(input).await)
 }
 
 #[derive(Debug, Deserialize)]

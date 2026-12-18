@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::config::NexusConfig;
+use crate::config::{NexusConfig, ToolPermission};
 use crate::redact::redact;
 use crate::router::resolve_model_id;
 
@@ -44,6 +44,26 @@ pub enum AgentArchetype {
     Generative,
 }
 
+/// Autonomy level defined in SRS §2.5.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AutonomyLevel {
+    Manual,
+    #[default]
+    Adaptive,
+    Autonomous,
+}
+
+impl AutonomyLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Adaptive => "adaptive",
+            Self::Autonomous => "autonomous",
+        }
+    }
+}
+
 /// YAML frontmatter of an agent file.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -53,15 +73,29 @@ pub struct AgentFrontmatter {
     pub name: Option<String>,
     #[serde(default)]
     pub description: String,
-    /// Agent archetype (`native`, `external`, `generative`).
-    #[serde(default, alias = "type", skip_serializing_if = "Option::is_none")]
+    /// Agent archetype (`native`, `external`, `generative`). Accepts `kind` or `type` alias.
+    #[serde(
+        default,
+        alias = "type",
+        alias = "kind",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub archetype: Option<AgentArchetype>,
+    /// Preferred provider id (e.g. `openai`, `gemini`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     /// Routing tier (`triage`, `primary`, `planning`, `multimodal`, `imageGen`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
-    /// Explicit `provider/model` for chat, overriding the tier default.
+    /// Explicit `provider/model` for chat/synthesis, overriding the tier default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Smart Routing triage `provider/model` used for cheap receipt/item filtering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triage_model: Option<String>,
+    /// Sampling temperature for native chat/synthesis (`0.0` - `1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
     /// Model used to rewrite user requests into image prompts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_enhancer_model: Option<String>,
@@ -80,7 +114,7 @@ pub struct AgentFrontmatter {
     /// Brain docs to inject as context (relative to `brain/`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub brain: Vec<String>,
-    /// Optional agent category label (e.g. `Game Assets`).
+    /// Optional agent category label (e.g. `Game Assets`, `Personal Finance`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
     /// Generative output type (`Image Generation` or `Asset Variants`).
@@ -95,9 +129,36 @@ pub struct AgentFrontmatter {
     /// Preferred aspect ratio (e.g. `1:1 (1024x1024)`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aspect_ratio: Option<String>,
-    /// Preferred output image format (`PNG`, `WEBP`).
+    /// Preferred output format (`PNG`, `WEBP`, `Structured summary`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_format: Option<String>,
+    /// Preferred currency for native financial/subscription agents (default `THB`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_currency: Option<String>,
+    /// Whether to include source citations in responses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_source_references: Option<bool>,
+    /// Whether to explicitly report uncertainty or missing data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_uncertainty: Option<bool>,
+    /// Governed autonomy policy (`manual`, `adaptive`, `autonomous`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autonomy: Option<AutonomyLevel>,
+    /// Per-run maximum tool call iterations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tool_calls: Option<u32>,
+    /// Per-run maximum duration in minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_duration_mins: Option<u32>,
+    /// Per-run USD execution budget ceiling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_budget_usd: Option<f64>,
+    /// Connected MCP server ids (e.g. `gmail`, `google-sheets`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<String>,
+    /// Per-tool permission overrides keyed by `server:tool` or `tool`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_permissions: BTreeMap<String, ToolPermission>,
     /// Background preference (`Transparent`, `Solid Dark`, `Scene`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
@@ -143,6 +204,68 @@ impl Agent {
 }
 
 pub const PIXEL_GEN_STYLE: &str = "pixel-gen-style";
+pub const MY_SUBSCRIPTION: &str = "my-subscription";
+
+/// Renders the default `my-subscription.md` template using Smart Routing models from `config`.
+pub fn my_subscription_template_for_config(config: &NexusConfig) -> String {
+    let triage_model = resolve_model_id(config, &config.models.triage);
+    let primary_model = resolve_model_id(config, &config.models.primary);
+    let provider = primary_model
+        .split_once('/')
+        .map(|(p, _)| p)
+        .filter(|p| !p.is_empty())
+        .unwrap_or("openai");
+
+    format!(
+        r#"---
+name: my-subscription
+description: Tracks recurring online subscriptions from authorized Gmail receipts and summarizes monthly spend in THB.
+kind: native
+category: Personal Finance
+provider: {provider}
+tier: primary
+triage_model: {triage_model}
+model: {primary_model}
+temperature: 0.2
+preferred_currency: THB
+output_format: Structured summary
+include_source_references: true
+report_uncertainty: true
+autonomy: adaptive
+max_tool_calls: 8
+max_duration_mins: 5
+execution_budget_usd: 0.25
+mcp_servers:
+  - gmail
+  - google-sheets
+tool_permissions:
+  gmail:search_messages: allow
+  gmail:read_message: allow
+  gmail:create_draft: ask
+  gmail:send_email: deny
+  gmail:delete_email: deny
+  google-sheets:append_rows: ask
+  google-sheets:update_sheet: ask
+brain:
+  - profile.md
+capabilities:
+  - subscription-audit
+  - receipt-filtering
+  - thb-conversion
+routing_examples:
+  - ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?
+  - How much do I spend on online subscriptions per month?
+---
+You are **My Subscription**, a personal finance and subscription-tracking assistant in NEXUS.
+
+Follow this Smart Routing & Governed Autonomy workflow:
+1. Search authorized Gmail receipts (`gmail__search_messages` / `gmail__read_message`, read-only `allow`) to collect recent recurring subscription invoices.
+2. Convert foreign-currency charges (e.g., USD at ~35.00 THB/USD) into **THB** when summarizing monthly spend, and clearly flag any estimated conversions or missing invoices.
+3. Present a clean **Markdown table** (`Service | Billing Cycle | Original Amount | Monthly (THB) | Next Renewal`) followed by the total monthly and annualized spend in THB.
+4. Never send emails or write to Google Sheets without explicit user approval (`ask` / `deny` policies are enforced).
+"#
+    )
+}
 
 /// Renders the default `pixel-gen-style.md` template using the configured models.
 pub fn pixel_gen_style_template_for_config(config: &NexusConfig) -> String {
@@ -275,6 +398,14 @@ impl AgentRegistry {
             let content = pixel_gen_style_template_for_config(config);
             fs::write(&path, content).map_err(|source| AgentError::Io {
                 path: path.clone(),
+                source,
+            })?;
+        }
+        let sub_path = dir.join(format!("{MY_SUBSCRIPTION}.md"));
+        if !sub_path.exists() {
+            let content = my_subscription_template_for_config(config);
+            fs::write(&sub_path, content).map_err(|source| AgentError::Io {
+                path: sub_path.clone(),
                 source,
             })?;
         }
@@ -442,9 +573,10 @@ mod tests {
         fs::write(d.path().join("notes.txt"), "ignored").unwrap();
         fs::write(d.path().join("helper.md"), "---\ntier: triage\n---\nHelp.").unwrap();
         let (reg, errors) = AgentRegistry::load_dir(d.path()).unwrap();
-        assert_eq!(reg.len(), 2);
+        assert_eq!(reg.len(), 3);
         assert_eq!(errors.len(), 1);
         assert!(reg.get("@pixel-gen-style").is_ok());
+        assert!(reg.get("@my-subscription").is_ok());
         assert_eq!(
             reg.get("helper").unwrap().meta.tier.as_deref(),
             Some("triage")
@@ -550,6 +682,7 @@ mod tests {
                 output_destination: Some("Sprite-Smith".into()),
                 reference_image_policy: Some("ask".into()),
                 generation_budget_cap: Some("$15.00 / month".into()),
+                ..Default::default()
             },
             system_prompt: "Enhance prompts carefully.".into(),
             source: d.path().join("sprite-smith.md"),
@@ -581,5 +714,105 @@ mod tests {
             loaded.meta.generation_budget_cap.as_deref(),
             Some("$15.00 / month")
         );
+    }
+
+    #[test]
+    fn seeding_creates_my_subscription_with_smart_routing() {
+        let d = TempDir::new().unwrap();
+        let mut cfg = NexusConfig::default();
+        cfg.models.triage = "gemini/gemini-2.5-flash-lite".into();
+        cfg.models.primary = "openai/gpt-6.1-terra".into();
+
+        AgentRegistry::seed_defaults_with_config(d.path(), &cfg).unwrap();
+        let (reg, errs) = AgentRegistry::load_dir(d.path()).unwrap();
+        assert!(errs.is_empty());
+
+        let sub = reg.get(MY_SUBSCRIPTION).unwrap();
+        assert_eq!(sub.archetype(), AgentArchetype::Native);
+        assert_eq!(sub.meta.provider.as_deref(), Some("openai"));
+        assert_eq!(
+            sub.meta.triage_model.as_deref(),
+            Some("gemini/gemini-2.5-flash-lite")
+        );
+        assert_eq!(sub.meta.model.as_deref(), Some("openai/gpt-6.1-terra"));
+        assert_eq!(sub.meta.preferred_currency.as_deref(), Some("THB"));
+        assert_eq!(
+            sub.meta.output_format.as_deref(),
+            Some("Structured summary")
+        );
+        assert_eq!(sub.meta.include_source_references, Some(true));
+        assert_eq!(sub.meta.report_uncertainty, Some(true));
+        assert_eq!(sub.meta.autonomy, Some(AutonomyLevel::Adaptive));
+        assert_eq!(sub.meta.max_tool_calls, Some(8));
+        assert_eq!(sub.meta.max_duration_mins, Some(5));
+        assert_eq!(sub.meta.execution_budget_usd, Some(0.25));
+        assert_eq!(sub.meta.mcp_servers, ["gmail", "google-sheets"]);
+        assert_eq!(
+            sub.meta.tool_permissions.get("gmail:search_messages"),
+            Some(&ToolPermission::Allow)
+        );
+        assert_eq!(
+            sub.meta.tool_permissions.get("gmail:send_email"),
+            Some(&ToolPermission::Deny)
+        );
+        assert_eq!(
+            sub.meta.tool_permissions.get("google-sheets:append_rows"),
+            Some(&ToolPermission::Ask)
+        );
+    }
+
+    #[test]
+    fn native_wizard_fields_roundtrip() {
+        let d = TempDir::new().unwrap();
+        let agent = Agent {
+            name: "finance-helper".into(),
+            meta: AgentFrontmatter {
+                name: Some("finance-helper".into()),
+                description: "Tracks monthly invoices".into(),
+                archetype: Some(AgentArchetype::Native),
+                provider: Some("openai".into()),
+                tier: Some("primary".into()),
+                model: Some("openai/gpt-6.1-terra".into()),
+                triage_model: Some("openai/gpt-6-luna".into()),
+                temperature: Some(0.25),
+                preferred_currency: Some("THB".into()),
+                output_format: Some("Structured summary".into()),
+                include_source_references: Some(true),
+                report_uncertainty: Some(false),
+                autonomy: Some(AutonomyLevel::Manual),
+                max_tool_calls: Some(6),
+                max_duration_mins: Some(3),
+                execution_budget_usd: Some(0.5),
+                mcp_servers: vec!["gmail".into()],
+                tool_permissions: BTreeMap::from([
+                    ("gmail:search_messages".into(), ToolPermission::Allow),
+                    ("gmail:send_email".into(), ToolPermission::Deny),
+                ]),
+                enabled: Some(true),
+                brain: vec!["profile.md".into()],
+                category: Some("Personal Finance".into()),
+                capabilities: vec!["receipts".into()],
+                routing_examples: vec!["Check my bills".into()],
+                ..Default::default()
+            },
+            system_prompt: "Summarize bills cleanly.".into(),
+            source: d.path().join("finance-helper.md"),
+        };
+
+        let saved_path = AgentRegistry::save_agent(d.path(), &agent).unwrap();
+        let (reg, errs) = AgentRegistry::load_dir(d.path()).unwrap();
+        assert!(errs.is_empty());
+        let loaded = reg.get("finance-helper").unwrap();
+        assert_eq!(loaded.meta.autonomy, Some(AutonomyLevel::Manual));
+        assert_eq!(loaded.meta.preferred_currency.as_deref(), Some("THB"));
+        assert_eq!(loaded.meta.max_tool_calls, Some(6));
+        assert_eq!(loaded.meta.max_duration_mins, Some(3));
+        assert_eq!(loaded.meta.execution_budget_usd, Some(0.5));
+        assert_eq!(loaded.meta.mcp_servers, ["gmail"]);
+        assert_eq!(
+            loaded.meta.tool_permissions.get("gmail:search_messages"),
+            Some(&ToolPermission::Allow)
+        );
+        assert!(saved_path.exists());
     }
 }

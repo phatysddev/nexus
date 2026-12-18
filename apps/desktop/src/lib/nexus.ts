@@ -12,14 +12,18 @@ export interface BudgetStatus {
 }
 
 export type AgentArchetype = "native" | "external" | "generative";
+export type AutonomyLevel = "manual" | "adaptive" | "autonomous";
 
 export interface AgentSummary {
   name: string;
   description: string;
   archetype: AgentArchetype;
   enabled: boolean;
+  provider: string | null;
   tier: string | null;
   model: string | null;
+  triageModel: string | null;
+  temperature: number | null;
   promptEnhancerModel: string | null;
   imageModel: string | null;
   stylePrompt: string | null;
@@ -33,6 +37,15 @@ export interface AgentSummary {
   routingExamples: string[];
   aspectRatio: string | null;
   outputFormat: string | null;
+  preferredCurrency: string | null;
+  includeSourceReferences: boolean | null;
+  reportUncertainty: boolean | null;
+  autonomy: AutonomyLevel | null;
+  maxToolCalls: number | null;
+  maxDurationMins: number | null;
+  executionBudgetUsd: number | null;
+  mcpServers: string[];
+  toolPermissions: Record<string, ToolPermission>;
   background: string | null;
   imagesPerRun: number | null;
   outputDestination: string | null;
@@ -44,8 +57,11 @@ export interface SaveAgentInput {
   name: string;
   description: string;
   archetype?: AgentArchetype;
+  provider?: string | null;
   tier?: string | null;
   model?: string | null;
+  triageModel?: string | null;
+  temperature?: number | null;
   promptEnhancerModel?: string | null;
   imageModel?: string | null;
   stylePrompt?: string | null;
@@ -59,6 +75,15 @@ export interface SaveAgentInput {
   routingExamples?: string[];
   aspectRatio?: string | null;
   outputFormat?: string | null;
+  preferredCurrency?: string | null;
+  includeSourceReferences?: boolean | null;
+  reportUncertainty?: boolean | null;
+  autonomy?: AutonomyLevel | null;
+  maxToolCalls?: number | null;
+  maxDurationMins?: number | null;
+  executionBudgetUsd?: number | null;
+  mcpServers?: string[];
+  toolPermissions?: Record<string, ToolPermission>;
   background?: string | null;
   imagesPerRun?: number | null;
   outputDestination?: string | null;
@@ -141,6 +166,20 @@ export interface ChatOutput {
   fellBack: boolean;
 }
 
+export interface ToolCallTrace {
+  serverId: string;
+  toolName: string;
+  status: string;
+  sourceCount: number | null;
+  summary: string;
+}
+
+export interface SourceCitation {
+  label: string;
+  count: number;
+  serverId: string;
+}
+
 export interface AgentRunOutput {
   agent: string;
   content: string;
@@ -157,6 +196,36 @@ export interface AgentRunOutput {
   outputTokens: number;
   costUsd: number;
   fellBack: boolean;
+  statusMessage: string | null;
+  toolCalls: ToolCallTrace[];
+  citations: SourceCitation[];
+}
+
+export interface SyntheticTestCheck {
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface NativeSyntheticTestRequest {
+  agentName: string;
+  prompt: string;
+  preferredCurrency?: string | null;
+  mcpServers: string[];
+  toolPermissions: Record<string, ToolPermission>;
+  maxToolCalls?: number | null;
+  executionBudgetUsd?: number | null;
+}
+
+export interface NativeSyntheticTestResult {
+  passed: boolean;
+  previewMarkdown: string;
+  statusMessage: string;
+  totalMonthlyThb: number;
+  currency: string;
+  checks: SyntheticTestCheck[];
+  citations: SourceCitation[];
+  toolCalls: ToolCallTrace[];
 }
 
 export interface RunGenerativeAgentInput {
@@ -306,6 +375,12 @@ export async function runGenerativeAgent(
   input: RunGenerativeAgentInput,
 ): Promise<AgentRunOutput> {
   return invoke<AgentRunOutput>("run_generative_agent", { input });
+}
+
+export async function testNativeAgent(
+  input: NativeSyntheticTestRequest,
+): Promise<NativeSyntheticTestResult> {
+  return invoke<NativeSyntheticTestResult>("test_native_agent", { input });
 }
 
 export async function listMcpServers(): Promise<McpServerSummary[]> {

@@ -11,16 +11,20 @@ import {
   EyeOff,
   FolderOpen,
   ImageIcon,
+  Mail,
   Paperclip,
   RefreshCw,
   RotateCcw,
   Sparkles,
+  Wrench,
   X,
 } from "lucide-react";
 import {
   type AgentSummary,
   type ChatMessage,
   type ModelTiers,
+  type SourceCitation,
+  type ToolCallTrace,
   isTauriRuntime,
   revealArtifact,
   runAgent,
@@ -47,6 +51,200 @@ interface UiMessage {
   outputTokens?: number;
   costUsd?: number;
   fellBack?: boolean;
+  statusMessage?: string | null;
+  toolCalls?: ToolCallTrace[];
+  citations?: SourceCitation[];
+}
+
+function formatAgentDisplayName(slug: string): string {
+  return slug
+    .split("-")
+    .map((part) => (part ? part[0].toUpperCase() + part.slice(1) : ""))
+    .join(" ");
+}
+
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-primary">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="rounded bg-canvas px-1.5 py-0.5 font-mono text-[12px] text-mint"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+function parseTableRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((c) => c.trim());
+}
+
+function isSeparatorRow(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|") || !trimmed.includes("-")) return false;
+  return /^\|?[\s:|-]+\|?$/.test(trimmed);
+}
+
+function MarkdownMessage({ content }: { content: string }) {
+  const lines = content.split("\n");
+  const blocks: React.ReactNode[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Markdown pipe table
+    if (
+      line.trim().startsWith("|") &&
+      i + 1 < lines.length &&
+      isSeparatorRow(lines[i + 1])
+    ) {
+      const headers = parseTableRow(line);
+      const alignments = parseTableRow(lines[i + 1]).map((cell) => {
+        if (cell.endsWith(":") && !cell.startsWith(":")) return "right";
+        if (cell.startsWith(":") && cell.endsWith(":")) return "center";
+        return "left";
+      });
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].trim().startsWith("|")) {
+        rows.push(parseTableRow(lines[i]));
+        i += 1;
+      }
+
+      blocks.push(
+        <div
+          key={`tbl-${i}`}
+          className="my-3 overflow-x-auto rounded-lg border border-border-subtle bg-canvas"
+        >
+          <table className="w-full border-collapse text-left text-[13px]">
+            <thead>
+              <tr className="border-b border-border-subtle bg-surface-elevated/60">
+                {headers.map((h, colIdx) => (
+                  <th
+                    key={colIdx}
+                    className={`px-3.5 py-2 text-[11px] font-semibold uppercase tracking-wider text-muted ${
+                      alignments[colIdx] === "right"
+                        ? "text-right"
+                        : alignments[colIdx] === "center"
+                          ? "text-center"
+                          : "text-left"
+                    }`}
+                  >
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border-subtle">
+              {rows.map((row, rowIdx) => (
+                <tr
+                  key={rowIdx}
+                  className="transition-colors hover:bg-surface-elevated/40"
+                >
+                  {headers.map((_, colIdx) => {
+                    const cell = row[colIdx] ?? "";
+                    const isNumeric =
+                      alignments[colIdx] === "right" ||
+                      /\b(THB|USD|฿|\$)\b/.test(cell);
+                    return (
+                      <td
+                        key={colIdx}
+                        className={`px-3.5 py-2 text-primary ${
+                          alignments[colIdx] === "right"
+                            ? "text-right"
+                            : alignments[colIdx] === "center"
+                              ? "text-center"
+                              : "text-left"
+                        } ${isNumeric ? "font-mono tabular-nums" : ""}`}
+                      >
+                        {renderInlineMarkdown(cell)}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      );
+      continue;
+    }
+
+    // Headings
+    const headingMatch = line.match(/^(#{1,3})\s+(.+)$/);
+    if (headingMatch) {
+      blocks.push(
+        <h3
+          key={`h-${i}`}
+          className="mt-2 mb-1 text-sm font-semibold text-primary"
+        >
+          {renderInlineMarkdown(headingMatch[2])}
+        </h3>,
+      );
+      i += 1;
+      continue;
+    }
+
+    // Bullet list items
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*[-*]\s+/, ""));
+        i += 1;
+      }
+      blocks.push(
+        <ul key={`ul-${i}`} className="my-1.5 list-disc space-y-1 pl-5">
+          {items.map((item, idx) => (
+            <li key={idx}>{renderInlineMarkdown(item)}</li>
+          ))}
+        </ul>,
+      );
+      continue;
+    }
+
+    if (line.trim() === "") {
+      i += 1;
+      continue;
+    }
+
+    // Paragraph lines
+    const paraLines: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() !== "" &&
+      !lines[i].trim().startsWith("|") &&
+      !/^#{1,3}\s+/.test(lines[i]) &&
+      !/^\s*[-*]\s+/.test(lines[i])
+    ) {
+      paraLines.push(lines[i]);
+      i += 1;
+    }
+    blocks.push(
+      <p key={`p-${i}`} className="whitespace-pre-wrap">
+        {renderInlineMarkdown(paraLines.join("\n"))}
+      </p>,
+    );
+  }
+
+  return <div className="space-y-2">{blocks}</div>;
 }
 
 interface ChatViewProps {
@@ -121,7 +319,9 @@ export function ChatView({
   const starterPrompt =
     activeAgent?.name === "pixel-gen-style"
       ? "Create a Pixel Art mage character for my game"
-      : "Summarize what you know about me from my Personal Brain.";
+      : activeAgent?.name === "my-subscription"
+        ? "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?"
+        : "Summarize what you know about me from my Personal Brain.";
 
   async function submitPrompt(rawPrompt: string) {
     const prompt = rawPrompt.trim();
@@ -207,6 +407,9 @@ export function ChatView({
             outputTokens: res.outputTokens,
             costUsd: res.costUsd,
             fellBack: res.fellBack,
+            statusMessage: res.statusMessage,
+            toolCalls: res.toolCalls,
+            citations: res.citations,
           },
         ]);
       } else {
@@ -405,9 +608,15 @@ export function ChatView({
                       <Sparkles className="h-3 w-3 text-mint" strokeWidth={1.75} />
                       <span>
                         {msg.agent
-                          ? `@${msg.agent} selected`
+                          ? `${formatAgentDisplayName(msg.agent)} agent selected`
                           : "NEXUS Router"}
                       </span>
+                      {msg.statusMessage && (
+                        <>
+                          <span className="text-muted">·</span>
+                          <span className="text-mint">{msg.statusMessage}</span>
+                        </>
+                      )}
                       {msg.model && (
                         <>
                           <span className="text-muted">·</span>
@@ -434,7 +643,24 @@ export function ChatView({
 
                   {/* Assistant Body */}
                   <div className="rounded-xl border border-border-subtle bg-surface px-4 py-3.5 text-[13px] leading-relaxed text-primary">
-                    <p className="whitespace-pre-wrap">{msg.content}</p>
+                    <MarkdownMessage content={msg.content} />
+
+                    {/* Source Citation Chips */}
+                    {msg.citations && msg.citations.length > 0 && (
+                      <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                        {msg.citations.map((cit) => (
+                          <span
+                            key={`${cit.serverId}-${cit.label}`}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-mint/30 bg-mint-bg px-2.5 py-0.5 text-[11px] font-medium text-mint"
+                          >
+                            <Mail className="h-3 w-3" strokeWidth={1.75} />
+                            <span>
+                              {cit.label} · {cit.count} sources
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
 
                     {/* Generated Image Artifact Card */}
                     {msg.imageDataUrl && (
@@ -626,6 +852,34 @@ export function ChatView({
                           )}
                         </div>
 
+                        {/* Executed MCP Tool Calls */}
+                        {msg.toolCalls && msg.toolCalls.length > 0 && (
+                          <div className="border-t border-border-subtle pt-2.5">
+                            <div className="mb-1.5 text-[10px] uppercase tracking-wider text-muted">
+                              MCP Tool Calls
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {msg.toolCalls.map((tc, idx) => (
+                                <span
+                                  key={`${tc.serverId}-${tc.toolName}-${idx}`}
+                                  className="inline-flex items-center gap-1.5 rounded-full border border-border-subtle bg-surface px-2.5 py-0.5 font-mono text-[11px] text-secondary"
+                                >
+                                  <Wrench
+                                    className="h-3 w-3 text-mint"
+                                    strokeWidth={1.75}
+                                  />
+                                  <span>
+                                    {tc.serverId}:{tc.toolName}
+                                  </span>
+                                  <span className="text-mint">
+                                    ({tc.status})
+                                  </span>
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
                         {/* Enhanced Image Prompt */}
                         {msg.enhancedPrompt && (
                           <div className="border-t border-border-subtle pt-2.5">
@@ -651,7 +905,11 @@ export function ChatView({
               <span>
                 {headerImageModel
                   ? `Running @${activeAgent?.name} via ${headerImageModel}…`
-                  : "Routing request…"}
+                  : activeAgent?.name === "my-subscription"
+                    ? "My Subscription agent selected · Analyzing authorized Gmail receipts…"
+                    : activeAgent
+                      ? `${formatAgentDisplayName(activeAgent.name)} agent selected · Processing request…`
+                      : "Routing request…"}
               </span>
             </div>
           )}

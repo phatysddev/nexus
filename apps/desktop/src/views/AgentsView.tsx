@@ -18,6 +18,7 @@ import {
 } from "../lib/nexus";
 import { InspectorPanel, StatusPill, ToggleSwitch } from "../components/ui";
 import { CreateGenerativeAgentWizard } from "./CreateGenerativeAgentWizard";
+import { CreateNativeAgentWizard } from "./CreateNativeAgentWizard";
 
 interface AgentsViewProps {
   agents: AgentSummary[];
@@ -44,9 +45,12 @@ export function AgentsView({
   const [selectedName, setSelectedName] = useState<string | null>(
     () => agents[0]?.name ?? null,
   );
-  const [wizardAgent, setWizardAgent] = useState<AgentSummary | null | undefined>(
-    undefined,
-  );
+  const [wizardMode, setWizardMode] = useState<
+    | { kind: "choose" }
+    | { kind: "native"; agent: AgentSummary | null }
+    | { kind: "generative"; agent: AgentSummary | null }
+    | null
+  >(null);
   const [toggling, setToggling] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -64,17 +68,21 @@ export function AgentsView({
   });
 
   function openCreateWizard() {
-    setWizardAgent(null);
+    setWizardMode({ kind: "choose" });
     onWizardModeChange("Create agent");
   }
 
   function openEditWizard(agent: AgentSummary) {
-    setWizardAgent(agent);
+    if (agent.archetype === "generative" || Boolean(agent.imageModel)) {
+      setWizardMode({ kind: "generative", agent });
+    } else {
+      setWizardMode({ kind: "native", agent });
+    }
     onWizardModeChange(`Edit @${agent.name}`);
   }
 
   function closeWizard() {
-    setWizardAgent(undefined);
+    setWizardMode(null);
     onWizardModeChange(null);
   }
 
@@ -87,8 +95,11 @@ export function AgentsView({
         name: agent.name,
         description: agent.description,
         archetype: agent.archetype,
+        provider: agent.provider,
         tier: agent.tier,
         model: agent.model,
+        triageModel: agent.triageModel,
+        temperature: agent.temperature,
         promptEnhancerModel: agent.promptEnhancerModel,
         imageModel: agent.imageModel,
         stylePrompt: agent.stylePrompt,
@@ -102,6 +113,15 @@ export function AgentsView({
         routingExamples: agent.routingExamples,
         aspectRatio: agent.aspectRatio,
         outputFormat: agent.outputFormat,
+        preferredCurrency: agent.preferredCurrency,
+        includeSourceReferences: agent.includeSourceReferences,
+        reportUncertainty: agent.reportUncertainty,
+        autonomy: agent.autonomy,
+        maxToolCalls: agent.maxToolCalls,
+        maxDurationMins: agent.maxDurationMins,
+        executionBudgetUsd: agent.executionBudgetUsd,
+        mcpServers: agent.mcpServers,
+        toolPermissions: agent.toolPermissions,
         background: agent.background,
         imagesPerRun: agent.imagesPerRun,
         outputDestination: agent.outputDestination,
@@ -116,10 +136,130 @@ export function AgentsView({
     }
   }
 
-  if (wizardAgent !== undefined) {
+  if (wizardMode?.kind === "choose") {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-canvas px-6 py-8">
+        <div className="mx-auto w-full max-w-4xl space-y-6">
+          <div className="flex items-center justify-between border-b border-border-subtle pb-4">
+            <div>
+              <h1 className="text-2xl font-semibold tracking-tight text-primary">
+                Choose Agent Archetype
+              </h1>
+              <p className="mt-1 text-[13px] text-secondary">
+                Select how this agent operates inside NEXUS.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={closeWizard}
+              className="rounded-lg border border-border-subtle bg-surface px-3.5 py-2 text-xs font-medium text-secondary hover:border-border-strong hover:text-primary"
+            >
+              Cancel
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <button
+              type="button"
+              onClick={() => {
+                setWizardMode({ kind: "native", agent: null });
+                onWizardModeChange("Create native agent");
+              }}
+              className="flex flex-col justify-between rounded-xl border border-border-subtle bg-surface p-5 text-left transition-colors hover:border-mint/50 hover:bg-surface-elevated"
+            >
+              <div>
+                <div className="flex items-center justify-between">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-mint/40 bg-mint-bg text-mint">
+                    <Bot className="h-5 w-5" strokeWidth={1.75} />
+                  </div>
+                  <StatusPill tone="mint" label="Milestone 2" />
+                </div>
+                <h2 className="mt-4 text-base font-semibold text-primary">
+                  Native Agent
+                </h2>
+                <p className="mt-1.5 text-[13px] leading-relaxed text-secondary">
+                  Powered by Smart Routing models, Personal Brain context, and
+                  governed MCP tools like Gmail &amp; Google Sheets.
+                </p>
+              </div>
+              <div className="mt-4 font-mono text-[11px] text-mint">
+                e.g., My Subscription →
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setWizardMode({ kind: "generative", agent: null });
+                onWizardModeChange("Create generative agent");
+              }}
+              className="flex flex-col justify-between rounded-xl border border-border-subtle bg-surface p-5 text-left transition-colors hover:border-mint/50 hover:bg-surface-elevated"
+            >
+              <div>
+                <div className="flex items-center justify-between">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-border-strong bg-canvas text-mint">
+                    <ImageIcon className="h-5 w-5" strokeWidth={1.75} />
+                  </div>
+                  <StatusPill tone="mint" label="Active" />
+                </div>
+                <h2 className="mt-4 text-base font-semibold text-primary">
+                  Generative Agent
+                </h2>
+                <p className="mt-1.5 text-[13px] leading-relaxed text-secondary">
+                  Dedicated creative pipeline with locked style prompts, Art
+                  Bible references, and image model generation.
+                </p>
+              </div>
+              <div className="mt-4 font-mono text-[11px] text-mint">
+                e.g., Pixel Gen Style →
+              </div>
+            </button>
+
+            <div className="flex flex-col justify-between rounded-xl border border-border-subtle bg-surface/60 p-5 opacity-75">
+              <div>
+                <div className="flex items-center justify-between">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-border-subtle bg-canvas text-muted">
+                    <Terminal className="h-5 w-5" strokeWidth={1.75} />
+                  </div>
+                  <StatusPill tone="neutral" label="Milestone 3" />
+                </div>
+                <h2 className="mt-4 text-base font-semibold text-primary">
+                  External Agent (BYOA)
+                </h2>
+                <p className="mt-1.5 text-[13px] leading-relaxed text-secondary">
+                  Orchestrate Codex, Claude Code, or Antigravity via local CLI
+                  adapters and isolated git worktrees.
+                </p>
+              </div>
+              <div className="mt-4 font-mono text-[11px] text-muted">
+                Coming in Milestone 3
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (wizardMode?.kind === "native") {
+    return (
+      <CreateNativeAgentWizard
+        initialAgent={wizardMode.agent}
+        memories={memories}
+        onCancel={closeWizard}
+        onSaved={async (saved) => {
+          await onRefreshAgents();
+          setSelectedName(saved.name);
+          closeWizard();
+        }}
+      />
+    );
+  }
+
+  if (wizardMode?.kind === "generative") {
     return (
       <CreateGenerativeAgentWizard
-        initialAgent={wizardAgent}
+        initialAgent={wizardMode.agent}
         memories={memories}
         onCancel={closeWizard}
         onAfterTest={onRefreshTelemetry}
@@ -390,7 +530,50 @@ export function AgentsView({
                   </dd>
                 </div>
               )}
+              {activeSelection.autonomy && (
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-muted">Autonomy</dt>
+                  <dd className="capitalize text-primary">
+                    {activeSelection.autonomy}
+                  </dd>
+                </div>
+              )}
+              {activeSelection.preferredCurrency && (
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-muted">Currency</dt>
+                  <dd className="font-mono text-primary">
+                    {activeSelection.preferredCurrency}
+                  </dd>
+                </div>
+              )}
+              {activeSelection.maxToolCalls !== null && (
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-muted">Limits</dt>
+                  <dd className="font-mono text-secondary">
+                    {activeSelection.maxToolCalls} calls · $
+                    {(activeSelection.executionBudgetUsd ?? 0.25).toFixed(2)}
+                  </dd>
+                </div>
+              )}
             </dl>
+
+            {activeSelection.mcpServers.length > 0 && (
+              <div>
+                <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted">
+                  Connected MCP
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeSelection.mcpServers.map((srv) => (
+                    <span
+                      key={srv}
+                      className="rounded-full border border-mint/30 bg-mint-bg px-2.5 py-0.5 font-mono text-[11px] text-mint"
+                    >
+                      {srv}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div>
               <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted">

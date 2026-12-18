@@ -5,3 +5,4 @@ dist/
 auth.json
 *.db
 *.sqlite
+*.DS_Store

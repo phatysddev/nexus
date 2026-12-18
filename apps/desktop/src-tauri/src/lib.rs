@@ -95,6 +95,7 @@ pub fn run() {
             commands::chat,
             commands::run_agent,
             commands::run_generative_agent,
+            commands::test_native_agent,
             commands::list_mcp_servers,
             commands::test_mcp_connection,
             commands::list_mcp_tools,

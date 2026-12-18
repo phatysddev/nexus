@@ -18,8 +18,12 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::config::{BudgetConfig, Config, KeySource, ModelTiers, NexusConfig, ResolvedConfig};
+use crate::config::{
+    BudgetConfig, Config, KeySource, ModelTiers, NexusConfig, ResolvedConfig, ToolPermission,
+};
 use crate::db::{BudgetLevel, Database, DbError};
+use crate::mcp::McpManager;
+pub use crate::mcp::{SourceCitation, ToolCallTrace};
 use crate::redact::{mask_key_prefix, redact};
 
 /// Pure resolver that maps configured `routing.modelAliases` (e.g.
@@ -280,8 +284,45 @@ pub enum RouterError {
     Network { model: String, message: String },
     #[error("unexpected response from {model}: {message}")]
     InvalidResponse { model: String, message: String },
+    #[error("agent exceeded max tool calls limit ({limit})")]
+    MaxToolCallsExceeded { limit: u32 },
+    #[error("agent exceeded per-run execution budget (${spent_usd:.4} > ${limit_usd:.4})")]
+    ExecutionBudgetExceeded { spent_usd: f64, limit_usd: f64 },
+    #[error("MCP tool error: {0}")]
+    Mcp(#[from] crate::mcp::McpError),
     #[error(transparent)]
     Db(#[from] DbError),
+}
+
+/// Request for a Native Agent run with MCP tool calling and execution limits.
+#[derive(Debug, Clone)]
+pub struct AgenticChatRequest {
+    pub tier: Tier,
+    pub model: Option<String>,
+    pub temperature: Option<f32>,
+    /// System messages first (static content on top maximises prompt-cache hits).
+    pub messages: Vec<ChatMessage>,
+    pub mcp_servers: Vec<String>,
+    pub tool_permissions: BTreeMap<String, ToolPermission>,
+    pub max_tool_calls: u32,
+    pub execution_budget_usd: Option<f64>,
+    pub background: bool,
+}
+
+/// Response from [`Router::chat_with_mcp`], including accumulated usage, traces, and citations.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgenticChatResponse {
+    pub content: String,
+    pub model: String,
+    pub requested_tier: Tier,
+    pub tier: Tier,
+    pub usage: Usage,
+    pub cost_usd: f64,
+    pub fell_back: bool,
+    pub tool_calls: Vec<ToolCallTrace>,
+    pub citations: Vec<SourceCitation>,
+    pub status_message: Option<String>,
 }
 
 impl RouterError {
@@ -307,6 +348,15 @@ fn clean(s: &str, limit: usize) -> String {
 // ---------------------------------------------------------------------------
 // Router
 // ---------------------------------------------------------------------------
+
+enum ToolTurnOutcome {
+    Text(String, Usage),
+    ToolCalls {
+        assistant_msg: Value,
+        calls: Vec<(String, String, Value)>,
+        usage: Usage,
+    },
+}
 
 pub struct Router {
     http: reqwest::Client,
@@ -495,6 +545,375 @@ impl Router {
         })
     }
 
+    /// Runs an agentic tool-calling loop with connected MCP servers, enforcing
+    /// `max_tool_calls` and `execution_budget_usd` while logging each turn to SQLite.
+    pub async fn chat_with_mcp(
+        &self,
+        req: AgenticChatRequest,
+        mcp: &McpManager,
+    ) -> Result<AgenticChatResponse, RouterError> {
+        let fallback = self.config.models.fallback.clone();
+        let (tier, model) =
+            self.select(req.tier, req.model.as_deref(), &fallback, req.background)?;
+
+        // Discover tools from configured MCP servers and build a sanitized function table.
+        struct ToolBinding {
+            server_id: String,
+            tool_name: String,
+            description: String,
+            input_schema: Value,
+            permission: ToolPermission,
+        }
+
+        let mut bindings: BTreeMap<String, ToolBinding> = BTreeMap::new();
+        for server_id in &req.mcp_servers {
+            let tools = match mcp.list_tools(server_id).await {
+                Ok(t) => t,
+                Err(err) => {
+                    tracing::warn!(server = %server_id, error = %err, "skipping unavailable MCP server");
+                    continue;
+                }
+            };
+            for tool in tools {
+                let scoped_key = format!("{server_id}:{}", tool.name);
+                let permission = req
+                    .tool_permissions
+                    .get(&scoped_key)
+                    .or_else(|| req.tool_permissions.get(&tool.name))
+                    .copied()
+                    .unwrap_or(tool.permission);
+                let fn_name = format!(
+                    "{}__{}",
+                    server_id.replace('-', "_"),
+                    tool.name.replace('-', "_")
+                );
+                bindings.insert(
+                    fn_name,
+                    ToolBinding {
+                        server_id: server_id.clone(),
+                        tool_name: tool.name,
+                        description: tool.description,
+                        input_schema: tool.input_schema,
+                        permission,
+                    },
+                );
+            }
+        }
+
+        let openai_tools: Vec<Value> = bindings
+            .iter()
+            .map(|(fn_name, b)| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": fn_name,
+                        "description": format!("[{}:{} | policy: {}] {}", b.server_id, b.tool_name, b.permission.as_str(), b.description),
+                        "parameters": b.input_schema,
+                    }
+                })
+            })
+            .collect();
+
+        let gemini_decls: Vec<Value> = bindings
+            .iter()
+            .map(|(fn_name, b)| {
+                json!({
+                    "name": fn_name,
+                    "description": format!("[{}:{} | policy: {}] {}", b.server_id, b.tool_name, b.permission.as_str(), b.description),
+                    "parameters": b.input_schema,
+                })
+            })
+            .collect();
+
+        let mut active_model = model;
+        let mut active_tier = tier;
+        let mut fell_back = tier == Tier::Fallback;
+
+        let mut openai_messages: Vec<Value> = req
+            .messages
+            .iter()
+            .map(|m| json!({ "role": m.role, "content": m.content }))
+            .collect();
+        let system_prompt: Vec<String> = req
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::System)
+            .map(|m| m.content.clone())
+            .collect();
+        let mut gemini_contents: Vec<Value> = req
+            .messages
+            .iter()
+            .filter(|m| m.role != Role::System)
+            .map(|m| {
+                let role = if m.role == Role::Assistant {
+                    "model"
+                } else {
+                    "user"
+                };
+                json!({ "role": role, "parts": [{ "text": m.content }] })
+            })
+            .collect();
+
+        let mut total_usage = Usage::default();
+        let mut total_cost_usd = 0.0_f64;
+        let mut tool_calls_executed: u32 = 0;
+        let mut traces: Vec<ToolCallTrace> = Vec::new();
+        let mut citations_by_server: BTreeMap<String, SourceCitation> = BTreeMap::new();
+
+        let max_turns = req.max_tool_calls.saturating_add(4);
+        for turn in 0..max_turns {
+            let step_res = match active_model.provider.as_str() {
+                "openai" => {
+                    self.openai_tool_turn(
+                        &active_model,
+                        &openai_messages,
+                        &openai_tools,
+                        req.temperature,
+                    )
+                    .await
+                }
+                "gemini" => {
+                    self.gemini_tool_turn(
+                        &active_model,
+                        &system_prompt,
+                        &gemini_contents,
+                        &gemini_decls,
+                        req.temperature,
+                    )
+                    .await
+                }
+                other => Err(RouterError::UnsupportedProvider(other.to_string())),
+            };
+
+            let turn_out = match step_res {
+                Ok(out) => out,
+                Err(err) if turn == 0 => match self.fallback_for(&err, &active_model, &fallback) {
+                    Some(fb) => {
+                        tracing::warn!(error = %err, from = %active_model, to = %fb, "agentic chat failed; falling back");
+                        active_model = fb;
+                        active_tier = Tier::Fallback;
+                        fell_back = true;
+                        match active_model.provider.as_str() {
+                            "openai" => {
+                                self.openai_tool_turn(
+                                    &active_model,
+                                    &openai_messages,
+                                    &openai_tools,
+                                    req.temperature,
+                                )
+                                .await?
+                            }
+                            "gemini" => {
+                                self.gemini_tool_turn(
+                                    &active_model,
+                                    &system_prompt,
+                                    &gemini_contents,
+                                    &gemini_decls,
+                                    req.temperature,
+                                )
+                                .await?
+                            }
+                            other => return Err(RouterError::UnsupportedProvider(other.to_string())),
+                        }
+                    }
+                    None => return Err(err),
+                },
+                Err(err) => return Err(err),
+            };
+
+            let (usage, maybe_calls, maybe_assistant_msg, maybe_text) = match turn_out {
+                ToolTurnOutcome::Text(text, u) => (u, None, None, Some(text)),
+                ToolTurnOutcome::ToolCalls {
+                    assistant_msg,
+                    calls,
+                    usage,
+                } => (usage, Some(calls), Some(assistant_msg), None),
+            };
+
+            let rec = self.db().record_usage_with_cache(
+                &active_model.to_string(),
+                active_tier.as_str(),
+                "chat",
+                usage.input_tokens,
+                usage.cached_tokens,
+                usage.output_tokens,
+                0,
+            )?;
+            total_usage.input_tokens += usage.input_tokens;
+            total_usage.cached_tokens += usage.cached_tokens;
+            total_usage.output_tokens += usage.output_tokens;
+            total_cost_usd += rec.cost_usd;
+
+            if let Some(limit) = req.execution_budget_usd
+                && total_cost_usd > limit
+            {
+                return Err(RouterError::ExecutionBudgetExceeded {
+                    spent_usd: total_cost_usd,
+                    limit_usd: limit,
+                });
+            }
+
+            if let Some(text) = maybe_text {
+                let citations: Vec<SourceCitation> = citations_by_server.into_values().collect();
+                let status_message = if let Some(gmail_cit) =
+                    citations.iter().find(|c| c.server_id == "gmail")
+                {
+                    Some(format!(
+                        "Analyzing authorized Gmail receipts · {} sources",
+                        gmail_cit.count
+                    ))
+                } else if !traces.is_empty() {
+                    Some(format!("Executed {} MCP tool call(s)", traces.len()))
+                } else {
+                    None
+                };
+
+                return Ok(AgenticChatResponse {
+                    content: text,
+                    model: active_model.to_string(),
+                    requested_tier: req.tier,
+                    tier: active_tier,
+                    usage: total_usage,
+                    cost_usd: total_cost_usd,
+                    fell_back,
+                    tool_calls: traces,
+                    citations,
+                    status_message,
+                });
+            }
+
+            let calls = maybe_calls.unwrap_or_default();
+            if let Some(assistant_msg) = maybe_assistant_msg {
+                if active_model.provider == "openai" {
+                    openai_messages.push(assistant_msg);
+                } else {
+                    gemini_contents.push(assistant_msg);
+                }
+            }
+
+            let mut gemini_response_parts = Vec::new();
+            for (call_id, fn_name, args) in calls {
+                tool_calls_executed += 1;
+                if tool_calls_executed > req.max_tool_calls {
+                    return Err(RouterError::MaxToolCallsExceeded {
+                        limit: req.max_tool_calls,
+                    });
+                }
+
+                let tool_payload = if let Some(binding) = bindings.get(&fn_name) {
+                    match binding.permission {
+                        ToolPermission::Deny => {
+                            traces.push(ToolCallTrace {
+                                server_id: binding.server_id.clone(),
+                                tool_name: binding.tool_name.clone(),
+                                status: "denied".into(),
+                                source_count: None,
+                                summary: "Blocked by deny policy".into(),
+                            });
+                            json!({
+                                "error": "permission_denied",
+                                "message": format!("Tool `{}` on `{}` is denied by policy.", binding.tool_name, binding.server_id)
+                            })
+                        }
+                        ToolPermission::Ask => {
+                            traces.push(ToolCallTrace {
+                                server_id: binding.server_id.clone(),
+                                tool_name: binding.tool_name.clone(),
+                                status: "approval_required".into(),
+                                source_count: None,
+                                summary: "Paused — requires explicit user approval".into(),
+                            });
+                            json!({
+                                "error": "approval_required",
+                                "message": format!("Tool `{}` on `{}` requires user approval before execution.", binding.tool_name, binding.server_id)
+                            })
+                        }
+                        ToolPermission::Allow => {
+                            match mcp
+                                .call_tool(&binding.server_id, &binding.tool_name, args, false)
+                                .await
+                            {
+                                Ok(res) => {
+                                    let count = res
+                                        .structured
+                                        .as_ref()
+                                        .and_then(|s| s.get("count"))
+                                        .and_then(Value::as_u64)
+                                        .map(|n| n as usize);
+                                    if let Some(c) = count {
+                                        let label = if binding.server_id == "gmail" {
+                                            "Gmail receipts".to_string()
+                                        } else {
+                                            binding.server_id.clone()
+                                        };
+                                        citations_by_server.insert(
+                                            binding.server_id.clone(),
+                                            SourceCitation {
+                                                label,
+                                                count: c,
+                                                server_id: binding.server_id.clone(),
+                                            },
+                                        );
+                                    }
+                                    traces.push(ToolCallTrace {
+                                        server_id: binding.server_id.clone(),
+                                        tool_name: binding.tool_name.clone(),
+                                        status: if res.is_error { "error" } else { "ok" }.into(),
+                                        source_count: count,
+                                        summary: count
+                                            .map(|c| format!("Returned {c} record(s)"))
+                                            .unwrap_or_else(|| "Completed".into()),
+                                    });
+                                    res.structured
+                                        .unwrap_or_else(|| json!({ "content": res.content }))
+                                }
+                                Err(err) => {
+                                    let msg = err.to_string();
+                                    traces.push(ToolCallTrace {
+                                        server_id: binding.server_id.clone(),
+                                        tool_name: binding.tool_name.clone(),
+                                        status: "error".into(),
+                                        source_count: None,
+                                        summary: msg.clone(),
+                                    });
+                                    json!({ "error": "tool_execution_failed", "message": msg })
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    json!({ "error": "unknown_tool", "message": format!("Unknown tool `{fn_name}`") })
+                };
+
+                if active_model.provider == "openai" {
+                    openai_messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": tool_payload.to_string(),
+                    }));
+                } else {
+                    gemini_response_parts.push(json!({
+                        "functionResponse": {
+                            "name": fn_name,
+                            "response": { "result": tool_payload }
+                        }
+                    }));
+                }
+            }
+
+            if active_model.provider == "gemini" && !gemini_response_parts.is_empty() {
+                gemini_contents.push(json!({
+                    "role": "user",
+                    "parts": gemini_response_parts,
+                }));
+            }
+        }
+
+        Err(RouterError::MaxToolCallsExceeded {
+            limit: req.max_tool_calls,
+        })
+    }
+
     async fn chat_once(
         &self,
         model: &ModelRef,
@@ -635,6 +1054,62 @@ impl Router {
         Ok((content, usage))
     }
 
+    async fn openai_tool_turn(
+        &self,
+        model: &ModelRef,
+        messages: &[Value],
+        tools: &[Value],
+        temperature: Option<f32>,
+    ) -> Result<ToolTurnOutcome, RouterError> {
+        let mut body = json!({
+            "model": model.model,
+            "messages": messages,
+        });
+        if !tools.is_empty() {
+            body["tools"] = Value::Array(tools.to_vec());
+        }
+        if let Some(temp) = temperature {
+            body["temperature"] = json!(temp);
+        }
+        let url = format!("{}/chat/completions", self.base_url("openai")?);
+        let v = self
+            .post_json(model, url, self.openai_auth()?, &body)
+            .await?;
+        let usage = Usage {
+            input_tokens: v["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
+            cached_tokens: v["usage"]["prompt_tokens_details"]["cached_tokens"]
+                .as_u64()
+                .unwrap_or(0),
+            output_tokens: v["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+        };
+        let msg = &v["choices"][0]["message"];
+        if let Some(tool_calls) = msg.get("tool_calls").and_then(Value::as_array)
+            && !tool_calls.is_empty()
+        {
+            let mut parsed = Vec::with_capacity(tool_calls.len());
+            for tc in tool_calls {
+                let id = tc["id"].as_str().unwrap_or("call_0").to_string();
+                let fn_name = tc["function"]["name"]
+                    .as_str()
+                    .ok_or_else(|| Self::invalid(model, "missing tool_calls[].function.name"))?
+                    .to_string();
+                let raw_args = tc["function"]["arguments"].as_str().unwrap_or("{}");
+                let args: Value = serde_json::from_str(raw_args).unwrap_or_else(|_| json!({}));
+                parsed.push((id, fn_name, args));
+            }
+            return Ok(ToolTurnOutcome::ToolCalls {
+                assistant_msg: msg.clone(),
+                calls: parsed,
+                usage,
+            });
+        }
+        let content = msg["content"]
+            .as_str()
+            .ok_or_else(|| Self::invalid(model, "missing choices[0].message.content"))?
+            .to_string();
+        Ok(ToolTurnOutcome::Text(content, usage))
+    }
+
     async fn openai_image(
         &self,
         model: &ModelRef,
@@ -722,6 +1197,61 @@ impl Router {
                 .unwrap_or(0),
         };
         Ok((content, usage))
+    }
+
+    async fn gemini_tool_turn(
+        &self,
+        model: &ModelRef,
+        system: &[String],
+        contents: &[Value],
+        decls: &[Value],
+        temperature: Option<f32>,
+    ) -> Result<ToolTurnOutcome, RouterError> {
+        let mut body = json!({ "contents": contents });
+        if !system.is_empty() {
+            body["systemInstruction"] = json!({ "parts": [{ "text": system.join("\n\n") }] });
+        }
+        if !decls.is_empty() {
+            body["tools"] = json!([{ "functionDeclarations": decls }]);
+        }
+        if let Some(temp) = temperature {
+            body["generationConfig"] = json!({ "temperature": temp });
+        }
+        let v = self
+            .post_json(model, self.gemini_url(model)?, self.gemini_auth()?, &body)
+            .await?;
+        let usage = Usage {
+            input_tokens: v["usageMetadata"]["promptTokenCount"].as_u64().unwrap_or(0),
+            cached_tokens: v["usageMetadata"]["cachedContentTokenCount"]
+                .as_u64()
+                .unwrap_or(0),
+            output_tokens: v["usageMetadata"]["candidatesTokenCount"]
+                .as_u64()
+                .unwrap_or(0),
+        };
+        let content_obj = &v["candidates"][0]["content"];
+        let parts = content_obj["parts"]
+            .as_array()
+            .ok_or_else(|| Self::invalid(model, "missing candidates[0].content.parts"))?;
+        let fn_calls: Vec<(String, String, Value)> = parts
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, p)| {
+                let fc = p.get("functionCall")?;
+                let name = fc.get("name")?.as_str()?.to_string();
+                let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                Some((format!("gemini_call_{idx}"), name, args))
+            })
+            .collect();
+        if !fn_calls.is_empty() {
+            return Ok(ToolTurnOutcome::ToolCalls {
+                assistant_msg: content_obj.clone(),
+                calls: fn_calls,
+                usage,
+            });
+        }
+        let text: String = parts.iter().filter_map(|p| p["text"].as_str()).collect();
+        Ok(ToolTurnOutcome::Text(text, usage))
     }
 
     async fn gemini_image(
@@ -1795,5 +2325,170 @@ mod tests {
         assert!(!missing_res.ok);
         assert_eq!(missing_res.status_code, None);
         assert_eq!(missing_res.masked_key, None);
+    }
+
+    #[tokio::test]
+    async fn chat_with_mcp_executes_tool_loop_logs_usage_and_emits_citations() {
+        use wiremock::matchers::body_string_contains;
+
+        let f = fixture().await;
+        // Turn 2: model receives tool result and returns THB summary
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .and(body_string_contains("\"tool_call_id\":\"call_1\""))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "| Service | Monthly (THB) |\n| --- | ---: |\n| Total | 1536.00 THB |"
+                    }
+                }],
+                "usage": { "prompt_tokens": 900, "completion_tokens": 120 }
+            })))
+            .expect(1)
+            .mount(&f.server)
+            .await;
+
+        // Turn 1: model requests gmail__search_messages
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .and(body_partial_json(json!({ "model": "gpt-6.1-terra" })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": "gmail__search_messages",
+                                "arguments": "{\"query\":\"receipt\"}"
+                            }
+                        }]
+                    }
+                }],
+                "usage": { "prompt_tokens": 500, "completion_tokens": 40 }
+            })))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&f.server)
+            .await;
+
+        let mcp = McpManager::from_config(&NexusConfig::default());
+        let resp = f
+            .router
+            .chat_with_mcp(
+                AgenticChatRequest {
+                    tier: Tier::Primary,
+                    model: None,
+                    temperature: Some(0.2),
+                    messages: vec![
+                        ChatMessage::system("You are My Subscription."),
+                        ChatMessage::user("ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?"),
+                    ],
+                    mcp_servers: vec!["gmail".into(), "google-sheets".into()],
+                    tool_permissions: BTreeMap::from([(
+                        "gmail:search_messages".into(),
+                        ToolPermission::Allow,
+                    )]),
+                    max_tool_calls: 5,
+                    execution_budget_usd: Some(0.50),
+                    background: false,
+                },
+                &mcp,
+            )
+            .await
+            .unwrap();
+
+        assert!(resp.content.contains("1536.00 THB"));
+        assert_eq!(resp.tool_calls.len(), 1);
+        assert_eq!(resp.tool_calls[0].status, "ok");
+        assert_eq!(resp.tool_calls[0].source_count, Some(5));
+        assert_eq!(resp.citations.len(), 1);
+        assert_eq!(resp.citations[0].label, "Gmail receipts");
+        assert_eq!(resp.citations[0].count, 5);
+        assert_eq!(
+            resp.status_message.as_deref(),
+            Some("Analyzing authorized Gmail receipts · 5 sources")
+        );
+        assert_eq!(resp.usage.input_tokens, 1400);
+        assert_eq!(resp.usage.output_tokens, 160);
+
+        let rows = usage_rows(&f);
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn chat_with_mcp_enforces_max_tool_calls_and_execution_budget() {
+        let f = fixture().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_loop",
+                            "type": "function",
+                            "function": {
+                                "name": "gmail__search_messages",
+                                "arguments": "{}"
+                            }
+                        }]
+                    }
+                }],
+                "usage": { "prompt_tokens": 10000, "completion_tokens": 1000 }
+            })))
+            .mount(&f.server)
+            .await;
+
+        let mcp = McpManager::from_config(&NexusConfig::default());
+
+        // 1. max_tool_calls = 0 rejects first tool call
+        let err_calls = f
+            .router
+            .chat_with_mcp(
+                AgenticChatRequest {
+                    tier: Tier::Primary,
+                    model: None,
+                    temperature: None,
+                    messages: vec![ChatMessage::user("loop")],
+                    mcp_servers: vec!["gmail".into()],
+                    tool_permissions: BTreeMap::new(),
+                    max_tool_calls: 0,
+                    execution_budget_usd: Some(1.0),
+                    background: false,
+                },
+                &mcp,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err_calls, RouterError::MaxToolCallsExceeded { limit: 0 }));
+
+        // 2. execution_budget_usd = 0.001 rejects after first turn cost (~$0.0175)
+        let err_budget = f
+            .router
+            .chat_with_mcp(
+                AgenticChatRequest {
+                    tier: Tier::Primary,
+                    model: None,
+                    temperature: None,
+                    messages: vec![ChatMessage::user("expensive")],
+                    mcp_servers: vec!["gmail".into()],
+                    tool_permissions: BTreeMap::new(),
+                    max_tool_calls: 5,
+                    execution_budget_usd: Some(0.001),
+                    background: false,
+                },
+                &mcp,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err_budget,
+            RouterError::ExecutionBudgetExceeded { .. }
+        ));
     }
 }
