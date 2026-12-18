@@ -101,6 +101,7 @@ export interface ChatOutput {
   model: string;
   requestedTier: string;
   tier: string;
+  brainSources: string[];
   inputTokens: number;
   cachedTokens: number;
   outputTokens: number;
@@ -117,6 +118,7 @@ export interface AgentRunOutput {
   enhancedPrompt: string | null;
   imageDataUrl: string | null;
   artifactPath: string | null;
+  brainSources: string[];
   inputTokens: number;
   cachedTokens: number;
   outputTokens: number;

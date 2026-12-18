@@ -12,7 +12,7 @@ use nexus_core::config::{Config, KeySource, ModelTiers, NexusPaths};
 use nexus_core::db::{BudgetStatus, Database};
 use nexus_core::redact::redact;
 use nexus_core::router::{
-    ChatMessage, ChatRequest, ImageRequest, Router, Tier, save_image_artifact,
+    ChatMessage, ChatRequest, ImageRequest, Router, Tier, resolve_image_model, save_image_artifact,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -133,6 +133,32 @@ fn auth_permissions_ok(auth_path: &Path) -> bool {
     }
 }
 
+struct PendingMessage<'a> {
+    conversation_id: &'a str,
+    role: &'a str,
+    content: &'a str,
+    model: Option<&'a str>,
+    agent: Option<&'a str>,
+    cost_usd: f64,
+}
+
+fn maybe_store_message(db: &Mutex<Database>, temporary: bool, msg: PendingMessage<'_>) {
+    if temporary {
+        return;
+    }
+    let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+    if let Err(e) = guard.insert_message(
+        msg.conversation_id,
+        msg.role,
+        msg.content,
+        msg.model,
+        msg.agent,
+        msg.cost_usd,
+    ) {
+        tracing::warn!(error = %err_str(e), "failed to store chat message");
+    }
+}
+
 fn build_memory_entry(brain: &Brain, doc: BrainDoc) -> Result<MemoryEntry, String> {
     let content = brain.read(&doc.path).map_err(err_str)?;
     let full_path = brain.resolve(&doc.path).map_err(err_str)?;
@@ -174,8 +200,18 @@ pub struct AgentSummary {
     pub source_path: String,
 }
 
-impl From<&Agent> for AgentSummary {
-    fn from(a: &Agent) -> Self {
+impl AgentSummary {
+    fn from_agent(a: &Agent, default_image_model: &str) -> Self {
+        let resolved_image_model = a
+            .meta
+            .image_model
+            .as_deref()
+            .map(|m| resolve_image_model(m).to_string())
+            .or_else(|| {
+                (a.archetype() == AgentArchetype::Generative)
+                    .then(|| resolve_image_model(default_image_model).to_string())
+            });
+
         Self {
             name: a.name.clone(),
             description: a.meta.description.clone(),
@@ -184,7 +220,7 @@ impl From<&Agent> for AgentSummary {
             tier: a.meta.tier.clone(),
             model: a.meta.model.clone(),
             prompt_enhancer_model: a.meta.prompt_enhancer_model.clone(),
-            image_model: a.meta.image_model.clone(),
+            image_model: resolved_image_model,
             style_prompt: a.meta.style_prompt.clone(),
             style_references: a.meta.style_references.clone(),
             brain: a.meta.brain.clone(),
@@ -277,6 +313,7 @@ pub struct ChatOutput {
     pub model: String,
     pub requested_tier: String,
     pub tier: String,
+    pub brain_sources: Vec<String>,
     pub input_tokens: u64,
     pub cached_tokens: u64,
     pub output_tokens: u64,
@@ -325,6 +362,7 @@ pub struct AgentRunOutput {
     pub enhanced_prompt: Option<String>,
     pub image_data_url: Option<String>,
     pub artifact_path: Option<String>,
+    pub brain_sources: Vec<String>,
     pub input_tokens: u64,
     pub cached_tokens: u64,
     pub output_tokens: u64,
@@ -381,7 +419,11 @@ pub fn list_agents(state: State<'_, AppState>) -> Result<Vec<AgentSummary>, Stri
     for err in errors {
         tracing::warn!(error = %err, "skipped invalid agent file");
     }
-    Ok(reg.list().map(AgentSummary::from).collect())
+    let default_image_model = &state.config.config.models.image_gen;
+    Ok(reg
+        .list()
+        .map(|a| AgentSummary::from_agent(a, default_image_model))
+        .collect())
 }
 
 #[tauri::command]
@@ -436,7 +478,10 @@ pub fn save_agent(
         AgentRegistry::save_agent(&state.config.paths.agents_dir(), &agent).map_err(err_str)?;
     let raw = std::fs::read_to_string(&saved_path).map_err(err_str)?;
     let reloaded = nexus_core::agents::parse_agent(&raw, &saved_path).map_err(err_str)?;
-    Ok(AgentSummary::from(&reloaded))
+    Ok(AgentSummary::from_agent(
+        &reloaded,
+        &state.config.config.models.image_gen,
+    ))
 }
 
 #[tauri::command]
@@ -602,9 +647,11 @@ pub async fn chat(state: State<'_, AppState>, input: ChatInput) -> Result<ChatOu
     };
 
     let mut messages = Vec::new();
+    let mut brain_sources = Vec::new();
     if let Ok(profile) = state.brain.read(PROFILE_DOC) {
         let trimmed = profile.trim();
         if !trimmed.is_empty() {
+            brain_sources.push(PROFILE_DOC.to_string());
             messages.push(ChatMessage::system(format!(
                 "You are NEXUS, a helpful personal AI assistant.\n\n<brain path=\"{PROFILE_DOC}\">\n{trimmed}\n</brain>"
             )));
@@ -612,24 +659,24 @@ pub async fn chat(state: State<'_, AppState>, input: ChatInput) -> Result<ChatOu
     }
     messages.extend(input.messages.iter().cloned());
 
-    if !input.temporary
-        && let Some(last_user) = input
-            .messages
-            .iter()
-            .rev()
-            .find(|m| matches!(m.role, nexus_core::router::Role::User))
+    if let Some(last_user) = input
+        .messages
+        .iter()
+        .rev()
+        .find(|m| matches!(m.role, nexus_core::router::Role::User))
     {
-        let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(e) = db.insert_message(
-            &input.conversation_id,
-            "user",
-            &last_user.content,
-            None,
-            None,
-            0.0,
-        ) {
-            tracing::warn!(error = %err_str(e), "failed to store user chat message");
-        }
+        maybe_store_message(
+            &state.db,
+            input.temporary,
+            PendingMessage {
+                conversation_id: &input.conversation_id,
+                role: "user",
+                content: &last_user.content,
+                model: None,
+                agent: None,
+                cost_usd: 0.0,
+            },
+        );
     }
 
     let mut req = ChatRequest::new(tier, messages);
@@ -637,25 +684,25 @@ pub async fn chat(state: State<'_, AppState>, input: ChatInput) -> Result<ChatOu
 
     let resp = state.router.chat(req).await.map_err(err_str)?;
 
-    if !input.temporary {
-        let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(e) = db.insert_message(
-            &input.conversation_id,
-            "assistant",
-            &resp.content,
-            Some(&resp.model),
-            None,
-            resp.cost_usd,
-        ) {
-            tracing::warn!(error = %err_str(e), "failed to store assistant chat message");
-        }
-    }
+    maybe_store_message(
+        &state.db,
+        input.temporary,
+        PendingMessage {
+            conversation_id: &input.conversation_id,
+            role: "assistant",
+            content: &resp.content,
+            model: Some(&resp.model),
+            agent: None,
+            cost_usd: resp.cost_usd,
+        },
+    );
 
     Ok(ChatOutput {
         content: resp.content,
         model: resp.model,
         requested_tier: resp.requested_tier.as_str().to_string(),
         tier: resp.tier.as_str().to_string(),
+        brain_sources,
         input_tokens: resp.usage.input_tokens,
         cached_tokens: resp.usage.cached_tokens,
         output_tokens: resp.usage.output_tokens,
@@ -686,6 +733,11 @@ async fn execute_generative_pipeline(
         .brain
         .or_else(|| loaded_agent.as_ref().map(|a| a.meta.brain.clone()))
         .unwrap_or_default();
+    let brain_sources: Vec<String> = brain_docs
+        .iter()
+        .filter(|doc| state.brain.exists(doc))
+        .cloned()
+        .collect();
     let brain_ctx = state.brain.context_for(&brain_docs).map_err(err_str)?;
 
     let system_prompt = input
@@ -708,20 +760,19 @@ async fn execute_generative_pipeline(
     messages.extend(input.history.iter().cloned());
     messages.push(ChatMessage::user(&input.prompt));
 
-    if !input.temporary
-        && let Some(conv_id) = input.conversation_id.as_deref()
-    {
-        let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(e) = db.insert_message(
-            conv_id,
-            "user",
-            &input.prompt,
-            None,
-            Some(&agent_label),
-            0.0,
-        ) {
-            tracing::warn!(error = %err_str(e), "failed to store generative user message");
-        }
+    if let Some(conv_id) = input.conversation_id.as_deref() {
+        maybe_store_message(
+            &state.db,
+            input.temporary,
+            PendingMessage {
+                conversation_id: conv_id,
+                role: "user",
+                content: &input.prompt,
+                model: None,
+                agent: Some(&agent_label),
+                cost_usd: 0.0,
+            },
+        );
     }
 
     let enhancer_model = input
@@ -798,20 +849,19 @@ async fn execute_generative_pipeline(
         img.model, enhanced.model
     );
 
-    if !input.temporary
-        && let Some(conv_id) = input.conversation_id.as_deref()
-    {
-        let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(e) = db.insert_message(
-            conv_id,
-            "assistant",
-            &reply_text,
-            Some(&img.model),
-            Some(&agent_label),
-            total_cost,
-        ) {
-            tracing::warn!(error = %err_str(e), "failed to store generative assistant message");
-        }
+    if let Some(conv_id) = input.conversation_id.as_deref() {
+        maybe_store_message(
+            &state.db,
+            input.temporary,
+            PendingMessage {
+                conversation_id: conv_id,
+                role: "assistant",
+                content: &reply_text,
+                model: Some(&img.model),
+                agent: Some(&agent_label),
+                cost_usd: total_cost,
+            },
+        );
     }
 
     Ok(AgentRunOutput {
@@ -823,6 +873,7 @@ async fn execute_generative_pipeline(
         enhanced_prompt: Some(final_prompt),
         image_data_url: Some(data_url),
         artifact_path: Some(artifact_str),
+        brain_sources,
         input_tokens: enhanced.usage.input_tokens,
         cached_tokens: enhanced.usage.cached_tokens,
         output_tokens: enhanced.usage.output_tokens,
@@ -868,6 +919,13 @@ pub async fn run_agent(
         .await;
     }
 
+    let brain_sources: Vec<String> = agent
+        .meta
+        .brain
+        .iter()
+        .filter(|doc| state.brain.exists(doc))
+        .cloned()
+        .collect();
     let brain_ctx = state
         .brain
         .context_for(&agent.meta.brain)
@@ -888,19 +946,18 @@ pub async fn run_agent(
     messages.extend(input.history.iter().cloned());
     messages.push(ChatMessage::user(&input.prompt));
 
-    if !input.temporary {
-        let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(e) = db.insert_message(
-            &input.conversation_id,
-            "user",
-            &input.prompt,
-            None,
-            Some(&agent.name),
-            0.0,
-        ) {
-            tracing::warn!(error = %err_str(e), "failed to store agent user message");
-        }
-    }
+    maybe_store_message(
+        &state.db,
+        input.temporary,
+        PendingMessage {
+            conversation_id: &input.conversation_id,
+            role: "user",
+            content: &input.prompt,
+            model: None,
+            agent: Some(&agent.name),
+            cost_usd: 0.0,
+        },
+    );
 
     let tier = agent
         .meta
@@ -912,19 +969,18 @@ pub async fn run_agent(
     req.model = agent.meta.model.clone();
     let resp = state.router.chat(req).await.map_err(err_str)?;
 
-    if !input.temporary {
-        let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(e) = db.insert_message(
-            &input.conversation_id,
-            "assistant",
-            &resp.content,
-            Some(&resp.model),
-            Some(&agent.name),
-            resp.cost_usd,
-        ) {
-            tracing::warn!(error = %err_str(e), "failed to store agent assistant message");
-        }
-    }
+    maybe_store_message(
+        &state.db,
+        input.temporary,
+        PendingMessage {
+            conversation_id: &input.conversation_id,
+            role: "assistant",
+            content: &resp.content,
+            model: Some(&resp.model),
+            agent: Some(&agent.name),
+            cost_usd: resp.cost_usd,
+        },
+    );
 
     Ok(AgentRunOutput {
         agent: agent.name,
@@ -935,10 +991,70 @@ pub async fn run_agent(
         enhanced_prompt: None,
         image_data_url: None,
         artifact_path: None,
+        brain_sources,
         input_tokens: resp.usage.input_tokens,
         cached_tokens: resp.usage.cached_tokens,
         output_tokens: resp.usage.output_tokens,
         cost_usd: resp.cost_usd,
         fell_back: resp.fell_back,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn temporary_chat_skips_database_persistence() {
+        let db = Mutex::new(Database::open_in_memory().unwrap());
+
+        maybe_store_message(
+            &db,
+            true,
+            PendingMessage {
+                conversation_id: "conv-temp",
+                role: "user",
+                content: "secret ephemeral message",
+                model: None,
+                agent: None,
+                cost_usd: 0.0,
+            },
+        );
+        assert_eq!(db.lock().unwrap().message_count().unwrap(), 0);
+
+        maybe_store_message(
+            &db,
+            false,
+            PendingMessage {
+                conversation_id: "conv-saved",
+                role: "user",
+                content: "persisted message",
+                model: None,
+                agent: Some("pixel-gen-style"),
+                cost_usd: 0.0,
+            },
+        );
+        assert_eq!(db.lock().unwrap().message_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn agent_summary_resolves_retired_image_model() {
+        let agent = Agent {
+            name: "pixel-gen-style".into(),
+            meta: AgentFrontmatter {
+                image_model: Some("openai/gpt-image-1".into()),
+                archetype: Some(AgentArchetype::Generative),
+                ..Default::default()
+            },
+            system_prompt: String::new(),
+            source: PathBuf::from("pixel-gen-style.md"),
+        };
+
+        let summary = AgentSummary::from_agent(&agent, "openai/gpt-image-2.5-sunburst");
+        assert_eq!(
+            summary.image_model.as_deref(),
+            Some("openai/gpt-image-2.5-sunburst")
+        );
+    }
 }

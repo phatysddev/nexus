@@ -2,13 +2,17 @@ import { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   AtSign,
+  BookOpen,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   ExternalLink,
   EyeOff,
   FolderOpen,
   ImageIcon,
   Paperclip,
+  RefreshCw,
   RotateCcw,
   Sparkles,
   X,
@@ -29,6 +33,7 @@ interface UiMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  sourcePrompt?: string;
   agent?: string;
   model?: string;
   tier?: string;
@@ -36,6 +41,7 @@ interface UiMessage {
   enhancedPrompt?: string | null;
   imageDataUrl?: string | null;
   artifactPath?: string | null;
+  brainSources?: string[];
   inputTokens?: number;
   cachedTokens?: number;
   outputTokens?: number;
@@ -70,6 +76,7 @@ export function ChatView({
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [previewImage, setPreviewImage] = useState<{
     url: string;
     title: string;
@@ -79,6 +86,21 @@ export function ChatView({
   const inTauri = isTauriRuntime();
   const activeAgent = agents.find((a) => a.name === selectedAgent) ?? null;
   const enabledAgents = agents.filter((a) => a.enabled);
+
+  // Match the header pill to the exact resolved image model used by router.rs
+  // (preferring the latest executed imageModel for the active agent if a fallback occurred).
+  const latestActiveRunImageModel = activeAgent
+    ? [...messages]
+        .reverse()
+        .find(
+          (m) =>
+            m.role === "assistant" &&
+            m.agent === activeAgent.name &&
+            Boolean(m.imageModel),
+        )?.imageModel
+    : null;
+  const headerImageModel =
+    latestActiveRunImageModel ?? activeAgent?.imageModel ?? null;
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -144,6 +166,7 @@ export function ChatView({
           {
             id: newId(),
             role: "assistant",
+            sourcePrompt: prompt,
             agent: res.agent,
             content: res.content,
             model: res.model,
@@ -152,6 +175,7 @@ export function ChatView({
             enhancedPrompt: res.enhancedPrompt,
             imageDataUrl: res.imageDataUrl,
             artifactPath: res.artifactPath,
+            brainSources: res.brainSources,
             inputTokens: res.inputTokens,
             cachedTokens: res.cachedTokens,
             outputTokens: res.outputTokens,
@@ -172,10 +196,12 @@ export function ChatView({
           {
             id: newId(),
             role: "assistant",
+            sourcePrompt: prompt,
             agent: res.agent,
             content: res.content,
             model: res.model,
             tier: res.tier,
+            brainSources: res.brainSources,
             inputTokens: res.inputTokens,
             cachedTokens: res.cachedTokens,
             outputTokens: res.outputTokens,
@@ -195,9 +221,11 @@ export function ChatView({
           {
             id: newId(),
             role: "assistant",
+            sourcePrompt: prompt,
             content: res.content,
             model: res.model,
             tier: res.tier,
+            brainSources: res.brainSources,
             inputTokens: res.inputTokens,
             cachedTokens: res.cachedTokens,
             outputTokens: res.outputTokens,
@@ -235,6 +263,18 @@ export function ChatView({
     }
   }
 
+  async function handleCopyPath(msgId: string, path: string) {
+    try {
+      await navigator.clipboard.writeText(path);
+      setCopiedId(msgId);
+      window.setTimeout(() => {
+        setCopiedId((cur) => (cur === msgId ? null : cur));
+      }, 2000);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-canvas">
       {/* Agent Status Bar */}
@@ -250,10 +290,10 @@ export function ChatView({
               {activeAgent.archetype}
             </span>
           )}
-          {activeAgent?.imageModel && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-mint-bg px-2 py-0.5 text-[11px] font-medium text-mint">
+          {headerImageModel && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-mint-bg px-2 py-0.5 font-mono text-[11px] font-medium text-mint">
               <ImageIcon className="h-3 w-3" strokeWidth={1.75} />
-              {activeAgent.imageModel}
+              {headerImageModel}
             </span>
           )}
           <span className="hidden truncate text-xs text-muted sm:inline">
@@ -317,7 +357,7 @@ export function ChatView({
                 <p className="mx-auto mt-1.5 max-w-md text-[13px] leading-relaxed text-secondary">
                   {temporaryChat
                     ? "Temporary Chat is active. Messages in this thread will not be persisted to SQLite or Personal Brain."
-                    : activeAgent?.imageModel
+                    : headerImageModel
                       ? "Enhances prompts with your Art Bible, generates assets via your configured image model, and saves PNG artifacts locally."
                       : "Routes across OpenAI & Gemini with Personal Brain context, prompt caching, and monthly budget enforcement."}
                 </p>
@@ -352,11 +392,16 @@ export function ChatView({
                 );
               }
 
+              const pipelineLabel = msg.imageModel
+                ? `${msg.model ?? "-"} → ${msg.imageModel}`
+                : (msg.model ?? "-");
+              const isCopied = copiedId === msg.id;
+
               return (
                 <div key={msg.id} className="space-y-2.5">
                   {/* Agent Routing Banner */}
                   {(msg.agent || msg.model) && (
-                    <div className="inline-flex items-center gap-2 rounded-full border border-border-subtle bg-surface px-3 py-1 text-[11px] text-secondary">
+                    <div className="inline-flex flex-wrap items-center gap-2 rounded-full border border-border-subtle bg-surface px-3 py-1 text-[11px] text-secondary">
                       <Sparkles className="h-3 w-3 text-mint" strokeWidth={1.75} />
                       <span>
                         {msg.agent
@@ -403,121 +448,197 @@ export function ChatView({
                         </div>
 
                         <div className="space-y-2.5 border-t border-border-subtle bg-surface px-3.5 py-3 text-xs">
-                          {msg.enhancedPrompt && (
-                            <details className="group text-secondary">
-                              <summary className="cursor-pointer select-none font-medium text-primary hover:text-mint">
-                                Enhanced prompt
-                              </summary>
-                              <p className="mt-1.5 leading-relaxed text-secondary">
-                                {msg.enhancedPrompt}
-                              </p>
-                            </details>
+                          {msg.artifactPath && (
+                            <div
+                              className="truncate font-mono text-[11px] text-muted"
+                              title={msg.artifactPath}
+                            >
+                              {msg.artifactPath}
+                            </div>
                           )}
 
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            {msg.artifactPath ? (
-                              <span
-                                className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted"
-                                title={msg.artifactPath}
-                              >
-                                {msg.artifactPath}
-                              </span>
-                            ) : (
-                              <span className="text-[11px] text-muted">
-                                In-memory preview
-                              </span>
-                            )}
-
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setPreviewImage({
-                                    url: msg.imageDataUrl!,
-                                    title:
-                                      msg.enhancedPrompt ?? "Generated Artifact",
-                                  })
-                                }
-                                className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-secondary transition-colors hover:border-border-strong hover:text-primary"
-                              >
-                                <ExternalLink
-                                  className="h-3 w-3"
-                                  strokeWidth={1.75}
-                                />
-                                Open preview
-                              </button>
-
+                            <div className="flex flex-wrap items-center gap-1.5">
                               {msg.artifactPath && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleReveal(msg.artifactPath!)
+                                    }
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-secondary transition-colors hover:border-border-strong hover:text-primary"
+                                  >
+                                    <FolderOpen
+                                      className="h-3 w-3 text-mint"
+                                      strokeWidth={1.75}
+                                    />
+                                    Open folder
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleCopyPath(
+                                        msg.id,
+                                        msg.artifactPath!,
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-secondary transition-colors hover:border-border-strong hover:text-primary"
+                                  >
+                                    {isCopied ? (
+                                      <Check
+                                        className="h-3 w-3 text-mint"
+                                        strokeWidth={1.75}
+                                      />
+                                    ) : (
+                                      <Copy
+                                        className="h-3 w-3"
+                                        strokeWidth={1.75}
+                                      />
+                                    )}
+                                    {isCopied ? "Copied" : "Copy path"}
+                                  </button>
+                                </>
+                              )}
+
+                              {msg.sourcePrompt && (
                                 <button
                                   type="button"
-                                  onClick={() => void handleReveal(msg.artifactPath!)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-secondary transition-colors hover:border-border-strong hover:text-primary"
+                                  disabled={sending}
+                                  onClick={() =>
+                                    void submitPrompt(msg.sourcePrompt!)
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-secondary transition-colors hover:border-border-strong hover:text-primary disabled:opacity-50"
                                 >
-                                  <FolderOpen
+                                  <RefreshCw
                                     className="h-3 w-3"
                                     strokeWidth={1.75}
                                   />
-                                  Reveal
+                                  Regenerate
                                 </button>
                               )}
                             </div>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewImage({
+                                  url: msg.imageDataUrl!,
+                                  title:
+                                    msg.enhancedPrompt ?? "Generated Artifact",
+                                })
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-secondary transition-colors hover:border-border-strong hover:text-primary"
+                            >
+                              <ExternalLink
+                                className="h-3 w-3"
+                                strokeWidth={1.75}
+                              />
+                              Open preview
+                            </button>
                           </div>
                         </div>
                       </div>
                     )}
 
-                    {/* Collapsible Cost / Usage Execution Summary */}
-                    {(msg.model || msg.costUsd !== undefined) && (
-                      <details className="group mt-3 border-t border-border-subtle pt-2.5 text-[11px] text-secondary">
-                        <summary className="flex cursor-pointer list-none items-center gap-1.5 select-none text-muted hover:text-secondary">
-                          <ChevronRight
-                            className="h-3.5 w-3.5 transition-transform group-open:rotate-90"
-                            strokeWidth={1.75}
-                          />
-                          <span>Agent execution summary</span>
-                          {msg.costUsd !== undefined && (
-                            <span className="ml-auto font-mono text-secondary tabular-nums">
-                              ${msg.costUsd.toFixed(4)}
-                            </span>
-                          )}
-                        </summary>
-                        <div className="mt-2 grid grid-cols-2 gap-2 rounded-lg border border-border-subtle bg-canvas p-2.5 sm:grid-cols-4">
+                    {/* Collapsible Agent execution summary */}
+                    <details className="group mt-3 border-t border-border-subtle pt-2.5 text-[11px] text-secondary">
+                      <summary className="flex cursor-pointer list-none items-center gap-1.5 select-none text-muted hover:text-secondary">
+                        <ChevronRight
+                          className="h-3.5 w-3.5 transition-transform group-open:rotate-90"
+                          strokeWidth={1.75}
+                        />
+                        <span className="font-medium">
+                          Agent execution summary
+                        </span>
+                        <span className="truncate font-mono text-[10px] text-muted">
+                          {pipelineLabel}
+                        </span>
+                        {msg.costUsd !== undefined && (
+                          <span className="ml-auto shrink-0 font-mono text-secondary tabular-nums">
+                            ${msg.costUsd.toFixed(4)}
+                          </span>
+                        )}
+                      </summary>
+
+                      <div className="mt-2.5 space-y-3 rounded-lg border border-border-subtle bg-canvas p-3">
+                        {/* Model Pipeline, Tier, Tokens & Cost */}
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
                           <div>
-                            <div className="text-[10px] uppercase text-muted">
-                              Model
+                            <div className="text-[10px] uppercase tracking-wider text-muted">
+                              Model Pipeline
                             </div>
-                            <div className="truncate font-mono text-primary">
-                              {msg.imageModel ?? msg.model ?? "-"}
+                            <div className="mt-0.5 break-all font-mono text-primary">
+                              {pipelineLabel}
                             </div>
                           </div>
                           <div>
-                            <div className="text-[10px] uppercase text-muted">
+                            <div className="text-[10px] uppercase tracking-wider text-muted">
                               Tier
                             </div>
-                            <div className="font-mono text-primary">
+                            <div className="mt-0.5 font-mono text-primary">
                               {msg.tier ?? "primary"}
                             </div>
                           </div>
                           <div>
-                            <div className="text-[10px] uppercase text-muted">
+                            <div className="text-[10px] uppercase tracking-wider text-muted">
                               Tokens (In / Cached / Out)
                             </div>
-                            <div className="font-mono text-primary tabular-nums">
+                            <div className="mt-0.5 font-mono text-primary tabular-nums">
                               {msg.inputTokens ?? 0} / {msg.cachedTokens ?? 0} /{" "}
                               {msg.outputTokens ?? 0}
                             </div>
                           </div>
                           <div>
-                            <div className="text-[10px] uppercase text-muted">
-                              Cost (USD)
+                            <div className="text-[10px] uppercase tracking-wider text-muted">
+                              Est. Cost (USD)
                             </div>
-                            <div className="font-mono text-mint tabular-nums">
+                            <div className="mt-0.5 font-mono text-mint tabular-nums">
                               ${(msg.costUsd ?? 0).toFixed(5)}
                             </div>
                           </div>
                         </div>
-                      </details>
-                    )}
+
+                        {/* Referenced Personal Brain Citation Chips */}
+                        <div className="border-t border-border-subtle pt-2.5">
+                          <div className="mb-1.5 text-[10px] uppercase tracking-wider text-muted">
+                            Referenced Personal Brain
+                          </div>
+                          {msg.brainSources && msg.brainSources.length > 0 ? (
+                            <div className="flex flex-wrap gap-1.5">
+                              {msg.brainSources.map((src) => (
+                                <span
+                                  key={src}
+                                  className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-surface px-2.5 py-0.5 font-mono text-[11px] text-secondary"
+                                >
+                                  <BookOpen
+                                    className="h-3 w-3 text-mint"
+                                    strokeWidth={1.75}
+                                  />
+                                  {src}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-muted">
+                              No Personal Brain files referenced
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Enhanced Image Prompt */}
+                        {msg.enhancedPrompt && (
+                          <div className="border-t border-border-subtle pt-2.5">
+                            <div className="mb-1 text-[10px] uppercase tracking-wider text-muted">
+                              Enhanced Image Prompt
+                            </div>
+                            <p className="leading-relaxed text-secondary">
+                              {msg.enhancedPrompt}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    </details>
                   </div>
                 </div>
               );
@@ -528,8 +649,8 @@ export function ChatView({
             <div className="inline-flex items-center gap-2 rounded-xl border border-border-subtle bg-surface px-4 py-2.5 text-xs text-secondary">
               <span className="h-2 w-2 animate-pulse rounded-full bg-mint" />
               <span>
-                {activeAgent?.imageModel
-                  ? `Running @${activeAgent.name} (enhancing prompt & generating image)…`
+                {headerImageModel
+                  ? `Running @${activeAgent?.name} via ${headerImageModel}…`
                   : "Routing request…"}
               </span>
             </div>

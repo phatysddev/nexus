@@ -28,19 +28,28 @@ const RETIRED_OPENAI_IMAGE_MODEL: &str = "openai/gpt-image-1";
 const REPLACEMENT_OPENAI_IMAGE_MODEL: &str = "openai/gpt-image-2.5-sunburst";
 const ERROR_BODY_LIMIT: usize = 500;
 
-/// Maps retired image models (e.g. `openai/gpt-image-1`) to their active successor
-/// so pre-existing local configs and agent markdown files keep working.
-fn normalize_image_model(model: &str) -> &str {
+/// Pure resolver that maps retired image models (e.g. `openai/gpt-image-1`)
+/// to their active successor without side effects.
+pub fn resolve_image_model(model: &str) -> &str {
     if model == RETIRED_OPENAI_IMAGE_MODEL {
-        tracing::warn!(
-            from = model,
-            to = REPLACEMENT_OPENAI_IMAGE_MODEL,
-            "remapping retired OpenAI image model"
-        );
         REPLACEMENT_OPENAI_IMAGE_MODEL
     } else {
         model
     }
+}
+
+/// Maps retired image models (e.g. `openai/gpt-image-1`) to their active successor
+/// and logs a warning so pre-existing local configs and agent markdown files keep working.
+fn normalize_image_model(model: &str) -> &str {
+    let resolved = resolve_image_model(model);
+    if resolved != model {
+        tracing::warn!(
+            from = model,
+            to = resolved,
+            "remapping retired OpenAI image model"
+        );
+    }
+    resolved
 }
 
 // ---------------------------------------------------------------------------
