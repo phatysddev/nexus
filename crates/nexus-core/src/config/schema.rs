@@ -108,6 +108,9 @@ pub struct NexusConfig {
     /// Desktop auto-updater channel and startup behavior.
     #[serde(default)]
     pub updates: UpdateConfig,
+    /// Generative image & Asset Variants configuration.
+    #[serde(default)]
+    pub generative: GenerativeConfig,
 }
 
 impl Default for NexusConfig {
@@ -166,6 +169,7 @@ impl Default for NexusConfig {
             orchestrator: Default::default(),
             memory: MemoryConfig::default(),
             updates: UpdateConfig::default(),
+            generative: GenerativeConfig::default(),
         }
     }
 }
@@ -203,6 +207,11 @@ impl NexusConfig {
                     .or_insert(cap);
             }
         }
+        self.governance
+            .action_matrix
+            .entry("transferPrivateReferenceImages".into())
+            .or_insert(ToolPermission::Ask);
+        self.generative.default_variant_count = self.generative.default_variant_count.clamp(1, 6);
     }
 
     /// Resolves the trimmed base URL for `provider`, falling back to built-in defaults.
@@ -560,7 +569,41 @@ pub fn default_action_matrix() -> BTreeMap<String, ToolPermission> {
         ("git_operations".into(), ToolPermission::Ask),
         ("external_cloud_read".into(), ToolPermission::Allow),
         ("external_cloud_write".into(), ToolPermission::Ask),
+        ("transferPrivateReferenceImages".into(), ToolPermission::Ask),
     ])
+}
+
+fn default_max_reference_image_bytes() -> u64 {
+    10_485_760
+}
+
+fn default_variant_count() -> u8 {
+    4
+}
+
+/// Generative Asset Variants & Reference Image pipeline settings (`generative`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct GenerativeConfig {
+    /// Maximum allowed reference image size in bytes (default 10 MiB).
+    #[serde(default = "default_max_reference_image_bytes")]
+    pub max_reference_image_bytes: u64,
+    /// Default number of variants generated per run (clamped 1..=6).
+    #[serde(default = "default_variant_count")]
+    pub default_variant_count: u8,
+    /// Strip EXIF/metadata chunks from local reference images prior to cloud upload.
+    #[serde(default = "default_true")]
+    pub strip_exif_on_upload: bool,
+}
+
+impl Default for GenerativeConfig {
+    fn default() -> Self {
+        Self {
+            max_reference_image_bytes: default_max_reference_image_bytes(),
+            default_variant_count: default_variant_count(),
+            strip_exif_on_upload: true,
+        }
+    }
 }
 
 /// Global Governed Autonomy policy and action permission matrix.

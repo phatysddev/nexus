@@ -111,6 +111,80 @@ impl ExecutionRuntime {
     }
 }
 
+/// Privacy tier for stored reference images (`private` gates cloud upload via Approval Gate).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ReferencePrivacyTier {
+    #[default]
+    Private,
+    Public,
+}
+
+impl ReferencePrivacyTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Private => "private",
+            Self::Public => "public",
+        }
+    }
+}
+
+/// Style fidelity mode for generative Asset Variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum VariantFidelity {
+    Strict,
+    #[default]
+    Balanced,
+    Creative,
+}
+
+impl VariantFidelity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Balanced => "balanced",
+            Self::Creative => "creative",
+        }
+    }
+}
+
+/// Stored reference image metadata attached to a Generative Agent.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", default)]
+pub struct ReferenceImageEntry {
+    pub id: String,
+    pub filename: String,
+    pub relative_path: String,
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub sha256: String,
+    #[serde(default)]
+    pub privacy_tier: ReferencePrivacyTier,
+}
+
+/// Default settings for Generative Agent `asset_variants` runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", default)]
+pub struct VariantDefaults {
+    pub count: u8,
+    pub fidelity: VariantFidelity,
+    pub preserve_palette: bool,
+    pub aspect_ratio: String,
+}
+
+impl Default for VariantDefaults {
+    fn default() -> Self {
+        Self {
+            count: 4,
+            fidelity: VariantFidelity::Balanced,
+            preserve_palette: true,
+            aspect_ratio: "1:1 (1024x1024)".into(),
+        }
+    }
+}
+
 /// Session isolation lifecycle strategy for external agent runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -242,6 +316,15 @@ pub struct AgentFrontmatter {
     /// Monthly generation budget cap note.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation_budget_cap: Option<String>,
+    /// Stored reference images for generative `asset_variants` / style-guided generation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_images: Vec<ReferenceImageEntry>,
+    /// Default parameters for generative `asset_variants` runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_defaults: Option<VariantDefaults>,
+    /// Policy gating transfer of `private` reference images to cloud models (`allow`, `ask`, `deny`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_transfer_policy: Option<ToolPermission>,
     /// External agent adapter (`codex`, `claude_code`, `antigravity`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adapter: Option<ExternalAdapterKind>,

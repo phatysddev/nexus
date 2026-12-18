@@ -6,8 +6,23 @@ export function StylePreview({ model }: { model: GenerativeAgentWizardModel }) {
   const {
     step, category, description, outputType,
     imageModel, enhancerModel, stylePrompt, outputFormat,
-    backgroundMode, refImagePolicy, normalizedSlug, artifactFolder,
+    backgroundMode, refImagePolicy, referenceTransferPolicy,
+    referenceImages, primaryReferenceId, referencePreviews,
+    normalizedSlug, artifactFolder,
   } = model;
+  const primaryRef =
+    referenceImages.find((r) => r.id === primaryReferenceId) ??
+    referenceImages[0] ??
+    null;
+  const primaryPreviewUrl = primaryRef
+    ? referencePreviews[primaryRef.id] ?? null
+    : null;
+  const transferBadgePolicy =
+    referenceTransferPolicy === "allow"
+      ? "allowed"
+      : referenceTransferPolicy === "deny"
+        ? "denied"
+        : "ask";
   return (
     <aside className="hidden w-[320px] shrink-0 overflow-y-auto border-l border-border-subtle bg-surface p-5 lg:block">
       <div className="space-y-4">
@@ -37,6 +52,24 @@ export function StylePreview({ model }: { model: GenerativeAgentWizardModel }) {
           <p className="mt-3 text-xs leading-relaxed text-secondary">
             {description || "No description yet."}
           </p>
+
+          {step !== 2 && (
+            <div className="mt-3 overflow-hidden rounded-lg border border-border-subtle bg-surface">
+              {primaryPreviewUrl ? (
+                <img
+                  src={primaryPreviewUrl}
+                  alt={primaryRef?.filename ?? "Primary style preview"}
+                  className="h-28 w-full object-contain bg-[radial-gradient(#1F262E_1px,transparent_1px)] [background-size:10px_10px]"
+                />
+              ) : (
+                <div className="flex h-20 items-center justify-center bg-[radial-gradient(#1F262E_1px,transparent_1px)] [background-size:10px_10px] text-[11px] text-muted">
+                  {primaryRef
+                    ? `Reference: ${primaryRef.filename} (${primaryRef.width}×${primaryRef.height})`
+                    : "Pixel-art default preview"}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="mt-3 space-y-1.5 border-t border-border-subtle pt-3 text-[11px]">
             <div className="flex justify-between gap-2">
@@ -79,6 +112,7 @@ export function StylePreview({ model }: { model: GenerativeAgentWizardModel }) {
           <div className="mt-2.5 flex flex-wrap gap-1.5">
             <PolicyBadge policy="allowed" />
             <PolicyBadge policy={refImagePolicy} />
+            <PolicyBadge policy={transferBadgePolicy} />
           </div>
         </div>
       </div>

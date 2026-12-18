@@ -2,6 +2,7 @@ import { Check, Copy, ExternalLink, FolderOpen, RefreshCw } from "lucide-react";
 import { Button } from "../../../components/ui";
 import { type UiMessage } from "../chat";
 import { type ChatModel } from "../hooks/useChat";
+import { VariantGridCard } from "./VariantGridCard";
 
 export function ImageArtifactCard({ model, msg }: { model: ChatModel; msg: UiMessage }) {
   const {
@@ -9,6 +10,9 @@ export function ImageArtifactCard({ model, msg }: { model: ChatModel; msg: UiMes
     handleReveal, handleCopyPath,
   } = model;
   const isCopied = copiedId === msg.id;
+  if (msg.variants && msg.variants.length > 0) {
+    return <VariantGridCard model={model} msg={msg} />;
+  }
   return (
     <>
       {msg.imageDataUrl && (

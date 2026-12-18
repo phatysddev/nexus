@@ -7,6 +7,8 @@ import type {
   AgentSummary,
   ExternalAdapterConfig,
   ExternalAdapterKind,
+  ReferenceImageEntry,
+  ReferencePrivacyTier,
   SandboxValidationResult,
   SaveAgentInput,
 } from "../types/agent";
@@ -22,7 +24,17 @@ import type {
   SearchBrainInput,
   UpdateMemorySearchSettingsInput,
 } from "../types/brain";
-import type { AgentRunOutput, ChatInput, ChatOutput, RunAgentInput, RunGenerativeAgentInput } from "../types/chat";
+import type {
+  AgentRunOutput,
+  ArtifactRecord,
+  ChatInput,
+  ChatOutput,
+  GenerateVariantsInput,
+  GenerateVariantsOutput,
+  RunAgentInput,
+  RunGenerativeAgentInput,
+  UploadReferenceImageInput,
+} from "../types/chat";
 import type {
   GoogleAuthStatus,
   GoogleOAuthCompletedEvent,
@@ -111,6 +123,12 @@ interface Commands {
   reveal_artifact: Command<void, { path: string }>;
   list_agents: Command<AgentSummary[]>;
   save_agent: Command<AgentSummary, { input: SaveAgentInput }>;
+  upload_agent_reference_image: Command<ReferenceImageEntry, { input: UploadReferenceImageInput }>;
+  delete_agent_reference_image: Command<void, { agentId: string; refId: string }>;
+  update_reference_privacy_tier: Command<
+    ReferenceImageEntry,
+    { agentId: string; refId: string; privacyTier: ReferencePrivacyTier }
+  >;
   list_memories: Command<MemoryEntry[], { scope: BrainScope | null }>;
   save_memory: Command<MemoryEntry, { input: SaveMemoryInput }>;
   delete_memory: Command<void, { path: string }>;
@@ -127,6 +145,9 @@ interface Commands {
   chat: Command<ChatOutput, { input: ChatInput }>;
   run_agent: Command<AgentRunOutput, { input: RunAgentInput }>;
   run_generative_agent: Command<AgentRunOutput, { input: RunGenerativeAgentInput }>;
+  list_artifacts: Command<ArtifactRecord[], { agentId: string | null; limit: number | null }>;
+  generate_asset_variants: Command<GenerateVariantsOutput, { input: GenerateVariantsInput }>;
+  save_artifact_as: Command<string, { artifactPath: string; destinationPath: string }>;
   test_native_agent: Command<NativeSyntheticTestResult, { input: NativeSyntheticTestRequest }>;
   list_mcp_servers: Command<McpServerSummary[]>;
   test_mcp_connection: Command<McpConnectionTestResult, { serverId: string }>;
@@ -280,6 +301,27 @@ export async function saveAgent(input: SaveAgentInput): Promise<AgentSummary> {
   return invoke("save_agent", { input });
 }
 
+export async function uploadAgentReferenceImage(
+  input: UploadReferenceImageInput,
+): Promise<ReferenceImageEntry> {
+  return invoke("upload_agent_reference_image", { input });
+}
+
+export async function deleteAgentReferenceImage(
+  agentId: string,
+  refId: string,
+): Promise<void> {
+  return invoke("delete_agent_reference_image", { agentId, refId });
+}
+
+export async function updateReferencePrivacyTier(
+  agentId: string,
+  refId: string,
+  privacyTier: ReferencePrivacyTier,
+): Promise<ReferenceImageEntry> {
+  return invoke("update_reference_privacy_tier", { agentId, refId, privacyTier });
+}
+
 export async function listMemories(scope?: BrainScope): Promise<MemoryEntry[]> {
   return invoke("list_memories", { scope: scope ?? null });
 }
@@ -354,6 +396,29 @@ export async function runGenerativeAgent(
   input: RunGenerativeAgentInput,
 ): Promise<AgentRunOutput> {
   return invoke("run_generative_agent", { input });
+}
+
+export async function listArtifacts(params?: {
+  agentId?: string | null;
+  limit?: number | null;
+}): Promise<ArtifactRecord[]> {
+  return invoke("list_artifacts", {
+    agentId: params?.agentId ?? null,
+    limit: params?.limit ?? null,
+  });
+}
+
+export async function generateAssetVariants(
+  input: GenerateVariantsInput,
+): Promise<GenerateVariantsOutput> {
+  return invoke("generate_asset_variants", { input });
+}
+
+export async function saveArtifactAs(
+  artifactPath: string,
+  destinationPath: string,
+): Promise<string> {
+  return invoke("save_artifact_as", { artifactPath, destinationPath });
 }
 
 export async function testNativeAgent(

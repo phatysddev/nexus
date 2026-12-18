@@ -3,8 +3,11 @@ fn err_str(err: impl std::fmt::Display) -> String {
     redact(&err.to_string()).into_owned()
 }
 
+pub mod artifact_service;
+pub use artifact_service::*;
 pub mod brain_service;
 pub use brain_service::*;
+pub mod image_sanitizer;
 pub mod runtime;
 pub use runtime::*;
 pub mod runtime_service;

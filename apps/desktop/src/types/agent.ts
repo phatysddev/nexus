@@ -7,6 +7,26 @@ export type AutonomyLevel = "manual" | "adaptive" | "autonomous";
 export type ExternalAdapterKind = "codex" | "claude_code" | "antigravity";
 export type ExecutionRuntime = "local" | "docker_sandbox" | "remote";
 export type SessionStrategy = "new_per_run" | "reuse_workspace";
+export type ReferencePrivacyTier = "private" | "public";
+export type VariantFidelity = "strict" | "balanced" | "creative";
+
+export interface ReferenceImageEntry {
+  id: string;
+  filename: string;
+  relative_path: string;
+  mime_type: string;
+  width: number;
+  height: number;
+  sha256: string;
+  privacy_tier: ReferencePrivacyTier;
+}
+
+export interface VariantDefaults {
+  count: number;
+  fidelity: VariantFidelity;
+  preserve_palette: boolean;
+  aspect_ratio: string;
+}
 
 export type AdapterPreflightStatus =
   | "ready"
@@ -109,6 +129,9 @@ export interface AgentSummary {
   outputDestination: string | null;
   referenceImagePolicy: string | null;
   generationBudgetCap: string | null;
+  referenceImages: ReferenceImageEntry[];
+  variantDefaults: VariantDefaults | null;
+  referenceTransferPolicy: ToolPermission | null;
   adapter: ExternalAdapterKind | null;
   executionRuntime: ExecutionRuntime | null;
   remoteServerId: string | null;
@@ -159,6 +182,9 @@ export interface SaveAgentInput {
   outputDestination?: string | null;
   referenceImagePolicy?: string | null;
   generationBudgetCap?: string | null;
+  referenceImages?: ReferenceImageEntry[];
+  variantDefaults?: VariantDefaults | null;
+  referenceTransferPolicy?: ToolPermission | null;
   adapter?: ExternalAdapterKind | null;
   executionRuntime?: ExecutionRuntime | null;
   remoteServerId?: string | null;

@@ -32,6 +32,15 @@
       },
       "default": {}
     },
+    "generative": {
+      "description": "Generative image & Asset Variants configuration.",
+      "$ref": "#/$defs/GenerativeConfig",
+      "default": {
+        "defaultVariantCount": 4,
+        "maxReferenceImageBytes": 10485760,
+        "stripExifOnUpload": true
+      }
+    },
     "governance": {
       "description": "Global Governed Autonomy & action permission matrix.",
       "$ref": "#/$defs/GovernanceConfig",
@@ -42,7 +51,8 @@
           "git_operations": "ask",
           "local_file_read": "allow",
           "local_file_write": "ask",
-          "terminal_shell": "ask"
+          "terminal_shell": "ask",
+          "transferPrivateReferenceImages": "ask"
         },
         "autonomyLevel": "adaptive",
         "maxDurationMins": 30,
@@ -377,6 +387,33 @@
       },
       "additionalProperties": false
     },
+    "GenerativeConfig": {
+      "description": "Generative Asset Variants & Reference Image pipeline settings (`generative`).",
+      "type": "object",
+      "properties": {
+        "defaultVariantCount": {
+          "description": "Default number of variants generated per run (clamped 1..=6).",
+          "type": "integer",
+          "format": "uint8",
+          "default": 4,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "maxReferenceImageBytes": {
+          "description": "Maximum allowed reference image size in bytes (default 10 MiB).",
+          "type": "integer",
+          "format": "uint64",
+          "default": 10485760,
+          "minimum": 0
+        },
+        "stripExifOnUpload": {
+          "description": "Strip EXIF/metadata chunks from local reference images prior to cloud upload.",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
     "GovernanceConfig": {
       "description": "Global Governed Autonomy policy and action permission matrix.",
       "type": "object",
@@ -392,7 +429,8 @@
             "git_operations": "ask",
             "local_file_read": "allow",
             "local_file_write": "ask",
-            "terminal_shell": "ask"
+            "terminal_shell": "ask",
+            "transferPrivateReferenceImages": "ask"
           }
         },
         "autonomyLevel": {

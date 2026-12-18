@@ -5,18 +5,21 @@ use nexus_core::bridge::{
     generate_remote_token, notify_running_bridge_emergency_stop, start_remote_worker_server,
 };
 use nexus_core::config::NexusPaths;
+use nexus_core::domain::agent::VariantFidelity;
 use nexus_core::domain::brain::BrainScope;
 use nexus_core::domain::usage::BudgetLevel;
 use nexus_core::mcp::StartGoogleOAuthInput;
 use nexus_core::orchestrator::worktree::Strategy;
 use nexus_core::providers::router::ChatMessage;
 use nexus_core::services::doctor::{DiagnosticStatus, run_core_diagnostics};
-use nexus_core::services::{ChatInput, RunAgentInput, SearchBrainInput};
+use nexus_core::services::{
+    ChatInput, GenerateVariantsInput, RunAgentInput, SearchBrainInput,
+};
 use serde_json::{Value, json};
 
 use crate::cli::{
     AgentsCommand, ApprovalsCommand, AuthCommand, BrainCommand, BrainScopeArg, ChatArgs, Command,
-    SandboxCommand, ServeArgs, WorktreeStrategyArg,
+    FidelityArg, GenerateArgs, SandboxCommand, ServeArgs, WorktreeStrategyArg,
 };
 use crate::output::{print_json, print_redacted};
 
@@ -66,6 +69,7 @@ pub async fn dispatch(
         Command::Sandbox(args) => match args.command {
             SandboxCommand::Check => run_sandbox_check(runtime, as_json).await,
         },
+        Command::Generate(args) => run_generate(runtime, args, as_json).await,
     }
 }
 
@@ -817,6 +821,57 @@ async fn run_sandbox_check(runtime: &NexusRuntime, as_json: bool) -> Result<(), 
     print_redacted(&format!("  Detail: {}", res.status.message));
     if let Some(hint) = res.status.remediation_hint.as_deref() {
         print_redacted(&format!("  Hint: {hint}"));
+    }
+    Ok(())
+}
+
+async fn run_generate(
+    runtime: &NexusRuntime,
+    args: GenerateArgs,
+    as_json: bool,
+) -> Result<(), String> {
+    let fidelity = args.fidelity.map(|f| match f {
+        FidelityArg::Strict => VariantFidelity::Strict,
+        FidelityArg::Balanced => VariantFidelity::Balanced,
+        FidelityArg::Creative => VariantFidelity::Creative,
+    });
+    let out = runtime
+        .generate_asset_variants(GenerateVariantsInput {
+            agent_name: Some(args.agent),
+            prompt: args.prompt,
+            count: args.variants,
+            fidelity,
+            reference_paths: args.reference,
+            ..Default::default()
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if as_json {
+        return print_json(&json!(out));
+    }
+
+    if !out.pending_approvals.is_empty() {
+        let ap = &out.pending_approvals[0];
+        print_redacted(&format!(
+            "Paused at Cloud Image Transfer Approval Gate (Approval #{}): {}",
+            ap.id, ap.action_label
+        ));
+        print_redacted(&format!(
+            "Inspect with `nexus approvals show {}` or approve with `nexus approvals approve {}`.",
+            ap.id, ap.id
+        ));
+        return Ok(());
+    }
+
+    print_redacted(&format!(
+        "Generated {} variant(s) via {} (${:.4}):",
+        out.variants.len(),
+        out.model,
+        out.cost_usd
+    ));
+    for v in &out.variants {
+        print_redacted(&format!("  [{}] {}", v.variant_index + 1, v.file_path));
     }
     Ok(())
 }

@@ -117,6 +117,24 @@ impl NexusPaths {
     pub fn artifacts_dir(&self) -> PathBuf {
         self.root.join("artifacts")
     }
+    pub fn assets_dir(&self) -> PathBuf {
+        self.root.join("assets")
+    }
+    pub fn agent_references_dir(&self, agent_id: &str) -> PathBuf {
+        let safe: String = agent_id
+            .trim()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let dir_name = if safe.is_empty() { "default" } else { &safe };
+        self.assets_dir().join("references").join(dir_name)
+    }
     pub fn logs_dir(&self) -> PathBuf {
         self.root.join("logs")
     }

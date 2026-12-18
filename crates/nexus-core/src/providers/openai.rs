@@ -131,6 +131,67 @@ impl Router {
         })
     }
 
+    pub(super) async fn openai_image_variants(
+        &self,
+        model: &ModelRef,
+        req: &ImageVariantRequest,
+    ) -> Result<ImageVariantResponse, RouterError> {
+        let count = req.count.clamp(1, 6);
+        let size = req.size.as_deref().unwrap_or("1024x1024");
+        let v = if req.references.is_empty() {
+            let body = json!({
+                "model": model.model,
+                "prompt": req.prompt,
+                "n": count,
+                "size": size,
+            });
+            let url = format!("{}/images/generations", self.base_url("openai")?);
+            self.post_json(model, url, self.openai_auth()?, &body)
+                .await?
+        } else {
+            let boundary = format!("----NexusBoundary{}", crate::storage::sqlite::now_unix());
+            let body = build_openai_edits_multipart(
+                &boundary,
+                &model.model,
+                &req.prompt,
+                count,
+                size,
+                &req.references,
+            );
+            let url = format!("{}/images/edits", self.base_url("openai")?);
+            let content_type = format!("multipart/form-data; boundary={boundary}");
+            self.post_bytes_headers(model, url, &[self.openai_auth()?], &content_type, body)
+                .await?
+        };
+
+        let out_fmt = v["output_format"].as_str().unwrap_or("png");
+        let mime_type = format!("image/{out_fmt}");
+        let arr = v["data"]
+            .as_array()
+            .ok_or_else(|| Self::invalid(model, "missing data[] in OpenAI image response"))?;
+        let mut images = Vec::with_capacity(arr.len());
+        for item in arr {
+            let b64 = item["b64_json"]
+                .as_str()
+                .ok_or_else(|| Self::invalid(model, "missing data[].b64_json"))?;
+            let bytes = decode_b64(model, b64)?;
+            images.push(GeneratedVariantImage {
+                bytes,
+                mime_type: mime_type.clone(),
+                revised_prompt: item["revised_prompt"].as_str().map(str::to_string),
+            });
+        }
+        if images.is_empty() {
+            return Err(Self::invalid(model, "OpenAI returned zero variant images"));
+        }
+        Ok(ImageVariantResponse {
+            images,
+            model: model.to_string(),
+            cost_usd: 0.0,
+            fell_back: false,
+        })
+    }
+
     /// Generates an embedding vector via OpenAI `/embeddings` and returns `(vector, input_tokens)`.
     pub(crate) async fn openai_embed(
         &self,
@@ -165,4 +226,48 @@ impl Router {
             .unwrap_or_else(|| (input.chars().count().div_ceil(4)).max(1) as u64);
         Ok((vec, tokens))
     }
+}
+
+fn build_openai_edits_multipart(
+    boundary: &str,
+    model: &str,
+    prompt: &str,
+    count: u8,
+    size: &str,
+    references: &[ReferenceImageInput],
+) -> Vec<u8> {
+    let mut body = Vec::new();
+    let fields = [
+        ("model", model.to_string()),
+        ("prompt", prompt.to_string()),
+        ("n", count.to_string()),
+        ("size", size.to_string()),
+    ];
+    for (name, val) in fields {
+        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        body.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n").as_bytes(),
+        );
+    }
+
+    let field_name = if references.len() > 1 {
+        "image[]"
+    } else {
+        "image"
+    };
+    for r in references {
+        let safe_name = r.filename.replace(['"', '\r', '\n'], "_");
+        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        body.extend_from_slice(
+            format!(
+                "Content-Disposition: form-data; name=\"{field_name}\"; filename=\"{safe_name}\"\r\nContent-Type: {}\r\n\r\n",
+                r.mime_type
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&r.bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    body
 }

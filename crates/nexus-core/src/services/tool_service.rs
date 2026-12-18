@@ -256,14 +256,24 @@ impl NexusRuntime {
         strategy: Option<crate::orchestrator::worktree::Strategy>,
     ) -> Result<ApprovalResolutionResult, crate::NexusError> {
         let parsed = ApprovalDecision::parse(&decision)?;
-        let local = {
+        let (is_worktree, is_cloud_image_transfer) = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            crate::approvals::get_approval(&db, id)?
-                .is_some_and(|a| a.server_id == "worktree" && a.tool_name == "git_diff")
+            let item = crate::approvals::get_approval(&db, id)?;
+            (
+                item.as_ref()
+                    .is_some_and(|a| a.server_id == "worktree" && a.tool_name == "git_diff"),
+                item.as_ref().is_some_and(|a| {
+                    a.server_id == "cloud_image_transfer"
+                        && a.tool_name == "transfer_reference_images"
+                }),
+            )
         };
-        if local {
+        if is_worktree {
             let _guard = self.tree_lock.lock().await;
             return self.resolve_tree(id, parsed, strategy).await;
+        }
+        if is_cloud_image_transfer {
+            return self.resolve_cloud_image_transfer_approval(id, parsed).await;
         }
         let mcp = self.mcp();
         let res = self.gate.resolve(&mcp, id, parsed).await?;

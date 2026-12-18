@@ -134,6 +134,12 @@ export interface NotificationTestResult {
   message: string;
 }
 
+export interface GenerativeConfig {
+  maxReferenceImageBytes: number;
+  defaultVariantCount: number;
+  stripExifOnUpload: boolean;
+}
+
 export interface GovernanceConfig {
   autonomyLevel: "manual" | "adaptive" | "autonomous";
   actionMatrix: Record<string, "allow" | "ask" | "deny">;

@@ -498,6 +498,73 @@ impl Router {
         }
     }
 
+    pub async fn generate_image_variants(
+        &self,
+        req: ImageVariantRequest,
+    ) -> Result<ImageVariantResponse, RouterError> {
+        if self.is_local_only(req.local_only) {
+            return Err(RouterError::LocalOnlyPolicyBlocked(
+                "Cloud image variant generation is blocked while Local-only privacy mode is active."
+                    .to_string(),
+            ));
+        }
+        let mut req = req;
+        req.count = req.count.clamp(1, 6);
+        let fallback = self.config.models.image_fallback.clone();
+        let default_img = self.config.effective_image_gen().to_string();
+        let effective_override = req.model.as_deref().unwrap_or(&default_img);
+        let (tier, model) = self.select_with_policy(
+            Tier::ImageGen,
+            Some(effective_override),
+            &fallback,
+            req.background,
+            false,
+        )?;
+        let mut fell_back = tier == Tier::Fallback;
+        let (model, mut out) = match self.image_variants_once(&model, &req).await {
+            Ok(out) => (model, out),
+            Err(err) => match self.fallback_for(&err, &model, &fallback) {
+                Some(fb) => {
+                    tracing::warn!(
+                        error = %crate::redact::redact(&err.to_string()),
+                        from = %crate::redact::redact(&model.to_string()),
+                        to = %crate::redact::redact(&fb.to_string()),
+                        "image variant generation failed; falling back"
+                    );
+                    fell_back = true;
+                    let out = self.image_variants_once(&fb, &req).await?;
+                    (fb, out)
+                }
+                None => return Err(err),
+            },
+        };
+        let tier_str = if fell_back {
+            "imageFallback"
+        } else {
+            Tier::ImageGen.as_str()
+        };
+        let count = out.images.len().max(1) as u64;
+        let rec = self
+            .db()
+            .record_usage(&model.to_string(), tier_str, "image", 0, 0, count)?;
+        out.model = model.to_string();
+        out.cost_usd = rec.cost_usd;
+        out.fell_back = fell_back;
+        Ok(out)
+    }
+
+    async fn image_variants_once(
+        &self,
+        model: &ModelRef,
+        req: &ImageVariantRequest,
+    ) -> Result<ImageVariantResponse, RouterError> {
+        match model.provider.as_str() {
+            "openai" => self.openai_image_variants(model, req).await,
+            "gemini" => self.gemini_image_variants(model, req).await,
+            other => Err(RouterError::UnsupportedProvider(other.to_string())),
+        }
+    }
+
     // --- HTTP plumbing --------------------------------------------------------
 
     pub(crate) async fn post_json(
@@ -525,6 +592,46 @@ impl Router {
         }
         let resp = req
             .json(body)
+            .send()
+            .await
+            .map_err(|e| RouterError::Network {
+                model: name.clone(),
+                message: clean(&e.to_string(), limit),
+            })?;
+        let status = resp.status();
+        let text = resp.text().await.map_err(|e| RouterError::Network {
+            model: name.clone(),
+            message: clean(&e.to_string(), limit),
+        })?;
+        if !status.is_success() {
+            return Err(RouterError::Http {
+                model: name,
+                status: status.as_u16(),
+                body: clean(&text, limit),
+            });
+        }
+        serde_json::from_str(&text).map_err(|e| RouterError::InvalidResponse {
+            model: name,
+            message: clean(&e.to_string(), limit),
+        })
+    }
+
+    pub(crate) async fn post_bytes_headers(
+        &self,
+        model: &ModelRef,
+        url: String,
+        headers: &[(&str, String)],
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> Result<Value, RouterError> {
+        let name = model.to_string();
+        let limit = self.config.runtime.error_body_limit;
+        let mut req = self.http.post(&url).header("content-type", content_type);
+        for (k, v) in headers {
+            req = req.header(*k, v);
+        }
+        let resp = req
+            .body(body)
             .send()
             .await
             .map_err(|e| RouterError::Network {

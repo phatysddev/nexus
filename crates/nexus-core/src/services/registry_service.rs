@@ -1,7 +1,8 @@
 use super::NexusRuntime;
 use crate::config::{NexusConfig, ToolPermission};
 use crate::domain::agent::{
-    ExecutionRuntime, ExternalAdapterKind, SandboxNetworkMode, SessionStrategy,
+    ExecutionRuntime, ExternalAdapterKind, ReferenceImageEntry, SandboxNetworkMode,
+    SessionStrategy, VariantDefaults,
 };
 use crate::domain::project::WorkspaceAccess;
 use crate::providers::router::resolve_model_id;
@@ -109,6 +110,9 @@ pub struct AgentSummary {
     pub output_destination: Option<String>,
     pub reference_image_policy: Option<String>,
     pub generation_budget_cap: Option<String>,
+    pub reference_images: Vec<ReferenceImageEntry>,
+    pub variant_defaults: Option<VariantDefaults>,
+    pub reference_transfer_policy: Option<ToolPermission>,
     pub adapter: Option<ExternalAdapterKind>,
     pub execution_runtime: Option<ExecutionRuntime>,
     pub remote_server_id: Option<String>,
@@ -187,6 +191,9 @@ impl AgentSummary {
             output_destination: a.meta.output_destination.clone(),
             reference_image_policy: a.meta.reference_image_policy.clone(),
             generation_budget_cap: a.meta.generation_budget_cap.clone(),
+            reference_images: a.meta.reference_images.clone(),
+            variant_defaults: a.meta.variant_defaults.clone(),
+            reference_transfer_policy: a.meta.reference_transfer_policy,
             adapter: a.meta.adapter,
             execution_runtime: a.meta.execution_runtime,
             remote_server_id: a.meta.remote_server_id.clone(),
@@ -249,6 +256,10 @@ pub struct SaveAgentInput {
     pub output_destination: Option<String>,
     pub reference_image_policy: Option<String>,
     pub generation_budget_cap: Option<String>,
+    #[serde(default)]
+    pub reference_images: Vec<ReferenceImageEntry>,
+    pub variant_defaults: Option<VariantDefaults>,
+    pub reference_transfer_policy: Option<ToolPermission>,
     pub adapter: Option<ExternalAdapterKind>,
     pub execution_runtime: Option<ExecutionRuntime>,
     pub remote_server_id: Option<String>,
@@ -357,6 +368,9 @@ impl NexusRuntime {
                 output_destination: clean_opt(input.output_destination),
                 reference_image_policy: clean_opt(input.reference_image_policy),
                 generation_budget_cap: clean_opt(input.generation_budget_cap),
+                reference_images: input.reference_images,
+                variant_defaults: input.variant_defaults,
+                reference_transfer_policy: input.reference_transfer_policy,
                 adapter: input.adapter,
                 execution_runtime: input
                     .execution_runtime

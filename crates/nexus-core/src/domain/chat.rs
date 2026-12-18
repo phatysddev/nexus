@@ -175,3 +175,57 @@ impl std::fmt::Debug for ImageResponse {
             .finish()
     }
 }
+
+/// Sanitized local reference image input passed to cloud image-variant endpoints.
+#[derive(Clone)]
+pub struct ReferenceImageInput {
+    pub bytes: Vec<u8>,
+    pub mime_type: String,
+    pub filename: String,
+}
+
+impl std::fmt::Debug for ReferenceImageInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReferenceImageInput")
+            .field("filename", &self.filename)
+            .field("mime_type", &self.mime_type)
+            .field("bytes", &format_args!("<{} bytes>", self.bytes.len()))
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ImageVariantRequest {
+    pub prompt: String,
+    pub model: Option<String>,
+    pub size: Option<String>,
+    pub count: u8,
+    pub references: Vec<ReferenceImageInput>,
+    pub background: bool,
+    pub local_only: bool,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct GeneratedVariantImage {
+    pub bytes: Vec<u8>,
+    pub mime_type: String,
+    pub revised_prompt: Option<String>,
+}
+
+impl std::fmt::Debug for GeneratedVariantImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GeneratedVariantImage")
+            .field("bytes", &format_args!("<{} bytes>", self.bytes.len()))
+            .field("mime_type", &self.mime_type)
+            .field("revised_prompt", &self.revised_prompt)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageVariantResponse {
+    pub images: Vec<GeneratedVariantImage>,
+    pub model: String,
+    pub cost_usd: f64,
+    pub fell_back: bool,
+}

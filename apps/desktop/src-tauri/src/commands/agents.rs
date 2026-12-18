@@ -1,9 +1,12 @@
 use super::*;
-use nexus_core::domain::agent::ExternalAdapterKind;
+use nexus_core::domain::agent::{
+    ExternalAdapterKind, ReferenceImageEntry, ReferencePrivacyTier,
+};
 use nexus_core::domain::project::WorkspaceAccess;
 use nexus_core::orchestrator::{
     AdapterConnectionTestResult, AdapterDetectionResult, SandboxValidationResult,
 };
+use nexus_core::services::UploadReferenceImageInput;
 
 #[tauri::command]
 pub fn list_agents(state: State<'_, AppState>) -> Result<Vec<AgentSummary>, String> {
@@ -65,5 +68,41 @@ pub async fn validate_external_sandbox(
             synthetic.unwrap_or(false),
         )
         .await
+        .map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn upload_agent_reference_image(
+    state: State<'_, AppState>,
+    input: UploadReferenceImageInput,
+) -> Result<ReferenceImageEntry, String> {
+    state
+        .0
+        .upload_agent_reference_image(input)
+        .map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn delete_agent_reference_image(
+    state: State<'_, AppState>,
+    agent_id: String,
+    ref_id: String,
+) -> Result<(), String> {
+    state
+        .0
+        .delete_agent_reference_image(agent_id, ref_id)
+        .map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn update_reference_privacy_tier(
+    state: State<'_, AppState>,
+    agent_id: String,
+    ref_id: String,
+    privacy_tier: ReferencePrivacyTier,
+) -> Result<ReferenceImageEntry, String> {
+    state
+        .0
+        .update_reference_privacy_tier(agent_id, ref_id, privacy_tier)
         .map_err(ipc_error)
 }

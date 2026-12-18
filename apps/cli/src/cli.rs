@@ -39,6 +39,33 @@ pub enum Command {
     Serve(ServeArgs),
     /// Inspect Docker / Podman container sandbox readiness
     Sandbox(SandboxArgs),
+    /// Generate images or Asset Variants headlessly using a Generative Agent
+    Generate(GenerateArgs),
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum FidelityArg {
+    Strict,
+    Balanced,
+    Creative,
+}
+
+#[derive(Debug, Args)]
+pub struct GenerateArgs {
+    /// Generation prompt
+    pub prompt: String,
+    /// Generative Agent ID (e.g. pixel-gen-style)
+    #[arg(long)]
+    pub agent: String,
+    /// Optional local reference image path(s) (PNG, JPEG, WebP)
+    #[arg(long)]
+    pub reference: Vec<String>,
+    /// Number of asset variants to generate (1..=6)
+    #[arg(long)]
+    pub variants: Option<u8>,
+    /// Style fidelity mode (`strict`, `balanced`, `creative`)
+    #[arg(long, value_enum)]
+    pub fidelity: Option<FidelityArg>,
 }
 
 #[derive(Debug, Args)]

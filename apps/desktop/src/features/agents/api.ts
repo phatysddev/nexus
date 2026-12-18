@@ -1,4 +1,5 @@
 export {
+  deleteAgentReferenceImage,
   detectExternalAdapter,
   getSandboxStatus,
   isTauriRuntime,
@@ -12,5 +13,7 @@ export {
   testExternalAdapter,
   testNativeAgent,
   updateExternalAdapterConfig,
+  updateReferencePrivacyTier,
+  uploadAgentReferenceImage,
   validateExternalSandbox,
 } from "../../lib/tauri";

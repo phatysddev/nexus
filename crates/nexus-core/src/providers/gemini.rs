@@ -167,6 +167,86 @@ impl Router {
         })
     }
 
+    pub(super) async fn gemini_image_variants(
+        &self,
+        model: &ModelRef,
+        req: &ImageVariantRequest,
+    ) -> Result<ImageVariantResponse, RouterError> {
+        use base64::Engine;
+
+        let count = req.count.clamp(1, 6) as usize;
+        let mut parts: Vec<Value> = req
+            .references
+            .iter()
+            .map(|r| {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&r.bytes);
+                json!({
+                    "inlineData": {
+                        "mimeType": r.mime_type,
+                        "data": b64,
+                    }
+                })
+            })
+            .collect();
+        parts.push(json!({ "text": req.prompt }));
+
+        let body = json!({
+            "contents": [{ "role": "user", "parts": parts }],
+            "generationConfig": { "responseModalities": ["TEXT", "IMAGE"] },
+        });
+
+        let url = self.gemini_url(model)?;
+        let auth = self.gemini_auth()?;
+        let mut images = Vec::with_capacity(count);
+
+        while images.len() < count {
+            let v = self.post_json(model, url.clone(), auth.clone(), &body).await?;
+            let resp_parts = v["candidates"][0]["content"]["parts"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let text: String = resp_parts.iter().filter_map(|p| p["text"].as_str()).collect();
+            let revised_prompt = (!text.is_empty()).then_some(text);
+
+            let mut added_this_turn = 0usize;
+            for p in &resp_parts {
+                let Some(inline) = p.get("inlineData").or_else(|| p.get("inline_data")) else {
+                    continue;
+                };
+                let data = inline["data"]
+                    .as_str()
+                    .ok_or_else(|| Self::invalid(model, "inlineData.data missing"))?;
+                let mime = inline["mimeType"]
+                    .as_str()
+                    .or(inline["mime_type"].as_str())
+                    .unwrap_or("image/png")
+                    .to_string();
+                images.push(GeneratedVariantImage {
+                    bytes: decode_b64(model, data)?,
+                    mime_type: mime,
+                    revised_prompt: revised_prompt.clone(),
+                });
+                added_this_turn += 1;
+                if images.len() >= count {
+                    break;
+                }
+            }
+            if added_this_turn == 0 {
+                return Err(Self::invalid(
+                    model,
+                    "no inlineData image part in Gemini variant response",
+                ));
+            }
+        }
+
+        Ok(ImageVariantResponse {
+            images,
+            model: model.to_string(),
+            cost_usd: 0.0,
+            fell_back: false,
+        })
+    }
+
     /// Generates an embedding vector via Gemini `models/<model>:embedContent` and returns `(vector, input_tokens)`.
     pub(crate) async fn gemini_embed(
         &self,

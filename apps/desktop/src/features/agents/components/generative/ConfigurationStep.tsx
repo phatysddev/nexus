@@ -1,5 +1,6 @@
 import { Card } from "../../../../components/ui";
 import { type GenerativeAgentWizardModel } from "../../hooks/useGenerativeAgentWizard";
+import { ReferenceImagesManager } from "./ReferenceImagesManager";
 
 export function ConfigurationStep({ model }: { model: GenerativeAgentWizardModel }) {
   const {
@@ -160,6 +161,8 @@ export function ConfigurationStep({ model }: { model: GenerativeAgentWizardModel
             className={`${inputClass} font-mono text-xs`}
           />
         </label>
+
+        <ReferenceImagesManager model={model} />
       </Card>
     </>
   );

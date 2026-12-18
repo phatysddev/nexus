@@ -1,14 +1,21 @@
 import { useEffect, useRef, useState } from "react";
-import { type ChatMessage } from "../../../types";
+import type { ChatMessage, VariantArtifactOutput } from "../../../types";
 import {
+  generateAssetVariants,
   isTauriRuntime,
   listOllamaModels,
   planAndDispatchGoal,
   runAgent,
   runGenerativeAgent,
+  saveArtifactAs,
   sendChat,
 } from "../api";
-import { type ChatViewProps, newId, type UiMessage } from "../chat";
+import {
+  type AttachedImage,
+  type ChatViewProps,
+  newId,
+  type UiMessage,
+} from "../chat";
 import { useArtifacts } from "./useArtifacts";
 
 export function useChat({
@@ -31,6 +38,7 @@ export function useChat({
   const [draft, setDraft] = useState("");
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [ollamaModelIds, setOllamaModelIds] = useState<string[]>([]);
+  const [attachedImages, setAttachedImages] = useState<AttachedImage[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { copiedId, previewImage, setPreviewImage, handleCopyPath, handleReveal } =
@@ -115,6 +123,103 @@ export function useChat({
         ? "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?"
         : "Summarize what you know about me from my Personal Brain.";
 
+  async function handleAttachFiles(fileList: FileList | File[]) {
+    const files = Array.from(fileList);
+    for (const file of files) {
+      try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ""));
+          reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
+          reader.readAsDataURL(file);
+        });
+        setAttachedImages((prev) => [
+          ...prev,
+          { id: newId(), filename: file.name, dataUrl },
+        ]);
+      } catch (e) {
+        setError(String(e));
+      }
+    }
+  }
+
+  function handleRemoveAttachment(id: string) {
+    setAttachedImages((prev) => prev.filter((a) => a.id !== id));
+  }
+
+  function handleUseVariantAsReference(variant: VariantArtifactOutput) {
+    const name = variant.filePath.split(/[/\\]/).pop() ?? `variant-${variant.variantIndex + 1}.png`;
+    setAttachedImages((prev) => [
+      ...prev,
+      {
+        id: newId(),
+        filename: name,
+        dataUrl: variant.imageDataUrl,
+        filePath: variant.filePath,
+      },
+    ]);
+  }
+
+  async function handleExportArtifact(filePath: string) {
+    if (!inTauri) return;
+    const defaultDst = filePath.replace(/(\.[^.]+)$/, "-export$1");
+    const dst = window.prompt("Export image file to:", defaultDst);
+    if (!dst || !dst.trim()) return;
+    try {
+      const saved = await saveArtifactAs(filePath, dst.trim());
+      await handleReveal(saved);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function handleGenerateMoreVariants(
+    sourcePrompt: string,
+    parentArtifactId: string,
+    refPath?: string,
+  ) {
+    if (!inTauri || sending) return;
+    setError(null);
+    setSending(true);
+    try {
+      const res = await generateAssetVariants({
+        conversationId,
+        agentName: activeAgent?.name,
+        prompt: sourcePrompt,
+        parentArtifactId,
+        referencePaths: refPath ? [refPath] : [],
+        localOnly: localOnlyActive,
+        temporary: temporaryChat,
+      });
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: newId(),
+          role: "assistant",
+          sourcePrompt,
+          agent: res.agent,
+          content:
+            res.pendingApprovals.length > 0
+              ? "Cloud image transfer paused at the Approval Gate."
+              : `Generated ${res.variants.length} additional asset variant(s).`,
+          model: res.model,
+          imageModel: res.model,
+          enhancedPrompt: res.promptUsed,
+          variants: res.variants,
+          costUsd: res.costUsd,
+          fellBack: res.fellBack,
+          statusMessage: res.statusMessage,
+          pendingApprovals: res.pendingApprovals,
+        },
+      ]);
+      await onAfterSend();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSending(false);
+    }
+  }
+
   async function submitPrompt(rawPrompt: string) {
     const prompt = rawPrompt.trim();
     if (!prompt || sending) return;
@@ -124,8 +229,10 @@ export function useChat({
       return;
     }
 
+    const currentAttachments = attachedImages;
     setError(null);
     setDraft("");
+    setAttachedImages([]);
 
     const userMsg: UiMessage = {
       id: newId(),
@@ -179,6 +286,46 @@ export function useChat({
                 : `${res.findings.length} findings synthesized`,
             pendingApprovals: res.pendingApproval ? [res.pendingApproval] : [],
             goalResult: res,
+          },
+        ]);
+      } else if (
+        currentAttachments.length > 0 ||
+        (activeAgent &&
+          (activeAgent.outputType === "Asset Variants" ||
+            activeAgent.outputType === "asset_variants"))
+      ) {
+        const res = await generateAssetVariants({
+          conversationId,
+          agentName: activeAgent?.name,
+          prompt,
+          referencePaths: currentAttachments
+            .filter((a) => Boolean(a.filePath))
+            .map((a) => a.filePath!),
+          referenceUploads: currentAttachments
+            .filter((a) => !a.filePath)
+            .map((a) => ({ filename: a.filename, dataBase64: a.dataUrl })),
+          localOnly: localOnlyActive,
+          temporary: temporaryChat,
+        });
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: newId(),
+            role: "assistant",
+            sourcePrompt: prompt,
+            agent: res.agent,
+            content:
+              res.pendingApprovals.length > 0
+                ? "Private reference image transfer paused at the Approval Gate."
+                : `Generated ${res.variants.length} asset variant(s) (EXIF stripped: ${res.exifStripped ? "yes" : "no"}).`,
+            model: res.model,
+            imageModel: res.model,
+            enhancedPrompt: res.promptUsed,
+            variants: res.variants,
+            costUsd: res.costUsd,
+            fellBack: res.fellBack,
+            statusMessage: res.statusMessage,
+            pendingApprovals: res.pendingApprovals,
           },
         ]);
       } else if (
@@ -297,6 +444,8 @@ export function useChat({
   return {
     selectedAgent, onSelectAgent, models, routing, localOnlyActive, temporaryChat,
     onOpenApprovals, onOpenTasks, messages, setDraft, draft,
+    attachedImages, handleAttachFiles, handleRemoveAttachment,
+    handleUseVariantAsReference, handleGenerateMoreVariants, handleExportArtifact,
     selectedModel, setSelectedModel, sending, setError,
     error, copiedId, setPreviewImage, previewImage,
     endRef, activeAgent, enabledAgents, headerImageModel,

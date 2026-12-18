@@ -9,7 +9,15 @@ import {
   type RoutingConfig,
   type SourceCitation,
   type ToolCallTrace,
+  type VariantArtifactOutput,
 } from "../../types";
+
+export interface AttachedImage {
+  id: string;
+  filename: string;
+  dataUrl: string;
+  filePath?: string;
+}
 
 export interface UiMessage {
   id: string;
@@ -23,6 +31,7 @@ export interface UiMessage {
   enhancedPrompt?: string | null;
   imageDataUrl?: string | null;
   artifactPath?: string | null;
+  variants?: VariantArtifactOutput[];
   brainSources?: string[];
   brainCitations?: BrainCitation[];
   inputTokens?: number;

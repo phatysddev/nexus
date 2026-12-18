@@ -1,7 +1,25 @@
 import { useState } from "react";
-import { type AgentRunOutput } from "../../../types";
-import { isTauriRuntime, runGenerativeAgent, saveAgent } from "../api";
-import { type GenerativeAgentWizardProps, DEFAULT_STYLE_PROMPT, DEFAULT_SYSTEM_PROMPT, aspectRatioToSize } from "../generative";
+import type {
+  AgentRunOutput,
+  ReferenceImageEntry,
+  ReferencePrivacyTier,
+  ToolPermission,
+  VariantFidelity,
+} from "../../../types";
+import {
+  deleteAgentReferenceImage,
+  isTauriRuntime,
+  runGenerativeAgent,
+  saveAgent,
+  updateReferencePrivacyTier,
+  uploadAgentReferenceImage,
+} from "../api";
+import {
+  type GenerativeAgentWizardProps,
+  DEFAULT_STYLE_PROMPT,
+  DEFAULT_SYSTEM_PROMPT,
+  aspectRatioToSize,
+} from "../generative";
 
 export function useGenerativeAgentWizard({
   initialAgent,
@@ -67,6 +85,25 @@ export function useGenerativeAgentWizard({
   const [styleRefs, setStyleRefs] = useState(
     initialAgent?.styleReferences.join(", ") ?? "",
   );
+  const [referenceImages, setReferenceImages] = useState<ReferenceImageEntry[]>(
+    initialAgent?.referenceImages ?? [],
+  );
+  const [primaryReferenceId, setPrimaryReferenceId] = useState<string | null>(
+    initialAgent?.referenceImages[0]?.id ?? null,
+  );
+  const [referencePreviews, setReferencePreviews] = useState<
+    Record<string, string>
+  >({});
+  const [uploadingRef, setUploadingRef] = useState(false);
+  const [variantCount, setVariantCount] = useState<number>(
+    initialAgent?.variantDefaults?.count ?? 4,
+  );
+  const [variantFidelity, setVariantFidelity] = useState<VariantFidelity>(
+    initialAgent?.variantDefaults?.fidelity ?? "balanced",
+  );
+  const [preservePalette, setPreservePalette] = useState<boolean>(
+    initialAgent?.variantDefaults?.preserve_palette ?? true,
+  );
 
   // Step 3: Tools & Trust
   const [outputDestination, setOutputDestination] = useState(
@@ -75,6 +112,8 @@ export function useGenerativeAgentWizard({
   const [refImagePolicy, setRefImagePolicy] = useState<"allowed" | "ask">(
     initialAgent?.referenceImagePolicy === "ask" ? "ask" : "allowed",
   );
+  const [referenceTransferPolicy, setReferenceTransferPolicy] =
+    useState<ToolPermission>(initialAgent?.referenceTransferPolicy ?? "ask");
   const [selectedBrain, setSelectedBrain] = useState<string[]>(
     initialAgent?.brain.length
       ? initialAgent.brain
@@ -113,6 +152,79 @@ export function useGenerativeAgentWizard({
   function toggleBrainDoc(path: string) {
     setSelectedBrain((prev) =>
       prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path],
+    );
+  }
+
+  async function handleUploadReferenceFiles(fileList: FileList | File[]) {
+    if (!isTauriRuntime()) {
+      setError("Reference image upload requires the Tauri desktop runtime.");
+      return;
+    }
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    setUploadingRef(true);
+    setError(null);
+    try {
+      for (const file of files) {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ""));
+          reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
+          reader.readAsDataURL(file);
+        });
+        const entry = await uploadAgentReferenceImage({
+          agentId: normalizedSlug || "pixel-gen-style",
+          filename: file.name,
+          dataBase64: dataUrl,
+          privacyTier: "private",
+        });
+        setReferenceImages((prev) => [...prev, entry]);
+        setReferencePreviews((prev) => ({ ...prev, [entry.id]: dataUrl }));
+        setPrimaryReferenceId((prev) => prev ?? entry.id);
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setUploadingRef(false);
+    }
+  }
+
+  async function handleDeleteReference(refId: string) {
+    setError(null);
+    if (isTauriRuntime() && isEditing) {
+      try {
+        await deleteAgentReferenceImage(normalizedSlug, refId);
+      } catch {
+        // Entry may not be persisted to frontmatter yet; still remove locally.
+      }
+    }
+    setReferenceImages((prev) => prev.filter((r) => r.id !== refId));
+    setPrimaryReferenceId((prev) => (prev === refId ? null : prev));
+  }
+
+  async function handleToggleReferencePrivacy(
+    refId: string,
+    nextTier: ReferencePrivacyTier,
+  ) {
+    setError(null);
+    if (isTauriRuntime() && isEditing) {
+      try {
+        const updated = await updateReferencePrivacyTier(
+          normalizedSlug,
+          refId,
+          nextTier,
+        );
+        setReferenceImages((prev) =>
+          prev.map((r) => (r.id === refId ? updated : r)),
+        );
+        return;
+      } catch {
+        // Fall through to local update for unsaved drafts.
+      }
+    }
+    setReferenceImages((prev) =>
+      prev.map((r) => (r.id === refId ? { ...r, privacy_tier: nextTier } : r)),
     );
   }
 
@@ -193,6 +305,14 @@ export function useGenerativeAgentWizard({
         outputDestination: effectiveOutputSubdir,
         referenceImagePolicy: refImagePolicy,
         generationBudgetCap: genBudgetCap.trim() || null,
+        referenceImages,
+        variantDefaults: {
+          count: variantCount,
+          fidelity: variantFidelity,
+          preserve_palette: preservePalette,
+          aspect_ratio: aspectRatio.trim() || "1:1 (1024x1024)",
+        },
+        referenceTransferPolicy,
       });
       await onSaved(saved);
     } catch (e) {
@@ -215,12 +335,18 @@ export function useGenerativeAgentWizard({
     stylePrompt, setStylePrompt, aspectRatio, setAspectRatio,
     outputFormat, setOutputFormat, backgroundMode, setBackgroundMode,
     imagesPerRun, setImagesPerRun, styleRefs, setStyleRefs,
+    referenceImages, primaryReferenceId, setPrimaryReferenceId,
+    referencePreviews, uploadingRef, variantCount, setVariantCount,
+    variantFidelity, setVariantFidelity, preservePalette, setPreservePalette,
     outputDestination, setOutputDestination, refImagePolicy, setRefImagePolicy,
+    referenceTransferPolicy, setReferenceTransferPolicy,
     selectedBrain, genBudgetCap, setGenBudgetCap, testPrompt,
     setTestPrompt, testing, testResult, setTestAccepted,
     testAccepted, setPreviewOpen, previewOpen, saving,
     setError, error, normalizedSlug, slugValid,
-    defaultDestination, artifactFolder, toggleBrainDoc, handleRunTest,
+    defaultDestination, artifactFolder, toggleBrainDoc,
+    handleUploadReferenceFiles, handleDeleteReference,
+    handleToggleReferencePrivacy, handleRunTest,
     handleSave, inputClass,
   };
 }

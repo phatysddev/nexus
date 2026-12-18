@@ -1,3 +1,4 @@
+import type { VariantFidelity } from "./agent";
 import type { ApprovalRecord } from "./approval";
 import type { BrainCitation } from "./brain";
 import type { SourceCitation, ToolCallTrace } from "./mcp";
@@ -74,4 +75,72 @@ export interface RunAgentInput {
   prompt: string;
   history: ChatMessage[];
   temporary?: boolean;
+}
+
+export interface UploadReferenceImageInput {
+  agentId: string;
+  filename: string;
+  dataBase64?: string | null;
+  sourcePath?: string | null;
+  privacyTier?: "private" | "public";
+}
+
+export interface AdHocReferenceUpload {
+  filename: string;
+  dataBase64: string;
+}
+
+export interface GenerateVariantsInput {
+  conversationId?: string;
+  agentName?: string;
+  prompt: string;
+  count?: number;
+  fidelity?: VariantFidelity;
+  preservePalette?: boolean;
+  aspectRatio?: string;
+  imageModel?: string;
+  referenceIds?: string[];
+  referencePaths?: string[];
+  referenceUploads?: AdHocReferenceUpload[];
+  parentArtifactId?: string | null;
+  localOnly?: boolean;
+  temporary?: boolean;
+}
+
+export interface VariantArtifactOutput {
+  artifactId: string;
+  variantIndex: number;
+  filePath: string;
+  imageDataUrl: string;
+  revisedPrompt: string | null;
+  costUsd: number;
+}
+
+export interface GenerateVariantsOutput {
+  runId: string;
+  agent: string;
+  model: string;
+  promptUsed: string;
+  costUsd: number;
+  fellBack: boolean;
+  exifStripped: boolean;
+  variants: VariantArtifactOutput[];
+  pendingApprovals: ApprovalRecord[];
+  statusMessage: string | null;
+}
+
+export interface ArtifactRecord {
+  id: string;
+  runId: string;
+  agentId: string;
+  kind: "image" | "variant";
+  parentArtifactId: string | null;
+  variantIndex: number;
+  filePath: string;
+  promptUsed: string;
+  provider: string;
+  model: string;
+  referenceIdsJson: string;
+  costUsd: number;
+  createdAt: number;
 }

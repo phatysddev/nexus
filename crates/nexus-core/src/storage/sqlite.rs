@@ -245,6 +245,26 @@ CREATE TABLE IF NOT EXISTS brain_index_meta (
 );
 "#;
 
+const ARTIFACTS_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS artifacts (
+    id                 TEXT    PRIMARY KEY,
+    run_id             TEXT    NOT NULL,
+    agent_id           TEXT    NOT NULL,
+    kind               TEXT    NOT NULL CHECK(kind IN ('image','variant')),
+    parent_artifact_id TEXT,
+    variant_index      INTEGER NOT NULL DEFAULT 0,
+    file_path          TEXT    NOT NULL,
+    prompt_used        TEXT    NOT NULL,
+    provider           TEXT    NOT NULL,
+    model              TEXT    NOT NULL,
+    reference_ids_json TEXT    NOT NULL DEFAULT '[]',
+    cost_usd           REAL    NOT NULL DEFAULT 0,
+    created_at         INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_artifacts_agent_created ON artifacts(agent_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_artifacts_run ON artifacts(run_id);
+"#;
+
 pub fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -318,6 +338,10 @@ impl Database {
         if version < 7 {
             ensure_task_runs_columns(&tx)?;
             tx.pragma_update(None, "user_version", 7)?;
+        }
+        if version < 8 {
+            tx.execute_batch(ARTIFACTS_SCHEMA)?;
+            tx.pragma_update(None, "user_version", 8)?;
         }
         tx.commit()?;
         Ok(Self {

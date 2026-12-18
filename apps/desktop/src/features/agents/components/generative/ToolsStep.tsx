@@ -1,10 +1,12 @@
 import { Card, PolicyBadge } from "../../../../components/ui";
+import type { ToolPermission } from "../../../../types";
 import { type GenerativeAgentWizardModel } from "../../hooks/useGenerativeAgentWizard";
 
 export function ToolsStep({ model }: { model: GenerativeAgentWizardModel }) {
   const {
     memories, imageModel, outputDestination, setOutputDestination,
-    refImagePolicy, setRefImagePolicy, selectedBrain, genBudgetCap,
+    refImagePolicy, setRefImagePolicy, referenceTransferPolicy,
+    setReferenceTransferPolicy, selectedBrain, genBudgetCap,
     setGenBudgetCap, defaultDestination, toggleBrainDoc, inputClass,
   } = model;
   return (
@@ -79,6 +81,28 @@ export function ToolsStep({ model }: { model: GenerativeAgentWizardModel }) {
             >
               <option value="allowed">Allowed</option>
               <option value="ask">Ask</option>
+            </select>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-border-subtle bg-canvas px-3.5 py-2.5">
+            <div>
+              <div className="text-[13px] font-medium text-primary">
+                Transfer private reference images to cloud model
+              </div>
+              <div className="text-xs text-secondary">
+                Gates uploading private local reference images (`Ask` triggers Approval Inbox)
+              </div>
+            </div>
+            <select
+              value={referenceTransferPolicy}
+              onChange={(e) =>
+                setReferenceTransferPolicy(e.target.value as ToolPermission)
+              }
+              className="rounded-lg border border-border-subtle bg-surface px-2.5 py-1 text-xs text-primary outline-none"
+            >
+              <option value="allow">Allowed</option>
+              <option value="ask">Ask</option>
+              <option value="deny">Denied</option>
             </select>
           </div>
         </div>

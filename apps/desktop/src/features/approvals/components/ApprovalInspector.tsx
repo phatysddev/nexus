@@ -1,4 +1,5 @@
 import { CodeChanges } from "./CodeChanges";
+import { ImageTransferPreview } from "./ImageTransferPreview";
 import { AlertTriangle, Check, X } from "lucide-react";
 import { InspectorPanel, StatusPill } from "../../../components/ui";
 import { formatUnix } from "../../../lib/format";
@@ -10,6 +11,18 @@ export function ApprovalInspector({ model }: { model: ApprovalsModel }) {
   const { resolving, activeItem, parsedPayload, handleDecision } = model;
   if (activeItem?.serverId === "worktree" && activeItem.toolName === "git_diff") {
     return <CodeChanges key={activeItem.id} item={activeItem} model={model} />;
+  }
+  if (
+    activeItem?.serverId === "cloud_image_transfer" &&
+    activeItem.toolName === "transfer_reference_images"
+  ) {
+    return (
+      <ImageTransferPreview
+        key={activeItem.id}
+        item={activeItem}
+        model={model}
+      />
+    );
   }
   return (
     <InspectorPanel
