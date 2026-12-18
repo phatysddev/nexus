@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NexusConfig",
+  "description": "Root of `config.jsonc`.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "Path/URL of the JSON schema (editor autocomplete only).",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": "./schema.json"
+    },
+    "budget": {
+      "description": "Monthly budget caps and thresholds.",
+      "$ref": "#/$defs/BudgetConfig",
+      "default": {
+        "downgradeThreshold": 0.75,
+        "monthlyUsd": {
+          "gemini": 10.0,
+          "openai": 40.0
+        },
+        "pauseThreshold": 0.9
+      }
+    },
+    "models": {
+      "description": "Model assignment per routing tier.",
+      "$ref": "#/$defs/ModelTiers",
+      "default": {
+        "fallback": "gemini/gemini-3.8-flash",
+        "imageFallback": "gemini/gemini-2.5-flash-image",
+        "imageGen": "openai/gpt-image-1",
+        "multimodal": "gemini/gemini-2.5-flash-lite",
+        "planning": "openai/gpt-6.2-sol",
+        "primary": "openai/gpt-6.1-terra",
+        "triage": "openai/gpt-6-luna"
+      }
+    },
+    "providers": {
+      "description": "Provider settings keyed by provider id (`openai`, `gemini`, ...).",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/ProviderConfig"
+      },
+      "default": {
+        "gemini": {},
+        "openai": {}
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "BudgetConfig": {
+      "type": "object",
+      "properties": {
+        "downgradeThreshold": {
+          "description": "Fraction (0–1) at which `planning` downgrades to `primary`.",
+          "type": "number",
+          "format": "double",
+          "default": 0.75
+        },
+        "monthlyUsd": {
+          "description": "Monthly cap per provider id in USD.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "double"
+          },
+          "default": {
+            "gemini": 10.0,
+            "openai": 40.0
+          }
+        },
+        "pauseThreshold": {
+          "description": "Fraction (0–1) at which background jobs pause and chat drops to `triage`.",
+          "type": "number",
+          "format": "double",
+          "default": 0.9
+        }
+      },
+      "additionalProperties": false
+    },
+    "ModelTiers": {
+      "description": "Model per routing tier, as `provider/model`.",
+      "type": "object",
+      "properties": {
+        "fallback": {
+          "type": "string",
+          "default": "gemini/gemini-3.8-flash"
+        },
+        "imageFallback": {
+          "description": "Image model used when `imageGen` fails with 429/5xx.",
+          "type": "string",
+          "default": "gemini/gemini-2.5-flash-image"
+        },
+        "imageGen": {
+          "type": "string",
+          "default": "openai/gpt-image-1"
+        },
+        "multimodal": {
+          "type": "string",
+          "default": "gemini/gemini-2.5-flash-lite"
+        },
+        "planning": {
+          "type": "string",
+          "default": "openai/gpt-6.2-sol"
+        },
+        "primary": {
+          "type": "string",
+          "default": "openai/gpt-6.1-terra"
+        },
+        "triage": {
+          "type": "string",
+          "default": "openai/gpt-6-luna"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProviderConfig": {
+      "type": "object",
+      "properties": {
+        "apiKey": {
+          "description": "API key. Prefer `{env:VAR_NAME}` or `auth.json` over a literal value.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "baseUrl": {
+          "description": "Optional custom endpoint (proxies, compatible gateways).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

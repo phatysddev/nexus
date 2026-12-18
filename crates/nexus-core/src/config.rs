@@ -375,7 +375,7 @@ impl AuthStore {
         self.entries
             .get(provider)
             .map(AuthEntry::key)
-            .filter(|k| !k.is_empty())
+            .filter(|k| !k.trim().is_empty())
     }
 }
 
@@ -468,10 +468,12 @@ pub fn parse_config(
 /// Generates the JSON Schema for `config.jsonc`.
 pub fn config_schema_json() -> Result<String> {
     let schema = schemars::schema_for!(NexusConfig);
-    serde_json::to_string_pretty(&schema).map_err(|e| ConfigError::Serialize {
+    let mut json = serde_json::to_string_pretty(&schema).map_err(|e| ConfigError::Serialize {
         what: SCHEMA_FILE,
         message: e.to_string(),
-    })
+    })?;
+    json.push('\n');
+    Ok(json)
 }
 
 fn default_config_jsonc() -> String {
@@ -483,6 +485,23 @@ fn default_config_jsonc() -> String {
   "providers": {{
     "openai": {{ "apiKey": "{{env:OPENAI_API_KEY}}" }},
     "gemini": {{ "apiKey": "{{env:GEMINI_API_KEY}}" }}
+  }},
+  "models": {{
+    "triage": "openai/gpt-6-luna",
+    "primary": "openai/gpt-6.1-terra",
+    "planning": "openai/gpt-6.2-sol",
+    "multimodal": "gemini/gemini-2.5-flash-lite",
+    "imageGen": "openai/gpt-image-1",
+    "fallback": "gemini/gemini-3.8-flash",
+    "imageFallback": "gemini/gemini-2.5-flash-image"
+  }},
+  "budget": {{
+    "monthlyUsd": {{
+      "openai": 40,
+      "gemini": 10
+    }},
+    "downgradeThreshold": 0.75,
+    "pauseThreshold": 0.9
   }}
 }}
 "#
@@ -614,13 +633,19 @@ impl Config {
     }
 }
 
+/// Writes `schema.json` to an explicit path, creating parent directories if needed.
+pub fn write_schema_to(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| ConfigError::io(parent, e))?;
+    }
+    fs::write(path, config_schema_json()?).map_err(|e| ConfigError::io(path, e))?;
+    Ok(())
+}
+
 /// Writes `schema.json` into the config directory.
 pub fn write_schema(paths: &NexusPaths) -> Result<PathBuf> {
     let path = paths.schema_file();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| ConfigError::io(parent, e))?;
-    }
-    fs::write(&path, config_schema_json()?).map_err(|e| ConfigError::io(&path, e))?;
+    write_schema_to(&path)?;
     Ok(path)
 }
 
@@ -878,7 +903,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn auth_whitespace_only_falls_through() {
+        let (_d, paths) = setup(
+            Some(r#"{ "providers": { "openai": { "apiKey": "sk-from-config-000" } } }"#),
+            Some(r#"{ "openai": { "type": "api", "key": "   \t  " } }"#),
+        );
+        let cfg = Config::load_with_env(paths, &env_from(&[])).unwrap();
+        let k = cfg
+            .resolve_api_key_with_env("openai", &env_from(&[]))
+            .unwrap();
+        assert_eq!(k.source, KeySource::ConfigFile);
+        assert_eq!(k.value, "sk-from-config-000");
+    }
+
+    #[test]
+    fn parse_errors_redact_both_openai_and_gemini_keys() {
+        let (_d, paths) = setup(
+            Some(r#"{ "unknownOpenai": "sk-proj-secret123456", "unknownGemini": "AIzaSySecret12345678" }"#),
+            None,
+        );
+        let err = Config::load_with_env(paths, &env_from(&[]))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("failed to parse"), "{err}");
+        assert!(!err.contains("sk-proj-secret"), "{err}");
+        assert!(!err.contains("AIzaSySecret"), "{err}");
+    }
+
     // --- init & schema ------------------------------------------------------------
+
+    #[test]
+    fn default_config_jsonc_parses_with_srs_routing_and_budget_defaults() {
+        let raw = default_config_jsonc();
+        assert!(raw.contains("\"openai\": 40"), "{raw}");
+        assert!(raw.contains("\"gemini\": 10"), "{raw}");
+        assert!(raw.contains("openai/gpt-6.1-terra"), "{raw}");
+        assert!(raw.contains("gemini/gemini-3.8-flash"), "{raw}");
+
+        let parsed = parse_config(&raw, Path::new("config.jsonc"), &env_from(&[])).unwrap();
+        assert_eq!(parsed.models, ModelTiers::default());
+        assert_eq!(parsed.budget, BudgetConfig::default());
+        assert_eq!(parsed.budget.monthly_usd.get("openai"), Some(&40.0));
+        assert_eq!(parsed.budget.monthly_usd.get("gemini"), Some(&10.0));
+    }
 
     #[test]
     fn init_creates_files_and_schema() {
@@ -890,12 +958,43 @@ mod tests {
         }
         assert!(paths.brain_dir().is_dir() && paths.agents_dir().is_dir());
         assert_eq!(cfg.config.models, ModelTiers::default());
+        assert_eq!(cfg.config.budget, BudgetConfig::default());
+
+        let config_raw = fs::read_to_string(paths.config_file()).unwrap();
+        assert!(config_raw.contains("\"openai\": 40"));
+        assert!(config_raw.contains("\"gemini\": 10"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(paths.auth_file()).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
 
         let schema: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(paths.schema_file()).unwrap()).unwrap();
         let props = &schema["properties"];
         assert!(props["providers"].is_object() && props["models"].is_object());
+        assert!(props["budget"].is_object());
         assert!(props["$schema"].is_object());
+    }
+
+    #[test]
+    fn repo_root_schema_is_in_sync() {
+        let root_schema_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema.json");
+        let on_disk = fs::read_to_string(&root_schema_path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", root_schema_path.display()));
+        let expected = config_schema_json().unwrap();
+        assert_eq!(on_disk, expected, "repo-root schema.json is out of sync with NexusConfig");
+
+        let parsed: serde_json::Value = serde_json::from_str(&on_disk).unwrap();
+        let props = &parsed["properties"];
+        assert!(props["$schema"].is_object());
+        assert!(props["providers"].is_object());
+        assert!(props["models"].is_object());
+        assert!(props["budget"].is_object());
     }
 
     // --- path resolution ------------------------------------------------------------
