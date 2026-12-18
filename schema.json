@@ -231,6 +231,16 @@
         "errorBodyLimit": 500,
         "maxConcurrentRuns": 2,
         "maxLogBytesPerRun": 2097152,
+        "remoteServers": [],
+        "sandbox": {
+          "cpuLimit": 2.0,
+          "defaultImage": "ubuntu:24.04",
+          "enabled": false,
+          "engine": "docker",
+          "memoryLimitMb": 2048,
+          "networkMode": "none",
+          "readOnlyRootfs": true
+        },
         "startAtLogin": false
       }
     },
@@ -300,6 +310,14 @@
         }
       },
       "additionalProperties": false
+    },
+    "ContainerEngine": {
+      "description": "Supported local container engines for isolated sandbox runs.",
+      "type": "string",
+      "enum": [
+        "docker",
+        "podman"
+      ]
     },
     "EmbeddingProvider": {
       "description": "Embedding provider preference for Personal Brain semantic search.",
@@ -737,6 +755,50 @@
       },
       "additionalProperties": false
     },
+    "RemoteRuntimeConfig": {
+      "description": "Remote NEXUS Server worker endpoint configuration (`runtime.remoteServers`).",
+      "type": "object",
+      "properties": {
+        "allowInLocalOnly": {
+          "description": "Explicitly allow dispatching to this server when `privacy.localOnlyRequests` is enabled (e.g. trusted LAN).",
+          "type": "boolean",
+          "default": false
+        },
+        "authTokenRef": {
+          "description": "Token reference (`auth:remote:<id>` or `{env:VAR_NAME}` — never a raw `nxr_*` token).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Whether this remote runtime is active.",
+          "type": "boolean",
+          "default": true
+        },
+        "id": {
+          "description": "Stable identifier referenced by agents (`remote_server_id`).",
+          "type": "string",
+          "default": ""
+        },
+        "name": {
+          "description": "Human-readable server label.",
+          "type": "string",
+          "default": ""
+        },
+        "tlsVerify": {
+          "description": "Verify TLS certificates on HTTPS connections.",
+          "type": "boolean",
+          "default": true
+        },
+        "url": {
+          "description": "Base URL (e.g. `https://worker.lan:7420` or `http://127.0.0.1:7420`).",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "additionalProperties": false
+    },
     "RoutingConfig": {
       "description": "Model alias mappings and routing overrides.",
       "type": "object",
@@ -808,6 +870,27 @@
           "default": 2097152,
           "minimum": 0
         },
+        "remoteServers": {
+          "description": "Configured remote NEXUS Server workers.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RemoteRuntimeConfig"
+          }
+        },
+        "sandbox": {
+          "description": "Local Docker/Podman container sandbox settings.",
+          "$ref": "#/$defs/SandboxConfig",
+          "default": {
+            "cpuLimit": 2.0,
+            "defaultImage": "ubuntu:24.04",
+            "enabled": false,
+            "engine": "docker",
+            "memoryLimitMb": 2048,
+            "networkMode": "none",
+            "readOnlyRootfs": true
+          }
+        },
         "startAtLogin": {
           "description": "Launch NEXUS automatically at OS login.",
           "type": "boolean",
@@ -815,6 +898,59 @@
         }
       },
       "additionalProperties": false
+    },
+    "SandboxConfig": {
+      "description": "Hardened Docker / Podman container sandbox configuration (`runtime.sandbox`).",
+      "type": "object",
+      "properties": {
+        "cpuLimit": {
+          "description": "Container CPU core limit.",
+          "type": "number",
+          "format": "float",
+          "default": 2.0
+        },
+        "defaultImage": {
+          "description": "Default OCI image used when an agent does not override `sandbox_image`.",
+          "type": "string",
+          "default": "ubuntu:24.04"
+        },
+        "enabled": {
+          "description": "Enable container sandbox runtime by default for sandboxed agents.",
+          "type": "boolean",
+          "default": false
+        },
+        "engine": {
+          "description": "Container CLI engine (`docker` or `podman`).",
+          "$ref": "#/$defs/ContainerEngine",
+          "default": "docker"
+        },
+        "memoryLimitMb": {
+          "description": "Container memory cap in MiB.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 2048,
+          "minimum": 0
+        },
+        "networkMode": {
+          "description": "Default container network isolation (`none` for zero-egress, or `bridge`).",
+          "$ref": "#/$defs/SandboxNetworkMode",
+          "default": "none"
+        },
+        "readOnlyRootfs": {
+          "description": "Mount container root filesystem as read-only (`--read-only` + bounded `/tmp` tmpfs).",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "SandboxNetworkMode": {
+      "description": "Container sandbox network isolation mode.",
+      "type": "string",
+      "enum": [
+        "none",
+        "bridge"
+      ]
     },
     "ScheduledJobConfig": {
       "description": "Configuration for a recurring proactive job.",

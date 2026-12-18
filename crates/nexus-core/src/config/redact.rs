@@ -20,6 +20,7 @@ static SECRET_PATTERNS: LazyLock<Option<Regex>> = LazyLock::new(|| {
         | ya29\.[0-9A-Za-z_\-\.]+                               # Google OAuth access tokens
         | 1//[0-9A-Za-z_\-\.]+                                 # Google OAuth refresh tokens
         | GOCSPX-[0-9A-Za-z_\-]+                                # Google OAuth client secrets
+        | nxr_[A-Za-z0-9_\-]{6,} | \bnxr_[A-Za-z0-9_\-]+        # NEXUS remote worker bearer tokens
         ",
     )
     .ok()
@@ -61,8 +62,8 @@ pub fn sanitize_stream_line(input: &str) -> String {
     redacted.trim_end_matches(['\r', '\n']).to_string()
 }
 
-/// Masks API key and OAuth token patterns (`sk-ant-*`, `sk-*`, `AIza*`, `ya29.*`,
-/// `1//*`, `GOCSPX-*`, `Bearer <token>`, `refresh_token`, `client_secret`) with `[REDACTED]`.
+/// Masks API key and OAuth/worker token patterns (`sk-ant-*`, `sk-*`, `AIza*`,
+/// `ya29.*`, `1//*`, `GOCSPX-*`, `nxr_*`, `Bearer <token>`, `refresh_token`, `client_secret`) with `[REDACTED]`.
 pub fn redact(input: &str) -> Cow<'_, str> {
     let mut current: Cow<'_, str> = match SECRET_PATTERNS.as_ref() {
         Some(pattern) => pattern.replace_all(input, REDACTED),
@@ -151,6 +152,8 @@ pub fn mask_key_prefix(raw: &str) -> String {
         "sk-••••••••".to_string()
     } else if raw.starts_with("AIza") {
         "AIza••••••••".to_string()
+    } else if raw.starts_with("nxr_") {
+        "nxr_••••••••".to_string()
     } else {
         "••••••••".to_string()
     }
@@ -238,5 +241,15 @@ mod tests {
         assert!(!clean.contains("sk-ant-secret"), "{clean}");
         assert!(!clean.contains("AIzaSyAbCdEf"), "{clean}");
         assert_eq!(clean, "ERROR Bearer [REDACTED] and [REDACTED]");
+    }
+
+    #[test]
+    fn redacts_remote_worker_nxr_tokens() {
+        let s = "worker auth failed for nxr_abc123def456_789 at https://worker.lan:7420";
+        assert_eq!(
+            redact(s),
+            "worker auth failed for [REDACTED] at https://worker.lan:7420"
+        );
+        assert_eq!(mask_key_prefix("nxr_abc123def456"), "nxr_••••••••");
     }
 }

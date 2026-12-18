@@ -72,20 +72,41 @@ impl ExternalAdapterKind {
     }
 }
 
-/// Where an external agent executes (`local` CLI vs `cloud` runtime).
+/// Container sandbox network isolation mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
+pub enum SandboxNetworkMode {
+    #[default]
+    None,
+    Bridge,
+}
+
+impl SandboxNetworkMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Bridge => "bridge",
+        }
+    }
+}
+
+/// Where an external agent executes (`local`, `docker_sandbox`, or `remote`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum ExecutionRuntime {
     #[default]
     Local,
-    Cloud,
+    DockerSandbox,
+    #[serde(alias = "cloud")]
+    Remote,
 }
 
 impl ExecutionRuntime {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Local => "local",
-            Self::Cloud => "cloud",
+            Self::DockerSandbox => "docker_sandbox",
+            Self::Remote => "remote",
         }
     }
 }
@@ -224,9 +245,18 @@ pub struct AgentFrontmatter {
     /// External agent adapter (`codex`, `claude_code`, `antigravity`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adapter: Option<ExternalAdapterKind>,
-    /// Execution runtime (`local` or `cloud`).
+    /// Execution runtime (`local`, `docker_sandbox`, or `remote`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_runtime: Option<ExecutionRuntime>,
+    /// Target remote server id from `runtime.remoteServers` when `execution_runtime == remote`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_server_id: Option<String>,
+    /// Per-agent container image override when `execution_runtime == docker_sandbox`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_image: Option<String>,
+    /// Per-agent container network mode override when `execution_runtime == docker_sandbox`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_network_mode: Option<SandboxNetworkMode>,
     /// Linked project id in the Projects library.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,

@@ -152,6 +152,84 @@ export interface PrivacySettings {
   budget: BudgetConfig;
 }
 
+export type ContainerEngine = "docker" | "podman";
+export type SandboxNetworkMode = "none" | "bridge";
+
+export interface SandboxConfig {
+  enabled: boolean;
+  engine: ContainerEngine;
+  defaultImage: string;
+  networkMode: SandboxNetworkMode;
+  memoryLimitMb: number;
+  cpuLimit: number;
+  readOnlyRootfs: boolean;
+}
+
+export interface ContainerEngineStatus {
+  engine: ContainerEngine;
+  available: boolean;
+  daemonResponsive: boolean;
+  version: string | null;
+  binaryPath: string | null;
+  message: string;
+  remediationHint: string | null;
+}
+
+export interface SandboxStatusResponse {
+  config: SandboxConfig;
+  status: ContainerEngineStatus;
+}
+
+export interface RemoteRuntimeConfig {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  tlsVerify: boolean;
+  authTokenRef?: string | null;
+  allowInLocalOnly: boolean;
+}
+
+export interface RemoteRuntimeSummary {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  tlsVerify: boolean;
+  authTokenRef: string | null;
+  allowInLocalOnly: boolean;
+  hasToken: boolean;
+  maskedToken: string | null;
+}
+
+export interface SaveRemoteRuntimeInput {
+  id?: string | null;
+  name: string;
+  url: string;
+  enabled?: boolean;
+  tlsVerify?: boolean;
+  authToken?: string | null;
+  authTokenRef?: string | null;
+  clearAuthToken?: boolean;
+  allowInLocalOnly?: boolean;
+}
+
+export type RemoteConnectionStatus =
+  | "connected"
+  | "unreachable"
+  | "auth_failed"
+  | "blocked_by_policy";
+
+export interface RemoteRuntimeTestResult {
+  id: string;
+  ok: boolean;
+  status: RemoteConnectionStatus;
+  latencyMs: number;
+  version: string | null;
+  sandboxAvailable: boolean | null;
+  message: string;
+}
+
 export interface RuntimeConfig {
   errorBodyLimit: number;
   startAtLogin: boolean;
@@ -160,6 +238,8 @@ export interface RuntimeConfig {
   bridgeEnabled: boolean;
   bridgePort: number;
   maxLogBytesPerRun: number;
+  sandbox?: SandboxConfig;
+  remoteServers?: RemoteRuntimeConfig[];
 }
 
 export interface RuntimeStatus {

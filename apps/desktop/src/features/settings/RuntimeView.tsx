@@ -1,5 +1,7 @@
 import { Card, ToggleSwitch } from "../../components/ui";
 import { AdapterHealthCard } from "./components/AdapterHealthCard";
+import { ContainerSandboxCard } from "./components/ContainerSandboxCard";
+import { RemoteRuntimesCard } from "./components/RemoteRuntimesCard";
 import { RuntimeBridgeCard } from "./components/RuntimeBridgeCard";
 import { RuntimeLogsCard } from "./components/RuntimeLogsCard";
 import { SystemDoctorCard } from "./components/SystemDoctorCard";
@@ -20,8 +22,18 @@ export function RuntimeView() {
     restarting,
     copiedToken,
     copiedLogs,
+    sandboxStatus,
+    checkingSandbox,
+    remoteServers,
+    remoteTestResults,
+    testingRemoteId,
     error,
     refreshStatusAndLogs,
+    refreshSandboxAndRemotes,
+    saveSandboxConfig,
+    handleSaveRemoteServer,
+    handleDeleteRemoteServer,
+    handleTestRemoteServer,
     checkAdapters,
     runDoctor,
     handleOpenOsSettings,
@@ -186,6 +198,24 @@ export function RuntimeView() {
         savingAdapter={savingAdapter}
         onRecheck={() => void checkAdapters()}
         onSaveAdapter={saveAdapterOverride}
+      />
+
+      <ContainerSandboxCard
+        sandboxStatus={sandboxStatus}
+        checking={checkingSandbox}
+        saving={saving}
+        onRefresh={() => void refreshSandboxAndRemotes()}
+        onUpdate={(next) => void saveSandboxConfig(next)}
+      />
+
+      <RemoteRuntimesCard
+        servers={remoteServers}
+        testResults={remoteTestResults}
+        testingId={testingRemoteId}
+        saving={saving}
+        onSave={handleSaveRemoteServer}
+        onDelete={(id) => void handleDeleteRemoteServer(id)}
+        onTest={(id) => void handleTestRemoteServer(id)}
       />
 
       <SystemDoctorCard

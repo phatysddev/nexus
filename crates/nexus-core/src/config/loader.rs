@@ -325,9 +325,29 @@ fn interpolate_value(value: &mut serde_json::Value, env: &impl Fn(&str) -> Optio
             }
         }
         serde_json::Value::Array(items) => items.iter_mut().for_each(|v| interpolate_value(v, env)),
-        serde_json::Value::Object(map) => map.values_mut().for_each(|v| interpolate_value(v, env)),
+        serde_json::Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                // Keep `{env:...}` references intact in `authTokenRef` so config saves never leak resolved secrets.
+                if k == "authTokenRef" {
+                    continue;
+                }
+                interpolate_value(v, env);
+            }
+        }
         _ => {}
     }
+}
+
+/// Validates that a remote runtime `authTokenRef` never holds a raw `nxr_*` secret.
+pub fn validate_remote_token_ref(token_ref: &str) -> Result<()> {
+    let trimmed = token_ref.trim();
+    if trimmed.starts_with("nxr_") {
+        return Err(ConfigError::parse(
+            Path::new(CONFIG_FILE),
+            "raw nxr_* remote tokens cannot be stored in config.jsonc; use auth.json (`auth:remote:<id>`) or `{env:VAR_NAME}`",
+        ));
+    }
+    Ok(())
 }
 
 /// Parses JSONC text into a [`NexusConfig`], applying `{env:...}` interpolation.
@@ -345,6 +365,12 @@ pub fn parse_config(
     interpolate_value(&mut value, env);
     let mut cfg: NexusConfig =
         serde_json::from_value(value).map_err(|e| ConfigError::parse(source, e))?;
+    for server in &cfg.runtime.remote_servers {
+        if let Some(ref token_ref) = server.auth_token_ref {
+            validate_remote_token_ref(token_ref)
+                .map_err(|e| ConfigError::parse(source, e))?;
+        }
+    }
     cfg.apply_defaults();
     Ok(cfg)
 }
@@ -698,11 +724,86 @@ pub fn update_runtime_settings_in_file(
     path: &Path,
     runtime: &RuntimeConfig,
 ) -> Result<NexusConfig> {
+    for server in &runtime.remote_servers {
+        if let Some(ref token_ref) = server.auth_token_ref {
+            validate_remote_token_ref(token_ref)?;
+        }
+    }
     let rt_val = serde_json::to_value(runtime).map_err(|e| ConfigError::Serialize {
         what: CONFIG_FILE,
         message: e.to_string(),
     })?;
     update_config_sections_with_env(path, &[("runtime", rt_val)], &|k| std::env::var(k).ok())
+}
+
+fn update_runtime_subkey_in_file(
+    path: &Path,
+    subkey: &str,
+    subval: serde_json::Value,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<NexusConfig> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) if !t.trim().is_empty() => t,
+        Ok(_) => default_config_jsonc(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => default_config_jsonc(),
+        Err(e) => return Err(ConfigError::io(path, e)),
+    };
+    let mut value: serde_json::Value =
+        jsonc_parser::parse_to_serde_value(&text, &jsonc_parser::ParseOptions::default())
+            .map_err(|e| ConfigError::parse(path, e))?;
+    let root = value.as_object_mut().ok_or_else(|| {
+        ConfigError::parse(path, "root value in config.jsonc must be a JSON object")
+    })?;
+    let rt_entry = root
+        .entry("runtime".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    if !rt_entry.is_object() {
+        *rt_entry = serde_json::json!({});
+    }
+    if let Some(rt_obj) = rt_entry.as_object_mut() {
+        rt_obj.insert(subkey.to_string(), subval);
+    }
+
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| ConfigError::io(parent, e))?;
+    }
+    let mut json = serde_json::to_string_pretty(&value).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    json.push('\n');
+    fs::write(path, &json).map_err(|e| ConfigError::io(path, e))?;
+
+    parse_config(&json, path, env)
+}
+
+/// Updates `runtime.sandbox` in `config.jsonc` while preserving comments/placeholders and other `runtime` fields.
+pub fn update_sandbox_settings_in_file(
+    path: &Path,
+    sandbox: &SandboxConfig,
+) -> Result<NexusConfig> {
+    let val = serde_json::to_value(sandbox).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    update_runtime_subkey_in_file(path, "sandbox", val, &|k| std::env::var(k).ok())
+}
+
+/// Updates `runtime.remoteServers` in `config.jsonc` after ensuring no raw `nxr_*` tokens are persisted.
+pub fn update_remote_servers_in_file(
+    path: &Path,
+    servers: &[RemoteRuntimeConfig],
+) -> Result<NexusConfig> {
+    for server in servers {
+        if let Some(ref token_ref) = server.auth_token_ref {
+            validate_remote_token_ref(token_ref)?;
+        }
+    }
+    let val = serde_json::to_value(servers).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    update_runtime_subkey_in_file(path, "remoteServers", val, &|k| std::env::var(k).ok())
 }
 
 /// Updates `updates` in `config.jsonc` while preserving `{env:...}` placeholders.
@@ -1076,6 +1177,39 @@ impl Config {
                 value: v,
                 source: KeySource::ConfigFile,
             })
+    }
+
+    /// Resolves a remote server bearer token from `{env:...}` or `auth.json`.
+    pub fn resolve_remote_token(&self, server: &RemoteRuntimeConfig) -> Option<String> {
+        self.resolve_remote_token_with_env(server, &|k| std::env::var(k).ok())
+    }
+
+    /// Environment-injectable variant of [`Config::resolve_remote_token`].
+    pub fn resolve_remote_token_with_env(
+        &self,
+        server: &RemoteRuntimeConfig,
+        env: &impl Fn(&str) -> Option<String>,
+    ) -> Option<String> {
+        if let Some(raw_ref) = server.auth_token_ref.as_deref().map(str::trim)
+            && !raw_ref.is_empty()
+        {
+            if raw_ref.contains("{env:") {
+                let resolved = interpolate_env(raw_ref, env);
+                let trimmed = resolved.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            } else if let Some(auth_key) = raw_ref.strip_prefix("auth:") {
+                if let Some(tok) = self.auth.api_key(auth_key.trim()) {
+                    return Some(tok.to_string());
+                }
+            } else if let Some(tok) = self.auth.api_key(raw_ref) {
+                return Some(tok.to_string());
+            }
+        }
+        self.auth
+            .api_key(&format!("remote:{}", server.id))
+            .map(str::to_string)
     }
 }
 
@@ -1908,5 +2042,75 @@ mod tests {
         assert_eq!(cfg.config.mcp_servers["gmail"].effective_mode(), McpServerMode::Mock);
         assert_eq!(cfg.config.mcp_servers["custom"].effective_mode(), McpServerMode::Stdio);
         assert_eq!(cfg.config.mcp_servers["live"].effective_mode(), McpServerMode::LiveNative);
+    }
+
+    #[test]
+    fn runtime_sandbox_and_remote_servers_are_backward_compatible() {
+        let (_d, paths) = setup(
+            Some(r#"{ "runtime": { "maxConcurrentRuns": 4 } }"#),
+            None,
+        );
+        let cfg = Config::load_with_env(paths, &env_from(&[])).unwrap();
+        assert_eq!(cfg.config.runtime.max_concurrent_runs, 4);
+        assert!(!cfg.config.runtime.sandbox.enabled);
+        assert_eq!(cfg.config.runtime.sandbox.engine, ContainerEngine::Docker);
+        assert_eq!(cfg.config.runtime.sandbox.default_image, "ubuntu:24.04");
+        assert_eq!(cfg.config.runtime.sandbox.network_mode, SandboxNetworkMode::None);
+        assert_eq!(cfg.config.runtime.sandbox.memory_limit_mb, 2048);
+        assert_eq!(cfg.config.runtime.sandbox.cpu_limit, 2.0);
+        assert!(cfg.config.runtime.sandbox.read_only_rootfs);
+        assert!(cfg.config.runtime.remote_servers.is_empty());
+    }
+
+    #[test]
+    fn remote_token_rejects_raw_nxr_in_config_and_resolves_auth_and_env() {
+        let (_d, paths) = setup(
+            Some(
+                r#"{
+                    "runtime": {
+                        "remoteServers": [
+                            { "id": "lan-1", "name": "LAN", "url": "http://192.168.1.50:7420", "authTokenRef": "nxr_raw_secret_123" }
+                        ]
+                    }
+                }"#,
+            ),
+            None,
+        );
+        let err = Config::load_with_env(paths, &env_from(&[])).unwrap_err();
+        assert!(err.to_string().contains("auth.json"), "{err}");
+
+        let (_d2, paths2) = setup(
+            Some(
+                r#"{
+                    "runtime": {
+                        "remoteServers": [
+                            { "id": "lan-auth", "name": "Auth", "url": "http://127.0.0.1:7420", "authTokenRef": "auth:remote:lan-auth" },
+                            { "id": "lan-env", "name": "Env", "url": "http://127.0.0.1:7421", "authTokenRef": "{env:REMOTE_NXR}" }
+                        ]
+                    }
+                }"#,
+            ),
+            Some(r#"{ "remote:lan-auth": { "type": "api", "key": "nxr_from_auth_999" } }"#),
+        );
+        let env = env_from(&[("REMOTE_NXR", "nxr_from_env_777")]);
+        let cfg = Config::load_with_env(paths2, &env).unwrap();
+        assert_eq!(
+            cfg.config.runtime.remote_servers[0].auth_token_ref.as_deref(),
+            Some("auth:remote:lan-auth")
+        );
+        assert_eq!(
+            cfg.config.runtime.remote_servers[1].auth_token_ref.as_deref(),
+            Some("{env:REMOTE_NXR}")
+        );
+        assert_eq!(
+            cfg.resolve_remote_token_with_env(&cfg.config.runtime.remote_servers[0], &env)
+                .as_deref(),
+            Some("nxr_from_auth_999")
+        );
+        assert_eq!(
+            cfg.resolve_remote_token_with_env(&cfg.config.runtime.remote_servers[1], &env)
+                .as_deref(),
+            Some("nxr_from_env_777")
+        );
     }
 }

@@ -5,11 +5,13 @@ import type {
   ExternalAdapterKind,
   McpServerSummary,
   Project,
+  RemoteRuntimeSummary,
+  SandboxNetworkMode,
   SessionStrategy,
   ToolPermission,
   WorkspaceAccess,
 } from "../../../types";
-import { isTauriRuntime, listMcpServers } from "../api";
+import { isTauriRuntime, listMcpServers, listRemoteRuntimes } from "../api";
 import { EXTERNAL_ADAPTERS, initialExternalPermissions } from "../external";
 
 export function useExternalForm(
@@ -33,8 +35,24 @@ export function useExternalForm(
   const [capabilitiesInput, setCapabilitiesInput] = useState(
     initialAgent?.capabilities.join(", ") || "static-analysis, read-only-audit",
   );
-  const [executionRuntime, setExecutionRuntime] = useState<ExecutionRuntime>(
-    initialAgent?.executionRuntime ?? "local",
+  const initialRuntime = initialAgent?.executionRuntime;
+  const normalizedRuntime: ExecutionRuntime =
+    (initialRuntime as string | null) === "cloud"
+      ? "remote"
+      : initialRuntime ?? "local";
+  const [executionRuntime, setExecutionRuntime] =
+    useState<ExecutionRuntime>(normalizedRuntime);
+  const [remoteServerId, setRemoteServerId] = useState(
+    initialAgent?.remoteServerId ?? "",
+  );
+  const [sandboxImage, setSandboxImage] = useState(
+    initialAgent?.sandboxImage ?? "",
+  );
+  const [sandboxNetworkMode, setSandboxNetworkMode] = useState<
+    SandboxNetworkMode | ""
+  >(initialAgent?.sandboxNetworkMode ?? "");
+  const [remoteServers, setRemoteServers] = useState<RemoteRuntimeSummary[]>(
+    [],
   );
   const [executablePath, setExecutablePath] = useState(
     initialAgent?.executablePath ?? "",
@@ -78,6 +96,7 @@ export function useExternalForm(
   useEffect(() => {
     if (!isTauriRuntime()) return;
     void listMcpServers().then(setMcpServers).catch(() => {});
+    void listRemoteRuntimes().then(setRemoteServers).catch(() => {});
   }, []);
 
   return {
@@ -94,6 +113,13 @@ export function useExternalForm(
     setCapabilitiesInput,
     executionRuntime,
     setExecutionRuntime,
+    remoteServerId,
+    setRemoteServerId,
+    sandboxImage,
+    setSandboxImage,
+    sandboxNetworkMode,
+    setSandboxNetworkMode,
+    remoteServers,
     executablePath,
     setExecutablePath,
     projectId,

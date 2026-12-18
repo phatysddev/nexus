@@ -231,7 +231,9 @@ fn cli_doctor_json_reports_checks_and_exits_nonzero_on_failure() {
     assert!(ok, "expected exit 0 for healthy config, stderr: {stderr}, stdout: {stdout}");
     let report: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(report["failed"], 0);
-    assert_eq!(report["checks"].as_array().unwrap().len(), 8);
+    let checks = report["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 9);
+    assert!(checks.iter().any(|c| c["id"] == "container_sandbox"));
 
     // Corrupt config.jsonc and verify `nexus doctor --json` exits non-zero (1).
     let paths = NexusPaths::from_root(root);
@@ -240,4 +242,20 @@ fn cli_doctor_json_reports_checks_and_exits_nonzero_on_failure() {
     assert!(!ok_fail, "expected exit 1 on failed check: {stdout_fail}");
     let fail_report: Value = serde_json::from_str(&stdout_fail).unwrap();
     assert!(fail_report["failed"].as_u64().unwrap() >= 1);
+}
+
+#[test]
+fn cli_sandbox_check_json_returns_engine_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    let (ok, stdout, stderr) = run_nexus(root, &["sandbox", "check", "--json"]);
+    assert!(ok, "stderr: {stderr}");
+
+    let payload: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(payload["engine"], "docker");
+    assert!(payload.get("available").is_some());
+    assert!(payload.get("daemonResponsive").is_some());
+    assert!(payload.get("message").is_some());
+    assert_eq!(payload["config"]["networkMode"], "none");
 }

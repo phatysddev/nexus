@@ -11,6 +11,7 @@ export function ExternalPreview({
     name,
     adapter,
     executionRuntime,
+    sandboxNetworkMode,
     workspacePath,
     workspaceAccess,
     timeoutMins,
@@ -19,6 +20,13 @@ export function ExternalPreview({
     permissionCounts,
     selectedBrain,
   } = model;
+
+  const runtimeLabel =
+    executionRuntime === "docker_sandbox"
+      ? "Local Sandbox (Docker)"
+      : executionRuntime === "remote"
+        ? "Remote (NEXUS Server)"
+        : "Local Runtime";
 
   const adapterLabel =
     EXTERNAL_ADAPTERS.find((a) => a.id === adapter)?.name ?? adapter;
@@ -41,13 +49,27 @@ export function ExternalPreview({
           </div>
           <div className="flex items-center justify-between gap-2">
             <span className="text-muted">Runtime</span>
-            <span className="capitalize text-primary">
-              {executionRuntime}
-            </span>
+            <span className="text-primary">{runtimeLabel}</span>
           </div>
+          {executionRuntime === "docker_sandbox" && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted">Isolation</span>
+              <span className="font-mono text-mint">
+                {(sandboxNetworkMode || "none") === "none"
+                  ? "Network isolated"
+                  : "Bridge network"}
+              </span>
+            </div>
+          )}
           <div className="flex items-center justify-between gap-2">
             <span className="text-muted">Access</span>
-            <span className="font-mono text-mint">{workspaceAccess}</span>
+            <span className="font-mono text-mint">
+              {workspaceAccess === "read_only"
+                ? "Read-only mount"
+                : workspaceAccess === "worktree"
+                  ? "Worktree mount"
+                  : workspaceAccess}
+            </span>
           </div>
           <div className="flex items-center justify-between gap-2">
             <span className="text-muted">Timeout / Conc.</span>

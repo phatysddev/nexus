@@ -1,7 +1,9 @@
 export {
   detectExternalAdapter,
+  getSandboxStatus,
   isTauriRuntime,
   listMcpServers,
+  listRemoteRuntimes,
   pickDirectory,
   revealArtifact,
   runAdapterPreflight,

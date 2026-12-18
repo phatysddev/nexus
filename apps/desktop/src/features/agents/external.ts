@@ -129,6 +129,9 @@ export function buildExternalSaveInput(
     toolPermissions: Record<string, ToolPermission>;
     adapter: ExternalAdapterKind;
     executionRuntime: SaveAgentInput["executionRuntime"];
+    remoteServerId: string;
+    sandboxImage: string;
+    sandboxNetworkMode: "" | "none" | "bridge";
     projectId: string;
     workspacePath: string;
     workspaceAccess: SaveAgentInput["workspaceAccess"];
@@ -155,6 +158,18 @@ export function buildExternalSaveInput(
     toolPermissions: form.toolPermissions,
     adapter: form.adapter,
     executionRuntime: form.executionRuntime,
+    remoteServerId:
+      form.executionRuntime === "remote"
+        ? form.remoteServerId.trim() || null
+        : null,
+    sandboxImage:
+      form.executionRuntime === "docker_sandbox"
+        ? form.sandboxImage.trim() || null
+        : null,
+    sandboxNetworkMode:
+      form.executionRuntime === "docker_sandbox" && form.sandboxNetworkMode
+        ? form.sandboxNetworkMode
+        : null,
     projectId: form.projectId.trim() || null,
     workspacePath: form.workspacePath.trim() || null,
     workspaceAccess: form.workspaceAccess,

@@ -5,11 +5,12 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    AuthStore, Config, DEFAULT_GRACEFUL_SHUTDOWN_SECS, DEFAULT_OLLAMA_BASE_URL, NexusConfig,
-    NexusPaths, UpdateConfig, update_update_settings_in_file,
+    AuthStore, Config, ContainerEngine, DEFAULT_GRACEFUL_SHUTDOWN_SECS, DEFAULT_OLLAMA_BASE_URL,
+    NexusConfig, NexusPaths, UpdateConfig, update_update_settings_in_file,
 };
 use crate::domain::agent::ExternalAdapterKind;
 use crate::orchestrator::adapter::{AdapterOptions, AdapterPreflightStatus, adapter_for};
+use crate::orchestrator::sandbox::detect_container_engine;
 use crate::redact::redact;
 use crate::storage::sqlite::Database;
 
@@ -606,7 +607,42 @@ async fn check_external_adapters(cfg: Option<&NexusConfig>) -> DiagnosticCheck {
     }
 }
 
-/// Runs all 8 UI-agnostic NEXUS core diagnostics against `paths`.
+async fn check_container_sandbox(cfg: Option<&NexusConfig>) -> DiagnosticCheck {
+    let sandbox_cfg = cfg.map(|c| &c.runtime.sandbox);
+    let engine = sandbox_cfg.map(|s| s.engine).unwrap_or(ContainerEngine::Docker);
+    let enabled = sandbox_cfg.is_some_and(|s| s.enabled);
+    let probe = detect_container_engine(engine).await;
+
+    let status = if probe.daemon_responsive {
+        DiagnosticStatus::Pass
+    } else if enabled {
+        DiagnosticStatus::Warn
+    } else {
+        DiagnosticStatus::Pass
+    };
+
+    let detail = if !enabled && !probe.daemon_responsive {
+        format!("Container sandbox disabled ({})", probe.message)
+    } else {
+        probe.message
+    };
+
+    DiagnosticCheck {
+        id: "container_sandbox".into(),
+        category: "runtime".into(),
+        label: format!("Container Sandbox ({})", engine.as_str()),
+        status,
+        detail,
+        remediation_hint: if enabled && !probe.daemon_responsive {
+            probe.remediation_hint
+        } else {
+            None
+        },
+        os_settings_target: None,
+    }
+}
+
+/// Runs all UI-agnostic NEXUS core diagnostics against `paths`.
 pub async fn run_core_diagnostics(paths: &NexusPaths, bridge_addr: Option<&str>) -> DoctorReport {
     let xdg_check = check_xdg_config_dir(paths);
     // Check auth.json permissions before Config::load(), which auto-tightens loose modes.
@@ -614,11 +650,12 @@ pub async fn run_core_diagnostics(paths: &NexusPaths, bridge_addr: Option<&str>)
     let (cfg_check, loaded_cfg) = check_config_jsonc(paths);
     let sqlite_check = check_sqlite_vec(paths);
 
-    let (git_check, ollama_check, bridge_check, adapters_check) = tokio::join!(
+    let (git_check, ollama_check, bridge_check, adapters_check, sandbox_check) = tokio::join!(
         check_git_cli(),
         check_ollama_endpoint(loaded_cfg.as_ref()),
         check_local_bridge(loaded_cfg.as_ref(), bridge_addr),
         check_external_adapters(loaded_cfg.as_ref()),
+        check_container_sandbox(loaded_cfg.as_ref()),
     );
 
     DoctorReport::from_checks(vec![
@@ -630,6 +667,7 @@ pub async fn run_core_diagnostics(paths: &NexusPaths, bridge_addr: Option<&str>)
         ollama_check,
         bridge_check,
         adapters_check,
+        sandbox_check,
     ])
 }
 

@@ -38,7 +38,7 @@ async fn main() -> ExitCode {
     }
 
     let runtime = match NexusRuntime::initialize(Arc::new(CliEventEmitter)) {
-        Ok(rt) => rt,
+        Ok(rt) => Arc::new(rt),
         Err(err) => {
             eprint_redacted(&err.to_string());
             return ExitCode::FAILURE;

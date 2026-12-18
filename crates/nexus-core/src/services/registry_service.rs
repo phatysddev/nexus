@@ -1,6 +1,8 @@
 use super::NexusRuntime;
 use crate::config::{NexusConfig, ToolPermission};
-use crate::domain::agent::{ExecutionRuntime, ExternalAdapterKind, SessionStrategy};
+use crate::domain::agent::{
+    ExecutionRuntime, ExternalAdapterKind, SandboxNetworkMode, SessionStrategy,
+};
 use crate::domain::project::WorkspaceAccess;
 use crate::providers::router::resolve_model_id;
 use crate::storage::agent_store::{
@@ -109,6 +111,9 @@ pub struct AgentSummary {
     pub generation_budget_cap: Option<String>,
     pub adapter: Option<ExternalAdapterKind>,
     pub execution_runtime: Option<ExecutionRuntime>,
+    pub remote_server_id: Option<String>,
+    pub sandbox_image: Option<String>,
+    pub sandbox_network_mode: Option<SandboxNetworkMode>,
     pub project_id: Option<String>,
     pub workspace_path: Option<String>,
     pub workspace_access: Option<WorkspaceAccess>,
@@ -184,6 +189,9 @@ impl AgentSummary {
             generation_budget_cap: a.meta.generation_budget_cap.clone(),
             adapter: a.meta.adapter,
             execution_runtime: a.meta.execution_runtime,
+            remote_server_id: a.meta.remote_server_id.clone(),
+            sandbox_image: a.meta.sandbox_image.clone(),
+            sandbox_network_mode: a.meta.sandbox_network_mode,
             project_id: a.meta.project_id.clone(),
             workspace_path: a.meta.workspace_path.clone(),
             workspace_access: a.meta.workspace_access,
@@ -243,6 +251,9 @@ pub struct SaveAgentInput {
     pub generation_budget_cap: Option<String>,
     pub adapter: Option<ExternalAdapterKind>,
     pub execution_runtime: Option<ExecutionRuntime>,
+    pub remote_server_id: Option<String>,
+    pub sandbox_image: Option<String>,
+    pub sandbox_network_mode: Option<SandboxNetworkMode>,
     pub project_id: Option<String>,
     pub workspace_path: Option<String>,
     pub workspace_access: Option<WorkspaceAccess>,
@@ -350,6 +361,9 @@ impl NexusRuntime {
                 execution_runtime: input
                     .execution_runtime
                     .or_else(|| is_external.then_some(ExecutionRuntime::Local)),
+                remote_server_id: clean_opt(input.remote_server_id),
+                sandbox_image: clean_opt(input.sandbox_image),
+                sandbox_network_mode: input.sandbox_network_mode,
                 project_id: clean_opt(input.project_id),
                 workspace_path: clean_opt(input.workspace_path),
                 workspace_access: input

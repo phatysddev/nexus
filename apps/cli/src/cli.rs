@@ -35,6 +35,35 @@ pub enum Command {
     Stop,
     /// Run cross-platform NEXUS system diagnostics (exit code 1 on any failure)
     Doctor,
+    /// Start headless NEXUS Server remote worker HTTP/SSE listener
+    Serve(ServeArgs),
+    /// Inspect Docker / Podman container sandbox readiness
+    Sandbox(SandboxArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ServeArgs {
+    /// Host IP/interface to bind (defaults to 127.0.0.1 for safety)
+    #[arg(long, default_value = "127.0.0.1")]
+    pub host: String,
+    /// TCP port to listen on
+    #[arg(long, default_value_t = 7420)]
+    pub port: u16,
+    /// Optional explicit nxr_* bearer token (generates a one-time token if omitted)
+    #[arg(long)]
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct SandboxArgs {
+    #[command(subcommand)]
+    pub command: SandboxCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SandboxCommand {
+    /// Check Docker / Podman binary availability and daemon responsiveness
+    Check,
 }
 
 #[derive(Debug, Args)]

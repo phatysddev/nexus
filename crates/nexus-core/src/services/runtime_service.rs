@@ -4,14 +4,19 @@ use serde::{Deserialize, Serialize};
 
 use super::NexusRuntime;
 use crate::bridge::{
-    remove_bridge_info, start_bridge_server_with_stop, write_bridge_info,
+    RemoteDiffResponse, RemoteRuntimeClient, RemoteRuntimeTestResult, remove_bridge_info,
+    start_bridge_server_with_stop, write_bridge_info,
 };
 use crate::config::{
-    BudgetConfig, GovernanceConfig, RuntimeConfig, update_privacy_settings_in_file,
-    update_runtime_settings_in_file,
+    AuthStore, BudgetConfig, GovernanceConfig, RemoteRuntimeConfig, RuntimeConfig, SandboxConfig,
+    update_privacy_settings_in_file, update_remote_servers_in_file,
+    update_runtime_settings_in_file, update_sandbox_settings_in_file, validate_remote_token_ref,
 };
+use crate::domain::approval::ApprovalRecord;
 use crate::domain::task::TaskStatus;
 use crate::governance::limits::EmergencyStopReport;
+use crate::orchestrator::sandbox::{ContainerEngineStatus, detect_container_engine};
+use crate::redact::mask_key_prefix;
 use crate::scheduler::{RuntimeEvent, record_activity};
 use crate::storage::maintenance::{
     BackupResult, CacheClearResult, StorageBreakdown, clear_temporary_cache,
@@ -35,7 +40,7 @@ pub struct RuntimeLogEntry {
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeStatus {
     pub running: bool,
@@ -58,6 +63,81 @@ pub struct SystemInfo {
     pub tauri_version: String,
     pub bridge_enabled: bool,
     pub bridge_addr: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxStatusResponse {
+    pub config: SandboxConfig,
+    pub status: ContainerEngineStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteRuntimeSummary {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub enabled: bool,
+    pub tls_verify: bool,
+    pub auth_token_ref: Option<String>,
+    pub allow_in_local_only: bool,
+    pub has_token: bool,
+    pub masked_token: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveRemoteRuntimeInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub url: String,
+    pub enabled: Option<bool>,
+    pub tls_verify: Option<bool>,
+    pub auth_token: Option<String>,
+    pub auth_token_ref: Option<String>,
+    pub clear_auth_token: Option<bool>,
+    pub allow_in_local_only: Option<bool>,
+}
+
+fn slugify_remote_id(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        format!("remote-{}", now_unix())
+    } else {
+        trimmed
+    }
+}
+
+fn summarize_remote_server(
+    cfg: &crate::config::Config,
+    server: &RemoteRuntimeConfig,
+) -> RemoteRuntimeSummary {
+    let resolved = cfg.resolve_remote_token(server);
+    let has_token = resolved.is_some();
+    let masked_token = resolved.as_deref().map(mask_key_prefix);
+    RemoteRuntimeSummary {
+        id: server.id.clone(),
+        name: server.name.clone(),
+        url: server.url.clone(),
+        enabled: server.enabled,
+        tls_verify: server.tls_verify,
+        auth_token_ref: server.auth_token_ref.clone(),
+        allow_in_local_only: server.allow_in_local_only,
+        has_token,
+        masked_token,
+    }
 }
 
 impl NexusRuntime {
@@ -333,6 +413,216 @@ impl NexusRuntime {
             bridge_enabled: status.bridge_enabled,
             bridge_addr: status.bridge_addr,
         })
+    }
+
+    pub async fn get_sandbox_status(&self) -> Result<SandboxStatusResponse, crate::NexusError> {
+        let cfg = self.reload().config;
+        let status = detect_container_engine(cfg.runtime.sandbox.engine).await;
+        Ok(SandboxStatusResponse {
+            config: cfg.runtime.sandbox,
+            status,
+        })
+    }
+
+    pub fn update_sandbox_settings(
+        &self,
+        input: SandboxConfig,
+    ) -> Result<SandboxConfig, crate::NexusError> {
+        let mut normalized = input;
+        normalized.default_image = {
+            let trimmed = normalized.default_image.trim();
+            if trimmed.is_empty() {
+                "ubuntu:24.04".into()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        normalized.memory_limit_mb = normalized.memory_limit_mb.clamp(256, 65536);
+        normalized.cpu_limit = normalized.cpu_limit.clamp(0.25, 32.0);
+
+        let cfg = update_sandbox_settings_in_file(
+            &self.config.paths.config_file(),
+            &normalized,
+        )?;
+        let _ = self.refresh();
+        self.push_runtime_log(
+            "INFO",
+            "nexus_core::sandbox",
+            &format!(
+                "Updated container sandbox (enabled={}, engine={}, network={})",
+                cfg.runtime.sandbox.enabled,
+                cfg.runtime.sandbox.engine.as_str(),
+                cfg.runtime.sandbox.network_mode.as_str()
+            ),
+        );
+        Ok(cfg.runtime.sandbox)
+    }
+
+    pub fn list_remote_runtimes(&self) -> Result<Vec<RemoteRuntimeSummary>, crate::NexusError> {
+        let cfg = self.reload();
+        Ok(cfg
+            .config
+            .runtime
+            .remote_servers
+            .iter()
+            .map(|s| summarize_remote_server(&cfg, s))
+            .collect())
+    }
+
+    pub fn save_remote_runtime(
+        &self,
+        input: SaveRemoteRuntimeInput,
+    ) -> Result<RemoteRuntimeSummary, crate::NexusError> {
+        let name = input.name.trim().to_string();
+        if name.is_empty() {
+            return Err("remote server name is required".into());
+        }
+        let url = input.url.trim().trim_end_matches('/').to_string();
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            return Err("remote server URL must start with http:// or https://".into());
+        }
+        let id = input
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(slugify_remote_id)
+            .unwrap_or_else(|| slugify_remote_id(&name));
+
+        let auth_key = format!("remote:{id}");
+        let mut auth_store = AuthStore::load(&self.config.paths.auth_file())?;
+        let raw_token = input
+            .auth_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let mut token_ref = input
+            .auth_token_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        if let Some(ref r) = token_ref {
+            validate_remote_token_ref(r)?;
+        }
+
+        if input.clear_auth_token.unwrap_or(false) {
+            auth_store.remove_api_key(&auth_key);
+            auth_store.save(&self.config.paths.auth_file())?;
+            if token_ref.as_deref() == Some(&format!("auth:{auth_key}")) {
+                token_ref = None;
+            }
+        }
+
+        if let Some(tok) = raw_token {
+            auth_store.set_api_key(&auth_key, tok);
+            auth_store.save(&self.config.paths.auth_file())?;
+            token_ref = Some(format!("auth:{auth_key}"));
+        }
+
+        let cfg = self.reload();
+        let existing = cfg
+            .config
+            .runtime
+            .remote_servers
+            .iter()
+            .find(|s| s.id == id);
+
+        if token_ref.is_none() && !input.clear_auth_token.unwrap_or(false) {
+            token_ref = existing.and_then(|e| e.auth_token_ref.clone());
+        }
+
+        let entry = RemoteRuntimeConfig {
+            id: id.clone(),
+            name,
+            url,
+            enabled: input.enabled.unwrap_or_else(|| existing.is_none_or(|e| e.enabled)),
+            tls_verify: input
+                .tls_verify
+                .unwrap_or_else(|| existing.is_none_or(|e| e.tls_verify)),
+            auth_token_ref: token_ref,
+            allow_in_local_only: input
+                .allow_in_local_only
+                .unwrap_or_else(|| existing.is_some_and(|e| e.allow_in_local_only)),
+        };
+
+        let mut servers = cfg.config.runtime.remote_servers;
+        if let Some(pos) = servers.iter().position(|s| s.id == id) {
+            servers[pos] = entry.clone();
+        } else {
+            servers.push(entry.clone());
+        }
+
+        update_remote_servers_in_file(&self.config.paths.config_file(), &servers)?;
+        let refreshed = self.refresh();
+        self.push_runtime_log(
+            "INFO",
+            "nexus_core::remote",
+            &format!("Saved remote runtime `{}` ({})", entry.name, entry.url),
+        );
+        Ok(summarize_remote_server(&refreshed.config, &entry))
+    }
+
+    pub fn delete_remote_runtime(&self, id: String) -> Result<(), crate::NexusError> {
+        let trimmed = id.trim();
+        let cfg = self.reload();
+        let mut servers = cfg.config.runtime.remote_servers;
+        let before = servers.len();
+        servers.retain(|s| s.id != trimmed);
+        if servers.len() == before {
+            return Err(format!("remote runtime `{trimmed}` not found").into());
+        }
+        update_remote_servers_in_file(&self.config.paths.config_file(), &servers)?;
+
+        let mut auth_store = AuthStore::load(&self.config.paths.auth_file())?;
+        let auth_key = format!("remote:{trimmed}");
+        if auth_store.api_key(&auth_key).is_some() {
+            auth_store.remove_api_key(&auth_key);
+            auth_store.save(&self.config.paths.auth_file())?;
+        }
+        let _ = self.refresh();
+        self.push_runtime_log(
+            "INFO",
+            "nexus_core::remote",
+            &format!("Removed remote runtime `{trimmed}`"),
+        );
+        Ok(())
+    }
+
+    pub async fn test_remote_runtime(
+        &self,
+        id: String,
+    ) -> Result<RemoteRuntimeTestResult, crate::NexusError> {
+        let trimmed = id.trim();
+        let cfg = self.reload();
+        let server = cfg
+            .config
+            .runtime
+            .remote_servers
+            .iter()
+            .find(|s| s.id == trimmed)
+            .cloned()
+            .ok_or_else(|| format!("remote runtime `{trimmed}` not found"))?;
+        let token = cfg.resolve_remote_token(&server);
+        let client = RemoteRuntimeClient::new(server, token, cfg.config.privacy)?;
+        Ok(client.test_connection().await)
+    }
+
+    pub fn queue_remote_diff_approval(
+        &self,
+        server: &RemoteRuntimeConfig,
+        diff: &RemoteDiffResponse,
+    ) -> Result<ApprovalRecord, crate::NexusError> {
+        let rec = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            crate::bridge::queue_remote_diff_approval(&db, server, diff)?
+        };
+        self.events.emit(RuntimeEvent::ApprovalCreated(&rec));
+        self.events.emit(RuntimeEvent::ActivityUpdated);
+        Ok(rec)
     }
 }
 

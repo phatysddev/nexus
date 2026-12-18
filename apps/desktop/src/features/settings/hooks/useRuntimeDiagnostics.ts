@@ -3,20 +3,31 @@ import type {
   AdapterDetectionResult,
   DoctorReport,
   ExternalAdapterKind,
+  RemoteRuntimeSummary,
+  RemoteRuntimeTestResult,
   RuntimeConfig,
   RuntimeLogEntry,
   RuntimeStatus,
+  SandboxConfig,
+  SandboxStatusResponse,
+  SaveRemoteRuntimeInput,
 } from "../../../types";
 import {
+  deleteRemoteRuntime,
   getRuntimeLogs,
   getRuntimeStatus,
+  getSandboxStatus,
   isTauriRuntime,
+  listRemoteRuntimes,
   openOsSettings,
   restartBridge,
   runAdapterPreflight,
   runSystemDoctor,
+  saveRemoteRuntime,
+  testRemoteRuntime,
   updateExternalAdapterConfig,
   updateRuntimeSettings,
+  updateSandboxSettings,
 } from "../api";
 
 export function useRuntimeDiagnostics() {
@@ -36,6 +47,13 @@ export function useRuntimeDiagnostics() {
   const [restarting, setRestarting] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
   const [copiedLogs, setCopiedLogs] = useState(false);
+  const [sandboxStatus, setSandboxStatus] = useState<SandboxStatusResponse | null>(null);
+  const [checkingSandbox, setCheckingSandbox] = useState(false);
+  const [remoteServers, setRemoteServers] = useState<RemoteRuntimeSummary[]>([]);
+  const [remoteTestResults, setRemoteTestResults] = useState<
+    Record<string, RemoteRuntimeTestResult>
+  >({});
+  const [testingRemoteId, setTestingRemoteId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refreshStatusAndLogs = useCallback(
@@ -117,11 +135,91 @@ export function useRuntimeDiagnostics() {
     }
   }
 
+  const refreshSandboxAndRemotes = useCallback(async () => {
+    if (!inTauri) return;
+    setCheckingSandbox(true);
+    try {
+      const [sb, remotes] = await Promise.all([
+        getSandboxStatus(),
+        listRemoteRuntimes(),
+      ]);
+      setSandboxStatus(sb);
+      setRemoteServers(remotes);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setCheckingSandbox(false);
+    }
+  }, [inTauri]);
+
   useEffect(() => {
     void refreshStatusAndLogs("");
     void checkAdapters();
     void runDoctor();
-  }, [refreshStatusAndLogs, checkAdapters, runDoctor]);
+    void refreshSandboxAndRemotes();
+  }, [refreshStatusAndLogs, checkAdapters, runDoctor, refreshSandboxAndRemotes]);
+
+  async function saveSandboxConfig(next: SandboxConfig) {
+    if (!inTauri) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await updateSandboxSettings(next);
+      await Promise.all([refreshSandboxAndRemotes(), refreshStatusAndLogs()]);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleSaveRemoteServer(
+    input: SaveRemoteRuntimeInput,
+  ): Promise<boolean> {
+    if (!inTauri) return false;
+    setSaving(true);
+    setError(null);
+    try {
+      await saveRemoteRuntime(input);
+      await refreshSandboxAndRemotes();
+      return true;
+    } catch (e) {
+      setError(String(e));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDeleteRemoteServer(id: string) {
+    if (!inTauri) return;
+    setError(null);
+    try {
+      await deleteRemoteRuntime(id);
+      setRemoteTestResults((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      await refreshSandboxAndRemotes();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function handleTestRemoteServer(id: string) {
+    if (!inTauri) return;
+    setTestingRemoteId(id);
+    setError(null);
+    try {
+      const res = await testRemoteRuntime(id);
+      setRemoteTestResults((prev) => ({ ...prev, [id]: res }));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setTestingRemoteId(null);
+    }
+  }
 
   async function saveRuntimeConfig(next: RuntimeConfig) {
     if (!inTauri) return;
@@ -183,8 +281,18 @@ export function useRuntimeDiagnostics() {
     restarting,
     copiedToken,
     copiedLogs,
+    sandboxStatus,
+    checkingSandbox,
+    remoteServers,
+    remoteTestResults,
+    testingRemoteId,
     error,
     refreshStatusAndLogs,
+    refreshSandboxAndRemotes,
+    saveSandboxConfig,
+    handleSaveRemoteServer,
+    handleDeleteRemoteServer,
+    handleTestRemoteServer,
     checkAdapters,
     runDoctor,
     handleOpenOsSettings,

@@ -1,8 +1,9 @@
-import { Cloud, FolderOpen, Laptop } from "lucide-react";
+import { FolderOpen } from "lucide-react";
 import { Button, Card, StatusPill } from "../../../../components/ui";
 import type { SessionStrategy } from "../../../../types";
 import { type ExternalAgentWizardModel } from "../../hooks/useExternalAgentWizard";
 import { AdapterCheckCard } from "./AdapterCheckCard";
+import { RuntimeModeSelector } from "./RuntimeModeSelector";
 
 export function ConfigurationStep({
   model,
@@ -26,6 +27,13 @@ export function ConfigurationStep({
     handleTestConnection,
     executionRuntime,
     setExecutionRuntime,
+    remoteServerId,
+    setRemoteServerId,
+    remoteServers,
+    sandboxImage,
+    setSandboxImage,
+    sandboxNetworkMode,
+    setSandboxNetworkMode,
     projects,
     projectId,
     handleSelectProject,
@@ -72,52 +80,18 @@ export function ConfigurationStep({
         onTestConnection={() => void handleTestConnection()}
       />
 
-      <div>
-        <label className="block text-xs font-medium text-secondary">
-          Execution Runtime
-        </label>
-        <div className="mt-1.5 grid grid-cols-2 gap-3">
-          {(
-            [
-              [
-                "local",
-                "Local Runtime",
-                "Runs CLI subprocess on host with stripped env secrets.",
-                Laptop,
-              ],
-              [
-                "cloud",
-                "Cloud Runtime",
-                "Delegates via provider cloud task endpoint (requires approval).",
-                Cloud,
-              ],
-            ] as const
-          ).map(([id, title, hint, Icon]) => {
-            const active = executionRuntime === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setExecutionRuntime(id)}
-                className={`rounded-xl border p-3 text-left transition-colors ${
-                  active
-                    ? "border-mint/50 bg-mint-bg/40"
-                    : "border-border-subtle bg-canvas hover:border-border-strong"
-                }`}
-              >
-                <div className="flex items-center gap-2 text-xs font-semibold text-primary">
-                  <Icon
-                    className={`h-4 w-4 ${active ? "text-mint" : "text-muted"}`}
-                    strokeWidth={1.75}
-                  />
-                  {title}
-                </div>
-                <p className="mt-1 text-[11px] text-secondary">{hint}</p>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      <RuntimeModeSelector
+        executionRuntime={executionRuntime}
+        onChangeRuntime={setExecutionRuntime}
+        workspaceAccess={workspaceAccess}
+        remoteServerId={remoteServerId}
+        onChangeRemoteServerId={setRemoteServerId}
+        remoteServers={remoteServers}
+        sandboxImage={sandboxImage}
+        onChangeSandboxImage={setSandboxImage}
+        sandboxNetworkMode={sandboxNetworkMode}
+        onChangeSandboxNetworkMode={setSandboxNetworkMode}
+      />
 
       <div className="space-y-3 rounded-xl border border-border-subtle bg-canvas p-4">
         <div className="flex items-center justify-between gap-2">

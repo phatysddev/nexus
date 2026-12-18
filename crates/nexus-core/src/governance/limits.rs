@@ -1,4 +1,5 @@
 use crate::orchestrator::process::ProcessRegistry;
+use crate::orchestrator::sandbox::ContainerRegistry;
 use crate::providers::RouterError;
 use crate::redact::redact;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,7 @@ pub struct EmergencyStopController {
     root_token: Mutex<CancellationToken>,
     active_pids: Mutex<BTreeSet<u32>>,
     process_registry: Arc<ProcessRegistry>,
+    container_registry: Arc<ContainerRegistry>,
 }
 
 impl Default for EmergencyStopController {
@@ -40,11 +42,16 @@ impl EmergencyStopController {
             root_token: Mutex::new(CancellationToken::new()),
             active_pids: Mutex::new(BTreeSet::new()),
             process_registry: Arc::new(ProcessRegistry::new()),
+            container_registry: Arc::new(ContainerRegistry::new()),
         }
     }
 
     pub fn process_registry(&self) -> &Arc<ProcessRegistry> {
         &self.process_registry
+    }
+
+    pub fn container_registry(&self) -> &Arc<ContainerRegistry> {
+        &self.container_registry
     }
 
     pub fn child_token(&self) -> CancellationToken {
@@ -74,10 +81,11 @@ impl EmergencyStopController {
             .unwrap_or_else(|e| e.into_inner())
             .len()
             + self.process_registry.active_count()
+            + self.container_registry.active_count()
     }
 
     /// Cancels the current root token (swapping in a fresh token for future runs)
-    /// and terminates all tracked child subprocess trees cross-platform.
+    /// and terminates all tracked child subprocess trees and sandbox containers cross-platform.
     pub fn trigger_emergency_stop(&self) -> usize {
         {
             let mut guard = self.root_token.lock().unwrap_or_else(|e| e.into_inner());
@@ -86,6 +94,7 @@ impl EmergencyStopController {
         }
 
         let mut killed = self.process_registry.stop_all();
+        killed += self.container_registry.stop_all();
 
         let pids: Vec<u32> = {
             let mut guard = self.active_pids.lock().unwrap_or_else(|e| e.into_inner());

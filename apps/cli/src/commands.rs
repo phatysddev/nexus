@@ -1,5 +1,9 @@
+use std::sync::Arc;
+
 use nexus_core::NexusRuntime;
-use nexus_core::bridge::notify_running_bridge_emergency_stop;
+use nexus_core::bridge::{
+    generate_remote_token, notify_running_bridge_emergency_stop, start_remote_worker_server,
+};
 use nexus_core::config::NexusPaths;
 use nexus_core::domain::brain::BrainScope;
 use nexus_core::domain::usage::BudgetLevel;
@@ -12,11 +16,15 @@ use serde_json::{Value, json};
 
 use crate::cli::{
     AgentsCommand, ApprovalsCommand, AuthCommand, BrainCommand, BrainScopeArg, ChatArgs, Command,
-    WorktreeStrategyArg,
+    SandboxCommand, ServeArgs, WorktreeStrategyArg,
 };
 use crate::output::{print_json, print_redacted};
 
-pub async fn dispatch(runtime: &NexusRuntime, command: Command, as_json: bool) -> Result<(), String> {
+pub async fn dispatch(
+    runtime: &Arc<NexusRuntime>,
+    command: Command,
+    as_json: bool,
+) -> Result<(), String> {
     match command {
         Command::Status => run_status(runtime, as_json).await,
         Command::Budget => run_budget(runtime, as_json),
@@ -54,6 +62,10 @@ pub async fn dispatch(runtime: &NexusRuntime, command: Command, as_json: bool) -
         },
         Command::Stop => run_stop(runtime, as_json).await,
         Command::Doctor => unreachable!("handled prior to runtime initialization"),
+        Command::Serve(args) => run_serve(runtime, args, as_json).await,
+        Command::Sandbox(args) => match args.command {
+            SandboxCommand::Check => run_sandbox_check(runtime, as_json).await,
+        },
     }
 }
 
@@ -712,6 +724,100 @@ async fn run_auth_revoke(runtime: &NexusRuntime, as_json: bool) -> Result<(), St
         }));
     }
     print_redacted("Disconnected Google Workspace OAuth and cleared credentials from auth.json.");
+    Ok(())
+}
+
+async fn run_serve(
+    runtime: &Arc<NexusRuntime>,
+    args: ServeArgs,
+    as_json: bool,
+) -> Result<(), String> {
+    let (token, generated) = match args
+        .token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(t) => (t.to_string(), false),
+        None => (generate_remote_token(), true),
+    };
+
+    let handle = start_remote_worker_server(&args.host, args.port, token.clone(), Arc::clone(runtime))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if as_json {
+        let mut payload = json!({
+            "status": "listening",
+            "service": "nexus-server",
+            "addr": handle.addr.to_string(),
+            "maskedToken": handle.masked_token(),
+        });
+        if generated && let Some(obj) = payload.as_object_mut() {
+            obj.insert("oneTimeToken".into(), Value::String(token));
+        }
+        let raw = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+        println!("{raw}");
+    } else {
+        print_redacted(&format!(
+            "NEXUS Server listening on http://{} (token={})",
+            handle.addr,
+            handle.masked_token()
+        ));
+        if generated {
+            println!("One-time worker token (shown once; save securely): {token}");
+        }
+        print_redacted("Press Ctrl-C to stop the worker and terminate active containers.");
+    }
+
+    tokio::signal::ctrl_c()
+        .await
+        .map_err(|e| format!("failed waiting for Ctrl-C: {e}"))?;
+
+    handle.shutdown();
+    let _ = runtime.emergency_stop_all();
+    if !as_json {
+        print_redacted("NEXUS Server stopped cleanly.");
+    }
+    Ok(())
+}
+
+async fn run_sandbox_check(runtime: &NexusRuntime, as_json: bool) -> Result<(), String> {
+    let res = runtime
+        .get_sandbox_status()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if as_json {
+        return print_json(&json!({
+            "engine": res.status.engine,
+            "available": res.status.available,
+            "daemonResponsive": res.status.daemon_responsive,
+            "version": res.status.version,
+            "binaryPath": res.status.binary_path,
+            "message": res.status.message,
+            "remediationHint": res.status.remediation_hint,
+            "config": res.config,
+        }));
+    }
+
+    print_redacted(&format!(
+        "Container Sandbox ({}): available={} daemonResponsive={} enabled={}",
+        res.status.engine.as_str(),
+        res.status.available,
+        res.status.daemon_responsive,
+        res.config.enabled
+    ));
+    if let Some(ver) = res.status.version.as_deref() {
+        print_redacted(&format!("  Server Version: {ver}"));
+    }
+    if let Some(bin) = res.status.binary_path.as_deref() {
+        print_redacted(&format!("  Binary Path: {bin}"));
+    }
+    print_redacted(&format!("  Detail: {}", res.status.message));
+    if let Some(hint) = res.status.remediation_hint.as_deref() {
+        print_redacted(&format!("  Hint: {hint}"));
+    }
     Ok(())
 }
 

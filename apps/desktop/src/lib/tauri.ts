@@ -52,9 +52,14 @@ import type {
   ProvidersStatus,
   ProviderTestResult,
   QuickBarHandoff,
+  RemoteRuntimeSummary,
+  RemoteRuntimeTestResult,
   RuntimeConfig,
   RuntimeLogEntry,
   RuntimeStatus,
+  SandboxConfig,
+  SandboxStatusResponse,
+  SaveRemoteRuntimeInput,
   StorageBreakdown,
   SystemInfo,
   UpdateCheckResult,
@@ -191,6 +196,12 @@ interface Commands {
   >;
   open_run_log: Command<string, { runId: string }>;
   update_runtime_settings: Command<RuntimeConfig, { input: RuntimeConfig }>;
+  get_sandbox_status: Command<SandboxStatusResponse>;
+  update_sandbox_settings: Command<SandboxConfig, { input: SandboxConfig }>;
+  list_remote_runtimes: Command<RemoteRuntimeSummary[]>;
+  save_remote_runtime: Command<RemoteRuntimeSummary, { input: SaveRemoteRuntimeInput }>;
+  delete_remote_runtime: Command<void, { id: string }>;
+  test_remote_runtime: Command<RemoteRuntimeTestResult, { id: string }>;
   get_privacy_settings: Command<PrivacySettings>;
   update_privacy_settings: Command<PrivacySettings, { input: PrivacySettings }>;
   hide_quickbar: Command<void>;
@@ -566,6 +577,36 @@ export async function updateRuntimeSettings(
   input: RuntimeConfig,
 ): Promise<RuntimeConfig> {
   return invoke("update_runtime_settings", { input });
+}
+
+export async function getSandboxStatus(): Promise<SandboxStatusResponse> {
+  return invoke("get_sandbox_status");
+}
+
+export async function updateSandboxSettings(
+  input: SandboxConfig,
+): Promise<SandboxConfig> {
+  return invoke("update_sandbox_settings", { input });
+}
+
+export async function listRemoteRuntimes(): Promise<RemoteRuntimeSummary[]> {
+  return invoke("list_remote_runtimes");
+}
+
+export async function saveRemoteRuntime(
+  input: SaveRemoteRuntimeInput,
+): Promise<RemoteRuntimeSummary> {
+  return invoke("save_remote_runtime", { input });
+}
+
+export async function deleteRemoteRuntime(id: string): Promise<void> {
+  return invoke("delete_remote_runtime", { id });
+}
+
+export async function testRemoteRuntime(
+  id: string,
+): Promise<RemoteRuntimeTestResult> {
+  return invoke("test_remote_runtime", { id });
 }
 
 export async function getPrivacySettings(): Promise<PrivacySettings> {

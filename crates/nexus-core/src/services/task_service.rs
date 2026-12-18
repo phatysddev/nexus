@@ -124,11 +124,17 @@ impl NexusRuntime {
             token.cancel();
         }
         let stopped_procs = self.stop_controller.process_registry().stop_runs_for_task(id);
-        if stopped_procs > 0 {
+        let stopped_containers = self
+            .stop_controller
+            .container_registry()
+            .stop_containers_for_task(id);
+        if stopped_procs > 0 || stopped_containers > 0 {
             self.push_runtime_log(
                 "WARN",
                 "nexus_core::orchestrator",
-                &format!("Sent termination signal to {stopped_procs} active process tree(s) for task {id}"),
+                &format!(
+                    "Sent termination signal to {stopped_procs} active process tree(s) and {stopped_containers} sandbox container(s) for task {id}"
+                ),
             );
         }
 

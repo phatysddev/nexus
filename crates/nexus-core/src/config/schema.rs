@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
-pub use crate::domain::agent::AutonomyLevel;
+pub use crate::domain::agent::{AutonomyLevel, SandboxNetworkMode};
 pub use crate::domain::mcp::{McpServerMode, ToolPermission};
 use crate::redact::mask_secret;
 pub type ProvidersConfig = BTreeMap<String, ProviderConfig>;
@@ -373,8 +373,138 @@ fn default_max_log_bytes_per_run() -> usize {
     DEFAULT_MAX_LOG_BYTES_PER_RUN
 }
 
+fn default_sandbox_image() -> String {
+    "ubuntu:24.04".into()
+}
+
+fn default_sandbox_memory_mb() -> u64 {
+    2048
+}
+
+fn default_sandbox_cpu_limit() -> f32 {
+    2.0
+}
+
+/// Supported local container engines for isolated sandbox runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ContainerEngine {
+    #[default]
+    Docker,
+    Podman,
+}
+
+impl ContainerEngine {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Docker => "docker",
+            Self::Podman => "podman",
+        }
+    }
+
+    pub fn binary_name(self) -> &'static str {
+        self.as_str()
+    }
+}
+
+/// Hardened Docker / Podman container sandbox configuration (`runtime.sandbox`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct SandboxConfig {
+    /// Enable container sandbox runtime by default for sandboxed agents.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Container CLI engine (`docker` or `podman`).
+    #[serde(default)]
+    pub engine: ContainerEngine,
+    /// Default OCI image used when an agent does not override `sandbox_image`.
+    #[serde(default = "default_sandbox_image")]
+    pub default_image: String,
+    /// Default container network isolation (`none` for zero-egress, or `bridge`).
+    #[serde(default)]
+    pub network_mode: SandboxNetworkMode,
+    /// Container memory cap in MiB.
+    #[serde(default = "default_sandbox_memory_mb")]
+    pub memory_limit_mb: u64,
+    /// Container CPU core limit.
+    #[serde(default = "default_sandbox_cpu_limit")]
+    pub cpu_limit: f32,
+    /// Mount container root filesystem as read-only (`--read-only` + bounded `/tmp` tmpfs).
+    #[serde(default = "default_true")]
+    pub read_only_rootfs: bool,
+}
+
+impl Default for SandboxConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            engine: ContainerEngine::Docker,
+            default_image: default_sandbox_image(),
+            network_mode: SandboxNetworkMode::None,
+            memory_limit_mb: default_sandbox_memory_mb(),
+            cpu_limit: default_sandbox_cpu_limit(),
+            read_only_rootfs: true,
+        }
+    }
+}
+
+/// Remote NEXUS Server worker endpoint configuration (`runtime.remoteServers`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct RemoteRuntimeConfig {
+    /// Stable identifier referenced by agents (`remote_server_id`).
+    pub id: String,
+    /// Human-readable server label.
+    pub name: String,
+    /// Base URL (e.g. `https://worker.lan:7420` or `http://127.0.0.1:7420`).
+    pub url: String,
+    /// Whether this remote runtime is active.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Verify TLS certificates on HTTPS connections.
+    #[serde(default = "default_true")]
+    pub tls_verify: bool,
+    /// Token reference (`auth:remote:<id>` or `{env:VAR_NAME}` — never a raw `nxr_*` token).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_token_ref: Option<String>,
+    /// Explicitly allow dispatching to this server when `privacy.localOnlyRequests` is enabled (e.g. trusted LAN).
+    #[serde(default)]
+    pub allow_in_local_only: bool,
+}
+
+impl Default for RemoteRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            url: String::new(),
+            enabled: true,
+            tls_verify: true,
+            auth_token_ref: None,
+            allow_in_local_only: false,
+        }
+    }
+}
+
+impl fmt::Debug for RemoteRuntimeConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RemoteRuntimeConfig")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("url", &self.url)
+            .field("enabled", &self.enabled)
+            .field("tls_verify", &self.tls_verify)
+            .field(
+                "auth_token_ref",
+                &self.auth_token_ref.as_deref().map(mask_secret),
+            )
+            .field("allow_in_local_only", &self.allow_in_local_only)
+            .finish()
+    }
+}
+
 /// Runtime operational limits and desktop daemon behavior.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct RuntimeConfig {
     /// Maximum character count retained from upstream error bodies.
@@ -398,6 +528,12 @@ pub struct RuntimeConfig {
     /// Maximum bytes written per external run log file (`logs/runs/<run_id>.log`, default 2 MiB).
     #[serde(default = "default_max_log_bytes_per_run")]
     pub max_log_bytes_per_run: usize,
+    /// Local Docker/Podman container sandbox settings.
+    #[serde(default)]
+    pub sandbox: SandboxConfig,
+    /// Configured remote NEXUS Server workers.
+    #[serde(default)]
+    pub remote_servers: Vec<RemoteRuntimeConfig>,
 }
 
 impl Default for RuntimeConfig {
@@ -410,6 +546,8 @@ impl Default for RuntimeConfig {
             bridge_enabled: true,
             bridge_port: 0,
             max_log_bytes_per_run: DEFAULT_MAX_LOG_BYTES_PER_RUN,
+            sandbox: SandboxConfig::default(),
+            remote_servers: Vec::new(),
         }
     }
 }

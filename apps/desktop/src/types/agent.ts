@@ -1,10 +1,11 @@
 import type { ToolPermission } from "./mcp";
 import type { WorkspaceAccess } from "./project";
+import type { SandboxNetworkMode } from "./settings";
 
 export type AgentArchetype = "native" | "external" | "generative";
 export type AutonomyLevel = "manual" | "adaptive" | "autonomous";
 export type ExternalAdapterKind = "codex" | "claude_code" | "antigravity";
-export type ExecutionRuntime = "local" | "cloud";
+export type ExecutionRuntime = "local" | "docker_sandbox" | "remote";
 export type SessionStrategy = "new_per_run" | "reuse_workspace";
 
 export type AdapterPreflightStatus =
@@ -110,6 +111,9 @@ export interface AgentSummary {
   generationBudgetCap: string | null;
   adapter: ExternalAdapterKind | null;
   executionRuntime: ExecutionRuntime | null;
+  remoteServerId: string | null;
+  sandboxImage: string | null;
+  sandboxNetworkMode: SandboxNetworkMode | null;
   projectId: string | null;
   workspacePath: string | null;
   workspaceAccess: WorkspaceAccess | null;
@@ -157,6 +161,9 @@ export interface SaveAgentInput {
   generationBudgetCap?: string | null;
   adapter?: ExternalAdapterKind | null;
   executionRuntime?: ExecutionRuntime | null;
+  remoteServerId?: string | null;
+  sandboxImage?: string | null;
+  sandboxNetworkMode?: SandboxNetworkMode | null;
   projectId?: string | null;
   workspacePath?: string | null;
   workspaceAccess?: WorkspaceAccess | null;

@@ -1,8 +1,10 @@
 use super::*;
-use nexus_core::config::{ExternalAdapterConfig, RuntimeConfig};
+use nexus_core::bridge::RemoteRuntimeTestResult;
+use nexus_core::config::{ExternalAdapterConfig, RuntimeConfig, SandboxConfig};
 use nexus_core::domain::agent::ExternalAdapterKind;
 use nexus_core::governance::limits::EmergencyStopReport;
 use nexus_core::orchestrator::AdapterDetectionResult;
+use nexus_core::services::{RemoteRuntimeSummary, SandboxStatusResponse, SaveRemoteRuntimeInput};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -92,4 +94,45 @@ pub async fn update_runtime_settings(
     }
 
     Ok(saved)
+}
+
+#[tauri::command]
+pub async fn get_sandbox_status(state: State<'_, AppState>) -> Result<SandboxStatusResponse, String> {
+    state.0.get_sandbox_status().await.map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn update_sandbox_settings(
+    state: State<'_, AppState>,
+    input: SandboxConfig,
+) -> Result<SandboxConfig, String> {
+    state.0.update_sandbox_settings(input).map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn list_remote_runtimes(
+    state: State<'_, AppState>,
+) -> Result<Vec<RemoteRuntimeSummary>, String> {
+    state.0.list_remote_runtimes().map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn save_remote_runtime(
+    state: State<'_, AppState>,
+    input: SaveRemoteRuntimeInput,
+) -> Result<RemoteRuntimeSummary, String> {
+    state.0.save_remote_runtime(input).map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn delete_remote_runtime(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.0.delete_remote_runtime(id).map_err(ipc_error)
+}
+
+#[tauri::command]
+pub async fn test_remote_runtime(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<RemoteRuntimeTestResult, String> {
+    state.0.test_remote_runtime(id).await.map_err(ipc_error)
 }
