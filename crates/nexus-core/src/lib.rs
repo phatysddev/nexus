@@ -5,8 +5,12 @@
 //! UI-agnostic and must never depend on `tauri`.
 //!
 
+pub mod agents;
+pub mod brain;
 pub mod config;
+pub mod db;
 pub mod redact;
+pub mod router;
 
 /// Crate version, useful for diagnostics in front-ends.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -6,14 +6,20 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64 = "0.23.1"
 directories = "6.0.0"
 jsonc-parser = { version = "0.34.2", features = ["serde"] }
 regex = "1.13.2"
+reqwest = { version = "0.13.5", features = ["json", "stream"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 schemars = "1.2.3"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+serde_yaml = "0.9.34"
 thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["full"] }
 tracing = "0.1.45"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+wiremock = "0.6.5"

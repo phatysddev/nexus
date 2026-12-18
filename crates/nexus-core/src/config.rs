@@ -223,6 +223,8 @@ pub struct ModelTiers {
     pub multimodal: String,
     pub image_gen: String,
     pub fallback: String,
+    /// Image model used when `imageGen` fails with 429/5xx.
+    pub image_fallback: String,
 }
 
 impl Default for ModelTiers {
@@ -234,6 +236,7 @@ impl Default for ModelTiers {
             multimodal: "gemini/gemini-2.5-flash-lite".into(),
             image_gen: "openai/gpt-image-1".into(),
             fallback: "gemini/gemini-3.8-flash".into(),
+            image_fallback: "gemini/gemini-2.5-flash-image".into(),
         }
     }
 }
