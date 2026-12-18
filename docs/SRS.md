@@ -1,117 +1,197 @@
-# Software Requirements Specification (SRS) — NEXUS
+Software Requirements Specification (SRS) — NEXUS
 
-**Version:** 0.1.0  
-**Target Platforms:** macOS, Ubuntu (Linux), Windows  
-**Architecture:** Tauri 2 (100% Rust Backend + React/TypeScript Frontend)  
-**License Model:** Open-Source, Local-First, Data Sovereignty
+Version: 0.1.0
 
----
+Target Platforms: macOS, Ubuntu (Linux), Windows
 
-## 1. Product Vision
+Architecture: Tauri 2 (100% Rust Backend + Tokio + Axum Local Bridge + React/TypeScript Frontend)
 
-**NEXUS** is an always-on, proactive Personal AI Operating System and Universal Agent Control Plane. Unlike standard chat wrappers, NEXUS runs locally in the system tray, maintains a provider-independent **Personal Brain**, enforces strict **Governed Autonomy** (permissions & budgets), and orchestrates both internal specialized agents and external coding agents (BYOA).
+Design Reference: docs/DESIGN.md
 
----
+License Model: Open-Source, Local-First, Data Sovereignty
 
-## 2. Core Functional Pillars
+1. Product Vision
 
-### 2.1 Personal Brain
-- **Markdown-First Storage:** Long-term user profile, goals, preferences, and project contexts are stored as human-readable Markdown files in `~/.config/nexus/brain/` so users can inspect, edit, or version-control them with Git.
-- **Cross-Model Continuity:** Memory is decoupled from LLM providers. Switching from OpenAI to Gemini (or delegating to an external coding agent) preserves full context.
-- **Semantic Indexing (Phase 2):** Local SQLite + `sqlite-vec` index over Markdown files and past conversations to retrieve only relevant context and minimize token spend.
+NEXUS is an always-on, proactive Personal AI Operating System & Universal Agent Control Plane. Unlike standard chat wrappers, NEXUS runs locally in the system tray, maintains a provider-independent Personal Brain, enforces strict Governed Autonomy (permissions, approvals & budgets), and orchestrates three distinct agent archetypes: Native Agents, External Agents (BYOA), and Generative Agents.
 
-### 2.2 Universal Agent Orchestration (BYOA — Bring Your Own Agent)
-- NEXUS acts as the **Control Plane** that dispatches tasks to external coding agents installed on the user's machine (**Claude Code**, **Codex**, **Antigravity**, etc.).
-- **Outbound (CLI Adapter):** Spawns CLI-based agents via `tokio::process`, injects packaged context from the Personal Brain, streams live stdout/stderr to the UI, enforces timeouts, and provides a Kill Switch.
-- **Inbound (MCP / Local Bridge):** Exposes a local MCP server (`rmcp`) so GUI/IDE agents (such as Antigravity) can pull assigned tasks and submit structured artifacts back to NEXUS.
-- **Workspace Isolation:** Supports `read-only` (e.g., audits), `git-worktree` (parallel safe edits), and `direct` execution modes.
+2. Core Functional Pillars
 
-### 2.3 Proactive AI
-- **Always-On Background Engine:** Runs continuously inside the Rust backend even when the main window is closed to the System Tray.
-- **Triggers:** Supports time-based schedules (Cron jobs via `tokio-cron-scheduler`) and event-based triggers (file watchers, webhooks, email checks).
-- **Proactive Notifications:** Sends native OS notifications (`tauri-plugin-notification`) for completed jobs, anomalies, or pending approvals.
+2.1 Personal Brain (Library / Knowledge)
 
-### 2.4 Goal-Driven Autonomy
-- Users submit high-level goals rather than micromanaging steps.
-- NEXUS decomposes goals into sub-tasks, assigns them to internal agents or external BYOA agents, tracks progress in a **Mission Control** view, deduplicates/synthesizes outputs, and delivers the final artifact.
+Markdown-First Storage: Long-term user profile, preferences, agent memories, and project contexts are stored as human-readable Markdown files under ~/.config/nexus/brain/ (scoped by Personal, Agents, and Projects).
 
-### 2.5 Governed Autonomy
-- **3-Tier Tool Permissions:** Every MCP tool or external action is configured as `allow` (auto-run), `ask` (requires user approval), or `deny`.
-- **Approval Inbox:** Actions marked `ask` pause execution and surface an interactive Approval Card (`Approve` / `Edit` / `Reject`) in the UI and via OS notification.
-- **Budget Guard & Auto-Downgrade:** Tracks token usage and USD cost per provider in SQLite. Default MVP monthly caps: **OpenAI $40/mo**, **Gemini AI Studio $10/mo**.
-  - At **75% monthly budget:** Automatically downgrade `planning` tier requests to `primary`.
-  - At **90% monthly budget:** Pause non-critical background proactive jobs and downgrade chat to `triage` / `Flash-Lite`.
-- **Audit Trail:** Records every goal, dispatched agent, tool call, approval decision, and token cost in SQLite.
+Cross-Model Continuity: Memory is decoupled from LLM providers. Switching from OpenAI to Gemini (or delegating to an external coding agent) preserves authorized context.
 
-### 2.6 Open-Source & Data Sovereignty
-- **Plaintext XDG Config:**
-  - `config.jsonc` (supports comments, `$schema` autocomplete, `{env:VAR_NAME}` interpolation, hot-reload via `notify`).
-  - `auth.json` (separated for safety, `0600` Unix permissions).
-- **File-Based Agent Registry:** Specialized agents are defined as `.md` files with YAML frontmatter in `~/.config/nexus/agents/`.
-- **Secret Redaction:** All logs and UI error outputs must redact API key patterns (`sk-*`, `AIza*`).
+Temporary Chat: Users can toggle Temporary Chat in the Chat top bar to run sessions that never write to long-term memory.
 
----
+Semantic Indexing (Phase 2): Local SQLite + sqlite-vec index over Markdown files to retrieve only relevant context and minimize token spend.
 
-## 3. Target User Stories
+2.2 Three Agent Archetypes & Universal Agent Orchestration (Workspace / Agents)
 
-### User Story 1: My Subscription — Personal Finance (Milestone 2)
-- **Prompt:** *"ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?"* ("How much do I spend on online subscriptions per month?")
-- **Flow:**
-  1. NEXUS routes the request to the `my-subscription` agent.
-  2. Uses a low-cost `triage` model (`openai/gpt-6-luna` or `gemini/gemini-2.5-flash-lite`) via **Gmail MCP** to scan receipt emails.
-  3. Cross-references and updates a tracking sheet via **Google Sheets MCP** (subject to `ask` permission before writing).
-  4. Summarizes monthly recurring spend and optionally schedules a proactive monthly check + trial expiration alerts.
+NEXUS manages all agents through a unified file-based registry (~/.config/nexus/agents/*.md) and a 4-step Creation Wizard (1. Identity → 2. Configuration → 3. Tools & Trust → 4. Test & Activate):
 
-### User Story 2: Security Audit — Multi-Agent Coding (Milestone 3)
-- **Prompt:** *"ช่วยทำ Security Audit ของ Proovexa แล้วส่งออกเป็น Google Sheets"* ("Run a Security Audit on Proovexa and export to Google Sheets.")
-- **Flow:**
-  1. NEXUS reads the Proovexa project context from the Personal Brain and generates a `read-only` audit plan.
-  2. Pauses at an Approval Gate for the user to approve the plan.
-  3. Dispatches parallel sub-tasks with a strict JSON/Markdown output contract to external agents:
-     - **Claude Code:** Auth, permissions, business logic.
-     - **Codex:** API endpoints, injection vectors, input validation.
-     - **Antigravity:** Config, dependencies, frontend security.
-  4. Streams live progress in Mission Control, collects artifacts, deduplicates findings, ranks severity (`Critical` / `High` / `Medium` / `Low`), and exports to **Google Sheets MCP** after final approval.
+Native Agents: Specialized assistants powered by LLM APIs + MCP tools (e.g., My Subscription).
 
-### User Story 3: Pixel Gen Style — Creative Agent (Milestone 1 — MVP Vertical Slice)
-- **Prompt:** *"ช่วยสร้างตัวละครนักเวทสไตล์ Pixel Art สำหรับเกมให้หน่อย"* ("Create a Pixel Art mage character for my game.")
-- **Flow:**
-  1. NEXUS loads `~/.config/nexus/agents/pixel-gen-style.md` (containing model selection, system prompt, and style prompt) and pulls `brain/projects/game-art-bible.md` from the Personal Brain.
-  2. Uses `prompt_enhancer_model` (`openai/gpt-6.1-terra`) to craft a consistent image generation prompt adhering to the game's Art Bible.
-  3. Calls the configured image generation model (e.g., `openai/gpt-image-1` or Gemini Imagen).
-  4. Saves the generated image to `~/.config/nexus/artifacts/`, displays it in the React UI, logs cost to SQLite, and offers to append the new character spec to `game-art-bible.md`.
+External Agents (BYOA — Bring Your Own Agent): Orchestrates external coding agents installed on the host machine (Codex, Claude Code, Antigravity, etc.):
 
----
+Outbound (CLI Adapter): Auto-detects local executables, spawns them via tokio::process, injects Personal Brain context, streams stdout/stderr, enforces timeouts, and provides a Stop run Kill Switch.
 
-## 4. Multi-Provider Routing & Budget Specification (MVP)
+Inbound (Local Axum / MCP Bridge): Exposes a local MCP server (rmcp) / Axum endpoint so IDE/GUI agents (such as Antigravity) can pull tasks and return structured artifacts.
 
-| Tier | Default Model | Purpose |
-| :--- | :--- | :--- |
-| `triage` | `openai/gpt-6-luna` | Background filtering, email classification, cheap checks |
-| `primary` | `openai/gpt-6.1-terra` | Main chat, prompt enhancement, MCP tool calling |
-| `planning` | `openai/gpt-6.2-sol` | Goal decomposition, complex synthesis |
-| `multimodal` | `gemini/gemini-2.5-flash-lite` | Long documents, images, audio, bulk summarization |
-| `imageGen` | `openai/gpt-image-1` | Creative image generation (Story 3) |
-| `fallback` | `gemini/gemini-3.8-flash` | Automatic failover on OpenAI 429 / 5xx |
+Workspace Isolation: Enforces read-only (e.g., security audits), git-worktree (parallel safe edits), or scoped workspace access.
 
-- **Prompt Caching:** Static system prompts, tool schemas, and Personal Brain summaries must be placed at the top of message payloads to maximize cache hit rates.
+Generative Agents: Dedicated creative assistants with locked System Prompts, Style Prompts, Output Preferences, and Style Reference images (e.g., Pixel Gen Style).
 
----
+2.3 Proactive AI (Workspace / Overview & Settings / Notifications)
 
-## 5. Desktop UI & UX Requirements
+Always-On Background Engine: Runs continuously inside the Rust backend (Continue when window is closed) even when closed to the System Tray.
 
-1. **System Tray:** Always-on indicator with status states (Idle, Running Background Job, Awaiting Approval) and quick actions (Open Main Window, Open Quick Bar, Quit).
-2. **Quick Bar Window:** Frameless, always-on-top Spotlight-style launcher triggered via global shortcut (`Cmd/Ctrl + Shift + Space`) for fast commands.
-3. **Main Window:**
-   - **Chat & Agent Selector:** Switch between general NEXUS chat or specific agents (`@pixel-gen-style`, etc.) with per-message model & cost badges.
-   - **Budget HUD:** Real-time monthly spend progress bars for OpenAI ($40) and Gemini ($10).
-   - **Brain & Agents Viewer:** Inspect/edit Markdown memory and agent files.
-   - **Approval Inbox & Mission Control (Milestones 2–3):** Approve pending actions and monitor live external agent logs.
+Triggers: Supports Cron schedules (tokio-cron-scheduler) and event-based triggers (file watchers, webhooks, receipt checks).
 
----
+Proactive Notifications: Native OS notifications (tauri-plugin-notification) with granular toggles (agent completed/failed, approval required, runtime disconnected) and Quiet Hours (23:00–07:00) with urgent security override.
 
-## 6. Phased Delivery Plan
+2.4 Goal-Driven Autonomy (Workspace / Tasks & Library / Projects)
 
-- **Milestone 1 (v0.1 — Core + Story 3):** Cargo workspace, XDG config (`config.jsonc`, `auth.json`, `schema.json`), SQLite usage & budget guard, Markdown Personal Brain, File-based Agent Registry, OpenAI/Gemini Router + Image Gen, Tauri 2 Tray/Quick Bar + React Chat UI.
-- **Milestone 2 (v0.2 — Story 1):** `rmcp` MCP Client, Gmail & Google Sheets integration, Permission Gates (`allow`/`ask`/`deny`), Approval Inbox, Cron Scheduler, Native Notifications.
-- **Milestone 3 (v0.3 — Story 2):** External Agent Registry & CLI/MCP Adapters (Claude Code, Codex, Antigravity), Goal Planner & Synthesizer, Git Worktree/Read-only isolation, Mission Control live console.
+Users submit high-level goals or manage them on a Kanban board (To Do, In Progress, Blocked, In Review, Done).
+
+NEXUS decomposes goals into sub-tasks, assigns them to Native, External, or Generative agents, tracks execution runs (Run #0421), synthesizes outputs, and delivers artifacts.
+
+2.5 Governed Autonomy (Workspace / Approvals & Settings / Privacy & Permissions)
+
+Autonomy Levels: Global or per-agent policy: Manual, Adaptive (default), or Autonomous.
+
+3-Tier Action Permissions: Every tool or external action is governed as Allowed, Ask, or Denied.
+
+Approval Inbox: Actions marked Ask (e.g., external writes to Google Sheets, modifying source files) pause execution and appear in Approvals and Overview's Needs you card with a Data Preview table and Approve once / Configure scoped approval / Deny actions.
+
+Budget Guard & Execution Limits: Tracks token usage and USD cost per provider in SQLite alongside per-run limits (max cost, max duration, max tool calls). Default MVP monthly caps: OpenAI $40/mo, Gemini AI Studio $10/mo.
+
+At 75% monthly budget: Auto-downgrade planning tier requests to primary.
+
+At 90% monthly budget: Pause non-critical background jobs and downgrade chat to triage / Flash-Lite.
+
+Emergency Stop & Audit Trail: Global Emergency Stop button kills all active runs and revokes pending execution grants; all actions are logged in SQLite.
+
+2.6 Open-Source & Data Sovereignty (Settings / Storage & Backup)
+
+Plaintext XDG Config (OpenCode Standard):
+
+Base directory: ~/.config/nexus/ (macOS/Ubuntu), %APPDATA%\nexus\ (Windows), or NEXUS_CONFIG_DIR override. (Overrides the macOS Keychain / Application Support placeholder paths shown in early UI mockups.)
+
+config.jsonc (supports comments, $schema autocomplete, {env:VAR_NAME} interpolation, hot-reload via notify).
+
+auth.json (separated for safety, 0600 Unix permissions, gitignored).
+
+Secret Redaction: All logs, approval previews, and UI error outputs must redact API key patterns (sk-*, AIza*) and exclude raw credentials.
+
+3. Target User Stories
+
+User Story 1: My Subscription — Native Agent (Milestone 2)
+
+Prompt: "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?" ("How much do I spend on online subscriptions per month?")
+
+Flow:
+
+NEXUS routes the request to the My Subscription Native Agent.
+
+Uses a low-cost triage model (openai/gpt-6-luna or gemini/gemini-2.5-flash-lite) via Gmail MCP (Allowed read-only) to scan receipt emails.
+
+Summarizes monthly recurring spend in THB with a structured table, source citation chips (Gmail receipts · 5 sources), and collapsible execution summary.
+
+Optionally updates Google Sheets (gated by Ask approval) and schedules proactive monthly/trial alerts.
+
+User Story 2: Security Audit — External Multi-Agent Coding (Milestone 3)
+
+Prompt: "ช่วยทำ Security Audit ของ Proovexa แล้วส่งออกเป็น Google Sheets" ("Run a Security Audit on Proovexa and export to Google Sheets.")
+
+Flow:
+
+NEXUS reads the Proovexa project context from Library / Projects and Personal Brain, then creates a read-only audit plan.
+
+Dispatches parallel sub-tasks to connected External Agents (Codex, Claude Code, Antigravity) with a strict structured output contract.
+
+Tracks progress in Tasks (In Progress · Running) and Agents inspector timeline.
+
+Deduplicates findings, ranks severity, and pauses at Approvals with a Data Preview table before writing to Google Sheets MCP.
+
+User Story 3: Pixel Gen Style — Generative Agent (Milestone 1 — MVP Vertical Slice)
+
+Prompt: "ช่วยสร้างตัวละครนักเวทสไตล์ Pixel Art สำหรับเกมให้หน่อย" ("Create a Pixel Art mage character for my game.")
+
+Flow:
+
+NEXUS loads ~/.config/nexus/agents/pixel-gen-style.md (Image Model, System Prompt, Style Prompt, Output Preferences, Style References) and pulls brain/projects/game-art-bible.md.
+
+Uses primary model (openai/gpt-6.1-terra) to synthesize a consistent image prompt.
+
+Calls the configured image generation model (openai/gpt-image-1 or Gemini Imagen).
+
+Saves the PNG artifact to ~/.config/nexus/artifacts/Pixel-Gen/, displays it in Chat (or Wizard Step 4 Test Preview), logs cost to SQLite, and updates the Budget HUD.
+
+4. Multi-Provider Routing & Budget Specification (MVP)
+
+Tier
+
+Default Model
+
+Purpose
+
+triage
+
+openai/gpt-6-luna
+
+Background filtering, receipt classification, cheap checks
+
+primary
+
+openai/gpt-6.1-terra
+
+Main chat, prompt enhancement, MCP tool calling
+
+planning
+
+openai/gpt-6.2-sol
+
+Goal decomposition, complex synthesis
+
+multimodal
+
+gemini/gemini-2.5-flash-lite
+
+Long documents, images, audio, bulk summarization
+
+imageGen
+
+openai/gpt-image-1
+
+Creative image generation (Story 3)
+
+fallback
+
+gemini/gemini-3.8-flash
+
+Automatic failover on OpenAI 429 / 5xx
+
+Prompt Caching: Static system prompts, tool schemas, and Personal Brain summaries must be placed at the top of message payloads to maximize cache hit rates.
+
+5. Phased Delivery Plan
+
+Milestone 1 (v0.1 — Core + Story 3: Pixel Gen Style):
+
+Cargo workspace (nexus-core + apps/desktop), XDG plaintext config (config.jsonc, auth.json, schema.json), SQLite usage & $40/$10 budget guard.
+
+Markdown Personal Brain (Knowledge view), File-based Agent Registry (Agents list + 4-step Create Generative Agent wizard).
+
+OpenAI & Gemini Router + Image Generation, Dark Calm Obsidian App Shell, Chat view, and Core Settings (Profile, Preferences, Models & Providers, Storage & Backup, About NEXUS).
+
+Milestone 2 (v0.2 — Story 1: My Subscription):
+
+rmcp MCP Client (Plugins & Connections for Gmail & Google Sheets), 4-step Create Native Agent wizard with synthetic test runner.
+
+Overview dashboard, Approvals inbox with Data Preview, Cron Scheduler, and Notifications (with Quiet Hours).
+
+Milestone 3 (v0.3 — Story 2: Security Audit):
+
+External Agent Adapters (Codex, Claude Code, Antigravity) via tokio::process + Local Axum/MCP Bridge, 4-step Create External Agent wizard with isolation validation.
+
+Tasks Kanban board, Projects workspace manager, Privacy & Permissions (Emergency Stop), and Runtime diagnostics.

@@ -273,11 +273,53 @@ pub struct AuthStore {
     pub entries: BTreeMap<String, AuthEntry>,
 }
 
-#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum AuthEntry {
     /// A plain API key.
     Api { key: String },
+}
+
+impl<'de> Deserialize<'de> for AuthEntry {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RawAuthObject {
+            #[serde(alias = "apiKey", alias = "api_key")]
+            key: String,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum RawAuthEntry {
+            Tagged {
+                #[serde(rename = "type")]
+                kind: String,
+                #[serde(alias = "apiKey", alias = "api_key")]
+                key: String,
+            },
+            Object(RawAuthObject),
+            Plain(String),
+        }
+
+        match RawAuthEntry::deserialize(deserializer)? {
+            RawAuthEntry::Tagged { kind, key } => {
+                if kind.eq_ignore_ascii_case("api") {
+                    Ok(Self::Api { key })
+                } else {
+                    Err(serde::de::Error::custom(format!(
+                        "unsupported auth entry type `{kind}`"
+                    )))
+                }
+            }
+            RawAuthEntry::Object(RawAuthObject { key }) | RawAuthEntry::Plain(key) => {
+                Ok(Self::Api { key })
+            }
+        }
+    }
 }
 
 impl AuthEntry {
@@ -777,6 +819,36 @@ mod tests {
                 .unwrap()
                 .contains("\"type\": \"api\"")
         );
+    }
+
+    #[test]
+    fn auth_accepts_untagged_and_shorthand_formats() {
+        let (_d, paths) = setup(
+            None,
+            Some(
+                r#"{
+                    "openai": { "apiKey": "sk-untagged-camel-123" },
+                    "gemini": { "key": "AIzaUntaggedKey1234" },
+                    "anthropic": "sk-plain-string-1234"
+                }"#,
+            ),
+        );
+        let store = AuthStore::load(&paths.auth_file()).unwrap();
+        assert_eq!(store.api_key("openai"), Some("sk-untagged-camel-123"));
+        assert_eq!(store.api_key("gemini"), Some("AIzaUntaggedKey1234"));
+        assert_eq!(store.api_key("anthropic"), Some("sk-plain-string-1234"));
+    }
+
+    #[test]
+    fn auth_rejects_unsupported_type() {
+        let (_d, paths) = setup(
+            None,
+            Some(r#"{ "openai": { "type": "oauth", "key": "sk-123456789" } }"#),
+        );
+        assert!(matches!(
+            AuthStore::load(&paths.auth_file()),
+            Err(ConfigError::Parse { .. })
+        ));
     }
 
     #[cfg(unix)]
