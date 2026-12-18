@@ -134,6 +134,10 @@ export function MainRouter({
           memories={memories}
           configDir={providersStatus?.configDir ?? null}
           onRefreshMemories={onRefreshMemories}
+          onOpenSearchSettings={() => {
+            onSelectSettingsSection("models");
+            onNavigate("settings");
+          }}
         />
       )}
       {route === "settings" && (

@@ -166,4 +166,43 @@ impl Router {
             fell_back: false,
         })
     }
+
+    /// Generates an embedding vector via Gemini `models/<model>:embedContent` and returns `(vector, input_tokens)`.
+    pub(crate) async fn gemini_embed(
+        &self,
+        model: &ModelRef,
+        input: &str,
+    ) -> Result<(Vec<f32>, u64), RouterError> {
+        let url = format!(
+            "{}/models/{}:embedContent",
+            self.base_url("gemini")?,
+            model.model
+        );
+        let body = json!({
+            "model": format!("models/{}", model.model),
+            "content": { "parts": [{ "text": input }] }
+        });
+        let v = self
+            .post_json(model, url, self.gemini_auth()?, &body)
+            .await?;
+        let arr = v["embedding"]["values"]
+            .as_array()
+            .or_else(|| v["embeddings"][0]["values"].as_array())
+            .ok_or_else(|| Self::invalid(model, "missing embedding.values in Gemini response"))?;
+        if arr.is_empty() {
+            return Err(Self::invalid(model, "empty embedding vector in Gemini response"));
+        }
+        let vec = arr
+            .iter()
+            .map(|n| {
+                n.as_f64()
+                    .map(|f| f as f32)
+                    .ok_or_else(|| Self::invalid(model, "non-numeric embedding value"))
+            })
+            .collect::<Result<Vec<f32>, _>>()?;
+        let tokens = v["usageMetadata"]["promptTokenCount"]
+            .as_u64()
+            .unwrap_or_else(|| (input.chars().count().div_ceil(4)).max(1) as u64);
+        Ok((vec, tokens))
+    }
 }

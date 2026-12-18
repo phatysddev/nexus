@@ -10,6 +10,7 @@ use crate::redact::redact;
 use crate::scheduler::{EventEmitter, ProactiveScheduler, RuntimeEvent, collect_scheduled_jobs};
 use crate::storage::agent_store::AgentRegistry;
 use crate::storage::brain_store::Brain;
+use crate::storage::brain_watcher::BrainWatcherHandle;
 use crate::storage::sqlite::{Database, now_unix};
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -55,6 +56,8 @@ pub struct NexusRuntime {
     pub(super) started_at: i64,
     pub(super) runtime_logs: Arc<Mutex<VecDeque<RuntimeLogEntry>>>,
     pub(super) bridge: Mutex<Option<BridgeHandle>>,
+    pub(super) brain_watcher: Mutex<Option<BrainWatcherHandle>>,
+    pub(super) brain_watcher_running: Arc<AtomicBool>,
 
     pub(super) brain: Brain,
     pub(super) db: Arc<Mutex<Database>>,
@@ -100,6 +103,8 @@ impl NexusRuntime {
             started_at,
             runtime_logs: Arc::new(Mutex::new(logs)),
             bridge: Mutex::new(None),
+            brain_watcher: Mutex::new(None),
+            brain_watcher_running: Arc::new(AtomicBool::new(false)),
             config,
             brain,
             db,

@@ -1,4 +1,5 @@
 use super::{NexusRuntime, err_str};
+use crate::domain::brain::BrainCitation;
 use crate::scheduler::{NotificationEventKind, RuntimeEvent, record_activity};
 use crate::storage::agent_store::{AgentArchetype, AgentRegistry};
 use crate::storage::brain_store::PROFILE_DOC;
@@ -690,6 +691,7 @@ pub struct ChatOutput {
     pub requested_tier: String,
     pub tier: String,
     pub brain_sources: Vec<String>,
+    pub brain_citations: Vec<BrainCitation>,
     pub input_tokens: u64,
     pub cached_tokens: u64,
     pub output_tokens: u64,
@@ -741,6 +743,7 @@ pub struct AgentRunOutput {
     pub image_data_url: Option<String>,
     pub artifact_path: Option<String>,
     pub brain_sources: Vec<String>,
+    pub brain_citations: Vec<BrainCitation>,
     pub input_tokens: u64,
     pub cached_tokens: u64,
     pub output_tokens: u64,
@@ -759,16 +762,28 @@ impl NexusRuntime {
             None => Tier::Primary,
         };
 
+        let latest_user_query = input
+            .messages
+            .iter()
+            .rev()
+            .find(|m| matches!(m.role, crate::router::Role::User))
+            .map(|m| m.content.clone())
+            .unwrap_or_default();
+
         let mut messages = Vec::new();
-        let mut brain_sources = Vec::new();
-        if let Ok(profile) = self.brain.read(PROFILE_DOC) {
-            let trimmed = profile.trim();
-            if !trimmed.is_empty() {
-                brain_sources.push(PROFILE_DOC.to_string());
-                messages.push(ChatMessage::system(format!(
-                "You are NEXUS, a helpful personal AI assistant.\n\n<brain path=\"{PROFILE_DOC}\">\n{trimmed}\n</brain>"
+        let (brain_ctx, brain_sources, brain_citations) = self
+            .retrieve_brain_context(
+                &latest_user_query,
+                None,
+                &[PROFILE_DOC.to_string()],
+                input.local_only,
+            )
+            .await;
+        if !brain_ctx.trim().is_empty() {
+            messages.push(ChatMessage::system(format!(
+                "You are NEXUS, a helpful personal AI assistant.\n\n{}",
+                brain_ctx.trim()
             )));
-            }
         }
         messages.extend(input.messages.iter().cloned());
 
@@ -817,6 +832,7 @@ impl NexusRuntime {
             requested_tier: resp.requested_tier.as_str().to_string(),
             tier: resp.tier.as_str().to_string(),
             brain_sources,
+            brain_citations,
             input_tokens: resp.usage.input_tokens,
             cached_tokens: resp.usage.cached_tokens,
             output_tokens: resp.usage.output_tokens,
@@ -846,12 +862,10 @@ impl NexusRuntime {
             .brain
             .or_else(|| loaded_agent.as_ref().map(|a| a.meta.brain.clone()))
             .unwrap_or_default();
-        let brain_sources: Vec<String> = brain_docs
-            .iter()
-            .filter(|doc| self.brain.exists(doc))
-            .cloned()
-            .collect();
-        let brain_ctx = self.brain.context_for(&brain_docs)?;
+        let local_only = self.current_config().privacy.is_local_only_enforced();
+        let (brain_ctx, brain_sources, brain_citations) = self
+            .retrieve_brain_context(&input.prompt, None, &brain_docs, local_only)
+            .await;
 
         let system_prompt = input
             .system_prompt
@@ -997,6 +1011,7 @@ impl NexusRuntime {
             image_data_url: Some(data_url),
             artifact_path: Some(artifact_str),
             brain_sources,
+            brain_citations,
             input_tokens: enhanced.usage.input_tokens,
             cached_tokens: enhanced.usage.cached_tokens,
             output_tokens: enhanced.usage.output_tokens,
@@ -1042,14 +1057,10 @@ impl NexusRuntime {
                 .await;
         }
 
-        let brain_sources: Vec<String> = agent
-            .meta
-            .brain
-            .iter()
-            .filter(|doc| self.brain.exists(doc))
-            .cloned()
-            .collect();
-        let brain_ctx = self.brain.context_for(&agent.meta.brain)?;
+        let local_only = self.current_config().privacy.is_local_only_enforced();
+        let (brain_ctx, brain_sources, brain_citations) = self
+            .retrieve_brain_context(&input.prompt, None, &agent.meta.brain, local_only)
+            .await;
 
         let mut sys_parts = Vec::new();
         if !agent.system_prompt.is_empty() {
@@ -1187,6 +1198,7 @@ impl NexusRuntime {
                 image_data_url: None,
                 artifact_path: None,
                 brain_sources,
+                brain_citations: brain_citations.clone(),
                 input_tokens: resp.usage.input_tokens,
                 cached_tokens: resp.usage.cached_tokens,
                 output_tokens: resp.usage.output_tokens,
@@ -1227,6 +1239,7 @@ impl NexusRuntime {
             image_data_url: None,
             artifact_path: None,
             brain_sources,
+            brain_citations,
             input_tokens: resp.usage.input_tokens,
             cached_tokens: resp.usage.cached_tokens,
             output_tokens: resp.usage.output_tokens,

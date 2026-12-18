@@ -1,7 +1,8 @@
 use super::{NexusRuntime, err_str};
 use crate::config::{
-    AuthStore, KeySource, ModelTiers, NotificationsConfig, PrivacyConfig, RoutingConfig,
-    update_notifications_in_file, update_privacy_routing_in_file, update_provider_in_file,
+    AuthStore, KeySource, MemoryConfig, ModelTiers, NotificationsConfig, PrivacyConfig,
+    RoutingConfig, update_notifications_in_file, update_privacy_routing_in_file,
+    update_provider_in_file,
 };
 use crate::providers::ollama::OllamaModelsResult;
 use crate::providers::router::{ProviderTestResult, list_ollama_models, resolve_model_id};
@@ -60,6 +61,7 @@ pub struct ProvidersStatus {
     pub models: ModelTiers,
     pub routing: RoutingConfig,
     pub privacy: PrivacyConfig,
+    pub memory: MemoryConfig,
     pub providers: Vec<ProviderStatus>,
 }
 
@@ -215,6 +217,7 @@ impl NexusRuntime {
             models,
             routing: cfg.config.routing,
             privacy: cfg.config.privacy,
+            memory: cfg.config.memory,
             providers,
         })
     }

@@ -2,6 +2,7 @@ import { ShieldCheck } from "lucide-react";
 import { BudgetBar, Card, StatusPill } from "../../../components/ui";
 import { type SettingsModel } from "../hooks/useSettings";
 import { PROVIDER_DISPLAY } from "../settings";
+import { MemorySearchCard } from "./MemorySearchCard";
 import { ModelRoutingCard } from "./ModelRoutingCard";
 import { PrivacyRoutingCard } from "./PrivacyRoutingCard";
 import { ProviderConfigureDrawer } from "./ProviderConfigureDrawer";
@@ -60,6 +61,9 @@ export function ModelsProvidersView({ model }: { model: SettingsModel }) {
 
       {/* Privacy Flags */}
       <PrivacyRoutingCard model={model} />
+
+      {/* Personal Brain Semantic Search */}
+      <MemorySearchCard model={model} />
 
       {/* XDG Plaintext Storage Status */}
       <Card as="section">

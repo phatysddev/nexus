@@ -1,8 +1,19 @@
+import { useState } from "react";
 import { BookOpen, ChevronRight, Wrench } from "lucide-react";
 import { formatUsd } from "../../../lib/format";
+import { type BrainMatchMode } from "../../../types";
 import { type UiMessage } from "../chat";
 
+const MATCH_MODE_LABEL: Record<BrainMatchMode, string> = {
+  hybrid: "Hybrid",
+  vector: "Vector",
+  keyword: "Keyword",
+};
+
 export function ExecutionSummary({ msg }: { msg: UiMessage }) {
+  const [expandedCitationIdx, setExpandedCitationIdx] = useState<number | null>(
+    null,
+  );
   const pipelineLabel = msg.imageModel
     ? `${msg.model ?? "-"} → ${msg.imageModel}`
     : (msg.model ?? "-");
@@ -69,7 +80,69 @@ export function ExecutionSummary({ msg }: { msg: UiMessage }) {
           <div className="mb-1.5 text-[10px] uppercase tracking-wider text-muted">
             Referenced Personal Brain
           </div>
-          {msg.brainSources && msg.brainSources.length > 0 ? (
+          {msg.brainCitations && msg.brainCitations.length > 0 ? (
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap gap-1.5">
+                {msg.brainCitations.map((cit, idx) => {
+                  const isOpen = expandedCitationIdx === idx;
+                  const modeLabel = MATCH_MODE_LABEL[cit.matchMode];
+                  return (
+                    <button
+                      key={`${cit.filePath}-${cit.heading}-${idx}`}
+                      type="button"
+                      title={`${cit.heading || cit.filePath} (${modeLabel} · ${cit.score.toFixed(2)}): ${cit.snippet}`}
+                      onClick={() =>
+                        setExpandedCitationIdx(isOpen ? null : idx)
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
+                        isOpen
+                          ? "border-mint/40 bg-mint-bg text-primary"
+                          : "border-border-subtle bg-surface text-secondary hover:border-border-strong hover:text-primary"
+                      }`}
+                    >
+                      <BookOpen
+                        className="h-3 w-3 text-mint"
+                        strokeWidth={1.75}
+                      />
+                      <span className="font-mono">{cit.filePath}</span>
+                      {cit.heading && (
+                        <span className="text-muted">· {cit.heading}</span>
+                      )}
+                      <span className="rounded-full border border-border-subtle bg-canvas px-1.5 py-0 text-[9px] font-medium text-mint">
+                        {modeLabel}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {expandedCitationIdx !== null &&
+                msg.brainCitations[expandedCitationIdx] && (
+                  <div className="rounded-lg border border-border-subtle bg-surface p-2.5 text-[11px]">
+                    <div className="flex items-center justify-between gap-2 text-muted">
+                      <span className="font-mono text-primary">
+                        {msg.brainCitations[expandedCitationIdx].filePath}
+                        {msg.brainCitations[expandedCitationIdx].heading
+                          ? ` › ${msg.brainCitations[expandedCitationIdx].heading}`
+                          : ""}
+                      </span>
+                      <span className="font-mono tabular-nums">
+                        {MATCH_MODE_LABEL[
+                          msg.brainCitations[expandedCitationIdx].matchMode
+                        ]}{" "}
+                        ·{" "}
+                        {msg.brainCitations[expandedCitationIdx].score.toFixed(
+                          2,
+                        )}
+                      </span>
+                    </div>
+                    <p className="mt-1 leading-relaxed text-secondary">
+                      {msg.brainCitations[expandedCitationIdx].snippet}
+                    </p>
+                  </div>
+                )}
+            </div>
+          ) : msg.brainSources && msg.brainSources.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
               {msg.brainSources.map((src) => (
                 <span

@@ -33,6 +33,7 @@ use super::{
     ollama::Ollama,
     openai::OpenAi,
 };
+pub use super::embeddings::{EmbeddingOutput, EmbeddingTarget};
 pub use super::ollama::{OllamaModelInfo, OllamaModelsResult, list_ollama_models};
 pub use crate::config::resolve_model_id;
 pub use crate::domain::chat::*;
@@ -145,7 +146,7 @@ fn clean(s: &str, limit: usize) -> String {
 // ---------------------------------------------------------------------------
 
 pub struct Router {
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
     pub(crate) config: NexusConfig,
     keys: BTreeMap<String, String>,
     db: Arc<Mutex<Database>>,

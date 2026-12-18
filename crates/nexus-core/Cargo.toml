@@ -11,6 +11,7 @@ base64 = "0.23.1"
 chrono = "0.4"
 directories = "6.0.0"
 jsonc-parser = { version = "0.34.2", features = ["serde"] }
+notify = "8"
 rand = "0.10"
 regex = "1.13.2"
 reqwest = { version = "0.13.5", features = ["json", "stream"] }
@@ -19,6 +20,8 @@ schemars = "1.2.3"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 serde_yaml = "0.9.34"
+sha2 = "0.11"
+sqlite-vec = "0.1"
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["full"] }
 tokio-cron-scheduler = "0.14"

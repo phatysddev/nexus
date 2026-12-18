@@ -51,6 +51,9 @@ pub fn run() {
             app.manage(state::AppState(runtime.clone()));
             tray::install(app, runtime.paths().root().to_path_buf())?;
             tauri::async_runtime::spawn(async move {
+                if let Err(err) = runtime.start_brain_watcher().await {
+                    tracing::warn!(error=%err,"failed to start Personal Brain watcher");
+                }
                 if let Err(err) = runtime.start_bridge().await {
                     tracing::warn!(error=%err,"failed to start local Axum bridge");
                 }
@@ -71,6 +74,10 @@ pub fn run() {
             commands::list_memories,
             commands::save_memory,
             commands::delete_memory,
+            commands::search_brain,
+            commands::get_brain_index_status,
+            commands::reindex_brain,
+            commands::update_memory_search_settings,
             commands::get_budget_status,
             commands::get_providers_status,
             commands::test_provider_connection,

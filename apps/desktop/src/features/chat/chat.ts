@@ -1,6 +1,7 @@
 import {
   type AgentSummary,
   type ApprovalRecord,
+  type BrainCitation,
   type GoalDispatchResult,
   type ModelTiers,
   type PrivacyConfig,
@@ -23,6 +24,7 @@ export interface UiMessage {
   imageDataUrl?: string | null;
   artifactPath?: string | null;
   brainSources?: string[];
+  brainCitations?: BrainCitation[];
   inputTokens?: number;
   cachedTokens?: number;
   outputTokens?: number;

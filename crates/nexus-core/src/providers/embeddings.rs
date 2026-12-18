@@ -1,0 +1,534 @@
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::config::{
+    DEFAULT_GEMINI_EMBEDDING_MODEL, DEFAULT_OLLAMA_EMBEDDING_MODEL, DEFAULT_OPENAI_EMBEDDING_MODEL,
+    EmbeddingProvider,
+};
+use crate::db::BudgetLevel;
+use crate::redact::redact;
+
+use super::{ModelRef, Router, RouterError};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddingTarget {
+    pub provider: String,
+    pub model: ModelRef,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingOutput {
+    pub vector: Vec<f32>,
+    pub model: String,
+    pub provider: String,
+    pub input_tokens: u64,
+    pub cost_usd: f64,
+}
+
+fn is_likely_embedding_model(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("embed")
+        || lower.contains("minilm")
+        || lower.contains("bge")
+        || lower.contains("e5")
+        || lower.contains("snowflake-arctic")
+}
+
+impl Router {
+    pub(crate) fn ollama_is_enabled(&self) -> bool {
+        self.config
+            .providers
+            .get("ollama")
+            .map(|p| p.is_enabled())
+            .unwrap_or(true)
+    }
+
+    /// Probes Ollama `/api/tags` using the router's HTTP client with a short timeout
+    /// and returns the first installed embedding model name (preferring `nomic-embed-text`).
+    pub async fn probe_ollama_embedding_model(&self) -> Option<String> {
+        if !self.ollama_is_enabled() {
+            return None;
+        }
+        let base_url = self.base_url("ollama").ok()?;
+        let url = format!("{base_url}/api/tags");
+        let resp = self
+            .http
+            .get(&url)
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let payload: Value = resp.json().await.ok()?;
+        let models = payload["models"].as_array()?;
+        let names: Vec<String> = models
+            .iter()
+            .filter_map(|item| {
+                item["name"]
+                    .as_str()
+                    .or_else(|| item["model"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .collect();
+
+        if let Some(nomic) = names.iter().find(|n| {
+            let l = n.to_ascii_lowercase();
+            l == DEFAULT_OLLAMA_EMBEDDING_MODEL
+                || l.starts_with(&format!("{DEFAULT_OLLAMA_EMBEDDING_MODEL}:"))
+        }) {
+            return Some(nomic.clone());
+        }
+        names.into_iter().find(|n| is_likely_embedding_model(n))
+    }
+
+    fn configured_embedding_override(&self) -> Option<(Option<String>, String)> {
+        let raw = self
+            .config
+            .memory
+            .embedding_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        if let Some((provider, model)) = raw.split_once('/')
+            && !provider.trim().is_empty()
+            && !model.trim().is_empty()
+        {
+            return Some((
+                Some(provider.trim().to_ascii_lowercase()),
+                model.trim().to_string(),
+            ));
+        }
+        Some((None, raw.to_string()))
+    }
+
+    fn cloud_provider_ready(&self, provider: &str) -> bool {
+        let enabled = self
+            .config
+            .providers
+            .get(provider)
+            .map(|p| p.is_enabled())
+            .unwrap_or(true);
+        if !enabled {
+            return false;
+        }
+        if self.key(provider).is_err() {
+            return false;
+        }
+        self.db()
+            .budget_status(provider, &self.config.budget)
+            .map(|s| s.level < BudgetLevel::Exhausted)
+            .unwrap_or(false)
+    }
+
+    /// Resolves the synchronous embedding target without network probing.
+    /// Respects `privacy.localOnlyRequests` and `privacy.cloudModelUsage`.
+    pub fn resolve_embedding_target(&self, local_only_override: bool) -> Option<EmbeddingTarget> {
+        let mem = &self.config.memory;
+        if !mem.semantic_search_enabled || mem.embedding_provider == EmbeddingProvider::Disabled {
+            return None;
+        }
+        let local_only = self.is_local_only(local_only_override);
+        let override_model = self.configured_embedding_override();
+
+        let ollama_target = |model_name: String| EmbeddingTarget {
+            provider: "ollama".into(),
+            model: ModelRef {
+                provider: "ollama".into(),
+                model: model_name,
+            },
+        };
+        let cloud_target = |provider: &str, default_model: &str| {
+            let model_name = match &override_model {
+                Some((Some(p), m)) if p == provider => m.clone(),
+                Some((None, m)) => m.clone(),
+                _ => default_model.to_string(),
+            };
+            EmbeddingTarget {
+                provider: provider.to_string(),
+                model: ModelRef {
+                    provider: provider.to_string(),
+                    model: model_name,
+                },
+            }
+        };
+
+        if local_only {
+            if !self.ollama_is_enabled() {
+                return None;
+            }
+            let model_name = match override_model {
+                Some((Some(ref p), ref m)) if p == "ollama" => m.clone(),
+                Some((None, ref m)) => m.clone(),
+                _ => DEFAULT_OLLAMA_EMBEDDING_MODEL.to_string(),
+            };
+            return Some(ollama_target(model_name));
+        }
+
+        match mem.embedding_provider {
+            EmbeddingProvider::Disabled => None,
+            EmbeddingProvider::Ollama => {
+                if !self.ollama_is_enabled() {
+                    return None;
+                }
+                let model_name = match override_model {
+                    Some((Some(ref p), ref m)) if p == "ollama" => m.clone(),
+                    Some((None, ref m)) => m.clone(),
+                    _ => DEFAULT_OLLAMA_EMBEDDING_MODEL.to_string(),
+                };
+                Some(ollama_target(model_name))
+            }
+            EmbeddingProvider::Openai => self
+                .cloud_provider_ready("openai")
+                .then(|| cloud_target("openai", DEFAULT_OPENAI_EMBEDDING_MODEL)),
+            EmbeddingProvider::Gemini => self
+                .cloud_provider_ready("gemini")
+                .then(|| cloud_target("gemini", DEFAULT_GEMINI_EMBEDDING_MODEL)),
+            EmbeddingProvider::Auto => {
+                if let Some((Some(ref p), ref m)) = override_model {
+                    return match p.as_str() {
+                        "ollama" if self.ollama_is_enabled() => Some(ollama_target(m.clone())),
+                        "openai" if self.cloud_provider_ready("openai") => {
+                            Some(cloud_target("openai", m))
+                        }
+                        "gemini" if self.cloud_provider_ready("gemini") => {
+                            Some(cloud_target("gemini", m))
+                        }
+                        _ => None,
+                    };
+                }
+                if self.ollama_is_enabled() {
+                    let model_name = override_model
+                        .map(|(_, m)| m)
+                        .unwrap_or_else(|| DEFAULT_OLLAMA_EMBEDDING_MODEL.to_string());
+                    return Some(ollama_target(model_name));
+                }
+                if self.cloud_provider_ready("openai") {
+                    return Some(cloud_target("openai", DEFAULT_OPENAI_EMBEDDING_MODEL));
+                }
+                if self.cloud_provider_ready("gemini") {
+                    return Some(cloud_target("gemini", DEFAULT_GEMINI_EMBEDDING_MODEL));
+                }
+                None
+            }
+        }
+    }
+
+    async fn embed_once(
+        &self,
+        target: &EmbeddingTarget,
+        text: &str,
+        local_only: bool,
+    ) -> Result<EmbeddingOutput, RouterError> {
+        if local_only && target.provider != "ollama" {
+            return Err(RouterError::LocalOnlyPolicyBlocked(format!(
+                "Outbound embedding call to `{}` blocked by Local-only privacy mode.",
+                target.model
+            )));
+        }
+
+        match target.provider.as_str() {
+            "ollama" => {
+                let vector = self.ollama_embed(&target.model, text).await?;
+                if vector.is_empty() {
+                    return Err(Self::invalid(
+                        &target.model,
+                        "empty embedding vector in Ollama response",
+                    ));
+                }
+                let input_tokens = (text.chars().count().div_ceil(4)).max(1) as u64;
+                Ok(EmbeddingOutput {
+                    vector,
+                    model: target.model.to_string(),
+                    provider: "ollama".into(),
+                    input_tokens,
+                    cost_usd: 0.0,
+                })
+            }
+            "openai" => {
+                let (vector, input_tokens) = self.openai_embed(&target.model, text).await?;
+                let rec = self.db().record_usage(
+                    &target.model.to_string(),
+                    "embedding",
+                    "embedding",
+                    input_tokens,
+                    0,
+                    0,
+                )?;
+                Ok(EmbeddingOutput {
+                    vector,
+                    model: target.model.to_string(),
+                    provider: "openai".into(),
+                    input_tokens,
+                    cost_usd: rec.cost_usd,
+                })
+            }
+            "gemini" => {
+                let (vector, input_tokens) = self.gemini_embed(&target.model, text).await?;
+                let rec = self.db().record_usage(
+                    &target.model.to_string(),
+                    "embedding",
+                    "embedding",
+                    input_tokens,
+                    0,
+                    0,
+                )?;
+                Ok(EmbeddingOutput {
+                    vector,
+                    model: target.model.to_string(),
+                    provider: "gemini".into(),
+                    input_tokens,
+                    cost_usd: rec.cost_usd,
+                })
+            }
+            other => Err(RouterError::UnsupportedProvider(other.to_string())),
+        }
+    }
+
+    async fn resolve_async_candidates(
+        &self,
+        preferred_model: Option<&str>,
+        local_only: bool,
+    ) -> Vec<EmbeddingTarget> {
+        let mem = &self.config.memory;
+        if !mem.semantic_search_enabled || mem.embedding_provider == EmbeddingProvider::Disabled {
+            return Vec::new();
+        }
+
+        let mut candidates = Vec::new();
+        let mut push_unique = |target: EmbeddingTarget| {
+            if !candidates.contains(&target) {
+                candidates.push(target);
+            }
+        };
+
+        if let Some(pref) = preferred_model.map(str::trim).filter(|s| !s.is_empty())
+            && let Ok(model_ref) = ModelRef::parse(pref)
+            && (!local_only || model_ref.provider == "ollama")
+        {
+            let ready = match model_ref.provider.as_str() {
+                "ollama" => self.ollama_is_enabled(),
+                "openai" => !local_only && self.cloud_provider_ready("openai"),
+                "gemini" => !local_only && self.cloud_provider_ready("gemini"),
+                _ => false,
+            };
+            if ready {
+                push_unique(EmbeddingTarget {
+                    provider: model_ref.provider.clone(),
+                    model: model_ref,
+                });
+            }
+        }
+
+        let override_model = self.configured_embedding_override();
+
+        if local_only {
+            if !self.ollama_is_enabled() {
+                return candidates;
+            }
+            match &override_model {
+                Some((Some(p), m)) if p == "ollama" => {
+                    push_unique(EmbeddingTarget {
+                        provider: "ollama".into(),
+                        model: ModelRef {
+                            provider: "ollama".into(),
+                            model: m.clone(),
+                        },
+                    });
+                }
+                Some((None, m)) => {
+                    push_unique(EmbeddingTarget {
+                        provider: "ollama".into(),
+                        model: ModelRef {
+                            provider: "ollama".into(),
+                            model: m.clone(),
+                        },
+                    });
+                }
+                _ => {
+                    if let Some(probed) = self.probe_ollama_embedding_model().await {
+                        push_unique(EmbeddingTarget {
+                            provider: "ollama".into(),
+                            model: ModelRef {
+                                provider: "ollama".into(),
+                                model: probed,
+                            },
+                        });
+                    }
+                    push_unique(EmbeddingTarget {
+                        provider: "ollama".into(),
+                        model: ModelRef {
+                            provider: "ollama".into(),
+                            model: DEFAULT_OLLAMA_EMBEDDING_MODEL.into(),
+                        },
+                    });
+                }
+            }
+            return candidates;
+        }
+
+        match mem.embedding_provider {
+            EmbeddingProvider::Disabled => {}
+            EmbeddingProvider::Ollama => {
+                if self.ollama_is_enabled() {
+                    let model_name = match &override_model {
+                        Some((Some(p), m)) if p == "ollama" => Some(m.clone()),
+                        Some((None, m)) => Some(m.clone()),
+                        _ => self.probe_ollama_embedding_model().await,
+                    }
+                    .unwrap_or_else(|| DEFAULT_OLLAMA_EMBEDDING_MODEL.into());
+                    push_unique(EmbeddingTarget {
+                        provider: "ollama".into(),
+                        model: ModelRef {
+                            provider: "ollama".into(),
+                            model: model_name,
+                        },
+                    });
+                }
+            }
+            EmbeddingProvider::Openai => {
+                if self.cloud_provider_ready("openai") {
+                    let model_name = match &override_model {
+                        Some((Some(p), m)) if p == "openai" => m.clone(),
+                        Some((None, m)) => m.clone(),
+                        _ => DEFAULT_OPENAI_EMBEDDING_MODEL.into(),
+                    };
+                    push_unique(EmbeddingTarget {
+                        provider: "openai".into(),
+                        model: ModelRef {
+                            provider: "openai".into(),
+                            model: model_name,
+                        },
+                    });
+                }
+            }
+            EmbeddingProvider::Gemini => {
+                if self.cloud_provider_ready("gemini") {
+                    let model_name = match &override_model {
+                        Some((Some(p), m)) if p == "gemini" => m.clone(),
+                        Some((None, m)) => m.clone(),
+                        _ => DEFAULT_GEMINI_EMBEDDING_MODEL.into(),
+                    };
+                    push_unique(EmbeddingTarget {
+                        provider: "gemini".into(),
+                        model: ModelRef {
+                            provider: "gemini".into(),
+                            model: model_name,
+                        },
+                    });
+                }
+            }
+            EmbeddingProvider::Auto => {
+                if let Some((Some(p), m)) = &override_model {
+                    match p.as_str() {
+                        "ollama" if self.ollama_is_enabled() => push_unique(EmbeddingTarget {
+                            provider: "ollama".into(),
+                            model: ModelRef {
+                                provider: "ollama".into(),
+                                model: m.clone(),
+                            },
+                        }),
+                        "openai" if self.cloud_provider_ready("openai") => {
+                            push_unique(EmbeddingTarget {
+                                provider: "openai".into(),
+                                model: ModelRef {
+                                    provider: "openai".into(),
+                                    model: m.clone(),
+                                },
+                            })
+                        }
+                        "gemini" if self.cloud_provider_ready("gemini") => {
+                            push_unique(EmbeddingTarget {
+                                provider: "gemini".into(),
+                                model: ModelRef {
+                                    provider: "gemini".into(),
+                                    model: m.clone(),
+                                },
+                            })
+                        }
+                        _ => {}
+                    }
+                } else if self.ollama_is_enabled() {
+                    if let Some((None, m)) = &override_model {
+                        push_unique(EmbeddingTarget {
+                            provider: "ollama".into(),
+                            model: ModelRef {
+                                provider: "ollama".into(),
+                                model: m.clone(),
+                            },
+                        });
+                    } else if let Some(probed) = self.probe_ollama_embedding_model().await {
+                        push_unique(EmbeddingTarget {
+                            provider: "ollama".into(),
+                            model: ModelRef {
+                                provider: "ollama".into(),
+                                model: probed,
+                            },
+                        });
+                    }
+                }
+
+                if self.cloud_provider_ready("openai") {
+                    push_unique(EmbeddingTarget {
+                        provider: "openai".into(),
+                        model: ModelRef {
+                            provider: "openai".into(),
+                            model: DEFAULT_OPENAI_EMBEDDING_MODEL.into(),
+                        },
+                    });
+                }
+                if self.cloud_provider_ready("gemini") {
+                    push_unique(EmbeddingTarget {
+                        provider: "gemini".into(),
+                        model: ModelRef {
+                            provider: "gemini".into(),
+                            model: DEFAULT_GEMINI_EMBEDDING_MODEL.into(),
+                        },
+                    });
+                }
+            }
+        }
+
+        candidates
+    }
+
+    /// Generates an embedding vector while enforcing `privacy.localOnlyRequests` and
+    /// `privacy.cloudModelUsage`. Returns `Ok(None)` when embeddings are disabled or no
+    /// permitted embedding provider is reachable so callers can fall back to SQLite FTS5.
+    pub async fn embed_text(
+        &self,
+        text: &str,
+        preferred_model: Option<&str>,
+        local_only_override: bool,
+    ) -> Result<Option<EmbeddingOutput>, RouterError> {
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        let local_only = self.is_local_only(local_only_override);
+        let candidates = self
+            .resolve_async_candidates(preferred_model, local_only)
+            .await;
+
+        for target in candidates {
+            match self.embed_once(&target, text, local_only).await {
+                Ok(out) => return Ok(Some(out)),
+                Err(err) => {
+                    tracing::warn!(
+                        provider = %target.provider,
+                        model = %redact(&target.model.to_string()),
+                        error = %redact(&err.to_string()),
+                        "embedding request unavailable; trying fallback or FTS5"
+                    );
+                }
+            }
+        }
+
+        Ok(None)
+    }
+}

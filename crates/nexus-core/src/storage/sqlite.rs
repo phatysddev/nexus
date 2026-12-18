@@ -1,9 +1,26 @@
 //! SQLite persistence: API usage log, message history, and the Budget Guard.
 
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
+use rusqlite::ffi::sqlite3_auto_extension;
+use sqlite_vec::sqlite3_vec_init;
+
+static SQLITE_VEC_INIT: Once = Once::new();
+
+#[allow(clippy::missing_transmute_annotations)]
+pub(crate) fn ensure_sqlite_vec_registered() {
+    SQLITE_VEC_INIT.call_once(|| unsafe {
+        let init_fn: unsafe extern "C" fn(
+            *mut rusqlite::ffi::sqlite3,
+            *mut *mut std::ffi::c_char,
+            *const rusqlite::ffi::sqlite3_api_routines,
+        ) -> std::os::raw::c_int = std::mem::transmute(sqlite3_vec_init as *const ());
+        sqlite3_auto_extension(Some(init_fn));
+    });
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -151,6 +168,62 @@ CREATE TABLE IF NOT EXISTS task_runs (
 CREATE INDEX IF NOT EXISTS idx_task_runs_task_id ON task_runs(task_id, started_at ASC);
 "#;
 
+const BRAIN_INDEX_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS brain_files (
+    file_path       TEXT    PRIMARY KEY,
+    scope           TEXT    NOT NULL,
+    sha256          TEXT    NOT NULL,
+    mtime           INTEGER NOT NULL DEFAULT 0,
+    embedding_model TEXT,
+    embedding_dim   INTEGER,
+    indexed_at      INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS brain_chunks (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    file_path      TEXT    NOT NULL,
+    scope          TEXT    NOT NULL,
+    heading        TEXT    NOT NULL DEFAULT '',
+    content        TEXT    NOT NULL,
+    token_estimate INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (file_path) REFERENCES brain_files(file_path) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_brain_chunks_file ON brain_chunks(file_path);
+CREATE INDEX IF NOT EXISTS idx_brain_chunks_scope ON brain_chunks(scope);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS brain_chunks_fts USING fts5(
+    content,
+    heading,
+    file_path UNINDEXED,
+    scope UNINDEXED,
+    content='brain_chunks',
+    content_rowid='id',
+    tokenize='unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS brain_chunks_ai AFTER INSERT ON brain_chunks BEGIN
+    INSERT INTO brain_chunks_fts(rowid, content, heading, file_path, scope)
+    VALUES (new.id, new.content, new.heading, new.file_path, new.scope);
+END;
+
+CREATE TRIGGER IF NOT EXISTS brain_chunks_ad AFTER DELETE ON brain_chunks BEGIN
+    INSERT INTO brain_chunks_fts(brain_chunks_fts, rowid, content, heading, file_path, scope)
+    VALUES ('delete', old.id, old.content, old.heading, old.file_path, old.scope);
+END;
+
+CREATE TRIGGER IF NOT EXISTS brain_chunks_au AFTER UPDATE ON brain_chunks BEGIN
+    INSERT INTO brain_chunks_fts(brain_chunks_fts, rowid, content, heading, file_path, scope)
+    VALUES ('delete', old.id, old.content, old.heading, old.file_path, old.scope);
+    INSERT INTO brain_chunks_fts(rowid, content, heading, file_path, scope)
+    VALUES (new.id, new.content, new.heading, new.file_path, new.scope);
+END;
+
+CREATE TABLE IF NOT EXISTS brain_index_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"#;
+
 pub fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -177,6 +250,7 @@ impl std::fmt::Debug for Database {
 
 impl Database {
     pub fn open(path: &Path) -> Result<Self> {
+        ensure_sqlite_vec_registered();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|source| DbError::Io {
                 path: parent.into(),
@@ -187,6 +261,7 @@ impl Database {
     }
 
     pub fn open_in_memory() -> Result<Self> {
+        ensure_sqlite_vec_registered();
         Self::init(Connection::open_in_memory()?)
     }
 
@@ -210,6 +285,10 @@ impl Database {
         if version < 4 {
             tx.execute_batch(TASKS_SCHEMA)?;
             tx.pragma_update(None, "user_version", 4)?;
+        }
+        if version < 5 {
+            tx.execute_batch(BRAIN_INDEX_SCHEMA)?;
+            tx.pragma_update(None, "user_version", 5)?;
         }
         tx.commit()?;
         Ok(Self {

@@ -610,6 +610,24 @@ pub fn update_runtime_settings_in_file(
     update_config_sections_with_env(path, &[("runtime", rt_val)], &|k| std::env::var(k).ok())
 }
 
+/// Updates `memory` in `config.jsonc` while preserving `{env:...}` placeholders.
+pub fn update_memory_config_in_file(path: &Path, memory: &MemoryConfig) -> Result<NexusConfig> {
+    update_memory_config_in_file_with_env(path, memory, &|k| std::env::var(k).ok())
+}
+
+/// Environment-injectable variant of [`update_memory_config_in_file`] for tests.
+pub fn update_memory_config_in_file_with_env(
+    path: &Path,
+    memory: &MemoryConfig,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<NexusConfig> {
+    let mem_val = serde_json::to_value(memory).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    update_config_sections_with_env(path, &[("memory", mem_val)], env)
+}
+
 /// Updates `privacy`, `models`, and `routing` in `config.jsonc` while preserving `{env:...}` placeholders.
 pub fn update_privacy_routing_in_file(
     path: &Path,
@@ -1582,6 +1600,37 @@ mod tests {
             cfg.governance.action_matrix.get("local_file_write"),
             Some(&ToolPermission::Ask)
         );
+    }
+
+    #[test]
+    fn legacy_config_omitting_memory_gets_defaults_and_updates_preserve_env() {
+        let (_d, paths) = setup(Some(&default_config_jsonc()), None);
+        let cfg = Config::load_with_env(paths.clone(), &env_from(&[])).unwrap();
+        assert!(cfg.config.memory.semantic_search_enabled);
+        assert_eq!(cfg.config.memory.embedding_provider, EmbeddingProvider::Auto);
+        assert_eq!(cfg.config.memory.embedding_model, None);
+        assert_eq!(cfg.config.memory.chunk_size_chars, 1200);
+        assert_eq!(cfg.config.memory.chunk_overlap_chars, 200);
+        assert_eq!(cfg.config.memory.top_k, 5);
+        assert!((cfg.config.memory.min_score - 0.25).abs() < 1e-6);
+        assert_eq!(cfg.config.memory.max_context_tokens, 2000);
+
+        let next = MemoryConfig {
+            semantic_search_enabled: true,
+            embedding_provider: EmbeddingProvider::Ollama,
+            embedding_model: Some("nomic-embed-text".into()),
+            top_k: 8,
+            ..Default::default()
+        };
+        let env = env_from(&[("OPENAI_API_KEY", "sk-live-openai-1234567890")]);
+        let updated = update_memory_config_in_file_with_env(&paths.config_file(), &next, &env).unwrap();
+        assert_eq!(updated.memory.embedding_provider, EmbeddingProvider::Ollama);
+        assert_eq!(updated.memory.embedding_model.as_deref(), Some("nomic-embed-text"));
+        assert_eq!(updated.memory.top_k, 8);
+
+        let on_disk = fs::read_to_string(paths.config_file()).unwrap();
+        assert!(on_disk.contains("{env:OPENAI_API_KEY}"), "{on_disk}");
+        assert!(!on_disk.contains("sk-live-openai"), "{on_disk}");
     }
 
     // --- path resolution ------------------------------------------------------------

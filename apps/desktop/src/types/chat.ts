@@ -1,4 +1,5 @@
 import type { ApprovalRecord } from "./approval";
+import type { BrainCitation } from "./brain";
 import type { SourceCitation, ToolCallTrace } from "./mcp";
 
 export interface ChatMessage {
@@ -12,6 +13,7 @@ export interface ChatOutput {
   requestedTier: string;
   tier: string;
   brainSources: string[];
+  brainCitations: BrainCitation[];
   inputTokens: number;
   cachedTokens: number;
   outputTokens: number;
@@ -30,6 +32,7 @@ export interface AgentRunOutput {
   imageDataUrl: string | null;
   artifactPath: string | null;
   brainSources: string[];
+  brainCitations: BrainCitation[];
   inputTokens: number;
   cachedTokens: number;
   outputTokens: number;

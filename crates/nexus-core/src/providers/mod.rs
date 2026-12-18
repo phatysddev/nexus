@@ -1,4 +1,5 @@
 mod anthropic;
+pub mod embeddings;
 mod gemini;
 pub mod ollama;
 mod openai;

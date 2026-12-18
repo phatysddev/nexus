@@ -2,6 +2,8 @@ import { BookOpen, FileText, Plus, RefreshCw, Search } from "lucide-react";
 import { Button, Tabs } from "../../../components/ui";
 import { type KnowledgeModel } from "../hooks/useKnowledge";
 import { TABS } from "../knowledge";
+import { BrainIndexStatusBar } from "./BrainIndexStatusBar";
+import { BrainSearchResults } from "./BrainSearchResults";
 import { MemoryEditor } from "./MemoryEditor";
 
 export function MemoryList({ model }: { model: KnowledgeModel }) {
@@ -9,8 +11,9 @@ export function MemoryList({ model }: { model: KnowledgeModel }) {
     onRefreshMemories, tab, setTab, search,
     setSearch, setSelectedPath, creating, error,
     brainDirDisplay, scopeCounts, filtered, activeEntry,
-    handleToggleCreate,
+    inTauri, handleToggleCreate,
   } = model;
+  const usingHybridSearch = inTauri && search.trim().length > 0;
   return (
     <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
       <div className="flex-1 overflow-y-auto px-6 py-6">
@@ -51,6 +54,9 @@ export function MemoryList({ model }: { model: KnowledgeModel }) {
           </div>
         )}
 
+        {/* Semantic Index Status Bar */}
+        <BrainIndexStatusBar model={model} />
+
         {/* Create Memory Inline Drawer */}
         {creating && (
           <MemoryEditor model={model} />
@@ -81,8 +87,10 @@ export function MemoryList({ model }: { model: KnowledgeModel }) {
           </div>
         </div>
 
-        {/* Memory List */}
-        {filtered.length === 0 ? (
+        {/* Memory List or Hybrid Search Results */}
+        {usingHybridSearch ? (
+          <BrainSearchResults model={model} />
+        ) : filtered.length === 0 ? (
           <div className="mt-5 rounded-xl border border-border-subtle bg-surface p-6 text-center">
             <BookOpen
               className="mx-auto h-6 w-6 text-muted"

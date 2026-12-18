@@ -1,3 +1,5 @@
+import type { MemoryConfig } from "./brain";
+
 export type BudgetLevel = "normal" | "downgrade" | "pause" | "exhausted";
 
 export interface BudgetStatus {
@@ -57,6 +59,7 @@ export interface ProvidersStatus {
   models: ModelTiers;
   routing: RoutingConfig;
   privacy: PrivacyConfig;
+  memory: MemoryConfig;
   providers: ProviderStatus[];
 }
 

@@ -83,6 +83,19 @@
         }
       }
     },
+    "memory": {
+      "description": "Semantic Personal Brain indexing & hybrid retrieval configuration.",
+      "$ref": "#/$defs/MemoryConfig",
+      "default": {
+        "chunkOverlapChars": 200,
+        "chunkSizeChars": 1200,
+        "embeddingProvider": "auto",
+        "maxContextTokens": 2000,
+        "minScore": 0.25,
+        "semanticSearchEnabled": true,
+        "topK": 5
+      }
+    },
     "models": {
       "description": "Model assignment per routing tier.",
       "$ref": "#/$defs/ModelTiers",
@@ -237,6 +250,17 @@
       },
       "additionalProperties": false
     },
+    "EmbeddingProvider": {
+      "description": "Embedding provider preference for Personal Brain semantic search.",
+      "type": "string",
+      "enum": [
+        "auto",
+        "ollama",
+        "gemini",
+        "openai",
+        "disabled"
+      ]
+    },
     "ExternalAdapterConfig": {
       "description": "Optional per-adapter overrides in `config.jsonc` (`externalAdapters.<id>`).",
       "type": "object",
@@ -361,6 +385,64 @@
           "description": "Use built-in synthetic/mock responses instead of spawning a stdio process.",
           "type": "boolean",
           "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "MemoryConfig": {
+      "description": "Semantic Personal Brain indexing & hybrid retrieval configuration (`memory` in `config.jsonc`).",
+      "type": "object",
+      "properties": {
+        "chunkOverlapChars": {
+          "description": "Overlap in characters preserved across adjacent chunks.",
+          "type": "integer",
+          "format": "uint",
+          "default": 200,
+          "minimum": 0
+        },
+        "chunkSizeChars": {
+          "description": "Target maximum chunk size in characters.",
+          "type": "integer",
+          "format": "uint",
+          "default": 1200,
+          "minimum": 0
+        },
+        "embeddingModel": {
+          "description": "Optional explicit embedding model override (e.g. `nomic-embed-text`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "embeddingProvider": {
+          "description": "Preferred embedding provider (`auto` prefers Ollama when local-only or reachable).",
+          "$ref": "#/$defs/EmbeddingProvider",
+          "default": "auto"
+        },
+        "maxContextTokens": {
+          "description": "Maximum total estimated tokens injected into prompts from retrieved brain chunks.",
+          "type": "integer",
+          "format": "uint",
+          "default": 2000,
+          "minimum": 0
+        },
+        "minScore": {
+          "description": "Minimum normalized relevance score `[0.0, 1.0]` for retrieved hits.",
+          "type": "number",
+          "format": "float",
+          "default": 0.25
+        },
+        "semanticSearchEnabled": {
+          "description": "Enable semantic vector + FTS5 hybrid search over Personal Brain Markdown files.",
+          "type": "boolean",
+          "default": true
+        },
+        "topK": {
+          "description": "Default number of ranked memory chunks returned by search.",
+          "type": "integer",
+          "format": "uint",
+          "default": 5,
+          "minimum": 0
         }
       },
       "additionalProperties": false

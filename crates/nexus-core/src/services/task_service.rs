@@ -149,6 +149,8 @@ impl NexusRuntime {
             projects: &projects,
             agents: &agents,
             brain: &self.brain,
+            db: Some(&self.db),
+            config: Some(&cfg.config),
             router: Some(router.as_ref()),
             fallback_workspace: cfg.paths.root(),
             planning_model: &cfg.config.models.planning,

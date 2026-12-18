@@ -5,6 +5,7 @@ import {
   type OllamaModelsResult,
   type ProviderStatus,
   type ProviderTestResult,
+  type UpdateMemorySearchSettingsInput,
   type UpdatePrivacyRoutingInput,
 } from "../../../types";
 import {
@@ -13,6 +14,7 @@ import {
   listOllamaModels,
   openConfigDir,
   testProviderConnection,
+  updateMemorySearchSettings,
   updatePrivacyRoutingFlags,
 } from "../api";
 import { type SettingsLayoutProps } from "../settings";
@@ -41,6 +43,10 @@ export function useSettings({
     useState<ProviderStatus | null>(null);
   const [savingProvider, setSavingProvider] = useState(false);
   const [providerSaveError, setProviderSaveError] = useState<string | null>(
+    null,
+  );
+  const [savingMemorySearch, setSavingMemorySearch] = useState(false);
+  const [memorySearchError, setMemorySearchError] = useState<string | null>(
     null,
   );
 
@@ -146,6 +152,22 @@ export function useSettings({
     }
   }
 
+  async function handleUpdateMemorySearch(
+    input: UpdateMemorySearchSettingsInput,
+  ) {
+    if (!inTauri) return;
+    setSavingMemorySearch(true);
+    setMemorySearchError(null);
+    try {
+      await updateMemorySearchSettings(input);
+      await onRefreshTelemetry();
+    } catch (err) {
+      setMemorySearchError(String(err));
+    } finally {
+      setSavingMemorySearch(false);
+    }
+  }
+
   return {
     activeSection,
     onSelectSection,
@@ -166,11 +188,14 @@ export function useSettings({
     savingProvider,
     providerSaveError,
     setProviderSaveError,
+    savingMemorySearch,
+    memorySearchError,
     refreshOllamaModels,
     handleOpenConfigFolder,
     handleTestConnection,
     handleUpdatePrivacyRouting,
     handleConfigureProvider,
+    handleUpdateMemorySearch,
   };
 }
 

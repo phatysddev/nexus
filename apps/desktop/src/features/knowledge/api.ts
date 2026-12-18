@@ -1,5 +1,10 @@
 export {
   deleteMemory,
+  getBrainIndexStatus,
   isTauriRuntime,
-  saveMemory
+  reindexBrain,
+  saveMemory,
+  searchBrain,
+  subscribe,
+  updateMemorySearchSettings,
 } from "../../lib/tauri";

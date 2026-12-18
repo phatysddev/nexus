@@ -9,7 +9,17 @@ import type {
   SaveAgentInput,
 } from "../types/agent";
 import type { ApprovalDecision, ApprovalRecord, ApprovalResolutionResult } from "../types/approval";
-import type { BrainScope, MemoryEntry, SaveMemoryInput } from "../types/brain";
+import type {
+  BrainIndexStatus,
+  BrainIndexSyncReport,
+  BrainScope,
+  BrainSearchHit,
+  MemoryConfig,
+  MemoryEntry,
+  SaveMemoryInput,
+  SearchBrainInput,
+  UpdateMemorySearchSettingsInput,
+} from "../types/brain";
 import type { AgentRunOutput, ChatInput, ChatOutput, RunAgentInput, RunGenerativeAgentInput } from "../types/chat";
 import type { McpConnectionTestResult, McpServerSummary, McpTool, NativeSyntheticTestRequest, NativeSyntheticTestResult, UpdateMcpServerInput } from "../types/mcp";
 import type { JobRunRecord, OverviewSummary } from "../types/overview";
@@ -47,6 +57,7 @@ interface RuntimeEvents {
   "approval:created": ApprovalRecord;
   "approval:resolved": ApprovalRecord;
   "activity:updated": null;
+  "brain:index_updated": BrainIndexSyncReport;
   "job:completed": JobRunRecord;
   "task:updated": TaskRecord;
   "task:log": TaskLogEvent;
@@ -78,6 +89,10 @@ interface Commands {
   list_memories: Command<MemoryEntry[], { scope: BrainScope | null }>;
   save_memory: Command<MemoryEntry, { input: SaveMemoryInput }>;
   delete_memory: Command<void, { path: string }>;
+  search_brain: Command<BrainSearchHit[], { input: SearchBrainInput }>;
+  get_brain_index_status: Command<BrainIndexStatus>;
+  reindex_brain: Command<BrainIndexSyncReport>;
+  update_memory_search_settings: Command<MemoryConfig, { input: UpdateMemorySearchSettingsInput }>;
   get_budget_status: Command<BudgetStatus[]>;
   get_providers_status: Command<ProvidersStatus>;
   test_provider_connection: Command<ProviderTestResult, { provider: string }>;
@@ -215,6 +230,26 @@ export async function saveMemory(input: SaveMemoryInput): Promise<MemoryEntry> {
 
 export async function deleteMemory(path: string): Promise<void> {
   return invoke("delete_memory", { path });
+}
+
+export async function searchBrain(
+  input: SearchBrainInput,
+): Promise<BrainSearchHit[]> {
+  return invoke("search_brain", { input });
+}
+
+export async function getBrainIndexStatus(): Promise<BrainIndexStatus> {
+  return invoke("get_brain_index_status");
+}
+
+export async function reindexBrain(): Promise<BrainIndexSyncReport> {
+  return invoke("reindex_brain");
+}
+
+export async function updateMemorySearchSettings(
+  input: UpdateMemorySearchSettingsInput,
+): Promise<MemoryConfig> {
+  return invoke("update_memory_search_settings", { input });
 }
 
 export async function getBudgetStatus(): Promise<BudgetStatus[]> {

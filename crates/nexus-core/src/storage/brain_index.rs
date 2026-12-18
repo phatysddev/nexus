@@ -1,0 +1,1243 @@
+//! Derived SQLite (`sqlite-vec` + `FTS5`) semantic & keyword index for Personal Brain.
+//!
+//! Markdown files under `<config>/brain/` remain the single source of truth;
+//! all tables managed here (`brain_files`, `brain_chunks`, `brain_chunks_fts`,
+//! `brain_chunks_vec`, `brain_index_meta`) can be dropped and rebuilt at any time.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::UNIX_EPOCH;
+
+use rusqlite::{OptionalExtension, params};
+use sha2::{Digest, Sha256};
+
+use crate::NexusError;
+use crate::config::{EmbeddingProvider, NexusConfig};
+use crate::domain::brain::{
+    BrainIndexStatus, BrainIndexSyncReport, BrainMatchMode, BrainScope, BrainSearchHit,
+};
+use crate::providers::Router;
+use crate::redact::redact;
+use crate::storage::brain_store::Brain;
+use crate::storage::sqlite::{Database, DbError, now_unix};
+
+const RRF_K: f32 = 60.0;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkdownChunk {
+    pub heading: String,
+    pub content: String,
+    pub token_estimate: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct BrainSearchHitWithContent {
+    pub hit: BrainSearchHit,
+    pub content: String,
+    pub token_estimate: usize,
+}
+
+pub fn estimate_tokens(text: &str) -> usize {
+    let chars = text.chars().count();
+    if chars == 0 { 0 } else { chars.div_ceil(4).max(1) }
+}
+
+pub fn sha256_hex(content: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(content.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+pub fn embedding_to_le_bytes(vec: &[f32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(std::mem::size_of_val(vec));
+    for &v in vec {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    bytes
+}
+
+fn scope_to_str(scope: BrainScope) -> &'static str {
+    scope.dir_name()
+}
+
+fn parse_scope_str(raw: &str) -> BrainScope {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "agents" => BrainScope::Agents,
+        "projects" => BrainScope::Projects,
+        _ => BrainScope::Personal,
+    }
+}
+
+fn parse_atx_heading(line: &str) -> Option<(usize, String)> {
+    let trimmed = line.trim_start();
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if hashes == 0 || hashes > 6 {
+        return None;
+    }
+    let rest = &trimmed[hashes..];
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let title = rest.trim().trim_end_matches('#').trim();
+    if title.is_empty() {
+        None
+    } else {
+        Some((hashes, title.to_string()))
+    }
+}
+
+fn fence_marker(line: &str) -> Option<&'static str> {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("```") {
+        Some("```")
+    } else if trimmed.starts_with("~~~") {
+        Some("~~~")
+    } else {
+        None
+    }
+}
+
+fn split_with_overlap(text: &str, max_chars: usize, overlap_chars: usize) -> Vec<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let max_chars = max_chars.max(64);
+    let overlap_chars = overlap_chars.min(max_chars / 2);
+
+    let char_offsets: Vec<(usize, char)> = trimmed.char_indices().collect();
+    let total_chars = char_offsets.len();
+    if total_chars <= max_chars {
+        return vec![trimmed.to_string()];
+    }
+
+    let mut chunks = Vec::new();
+    let mut start_char = 0usize;
+
+    while start_char < total_chars {
+        let end_limit = (start_char + max_chars).min(total_chars);
+        let mut end_char = end_limit;
+
+        if end_limit < total_chars {
+            let start_byte = char_offsets[start_char].0;
+            let limit_byte = char_offsets[end_limit].0;
+            let window = &trimmed[start_byte..limit_byte];
+            let min_split_bytes = window.len() / 3;
+
+            let split_rel = window
+                .rfind("\n\n")
+                .filter(|&i| i >= min_split_bytes)
+                .or_else(|| window.rfind('\n').filter(|&i| i >= min_split_bytes))
+                .or_else(|| {
+                    window
+                        .rfind(char::is_whitespace)
+                        .filter(|&i| i >= min_split_bytes)
+                });
+
+            if let Some(rel) = split_rel {
+                let target_byte = start_byte + rel;
+                if let Some(pos) = char_offsets[start_char..end_limit]
+                    .iter()
+                    .position(|(b, _)| *b >= target_byte)
+                {
+                    let candidate = start_char + pos;
+                    if candidate > start_char {
+                        end_char = candidate;
+                    }
+                }
+            }
+        }
+
+        let slice_start = char_offsets[start_char].0;
+        let slice_end = if end_char >= total_chars {
+            trimmed.len()
+        } else {
+            char_offsets[end_char].0
+        };
+        let piece = trimmed[slice_start..slice_end].trim();
+        if !piece.is_empty() {
+            chunks.push(piece.to_string());
+        }
+
+        if end_char >= total_chars {
+            break;
+        }
+        let next_start = end_char.saturating_sub(overlap_chars);
+        start_char = if next_start <= start_char {
+            end_char
+        } else {
+            next_start
+        };
+    }
+
+    chunks
+}
+
+/// Heading-aware Markdown chunker respecting `chunk_size_chars` and `chunk_overlap_chars`.
+pub fn chunk_markdown(
+    content: &str,
+    chunk_size_chars: usize,
+    chunk_overlap_chars: usize,
+) -> Vec<MarkdownChunk> {
+    let mut sections: Vec<(String, String)> = Vec::new();
+    let mut heading_stack: Vec<(usize, String)> = Vec::new();
+    let mut active_heading = String::new();
+    let mut current_lines: Vec<&str> = Vec::new();
+    let mut active_fence: Option<&'static str> = None;
+
+    let flush_section =
+        |heading: &str, lines: &mut Vec<&str>, out: &mut Vec<(String, String)>| {
+            let body = lines.join("\n");
+            let trimmed = body.trim();
+            if !trimmed.is_empty() {
+                out.push((heading.to_string(), trimmed.to_string()));
+            }
+            lines.clear();
+        };
+
+    for line in content.lines() {
+        if let Some(marker) = fence_marker(line) {
+            match active_fence {
+                Some(open) if open == marker => active_fence = None,
+                None => active_fence = Some(marker),
+                _ => {}
+            }
+            current_lines.push(line);
+            continue;
+        }
+
+        if active_fence.is_none()
+            && let Some((level, title)) = parse_atx_heading(line)
+        {
+            flush_section(&active_heading, &mut current_lines, &mut sections);
+            while heading_stack.last().is_some_and(|(lvl, _)| *lvl >= level) {
+                heading_stack.pop();
+            }
+            heading_stack.push((level, title));
+            active_heading = heading_stack
+                .iter()
+                .map(|(_, t)| t.as_str())
+                .collect::<Vec<_>>()
+                .join(" > ");
+            current_lines.push(line);
+            continue;
+        }
+
+        current_lines.push(line);
+    }
+    flush_section(&active_heading, &mut current_lines, &mut sections);
+
+    let mut chunks = Vec::new();
+    for (heading, body) in sections {
+        for piece in split_with_overlap(&body, chunk_size_chars, chunk_overlap_chars) {
+            let token_estimate = estimate_tokens(&piece);
+            chunks.push(MarkdownChunk {
+                heading: heading.clone(),
+                content: piece,
+                token_estimate,
+            });
+        }
+    }
+
+    if chunks.is_empty() && !content.trim().is_empty() {
+        for piece in split_with_overlap(content, chunk_size_chars, chunk_overlap_chars) {
+            let token_estimate = estimate_tokens(&piece);
+            chunks.push(MarkdownChunk {
+                heading: String::new(),
+                content: piece,
+                token_estimate,
+            });
+        }
+    }
+
+    chunks
+}
+
+/// Converts a user search query into a safe SQLite FTS5 `OR` query string.
+pub fn build_fts5_query(raw: &str) -> Option<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for ch in raw.chars() {
+        if ch.is_alphanumeric() || ch == '_' {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            tokens.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+    if tokens.is_empty() {
+        return None;
+    }
+    let quoted: Vec<String> = tokens
+        .into_iter()
+        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .collect();
+    Some(quoted.join(" OR "))
+}
+
+fn make_snippet(content: &str, query: &str, max_chars: usize) -> String {
+    let compact = content.split_whitespace().collect::<Vec<_>>().join(" ");
+    let total = compact.chars().count();
+    if total <= max_chars {
+        return compact;
+    }
+
+    let lower = compact.to_lowercase();
+    let first_match_byte = query
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|tok| tok.chars().count() >= 2)
+        .filter_map(|tok| lower.find(&tok.to_lowercase()))
+        .min();
+
+    let char_indices: Vec<(usize, char)> = compact.char_indices().collect();
+    let match_char_idx = first_match_byte
+        .and_then(|b| char_indices.iter().position(|(idx, _)| *idx >= b))
+        .unwrap_or(0);
+
+    let start_char = match_char_idx.saturating_sub(max_chars / 3);
+    let end_char = (start_char + max_chars).min(total);
+    let start_byte = char_indices[start_char].0;
+    let end_byte = if end_char >= total {
+        compact.len()
+    } else {
+        char_indices[end_char].0
+    };
+
+    let mut out = String::new();
+    if start_char > 0 {
+        out.push('…');
+    }
+    out.push_str(compact[start_byte..end_byte].trim());
+    if end_char < total {
+        out.push('…');
+    }
+    out
+}
+
+fn table_exists(conn: &rusqlite::Connection, name: &str) -> Result<bool, DbError> {
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?1",
+        [name],
+        |r| r.get(0),
+    )?;
+    Ok(exists > 0)
+}
+
+fn read_meta(conn: &rusqlite::Connection, key: &str) -> Result<Option<String>, DbError> {
+    conn.query_row(
+        "SELECT value FROM brain_index_meta WHERE key = ?1",
+        [key],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+fn write_meta(conn: &rusqlite::Connection, key: &str, value: &str) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO brain_index_meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+fn delete_meta(conn: &rusqlite::Connection, key: &str) -> Result<(), DbError> {
+    conn.execute("DELETE FROM brain_index_meta WHERE key = ?1", [key])?;
+    Ok(())
+}
+
+fn drop_vec_table(conn: &rusqlite::Connection) -> Result<(), DbError> {
+    conn.execute("DROP TABLE IF EXISTS brain_chunks_vec", [])?;
+    Ok(())
+}
+
+fn create_vec_table(conn: &rusqlite::Connection, dim: usize) -> Result<(), DbError> {
+    if dim == 0 {
+        return Ok(());
+    }
+    let sql = format!(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS brain_chunks_vec USING vec0(
+            chunk_id INTEGER PRIMARY KEY,
+            embedding float[{dim}] distance_metric=cosine
+        )"
+    );
+    conn.execute(&sql, [])?;
+    Ok(())
+}
+
+pub fn has_brain_index_entries(db: &Database) -> Result<bool, DbError> {
+    let count: i64 = db
+        .conn()
+        .query_row("SELECT COUNT(*) FROM brain_files", [], |r| r.get(0))?;
+    Ok(count > 0)
+}
+
+pub fn get_brain_index_status(
+    db: &Database,
+    config: &NexusConfig,
+    watcher_running: bool,
+) -> Result<BrainIndexStatus, DbError> {
+    let conn = db.conn();
+    let indexed_files: i64 = conn.query_row("SELECT COUNT(*) FROM brain_files", [], |r| r.get(0))?;
+    let indexed_chunks: i64 =
+        conn.query_row("SELECT COUNT(*) FROM brain_chunks", [], |r| r.get(0))?;
+    let vec_exists = table_exists(conn, "brain_chunks_vec")?;
+    let vector_chunks: i64 = if vec_exists {
+        conn.query_row("SELECT COUNT(*) FROM brain_chunks_vec", [], |r| r.get(0))
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let embedding_model = read_meta(conn, "embedding_model")?.filter(|s| !s.is_empty());
+    let embedding_dim = read_meta(conn, "embedding_dim")?.and_then(|v| v.parse::<usize>().ok());
+    let last_synced_at = read_meta(conn, "last_synced_at")?.and_then(|v| v.parse::<i64>().ok());
+    let stored_source = read_meta(conn, "active_source")?.filter(|s| !s.is_empty());
+
+    let active_source = if !config.memory.semantic_search_enabled
+        || config.memory.embedding_provider == EmbeddingProvider::Disabled
+    {
+        "Disabled (FTS5)".to_string()
+    } else if let Some(src) = stored_source {
+        src
+    } else if vector_chunks > 0 {
+        embedding_model
+            .as_deref()
+            .and_then(|m| m.split_once('/').map(|(p, _)| p))
+            .map(|p| match p {
+                "ollama" => "Ollama",
+                "openai" => "OpenAI",
+                "gemini" => "Gemini",
+                _ => p,
+            })
+            .unwrap_or("Vector + FTS5")
+            .to_string()
+    } else {
+        "FTS5 fallback".to_string()
+    };
+
+    Ok(BrainIndexStatus {
+        indexed_files: indexed_files.max(0) as usize,
+        indexed_chunks: indexed_chunks.max(0) as usize,
+        vector_chunks: vector_chunks.max(0) as usize,
+        semantic_search_enabled: config.memory.semantic_search_enabled,
+        active_source,
+        embedding_provider: config.memory.embedding_provider.as_str().to_string(),
+        embedding_model,
+        embedding_dim,
+        last_synced_at,
+        watcher_running,
+    })
+}
+
+#[derive(Debug, Clone)]
+struct DiskBrainFile {
+    file_path: String,
+    scope: BrainScope,
+    sha256: String,
+    mtime: i64,
+    content: String,
+}
+
+#[derive(Debug, Clone)]
+struct ExistingBrainFile {
+    sha256: String,
+}
+
+fn collect_disk_brain_files(brain: &Brain) -> Result<Vec<DiskBrainFile>, NexusError> {
+    let docs = brain.list()?;
+    let mut out = Vec::with_capacity(docs.len());
+    for doc in docs {
+        let content = brain.read(&doc.path)?;
+        let full = brain.resolve(&doc.path)?;
+        let mtime = std::fs::metadata(&full)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        out.push(DiskBrainFile {
+            file_path: doc.path,
+            scope: doc.scope,
+            sha256: sha256_hex(&content),
+            mtime,
+            content,
+        });
+    }
+    Ok(out)
+}
+
+fn active_source_label(provider: &str) -> &'static str {
+    match provider {
+        "ollama" => "Ollama",
+        "openai" => "OpenAI",
+        "gemini" => "Gemini",
+        _ => "Vector + FTS5",
+    }
+}
+
+struct SyncDbSnapshot {
+    existing: HashMap<String, ExistingBrainFile>,
+    meta_model: Option<String>,
+    meta_dim: Option<usize>,
+    vec_exists: bool,
+    vec_count: usize,
+}
+
+fn load_sync_snapshot(db: &Arc<Mutex<Database>>) -> Result<SyncDbSnapshot, DbError> {
+    let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = guard.conn();
+    let mut existing = HashMap::new();
+    let mut stmt = conn.prepare("SELECT file_path, sha256 FROM brain_files")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (path, sha256) = row?;
+        existing.insert(path, ExistingBrainFile { sha256 });
+    }
+    let meta_model = read_meta(conn, "embedding_model")?.filter(|s| !s.is_empty());
+    let meta_dim = read_meta(conn, "embedding_dim")?.and_then(|v| v.parse::<usize>().ok());
+    let vec_exists = table_exists(conn, "brain_chunks_vec")?;
+    let vec_count = if vec_exists {
+        conn.query_row("SELECT COUNT(*) FROM brain_chunks_vec", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0)
+            .max(0) as usize
+    } else {
+        0
+    };
+    Ok(SyncDbSnapshot {
+        existing,
+        meta_model,
+        meta_dim,
+        vec_exists,
+        vec_count,
+    })
+}
+
+#[derive(Debug, Clone)]
+struct PreparedChunk {
+    heading: String,
+    content: String,
+    token_estimate: usize,
+    embedding: Option<Vec<f32>>,
+}
+
+#[derive(Debug, Clone)]
+struct PreparedFileUpdate {
+    file: DiskBrainFile,
+    chunks: Vec<PreparedChunk>,
+    embedding_model: Option<String>,
+    embedding_dim: Option<usize>,
+}
+
+/// Incrementally syncs Markdown files in `brain` into SQLite (`brain_files`,
+/// `brain_chunks`, `brain_chunks_fts`, `brain_chunks_vec`).
+pub async fn sync_brain_index(
+    brain: &Brain,
+    db: &Arc<Mutex<Database>>,
+    router: &Router,
+    config: &NexusConfig,
+    watcher_running: bool,
+) -> Result<BrainIndexSyncReport, NexusError> {
+    sync_brain_index_inner(brain, db, router, config, watcher_running, false).await
+}
+
+/// Drops derived vector state and performs a full clean re-index of all brain files.
+pub async fn reindex_all_brain(
+    brain: &Brain,
+    db: &Arc<Mutex<Database>>,
+    router: &Router,
+    config: &NexusConfig,
+    watcher_running: bool,
+) -> Result<BrainIndexSyncReport, NexusError> {
+    sync_brain_index_inner(brain, db, router, config, watcher_running, true).await
+}
+
+async fn sync_brain_index_inner(
+    brain: &Brain,
+    db: &Arc<Mutex<Database>>,
+    router: &Router,
+    config: &NexusConfig,
+    watcher_running: bool,
+    force_rebuild: bool,
+) -> Result<BrainIndexSyncReport, NexusError> {
+    let disk_files = collect_disk_brain_files(brain)?;
+    let files_scanned = disk_files.len();
+    let disk_paths: HashSet<String> = disk_files.iter().map(|f| f.file_path.clone()).collect();
+
+    let snapshot = load_sync_snapshot(db)?;
+    let removed_paths: Vec<String> = if force_rebuild {
+        snapshot.existing.keys().cloned().collect()
+    } else {
+        snapshot
+            .existing
+            .keys()
+            .filter(|p| !disk_paths.contains(*p))
+            .cloned()
+            .collect()
+    };
+    let files_removed = if force_rebuild {
+        snapshot
+            .existing
+            .keys()
+            .filter(|p| !disk_paths.contains(*p))
+            .count()
+    } else {
+        removed_paths.len()
+    };
+
+    let embeddings_enabled = config.memory.semantic_search_enabled
+        && config.memory.embedding_provider != EmbeddingProvider::Disabled;
+
+    let explicit_model_pref = config
+        .memory
+        .embedding_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    // Check if an explicit config change invalidates the currently stored model.
+    let explicit_model_changed = if !embeddings_enabled {
+        snapshot.meta_dim.is_some()
+    } else if let Some(pref) = explicit_model_pref {
+        snapshot
+            .meta_model
+            .as_deref()
+            .map(|m| m != pref && !m.ends_with(&format!("/{pref}")))
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
+    let needs_any_update = force_rebuild
+        || explicit_model_changed
+        || !removed_paths.is_empty()
+        || disk_files.iter().any(|f| {
+            snapshot
+                .existing
+                .get(&f.file_path)
+                .map(|ex| ex.sha256 != f.sha256)
+                .unwrap_or(true)
+        });
+
+    if !needs_any_update && !disk_files.is_empty() {
+        let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+        let status = get_brain_index_status(&guard, config, watcher_running)?;
+        return Ok(BrainIndexSyncReport {
+            files_scanned,
+            files_updated: 0,
+            files_skipped: files_scanned,
+            files_removed: 0,
+            chunks_indexed: status.indexed_chunks,
+            vector_rebuilt: false,
+            status,
+        });
+    }
+
+    let mut files_to_update: Vec<DiskBrainFile> = Vec::new();
+    let mut files_skipped = 0usize;
+    for file in &disk_files {
+        let unchanged = !force_rebuild
+            && !explicit_model_changed
+            && snapshot
+                .existing
+                .get(&file.file_path)
+                .map(|ex| ex.sha256 == file.sha256)
+                .unwrap_or(false);
+        if unchanged {
+            files_skipped += 1;
+        } else {
+            files_to_update.push(file.clone());
+        }
+    }
+
+    let chunk_size = config.memory.chunk_size_chars;
+    let chunk_overlap = config.memory.chunk_overlap_chars;
+
+    // First pass: chunk and embed files scheduled for update.
+    let mut active_provider_label = if embeddings_enabled {
+        "FTS5 fallback".to_string()
+    } else {
+        "Disabled (FTS5)".to_string()
+    };
+    let mut observed_model: Option<String> = None;
+    let mut observed_dim: Option<usize> = None;
+
+    let mut prepared_updates: Vec<PreparedFileUpdate> = Vec::with_capacity(files_to_update.len());
+    for file in files_to_update {
+        let raw_chunks = chunk_markdown(&file.content, chunk_size, chunk_overlap);
+        let mut prepared_chunks = Vec::with_capacity(raw_chunks.len());
+        let mut file_model = None;
+        let mut file_dim = None;
+
+        for chunk in raw_chunks {
+            let embedding = if embeddings_enabled {
+                match router
+                    .embed_text(&chunk.content, observed_model.as_deref(), false)
+                    .await
+                {
+                    Ok(Some(out)) => {
+                        active_provider_label = active_source_label(&out.provider).to_string();
+                        observed_model = Some(out.model.clone());
+                        observed_dim = Some(out.vector.len());
+                        file_model = Some(out.model);
+                        file_dim = Some(out.vector.len());
+                        Some(out.vector)
+                    }
+                    Ok(None) => None,
+                    Err(err) => {
+                        tracing::warn!(
+                            path = %redact(&file.file_path),
+                            error = %redact(&err.to_string()),
+                            "failed to embed chunk; continuing with FTS5"
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+
+            prepared_chunks.push(PreparedChunk {
+                heading: chunk.heading,
+                content: chunk.content,
+                token_estimate: chunk.token_estimate,
+                embedding,
+            });
+        }
+
+        prepared_updates.push(PreparedFileUpdate {
+            file,
+            chunks: prepared_chunks,
+            embedding_model: file_model,
+            embedding_dim: file_dim,
+        });
+    }
+
+    // Detect vector dimension or embedding model changes across existing files.
+    let dim_mismatch = match (snapshot.meta_dim, observed_dim) {
+        (Some(prev), Some(next)) if prev != next => true,
+        (None, Some(_)) if snapshot.vec_count == 0 && files_skipped > 0 => true,
+        _ => false,
+    };
+    let model_mismatch = matches!(
+        (snapshot.meta_model.as_deref(), observed_model.as_deref()),
+        (Some(prev), Some(next)) if prev != next
+    );
+
+    let mut vector_rebuilt = force_rebuild
+        || dim_mismatch
+        || model_mismatch
+        || (!embeddings_enabled && snapshot.vec_exists);
+
+    // If vector space changed while some files were skipped, re-embed skipped files so the
+    // vector table stays consistent with every chunk on disk.
+    if vector_rebuilt && embeddings_enabled && files_skipped > 0 {
+        let already_updated: HashSet<String> = prepared_updates
+            .iter()
+            .map(|u| u.file.file_path.clone())
+            .collect();
+        for file in &disk_files {
+            if already_updated.contains(&file.file_path) {
+                continue;
+            }
+            let raw_chunks = chunk_markdown(&file.content, chunk_size, chunk_overlap);
+            let mut prepared_chunks = Vec::with_capacity(raw_chunks.len());
+            let mut file_model = None;
+            let mut file_dim = None;
+            for chunk in raw_chunks {
+                let embedding = match router
+                    .embed_text(&chunk.content, observed_model.as_deref(), false)
+                    .await
+                {
+                    Ok(Some(out)) => {
+                        active_provider_label = active_source_label(&out.provider).to_string();
+                        observed_model = Some(out.model.clone());
+                        observed_dim = Some(out.vector.len());
+                        file_model = Some(out.model);
+                        file_dim = Some(out.vector.len());
+                        Some(out.vector)
+                    }
+                    Ok(None) => None,
+                    Err(_) => None,
+                };
+                prepared_chunks.push(PreparedChunk {
+                    heading: chunk.heading,
+                    content: chunk.content,
+                    token_estimate: chunk.token_estimate,
+                    embedding,
+                });
+            }
+            prepared_updates.push(PreparedFileUpdate {
+                file: file.clone(),
+                chunks: prepared_chunks,
+                embedding_model: file_model,
+                embedding_dim: file_dim,
+            });
+        }
+        files_skipped = 0;
+    }
+
+    // Apply all SQLite updates inside a single transaction.
+    let files_updated = prepared_updates.len();
+    let mut chunks_indexed = 0usize;
+    let now = now_unix();
+
+    let status = (|| -> Result<BrainIndexStatus, DbError> {
+        let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = guard.conn();
+        let tx = conn.unchecked_transaction()?;
+
+        if force_rebuild || dim_mismatch || model_mismatch || !embeddings_enabled {
+            drop_vec_table(&tx)?;
+            if force_rebuild {
+                tx.execute("DELETE FROM brain_chunks", [])?;
+                tx.execute("DELETE FROM brain_files", [])?;
+            }
+        }
+
+        if let Some(dim) = observed_dim
+            && !table_exists(&tx, "brain_chunks_vec")?
+        {
+            create_vec_table(&tx, dim)?;
+            vector_rebuilt = true;
+        }
+
+        let vec_active = observed_dim.is_some() && table_exists(&tx, "brain_chunks_vec")?;
+
+        let remove_file_rows = |tx: &rusqlite::Transaction<'_>, path: &str| -> Result<(), DbError> {
+            if table_exists(tx, "brain_chunks_vec")? {
+                let mut id_stmt = tx.prepare("SELECT id FROM brain_chunks WHERE file_path = ?1")?;
+                let ids: Vec<i64> = id_stmt
+                    .query_map([path], |r| r.get(0))?
+                    .collect::<std::result::Result<_, _>>()?;
+                for cid in ids {
+                    tx.execute("DELETE FROM brain_chunks_vec WHERE chunk_id = ?1", [cid])?;
+                }
+            }
+            // Explicit chunk deletion ensures FTS5 AFTER DELETE trigger fires.
+            tx.execute("DELETE FROM brain_chunks WHERE file_path = ?1", [path])?;
+            tx.execute("DELETE FROM brain_files WHERE file_path = ?1", [path])?;
+            Ok(())
+        };
+
+        if !force_rebuild {
+            for path in &removed_paths {
+                remove_file_rows(&tx, path)?;
+            }
+        }
+
+        for update in &prepared_updates {
+            if !force_rebuild {
+                remove_file_rows(&tx, &update.file.file_path)?;
+            }
+            tx.execute(
+                "INSERT INTO brain_files (file_path, scope, sha256, mtime, embedding_model, embedding_dim, indexed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    update.file.file_path,
+                    scope_to_str(update.file.scope),
+                    update.file.sha256,
+                    update.file.mtime,
+                    update.embedding_model,
+                    update.embedding_dim.map(|d| d as i64),
+                    now,
+                ],
+            )?;
+
+            for chunk in &update.chunks {
+                tx.execute(
+                    "INSERT INTO brain_chunks (file_path, scope, heading, content, token_estimate)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        update.file.file_path,
+                        scope_to_str(update.file.scope),
+                        chunk.heading,
+                        chunk.content,
+                        chunk.token_estimate as i64,
+                    ],
+                )?;
+                let chunk_id = tx.last_insert_rowid();
+                chunks_indexed += 1;
+
+                if vec_active
+                    && let Some(vec) = &chunk.embedding
+                    && Some(vec.len()) == observed_dim
+                {
+                    let blob = embedding_to_le_bytes(vec);
+                    tx.execute(
+                        "INSERT INTO brain_chunks_vec (chunk_id, embedding) VALUES (?1, ?2)",
+                        params![chunk_id, blob],
+                    )?;
+                }
+            }
+        }
+
+        write_meta(&tx, "last_synced_at", &now.to_string())?;
+        if let Some(dim) = observed_dim {
+            write_meta(&tx, "embedding_dim", &dim.to_string())?;
+        } else if !embeddings_enabled || force_rebuild {
+            delete_meta(&tx, "embedding_dim")?;
+        }
+        if let Some(ref model) = observed_model {
+            write_meta(&tx, "embedding_model", model)?;
+        } else if !embeddings_enabled || force_rebuild {
+            delete_meta(&tx, "embedding_model")?;
+        }
+        write_meta(&tx, "active_source", &active_provider_label)?;
+
+        tx.commit()?;
+        get_brain_index_status(&guard, config, watcher_running)
+    })()?;
+
+    Ok(BrainIndexSyncReport {
+        files_scanned,
+        files_updated,
+        files_skipped,
+        files_removed,
+        chunks_indexed,
+        vector_rebuilt,
+        status,
+    })
+}
+
+#[derive(Debug, Clone)]
+struct ChunkRow {
+    file_path: String,
+    scope: BrainScope,
+    heading: String,
+    content: String,
+    token_estimate: usize,
+}
+
+fn fetch_chunk_rows(conn: &rusqlite::Connection, ids: &[i64]) -> Result<HashMap<i64, ChunkRow>, DbError> {
+    let mut map = HashMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT id, file_path, scope, heading, content, token_estimate FROM brain_chunks WHERE id = ?1",
+    )?;
+    for &id in ids {
+        if let Some(row) = stmt
+            .query_row([id], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    ChunkRow {
+                        file_path: r.get(1)?,
+                        scope: parse_scope_str(&r.get::<_, String>(2)?),
+                        heading: r.get(3)?,
+                        content: r.get(4)?,
+                        token_estimate: r.get::<_, i64>(5)?.max(0) as usize,
+                    },
+                ))
+            })
+            .optional()?
+        {
+            map.insert(row.0, row.1);
+        }
+    }
+    Ok(map)
+}
+
+/// Searches indexed Personal Brain chunks using `sqlite-vec` + `FTS5` RRF fusion.
+pub async fn search_brain(
+    db: &Arc<Mutex<Database>>,
+    router: &Router,
+    config: &NexusConfig,
+    query: &str,
+    scopes: Option<&[BrainScope]>,
+    top_k_override: Option<usize>,
+    local_only_override: bool,
+) -> Result<Vec<BrainSearchHit>, NexusError> {
+    let results = search_brain_with_contents(
+        db,
+        router,
+        config,
+        query,
+        scopes,
+        top_k_override,
+        local_only_override,
+    )
+    .await?;
+    Ok(results.into_iter().map(|r| r.hit).collect())
+}
+
+/// Hybrid search returning full chunk contents + token estimates for prompt injection.
+pub async fn search_brain_with_contents(
+    db: &Arc<Mutex<Database>>,
+    router: &Router,
+    config: &NexusConfig,
+    query: &str,
+    scopes: Option<&[BrainScope]>,
+    top_k_override: Option<usize>,
+    local_only_override: bool,
+) -> Result<Vec<BrainSearchHitWithContent>, NexusError> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let top_k = top_k_override.unwrap_or(config.memory.top_k).max(1);
+    let candidate_limit = (top_k * 6).max(30);
+    let scope_filter: Option<HashSet<BrainScope>> = scopes
+        .filter(|s| !s.is_empty())
+        .map(|s| s.iter().copied().collect());
+
+    let (vec_ready, expected_dim, stored_model) = {
+        let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = guard.conn();
+        let has_vec = table_exists(conn, "brain_chunks_vec")?;
+        let dim = read_meta(conn, "embedding_dim")?.and_then(|d| d.parse::<usize>().ok());
+        let model = read_meta(conn, "embedding_model")?.filter(|s| !s.is_empty());
+        (has_vec && dim.is_some(), dim, model)
+    };
+
+    let query_embedding = if config.memory.semantic_search_enabled
+        && config.memory.embedding_provider != EmbeddingProvider::Disabled
+        && vec_ready
+    {
+        match router
+            .embed_text(trimmed, stored_model.as_deref(), local_only_override)
+            .await
+        {
+            Ok(Some(out)) if Some(out.vector.len()) == expected_dim => Some(out.vector),
+            Ok(Some(out)) => {
+                tracing::warn!(
+                    query_dim = out.vector.len(),
+                    index_dim = ?expected_dim,
+                    "query embedding dimension does not match index; falling back to FTS5"
+                );
+                None
+            }
+            Ok(None) => None,
+            Err(err) => {
+                tracing::warn!(
+                    error = %redact(&err.to_string()),
+                    "query embedding failed; falling back to FTS5"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let fts_query = build_fts5_query(trimmed);
+
+    let (vec_hits, fts_hits, rows_by_id) = (|| -> Result<_, DbError> {
+        let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = guard.conn();
+
+        let mut vec_hits: Vec<(i64, f32)> = Vec::new();
+        if let Some(ref qvec) = query_embedding {
+            let blob = embedding_to_le_bytes(qvec);
+            let mut stmt = conn.prepare(
+                "SELECT chunk_id, distance
+                 FROM brain_chunks_vec
+                 WHERE embedding MATCH ?1 AND k = ?2",
+            )?;
+            let rows = stmt.query_map(params![blob, candidate_limit as i64], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)? as f32))
+            })?;
+            for r in rows {
+                vec_hits.push(r?);
+            }
+        }
+
+        let mut fts_hits: Vec<(i64, f32)> = Vec::new();
+        if let Some(ref fq) = fts_query {
+            let mut stmt = conn.prepare(
+                "SELECT rowid, bm25(brain_chunks_fts) AS rank
+                 FROM brain_chunks_fts
+                 WHERE brain_chunks_fts MATCH ?1
+                 ORDER BY rank ASC
+                 LIMIT ?2",
+            )?;
+            if let Ok(rows) = stmt.query_map(params![fq, candidate_limit as i64], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)? as f32))
+            }) {
+                for pair in rows.flatten() {
+                    fts_hits.push(pair);
+                }
+            }
+        }
+
+        let mut all_ids: Vec<i64> = Vec::with_capacity(vec_hits.len() + fts_hits.len());
+        let mut seen = HashSet::new();
+        for &(id, _) in &vec_hits {
+            if seen.insert(id) {
+                all_ids.push(id);
+            }
+        }
+        for &(id, _) in &fts_hits {
+            if seen.insert(id) {
+                all_ids.push(id);
+            }
+        }
+
+        let rows_by_id = fetch_chunk_rows(conn, &all_ids)?;
+        Ok((vec_hits, fts_hits, rows_by_id))
+    })()?;
+
+    // Filter candidates by scope BEFORE computing RRF ranks so scopes get fair ranking.
+    let filtered_vec: Vec<(i64, f32)> = vec_hits
+        .into_iter()
+        .filter(|(id, _)| {
+            let Some(row) = rows_by_id.get(id) else {
+                return false;
+            };
+            scope_filter
+                .as_ref()
+                .map(|s| s.contains(&row.scope))
+                .unwrap_or(true)
+        })
+        .collect();
+
+    let filtered_fts: Vec<(i64, f32)> = fts_hits
+        .into_iter()
+        .filter(|(id, _)| {
+            let Some(row) = rows_by_id.get(id) else {
+                return false;
+            };
+            scope_filter
+                .as_ref()
+                .map(|s| s.contains(&row.scope))
+                .unwrap_or(true)
+        })
+        .collect();
+
+    #[derive(Default)]
+    struct FusionAcc {
+        vec_rank: Option<usize>,
+        vec_distance: Option<f32>,
+        fts_rank: Option<usize>,
+    }
+
+    let mut acc: BTreeMap<i64, FusionAcc> = BTreeMap::new();
+    for (rank, (id, dist)) in filtered_vec.iter().enumerate() {
+        let entry = acc.entry(*id).or_default();
+        entry.vec_rank = Some(rank);
+        entry.vec_distance = Some(*dist);
+    }
+    for (rank, (id, _bm25)) in filtered_fts.iter().enumerate() {
+        let entry = acc.entry(*id).or_default();
+        entry.fts_rank = Some(rank);
+    }
+
+    let max_rrf = 2.0 / (RRF_K + 1.0);
+    let min_score = config.memory.min_score;
+    let mut ranked: Vec<(f32, BrainSearchHitWithContent)> = Vec::new();
+
+    for (id, entry) in acc {
+        let Some(row) = rows_by_id.get(&id) else {
+            continue;
+        };
+        let rrf_vec = entry
+            .vec_rank
+            .map(|r| 1.0 / (RRF_K + r as f32 + 1.0))
+            .unwrap_or(0.0);
+        let rrf_fts = entry
+            .fts_rank
+            .map(|r| 1.0 / (RRF_K + r as f32 + 1.0))
+            .unwrap_or(0.0);
+        let rrf_raw = rrf_vec + rrf_fts;
+        let rrf_norm = (rrf_raw / max_rrf).clamp(0.0, 1.0);
+
+        let match_mode = match (entry.vec_rank.is_some(), entry.fts_rank.is_some()) {
+            (true, true) => BrainMatchMode::Hybrid,
+            (true, false) => BrainMatchMode::Vector,
+            (false, true) => BrainMatchMode::Keyword,
+            (false, false) => continue,
+        };
+
+        let score = match match_mode {
+            BrainMatchMode::Hybrid => rrf_norm,
+            BrainMatchMode::Keyword => rrf_norm,
+            BrainMatchMode::Vector => {
+                let cosine_sim = entry
+                    .vec_distance
+                    .map(|d| (1.0 - d).clamp(0.0, 1.0))
+                    .unwrap_or(0.0);
+                if cosine_sim <= 0.05 {
+                    0.0
+                } else {
+                    (0.4 * rrf_norm + 0.6 * cosine_sim).clamp(0.0, 1.0)
+                }
+            }
+        };
+
+        if score < min_score {
+            continue;
+        }
+
+        let sort_key = rrf_raw
+            + match match_mode {
+                BrainMatchMode::Hybrid => 0.05,
+                _ => 0.0,
+            };
+
+        ranked.push((
+            sort_key,
+            BrainSearchHitWithContent {
+                hit: BrainSearchHit {
+                    file_path: row.file_path.clone(),
+                    scope: row.scope,
+                    heading: row.heading.clone(),
+                    snippet: make_snippet(&row.content, trimmed, 240),
+                    score: (score * 1000.0).round() / 1000.0,
+                    match_mode,
+                },
+                content: row.content.clone(),
+                token_estimate: row.token_estimate.max(1),
+            },
+        ));
+    }
+
+    ranked.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.hit.file_path.cmp(&b.1.hit.file_path))
+    });
+
+    let max_tokens = config.memory.max_context_tokens.max(1);
+    let mut used_tokens = 0usize;
+    let mut selected = Vec::new();
+    for (_, item) in ranked {
+        if selected.len() >= top_k {
+            break;
+        }
+        if !selected.is_empty() && used_tokens + item.token_estimate > max_tokens {
+            continue;
+        }
+        used_tokens += item.token_estimate;
+        selected.push(item);
+    }
+
+    Ok(selected)
+}
+
+pub fn brain_root_has_markdown(root: &Path) -> bool {
+    fn walk(dir: &Path) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if walk(&path) {
+                    return true;
+                }
+            } else if path.extension().and_then(|e| e.to_str()) == Some("md") {
+                return true;
+            }
+        }
+        false
+    }
+    root.is_dir() && walk(root)
+}

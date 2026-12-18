@@ -21,6 +21,7 @@ export {
   testMcpConnection,
   testProviderConnection,
   updateMcpServerConfig,
+  updateMemorySearchSettings,
   updateNotificationsConfig,
   updatePrivacyRoutingFlags,
   updatePrivacySettings,

@@ -237,6 +237,9 @@ impl Default for Pricing {
             ("openai/gpt-6-luna".into(), p(0.10, 0.05, 0.40, 0.0)),
             ("openai/gpt-6.1-terra".into(), p(1.25, 0.625, 5.00, 0.0)),
             ("openai/gpt-6.2-sol".into(), p(5.00, 2.50, 20.00, 0.0)),
+            ("openai/text-embedding-3-small".into(), p(0.02, 0.02, 0.0, 0.0)),
+            ("openai/text-embedding-3-large".into(), p(0.13, 0.13, 0.0, 0.0)),
+            ("openai/text-embedding-ada-002".into(), p(0.10, 0.10, 0.0, 0.0)),
             (
                 "openai/gpt-image-2.5-sunburst".into(),
                 p(0.0, 0.0, 0.0, 0.04),
@@ -256,6 +259,8 @@ impl Default for Pricing {
                 p(0.10, 0.025, 0.40, 0.0),
             ),
             ("gemini/gemini-3.8-flash".into(), p(0.30, 0.075, 2.50, 0.0)),
+            ("gemini/text-embedding-004".into(), p(0.025, 0.025, 0.0, 0.0)),
+            ("gemini/gemini-embedding-001".into(), p(0.15, 0.15, 0.0, 0.0)),
             (
                 "gemini/gemini-2.5-flash-image".into(),
                 p(0.0, 0.0, 0.0, 0.039),

@@ -1,7 +1,9 @@
 pub mod activity_repo;
 pub mod agent_store;
 pub mod approval_repo;
+pub mod brain_index;
 pub mod brain_store;
+pub mod brain_watcher;
 pub mod maintenance;
 pub mod project_repo;
 pub mod sqlite;

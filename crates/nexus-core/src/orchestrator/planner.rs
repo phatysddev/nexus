@@ -1,13 +1,19 @@
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
 
+use crate::config::NexusConfig;
 use crate::domain::agent::{Agent, AgentArchetype, ExternalAdapterKind};
 use crate::domain::project::{Project, WorkspaceAccess};
 use crate::domain::task::{ExecutionPlan, PlannedSubTask};
 use crate::providers::router::{ChatMessage, ChatRequest, Router, Tier};
+use crate::storage::brain_index::{
+    brain_root_has_markdown, has_brain_index_entries, search_brain_with_contents, sync_brain_index,
+};
 use crate::storage::brain_store::Brain;
+use crate::storage::sqlite::Database;
 
 use super::isolation::OrchestratorError;
 
@@ -95,6 +101,8 @@ pub struct PlanContext<'a> {
     pub projects: &'a [Project],
     pub agents: &'a [Agent],
     pub brain: &'a Brain,
+    pub db: Option<&'a Arc<Mutex<Database>>>,
+    pub config: Option<&'a NexusConfig>,
     pub router: Option<&'a Router>,
     pub fallback_workspace: &'a Path,
     pub planning_model: &'a str,
@@ -123,20 +131,67 @@ pub async fn build_execution_plan(ctx: PlanContext<'_>) -> Result<ExecutionPlan,
 
     let selected_agents = select_external_agents(ctx.agents, project_id.as_deref());
 
-    let mut brain_sources = BTreeSet::new();
+    let mut pinned_sources = BTreeSet::new();
     if let Some(doc) = matched_project.and_then(|p| p.brain_doc.as_ref()) {
-        brain_sources.insert(doc.clone());
+        pinned_sources.insert(doc.clone());
     }
     for ag in &selected_agents {
         for doc in &ag.meta.brain {
-            brain_sources.insert(doc.clone());
+            pinned_sources.insert(doc.clone());
         }
     }
-    let brain_list: Vec<String> = brain_sources.into_iter().collect();
-    let brain_text = ctx
-        .brain
-        .context_for(&brain_list)
-        .unwrap_or_default();
+
+    let mut retrieved_sources = BTreeSet::new();
+    let mut brain_text = String::new();
+
+    if let (Some(db), Some(cfg), Some(router)) = (ctx.db, ctx.config, ctx.router)
+        && cfg.memory.semantic_search_enabled
+    {
+        let already_indexed = {
+            let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+            has_brain_index_entries(&guard).unwrap_or(false)
+        };
+        if !already_indexed && brain_root_has_markdown(ctx.brain.root()) {
+            let _ = sync_brain_index(ctx.brain, db, router, cfg, false).await;
+        }
+        let local_only = cfg.privacy.is_local_only_enforced();
+        if let Ok(hits) = search_brain_with_contents(
+            db,
+            router,
+            cfg,
+            goal,
+            None,
+            None,
+            local_only,
+        )
+        .await
+            && !hits.is_empty()
+        {
+            let mut blocks = Vec::with_capacity(hits.len());
+            for item in hits {
+                retrieved_sources.insert(item.hit.file_path.clone());
+                blocks.push(format!(
+                    "<brain path=\"{}\" heading=\"{}\" score=\"{:.3}\">\n{}\n</brain>",
+                    item.hit.file_path,
+                    item.hit.heading,
+                    item.hit.score,
+                    item.content.trim()
+                ));
+            }
+            brain_text = blocks.join("\n");
+        }
+    }
+
+    if brain_text.trim().is_empty() {
+        let pinned_list: Vec<String> = pinned_sources.iter().cloned().collect();
+        brain_text = ctx.brain.context_for(&pinned_list).unwrap_or_default();
+        for doc in pinned_list {
+            if ctx.brain.exists(&doc) {
+                retrieved_sources.insert(doc);
+            }
+        }
+    }
+    let brain_list: Vec<String> = retrieved_sources.into_iter().collect();
 
     let mut model_used = if ctx.synthetic {
         format!("{} (synthetic-planner)", ctx.planning_model)

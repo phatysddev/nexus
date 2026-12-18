@@ -2,11 +2,13 @@ import { useEffect, useState } from "react";
 import { type BrainScope } from "../../../types";
 import { deleteMemory, isTauriRuntime, saveMemory } from "../api";
 import { type KnowledgeViewProps, type MemoryTab } from "../knowledge";
+import { useBrainSearch } from "./useBrainSearch";
 
 export function useKnowledge({
   memories,
   configDir,
   onRefreshMemories,
+  onOpenSearchSettings,
 }: KnowledgeViewProps) {
   const [tab, setTab] = useState<MemoryTab>("all");
   const [search, setSearch] = useState("");
@@ -22,9 +24,25 @@ export function useKnowledge({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const inTauri = isTauriRuntime();
   const brainDirDisplay = configDir
     ? `${configDir.replace(/\/+$/, "")}/brain/`
     : "~/.config/nexus/brain/";
+
+  const {
+    indexStatus,
+    reindexing,
+    searching,
+    searchHits,
+    refreshIndexStatus,
+    handleReindex,
+  } = useBrainSearch({
+    inTauri,
+    search,
+    tab,
+    onRefreshMemories,
+    onError: setError,
+  });
 
   const scopeCounts: Record<MemoryTab, number> = {
     all: memories.length,
@@ -45,7 +63,10 @@ export function useKnowledge({
   });
 
   const activeEntry =
-    filtered.find((m) => m.path === selectedPath) ?? filtered[0] ?? null;
+    memories.find((m) => m.path === selectedPath) ??
+    filtered.find((m) => m.path === selectedPath) ??
+    filtered[0] ??
+    null;
 
   useEffect(() => {
     setEditorContent(activeEntry?.content ?? "");
@@ -65,7 +86,7 @@ export function useKnowledge({
 
   async function handleSaveExisting() {
     if (!activeEntry) return;
-    if (!isTauriRuntime()) {
+    if (!inTauri) {
       setError("Saving memories requires the Tauri desktop runtime.");
       return;
     }
@@ -77,6 +98,7 @@ export function useKnowledge({
         content: editorContent,
       });
       await onRefreshMemories();
+      await refreshIndexStatus();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -87,7 +109,7 @@ export function useKnowledge({
   async function handleCreateMemory(e: React.FormEvent) {
     e.preventDefault();
     if (!newFilename.trim()) return;
-    if (!isTauriRuntime()) {
+    if (!inTauri) {
       setError("Creating memories requires the Tauri desktop runtime.");
       return;
     }
@@ -100,6 +122,7 @@ export function useKnowledge({
         content: newContent,
       });
       await onRefreshMemories();
+      await refreshIndexStatus();
       if (tab !== "all" && tab !== newScope) {
         setTab(newScope);
       }
@@ -116,7 +139,7 @@ export function useKnowledge({
 
   async function handleDelete() {
     if (!activeEntry) return;
-    if (!isTauriRuntime()) {
+    if (!inTauri) {
       setError("Deleting memories requires the Tauri desktop runtime.");
       return;
     }
@@ -127,6 +150,7 @@ export function useKnowledge({
       setConfirmingDelete(false);
       setSelectedPath(null);
       await onRefreshMemories();
+      await refreshIndexStatus();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -137,13 +161,42 @@ export function useKnowledge({
   const dirty = Boolean(activeEntry && editorContent !== activeEntry.content);
 
   return {
-    onRefreshMemories, tab, setTab, search,
-    setSearch, setSelectedPath, setEditorContent, editorContent,
-    setCreating, creating, setNewScope, newScope,
-    newFilename, setNewFilename, newContent, setNewContent,
-    setConfirmingDelete, confirmingDelete, busy, error,
-    brainDirDisplay, scopeCounts, filtered, activeEntry,
-    handleToggleCreate, handleSaveExisting, handleCreateMemory, handleDelete,
+    onRefreshMemories,
+    onOpenSearchSettings,
+    tab,
+    setTab,
+    search,
+    setSearch,
+    selectedPath,
+    setSelectedPath,
+    setEditorContent,
+    editorContent,
+    setCreating,
+    creating,
+    setNewScope,
+    newScope,
+    newFilename,
+    setNewFilename,
+    newContent,
+    setNewContent,
+    setConfirmingDelete,
+    confirmingDelete,
+    busy,
+    error,
+    brainDirDisplay,
+    scopeCounts,
+    filtered,
+    activeEntry,
+    indexStatus,
+    reindexing,
+    searching,
+    searchHits,
+    inTauri,
+    handleToggleCreate,
+    handleReindex,
+    handleSaveExisting,
+    handleCreateMemory,
+    handleDelete,
     dirty,
   };
 }

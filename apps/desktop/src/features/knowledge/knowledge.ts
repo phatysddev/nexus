@@ -4,6 +4,7 @@ export interface KnowledgeViewProps {
   memories: MemoryEntry[];
   configDir?: string | null;
   onRefreshMemories: () => Promise<void>;
+  onOpenSearchSettings?: () => void;
 }
 
 export type MemoryTab = "all" | BrainScope;

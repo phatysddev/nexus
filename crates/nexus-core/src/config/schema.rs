@@ -14,6 +14,9 @@ pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 pub const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
 pub const DEFAULT_OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434";
+pub const DEFAULT_OLLAMA_EMBEDDING_MODEL: &str = "nomic-embed-text";
+pub const DEFAULT_OPENAI_EMBEDDING_MODEL: &str = "text-embedding-3-small";
+pub const DEFAULT_GEMINI_EMBEDDING_MODEL: &str = "text-embedding-004";
 pub const DEFAULT_LOCAL_INFERENCE_MODEL: &str = "ollama/llama3.2";
 pub const DEFAULT_IMAGE_MODEL: &str = "openai/gpt-image-2.5-sunburst";
 pub const DEFAULT_RETIRED_OPENAI_IMAGE_MODEL: &str = "openai/gpt-image-1";
@@ -87,6 +90,9 @@ pub struct NexusConfig {
     /// Desktop UI & Global Quick Bar preferences.
     #[serde(default)]
     pub preferences: PreferencesConfig,
+    /// Semantic Personal Brain indexing & hybrid retrieval configuration.
+    #[serde(default)]
+    pub memory: MemoryConfig,
 }
 
 impl Default for NexusConfig {
@@ -142,6 +148,7 @@ impl Default for NexusConfig {
             governance: GovernanceConfig::default(),
             privacy: PrivacyConfig::default(),
             preferences: PreferencesConfig::default(),
+            memory: MemoryConfig::default(),
         }
     }
 }
@@ -419,6 +426,106 @@ impl Default for PreferencesConfig {
     fn default() -> Self {
         Self {
             quick_bar_shortcut: default_quick_bar_shortcut(),
+        }
+    }
+}
+
+/// Embedding provider preference for Personal Brain semantic search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum EmbeddingProvider {
+    #[default]
+    Auto,
+    Ollama,
+    Gemini,
+    Openai,
+    Disabled,
+}
+
+impl EmbeddingProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Ollama => "ollama",
+            Self::Gemini => "gemini",
+            Self::Openai => "openai",
+            Self::Disabled => "disabled",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "ollama" => Some(Self::Ollama),
+            "gemini" => Some(Self::Gemini),
+            "openai" => Some(Self::Openai),
+            "disabled" => Some(Self::Disabled),
+            _ => None,
+        }
+    }
+}
+
+fn default_chunk_size_chars() -> usize {
+    1200
+}
+
+fn default_chunk_overlap_chars() -> usize {
+    200
+}
+
+fn default_memory_top_k() -> usize {
+    5
+}
+
+fn default_memory_min_score() -> f32 {
+    0.25
+}
+
+fn default_memory_max_context_tokens() -> usize {
+    2000
+}
+
+/// Semantic Personal Brain indexing & hybrid retrieval configuration (`memory` in `config.jsonc`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct MemoryConfig {
+    /// Enable semantic vector + FTS5 hybrid search over Personal Brain Markdown files.
+    #[serde(default = "default_true")]
+    pub semantic_search_enabled: bool,
+    /// Preferred embedding provider (`auto` prefers Ollama when local-only or reachable).
+    #[serde(default)]
+    pub embedding_provider: EmbeddingProvider,
+    /// Optional explicit embedding model override (e.g. `nomic-embed-text`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_model: Option<String>,
+    /// Target maximum chunk size in characters.
+    #[serde(default = "default_chunk_size_chars")]
+    pub chunk_size_chars: usize,
+    /// Overlap in characters preserved across adjacent chunks.
+    #[serde(default = "default_chunk_overlap_chars")]
+    pub chunk_overlap_chars: usize,
+    /// Default number of ranked memory chunks returned by search.
+    #[serde(default = "default_memory_top_k")]
+    pub top_k: usize,
+    /// Minimum normalized relevance score `[0.0, 1.0]` for retrieved hits.
+    #[serde(default = "default_memory_min_score")]
+    pub min_score: f32,
+    /// Maximum total estimated tokens injected into prompts from retrieved brain chunks.
+    #[serde(default = "default_memory_max_context_tokens")]
+    pub max_context_tokens: usize,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            semantic_search_enabled: true,
+            embedding_provider: EmbeddingProvider::Auto,
+            embedding_model: None,
+            chunk_size_chars: default_chunk_size_chars(),
+            chunk_overlap_chars: default_chunk_overlap_chars(),
+            top_k: default_memory_top_k(),
+            min_score: default_memory_min_score(),
+            max_context_tokens: default_memory_max_context_tokens(),
         }
     }
 }
