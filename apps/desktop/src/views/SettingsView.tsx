@@ -14,6 +14,7 @@ import {
   type SettingsSection,
 } from "../routes";
 import { BudgetBar, PolicyBadge, StatusPill } from "../components/ui";
+import { NotificationsSettingsPanel } from "./NotificationsSettingsPanel";
 import { PluginsSettingsPanel } from "./PluginsSettingsPanel";
 
 interface SettingsViewProps {
@@ -412,6 +413,8 @@ export function SettingsView({
             </div>
           )}
 
+          {activeSection === "notifications" && <NotificationsSettingsPanel />}
+
           {activeSection === "plugins" && <PluginsSettingsPanel />}
 
           {activeSection === "storage" && (
@@ -508,6 +511,7 @@ export function SettingsView({
           )}
 
           {activeSection !== "models" &&
+            activeSection !== "notifications" &&
             activeSection !== "plugins" &&
             activeSection !== "storage" &&
             activeSection !== "privacy" &&

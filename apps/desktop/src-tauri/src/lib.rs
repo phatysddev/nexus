@@ -2,13 +2,22 @@
 
 mod commands;
 
+use std::sync::Mutex;
+
 use commands::AppState;
+use nexus_core::agents::AgentRegistry;
+use nexus_core::scheduler::{ProactiveScheduler, collect_scheduled_jobs};
 use tauri::{
     Manager, WindowEvent,
     menu::{MenuBuilder, MenuItemBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 use tauri_plugin_opener::OpenerExt;
+
+struct SchedulerState(
+    #[allow(dead_code)]
+    Mutex<Option<ProactiveScheduler>>,
+);
 
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -22,10 +31,42 @@ fn show_main_window(app: &tauri::AppHandle) {
 pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let state = AppState::initialize().map_err(std::io::Error::other)?;
             let config_root = state.config.paths.root().to_path_buf();
+            let cfg_for_sched = state.config.config.clone();
+            let agents_dir = state.config.paths.agents_dir();
             app.manage(state);
+            app.manage(SchedulerState(Mutex::new(None)));
+
+            let app_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let agents = AgentRegistry::load_dir(&agents_dir)
+                    .map(|(reg, _)| reg.list().cloned().collect::<Vec<_>>())
+                    .unwrap_or_default();
+                let jobs = collect_scheduled_jobs(&cfg_for_sched, &agents);
+                let cb_handle = app_handle.clone();
+                match ProactiveScheduler::start(jobs, move |job| {
+                    let h = cb_handle.clone();
+                    async move {
+                        if let Err(err) = commands::execute_scheduled_job(&h, job).await {
+                            tracing::warn!(error = %err, "scheduled proactive job failed");
+                        }
+                    }
+                })
+                .await
+                {
+                    Ok(sched) => {
+                        let holder = app_handle.state::<SchedulerState>();
+                        let mut guard = holder.0.lock().unwrap_or_else(|e| e.into_inner());
+                        *guard = Some(sched);
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "failed to start ProactiveScheduler");
+                    }
+                }
+            });
 
             let open_item = MenuItemBuilder::with_id("open", "Open NEXUS").build(app)?;
             let config_item =
@@ -103,6 +144,11 @@ pub fn run() {
             commands::list_approvals,
             commands::resolve_approval,
             commands::get_pending_approval_count,
+            commands::get_notifications_config,
+            commands::update_notifications_config,
+            commands::send_test_notification,
+            commands::get_overview_summary,
+            commands::run_scheduled_job_now,
         ]);
 
     if let Err(err) = builder.run(tauri::generate_context!()) {

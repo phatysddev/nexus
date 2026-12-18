@@ -256,6 +256,8 @@ interface ChatViewProps {
   onSelectAgent: (name: string | null) => void;
   models: ModelTiers | null;
   temporaryChat: boolean;
+  initialDraft?: string | null;
+  onConsumeInitialDraft?: () => void;
   onAfterSend: () => Promise<void>;
   onOpenApprovals?: () => void;
 }
@@ -270,6 +272,8 @@ export function ChatView({
   onSelectAgent,
   models,
   temporaryChat,
+  initialDraft,
+  onConsumeInitialDraft,
   onAfterSend,
   onOpenApprovals,
 }: ChatViewProps) {
@@ -308,6 +312,13 @@ export function ChatView({
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, sending]);
+
+  useEffect(() => {
+    if (initialDraft) {
+      setDraft(initialDraft);
+      onConsumeInitialDraft?.();
+    }
+  }, [initialDraft, onConsumeInitialDraft]);
 
   const modelChoices = Array.from(
     new Set(

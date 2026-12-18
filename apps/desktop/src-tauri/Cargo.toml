@@ -16,8 +16,10 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 nexus-core = { workspace = true }
 tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 serde = { workspace = true }
 serde_json = { workspace = true }
 base64 = "0.23"
+chrono = "0.4"
 tracing = "0.1"

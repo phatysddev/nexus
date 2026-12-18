@@ -71,6 +71,27 @@
         "triage": "openai/gpt-6-luna"
       }
     },
+    "notifications": {
+      "description": "Desktop & in-app notification preferences and Quiet Hours.",
+      "$ref": "#/$defs/NotificationsConfig",
+      "default": {
+        "agentCompleted": true,
+        "agentFailed": true,
+        "approvalRequired": true,
+        "desktopEnabled": true,
+        "hideSensitivePreviews": true,
+        "inAppEnabled": true,
+        "quietHours": {
+          "enabled": true,
+          "end": "07:00",
+          "start": "23:00",
+          "urgentOverride": true
+        },
+        "runtimeDisconnected": true,
+        "scheduledDigest": true,
+        "taskReminders": true
+      }
+    },
     "providers": {
       "description": "Provider settings keyed by provider id (`openai`, `gemini`, ...).",
       "type": "object",
@@ -101,6 +122,23 @@
       "$ref": "#/$defs/RuntimeConfig",
       "default": {
         "errorBodyLimit": 500
+      }
+    },
+    "schedules": {
+      "description": "Proactive scheduled jobs.",
+      "type": "array",
+      "default": [
+        {
+          "agentId": "my-subscription",
+          "cron": "0 0 9 1 * *",
+          "enabled": true,
+          "id": "my-subscription-monthly",
+          "label": "Monthly Subscription Receipt Check",
+          "prompt": "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?"
+        }
+      ],
+      "items": {
+        "$ref": "#/$defs/ScheduledJobConfig"
       }
     }
   },
@@ -237,6 +275,58 @@
       },
       "additionalProperties": false
     },
+    "NotificationsConfig": {
+      "description": "Notification delivery, category toggles, and Quiet Hours configuration.",
+      "type": "object",
+      "properties": {
+        "agentCompleted": {
+          "type": "boolean",
+          "default": true
+        },
+        "agentFailed": {
+          "type": "boolean",
+          "default": true
+        },
+        "approvalRequired": {
+          "type": "boolean",
+          "default": true
+        },
+        "desktopEnabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "hideSensitivePreviews": {
+          "type": "boolean",
+          "default": true
+        },
+        "inAppEnabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "quietHours": {
+          "$ref": "#/$defs/QuietHoursConfig",
+          "default": {
+            "enabled": true,
+            "end": "07:00",
+            "start": "23:00",
+            "urgentOverride": true
+          }
+        },
+        "runtimeDisconnected": {
+          "type": "boolean",
+          "default": true
+        },
+        "scheduledDigest": {
+          "type": "boolean",
+          "default": true
+        },
+        "taskReminders": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
     "ProviderConfig": {
       "type": "object",
       "properties": {
@@ -253,6 +343,32 @@
             "string",
             "null"
           ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "QuietHoursConfig": {
+      "description": "Quiet Hours schedule for suppressing non-urgent OS notifications.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "end": {
+          "description": "End time in 24-hour `HH:MM` format (default `07:00`).",
+          "type": "string",
+          "default": "07:00"
+        },
+        "start": {
+          "description": "Start time in 24-hour `HH:MM` format (default `23:00`).",
+          "type": "string",
+          "default": "23:00"
+        },
+        "urgentOverride": {
+          "description": "Allow urgent alerts (approval required / critical errors) during Quiet Hours.",
+          "type": "boolean",
+          "default": true
         }
       },
       "additionalProperties": false
@@ -289,6 +405,38 @@
           "format": "uint",
           "default": 500,
           "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "ScheduledJobConfig": {
+      "description": "Configuration for a recurring proactive job.",
+      "type": "object",
+      "properties": {
+        "agentId": {
+          "type": "string",
+          "default": ""
+        },
+        "cron": {
+          "description": "5-field or 6-field cron expression (e.g. `0 0 9 1 * *`).",
+          "type": "string",
+          "default": "0 0 9 1 * *"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "label": {
+          "type": "string",
+          "default": ""
+        },
+        "prompt": {
+          "type": "string",
+          "default": ""
         }
       },
       "additionalProperties": false

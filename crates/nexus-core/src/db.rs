@@ -78,6 +78,29 @@ CREATE TABLE IF NOT EXISTS audit_log (
     detail      TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON audit_log(ts DESC);
+
+CREATE TABLE IF NOT EXISTS job_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id      TEXT    NOT NULL,
+    agent_id    TEXT    NOT NULL,
+    cron        TEXT    NOT NULL,
+    status      TEXT    NOT NULL,
+    summary     TEXT    NOT NULL,
+    started_at  INTEGER NOT NULL,
+    finished_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_job_runs_job_finished ON job_runs(job_id, finished_at DESC);
+
+CREATE TABLE IF NOT EXISTS activity_log (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts       INTEGER NOT NULL,
+    kind     TEXT    NOT NULL,
+    agent_id TEXT    NOT NULL,
+    title    TEXT    NOT NULL,
+    detail   TEXT    NOT NULL,
+    status   TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_activity_log_ts ON activity_log(ts DESC);
 "#;
 
 pub fn now_unix() -> i64 {

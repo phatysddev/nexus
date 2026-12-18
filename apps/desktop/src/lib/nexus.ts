@@ -451,3 +451,93 @@ export async function resolveApproval(
 ): Promise<ApprovalResolutionResult> {
   return invoke<ApprovalResolutionResult>("resolve_approval", { id, decision });
 }
+
+export interface QuietHoursConfig {
+  enabled: boolean;
+  start: string;
+  end: string;
+  urgentOverride: boolean;
+}
+
+export interface NotificationsConfig {
+  desktopEnabled: boolean;
+  inAppEnabled: boolean;
+  hideSensitivePreviews: boolean;
+  agentCompleted: boolean;
+  agentFailed: boolean;
+  approvalRequired: boolean;
+  runtimeDisconnected: boolean;
+  taskReminders: boolean;
+  scheduledDigest: boolean;
+  quietHours: QuietHoursConfig;
+}
+
+export interface NotificationTestResult {
+  delivered: boolean;
+  suppressedByQuietHours: boolean;
+  message: string;
+}
+
+export interface ScheduledJobView {
+  id: string;
+  label: string;
+  agentId: string;
+  cron: string;
+  prompt: string;
+  enabled: boolean;
+  lastStatus: string | null;
+  lastRunAt: number | null;
+  lastSummary: string | null;
+}
+
+export interface ActivityRecord {
+  id: number;
+  ts: number;
+  kind: string;
+  agentId: string;
+  title: string;
+  detail: string;
+  status: string;
+}
+
+export interface JobRunRecord {
+  id: number;
+  jobId: string;
+  agentId: string;
+  cron: string;
+  status: string;
+  summary: string;
+  startedAt: number;
+  finishedAt: number;
+}
+
+export interface OverviewSummary {
+  tasksToday: number;
+  agentsWorking: number;
+  pendingApprovals: number;
+  scheduledJobs: ScheduledJobView[];
+  recentActivity: ActivityRecord[];
+  pendingApprovalItems: ApprovalRecord[];
+}
+
+export async function getNotificationsConfig(): Promise<NotificationsConfig> {
+  return invoke<NotificationsConfig>("get_notifications_config");
+}
+
+export async function updateNotificationsConfig(
+  input: NotificationsConfig,
+): Promise<NotificationsConfig> {
+  return invoke<NotificationsConfig>("update_notifications_config", { input });
+}
+
+export async function sendTestNotification(): Promise<NotificationTestResult> {
+  return invoke<NotificationTestResult>("send_test_notification");
+}
+
+export async function getOverviewSummary(): Promise<OverviewSummary> {
+  return invoke<OverviewSummary>("get_overview_summary");
+}
+
+export async function runScheduledJobNow(jobId: string): Promise<JobRunRecord> {
+  return invoke<JobRunRecord>("run_scheduled_job_now", { jobId });
+}

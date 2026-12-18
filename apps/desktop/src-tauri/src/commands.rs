@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 use base64::Engine;
+use chrono::Timelike;
 use nexus_core::agents::{Agent, AgentArchetype, AgentFrontmatter, AgentRegistry, AutonomyLevel};
 use nexus_core::approvals::{
     ApprovalDecision, ApprovalRecord, ApprovalResolutionResult, list_approvals as db_list_approvals,
@@ -13,8 +14,9 @@ use nexus_core::approvals::{
 };
 use nexus_core::brain::{Brain, BrainDoc, BrainScope, PROFILE_DOC};
 use nexus_core::config::{
-    Config, KeySource, McpServerConfig, ModelTiers, NexusConfig, NexusPaths, ToolPermission,
-    load_raw_mcp_servers, update_mcp_server_in_file,
+    Config, KeySource, McpServerConfig, ModelTiers, NexusConfig, NexusPaths, NotificationsConfig,
+    ScheduledJobConfig, ToolPermission, load_raw_mcp_servers, update_mcp_server_in_file,
+    update_notifications_in_file,
 };
 use nexus_core::db::{BudgetStatus, Database, now_unix};
 use nexus_core::mcp::{
@@ -26,8 +28,14 @@ use nexus_core::router::{
     AgenticChatRequest, ChatMessage, ChatRequest, ImageRequest, ProviderTestResult, Router, Tier,
     resolve_model_id, save_image_artifact,
 };
+use nexus_core::scheduler::{
+    ActivityRecord, JobRunRecord, NotificationEventKind, ScheduledJobView, collect_scheduled_jobs,
+    format_notification_body, is_within_quiet_hours, list_scheduled_job_views, recent_activity,
+    record_activity, record_job_run, should_dispatch_notification, tasks_today_count,
+};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
 /// Shared backend state managed by Tauri.
@@ -582,6 +590,7 @@ pub fn save_agent(
             output_destination: clean_opt(input.output_destination),
             reference_image_policy: clean_opt(input.reference_image_policy),
             generation_budget_cap: clean_opt(input.generation_budget_cap),
+            ..Default::default()
         },
         system_prompt: input.system_prompt.trim().to_string(),
         source: state
@@ -1137,6 +1146,57 @@ pub async fn run_agent(
             let _ = app.emit("approval:created", approval);
         }
 
+        let cfg =
+            Config::load(state.config.paths.clone()).unwrap_or_else(|_| state.config.clone());
+        {
+            let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            if resp.pending_approvals.is_empty() {
+                let _ = record_activity(
+                    &db,
+                    "agent_run",
+                    &agent.name,
+                    &format!("@{} completed request", agent.name),
+                    resp.status_message
+                        .as_deref()
+                        .unwrap_or("Completed native agent run"),
+                    "ok",
+                );
+            } else {
+                let _ = record_activity(
+                    &db,
+                    "approval_required",
+                    &agent.name,
+                    &format!("@{} paused for approval", agent.name),
+                    &resp.pending_approvals[0].action_label,
+                    "pending",
+                );
+            }
+        }
+        let _ = app.emit("activity:updated", ());
+
+        if !resp.pending_approvals.is_empty() {
+            let first = &resp.pending_approvals[0];
+            dispatch_os_notification(
+                &app,
+                &cfg.config.notifications,
+                NotificationEventKind::ApprovalRequired,
+                true,
+                &format!("Approval required · @{}", agent.name),
+                &format!("{} ({})", first.action_label, first.destination),
+            );
+        } else {
+            dispatch_os_notification(
+                &app,
+                &cfg.config.notifications,
+                NotificationEventKind::AgentCompleted,
+                false,
+                &format!("@{} completed", agent.name),
+                resp.status_message
+                    .as_deref()
+                    .unwrap_or("Agent run completed."),
+            );
+        }
+
         maybe_store_message(
             &state.db,
             input.temporary,
@@ -1376,6 +1436,331 @@ pub async fn resolve_approval(
 
     let _ = app.emit("approval:resolved", &res.approval);
     Ok(res)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationTestResult {
+    pub delivered: bool,
+    pub suppressed_by_quiet_hours: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverviewSummary {
+    pub tasks_today: usize,
+    pub agents_working: usize,
+    pub pending_approvals: usize,
+    pub scheduled_jobs: Vec<ScheduledJobView>,
+    pub recent_activity: Vec<ActivityRecord>,
+    pub pending_approval_items: Vec<ApprovalRecord>,
+}
+
+pub fn dispatch_os_notification(
+    app: &AppHandle,
+    cfg: &NotificationsConfig,
+    kind: NotificationEventKind,
+    urgent: bool,
+    title: &str,
+    raw_body: &str,
+) -> bool {
+    let now = chrono::Local::now();
+    if !should_dispatch_notification(cfg, kind, urgent, now.hour(), now.minute()) {
+        return false;
+    }
+    let body = format_notification_body(cfg, raw_body);
+    match app.notification().builder().title(title).body(body).show() {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::warn!(error = %err_str(err), "failed to dispatch native OS notification");
+            false
+        }
+    }
+}
+
+pub async fn execute_scheduled_job(
+    app: &AppHandle,
+    job: ScheduledJobConfig,
+) -> Result<JobRunRecord, String> {
+    let state = app.state::<AppState>();
+    let started_at = now_unix();
+    let cfg = Config::load(state.config.paths.clone()).unwrap_or_else(|_| state.config.clone());
+    let (reg, _errs) = AgentRegistry::load_dir(&cfg.paths.agents_dir()).map_err(err_str)?;
+    let agent = reg.get(&job.agent_id).ok().cloned();
+
+    let mut status = "ok".to_string();
+    let summary: String;
+    let mut pending_created: Vec<ApprovalRecord> = Vec::new();
+
+    if let Some(ref ag) = agent {
+        let provider = ag
+            .meta
+            .provider
+            .as_deref()
+            .or_else(|| ag.meta.model.as_deref().and_then(|m| m.split_once('/').map(|(p, _)| p)))
+            .unwrap_or("openai");
+        let has_key = cfg.resolve_api_key(provider).is_some();
+
+        if has_key && !ag.meta.mcp_servers.is_empty() {
+            let mcp = match load_raw_mcp_servers(&cfg.paths.config_file()) {
+                Ok(raw) => McpManager::with_raw_servers(&cfg.config, raw),
+                Err(_) => McpManager::from_config(&cfg.config),
+            };
+            let tier = ag
+                .meta
+                .tier
+                .as_deref()
+                .and_then(Tier::parse)
+                .unwrap_or(Tier::Primary);
+            let messages = vec![
+                ChatMessage::system(ag.system_prompt.clone()),
+                ChatMessage::user(job.prompt.clone()),
+            ];
+            match state
+                .router
+                .chat_with_mcp(
+                    AgenticChatRequest {
+                        agent_id: Some(ag.name.clone()),
+                        run_id: Some(format!("Cron #{}", started_at % 10000)),
+                        project_name: Some("Scheduled Jobs".into()),
+                        tier,
+                        model: ag.meta.model.clone(),
+                        temperature: ag.meta.temperature,
+                        messages,
+                        mcp_servers: ag.meta.mcp_servers.clone(),
+                        tool_permissions: ag.meta.tool_permissions.clone(),
+                        max_tool_calls: ag.meta.max_tool_calls.unwrap_or(8),
+                        execution_budget_usd: ag.meta.execution_budget_usd,
+                        background: true,
+                    },
+                    &mcp,
+                )
+                .await
+            {
+                Ok(resp) => {
+                    pending_created = resp.pending_approvals;
+                    summary = resp
+                        .status_message
+                        .unwrap_or_else(|| "Completed scheduled MCP run".into());
+                    if !pending_created.is_empty() {
+                        status = "awaiting_approval".into();
+                    }
+                }
+                Err(err) => {
+                    status = "failed".into();
+                    summary = err_str(err);
+                }
+            }
+        } else {
+            let synth = run_native_synthetic_test(NativeSyntheticTestRequest {
+                agent_name: ag.name.clone(),
+                prompt: job.prompt.clone(),
+                preferred_currency: ag.meta.preferred_currency.clone(),
+                mcp_servers: ag.meta.mcp_servers.clone(),
+                tool_permissions: ag.meta.tool_permissions.clone(),
+                max_tool_calls: ag.meta.max_tool_calls,
+                execution_budget_usd: ag.meta.execution_budget_usd,
+            })
+            .await;
+            if synth.passed {
+                summary = format!(
+                    "{} ({:.2} {}/mo)",
+                    synth.status_message, synth.total_monthly_thb, synth.currency
+                );
+            } else {
+                status = "failed".into();
+                summary = synth.status_message;
+            }
+        }
+    } else {
+        status = "failed".into();
+        summary = format!("Agent `{}` not found in registry", job.agent_id);
+    }
+
+    let finished_at = now_unix();
+    let run = {
+        let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        let r = record_job_run(
+            &db,
+            &job.id,
+            &job.agent_id,
+            &job.cron,
+            &status,
+            &summary,
+            started_at,
+            finished_at,
+        )
+        .map_err(err_str)?;
+        let _ = record_activity(
+            &db,
+            "scheduled_run",
+            &job.agent_id,
+            &job.label,
+            &summary,
+            &status,
+        );
+        r
+    };
+
+    for approval in &pending_created {
+        let _ = app.emit("approval:created", approval);
+    }
+    let _ = app.emit("activity:updated", ());
+
+    if status == "failed" {
+        dispatch_os_notification(
+            app,
+            &cfg.config.notifications,
+            NotificationEventKind::AgentFailed,
+            true,
+            &format!("Scheduled job failed · {}", job.label),
+            &summary,
+        );
+    } else if !pending_created.is_empty() {
+        dispatch_os_notification(
+            app,
+            &cfg.config.notifications,
+            NotificationEventKind::ApprovalRequired,
+            true,
+            &format!("Approval required · {}", job.label),
+            &summary,
+        );
+    } else {
+        dispatch_os_notification(
+            app,
+            &cfg.config.notifications,
+            NotificationEventKind::AgentCompleted,
+            false,
+            &format!("Completed · {}", job.label),
+            &summary,
+        );
+    }
+
+    Ok(run)
+}
+
+#[tauri::command]
+pub fn get_notifications_config(
+    state: State<'_, AppState>,
+) -> Result<NotificationsConfig, String> {
+    let cfg = Config::load(state.config.paths.clone()).unwrap_or_else(|_| state.config.clone());
+    Ok(cfg.config.notifications)
+}
+
+#[tauri::command]
+pub fn update_notifications_config(
+    state: State<'_, AppState>,
+    input: NotificationsConfig,
+) -> Result<NotificationsConfig, String> {
+    let updated =
+        update_notifications_in_file(&state.config.paths.config_file(), &input).map_err(err_str)?;
+    Ok(updated.notifications)
+}
+
+#[tauri::command]
+pub fn send_test_notification(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<NotificationTestResult, String> {
+    let cfg = Config::load(state.config.paths.clone()).unwrap_or_else(|_| state.config.clone());
+    let notif_cfg = &cfg.config.notifications;
+    let now = chrono::Local::now();
+    let in_quiet = is_within_quiet_hours(&notif_cfg.quiet_hours, now.hour(), now.minute());
+
+    if !notif_cfg.desktop_enabled {
+        return Ok(NotificationTestResult {
+            delivered: false,
+            suppressed_by_quiet_hours: false,
+            message: "Desktop notifications are disabled in settings.".into(),
+        });
+    }
+
+    if in_quiet && !notif_cfg.quiet_hours.urgent_override {
+        return Ok(NotificationTestResult {
+            delivered: false,
+            suppressed_by_quiet_hours: true,
+            message: format!(
+                "Suppressed by Quiet Hours ({}–{}).",
+                notif_cfg.quiet_hours.start, notif_cfg.quiet_hours.end
+            ),
+        });
+    }
+
+    let body = format_notification_body(
+        notif_cfg,
+        "Test alert from NEXUS Proactive Engine · Subscriptions summary ready.",
+    );
+    app.notification()
+        .builder()
+        .title("NEXUS · Test Notification")
+        .body(body)
+        .show()
+        .map_err(err_str)?;
+
+    {
+        let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = record_activity(
+            &db,
+            "notification",
+            "nexus",
+            "Sent test OS notification",
+            "Verified tauri-plugin-notification delivery",
+            "ok",
+        );
+    }
+    let _ = app.emit("activity:updated", ());
+
+    Ok(NotificationTestResult {
+        delivered: true,
+        suppressed_by_quiet_hours: false,
+        message: if in_quiet {
+            "Delivered via Urgent Override during Quiet Hours.".into()
+        } else {
+            "Test OS notification dispatched.".into()
+        },
+    })
+}
+
+#[tauri::command]
+pub fn get_overview_summary(state: State<'_, AppState>) -> Result<OverviewSummary, String> {
+    let cfg = Config::load(state.config.paths.clone()).unwrap_or_else(|_| state.config.clone());
+    let (reg, _) = AgentRegistry::load_dir(&cfg.paths.agents_dir()).map_err(err_str)?;
+    let agents: Vec<Agent> = reg.list().cloned().collect();
+
+    let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+    let tasks_today = tasks_today_count(&db).map_err(err_str)?;
+    let pending_items = db_list_approvals(&db, Some("pending")).map_err(err_str)?;
+    let pending_approvals = pending_items.len();
+    let scheduled_jobs = list_scheduled_job_views(&db, &cfg.config, &agents).map_err(err_str)?;
+    let recent = recent_activity(&db, 12).map_err(err_str)?;
+    let agents_working = agents.iter().filter(|a| a.is_enabled()).count();
+
+    Ok(OverviewSummary {
+        tasks_today,
+        agents_working,
+        pending_approvals,
+        scheduled_jobs,
+        recent_activity: recent,
+        pending_approval_items: pending_items,
+    })
+}
+
+#[tauri::command]
+pub async fn run_scheduled_job_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    job_id: String,
+) -> Result<JobRunRecord, String> {
+    let cfg = Config::load(state.config.paths.clone()).unwrap_or_else(|_| state.config.clone());
+    let (reg, _) = AgentRegistry::load_dir(&cfg.paths.agents_dir()).map_err(err_str)?;
+    let agents: Vec<Agent> = reg.list().cloned().collect();
+    let jobs = collect_scheduled_jobs(&cfg.config, &agents);
+    let job = jobs
+        .into_iter()
+        .find(|j| j.id == job_id.trim())
+        .ok_or_else(|| format!("scheduled job `{job_id}` not found"))?;
+    execute_scheduled_job(&app, job).await
 }
 
 #[cfg(test)]

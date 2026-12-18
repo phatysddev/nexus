@@ -9,9 +9,9 @@ import { AgentsView } from "../../views/AgentsView";
 import { ApprovalsView } from "../../views/ApprovalsView";
 import { ChatView } from "../../views/ChatView";
 import { KnowledgeView } from "../../views/KnowledgeView";
+import { OverviewDashboardView } from "../../views/OverviewDashboardView";
 import { SettingsView } from "../../views/SettingsView";
 import {
-  OverviewView,
   ProjectsShellView,
   TasksShellView,
 } from "../../views/WorkspaceViews";
@@ -27,6 +27,9 @@ interface MainRouterProps {
   budget: BudgetStatus[];
   providersStatus: ProvidersStatus | null;
   pendingApprovals: number;
+  quickAskDraft?: string | null;
+  onClearQuickAskDraft?: () => void;
+  onOpenQuickAsk?: (prompt?: string) => void;
   onNavigate: (route: RouteId) => void;
   onSelectSettingsSection: (section: SettingsSection) => void;
   onSelectAgent: (name: string | null) => void;
@@ -49,6 +52,9 @@ export function MainRouter({
   budget,
   providersStatus,
   pendingApprovals,
+  quickAskDraft,
+  onClearQuickAskDraft,
+  onOpenQuickAsk,
   onNavigate,
   onSelectSettingsSection,
   onSelectAgent,
@@ -62,11 +68,15 @@ export function MainRouter({
   return (
     <main className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-canvas">
       {route === "overview" && (
-        <OverviewView
-          agentCount={agents.length}
+        <OverviewDashboardView
+          agents={agents}
           pendingApprovals={pendingApprovals}
-          onOpenChat={() => onNavigate("chat")}
+          onOpenChat={(prompt) =>
+            onOpenQuickAsk ? onOpenQuickAsk(prompt) : onNavigate("chat")
+          }
           onOpenApprovals={() => onNavigate("approvals")}
+          onOpenAgents={() => onNavigate("agents")}
+          onRefreshApprovals={onRefreshApprovals}
         />
       )}
       {route === "chat" && (
@@ -76,6 +86,8 @@ export function MainRouter({
           onSelectAgent={onSelectAgent}
           models={providersStatus?.models ?? null}
           temporaryChat={temporaryChat}
+          initialDraft={quickAskDraft}
+          onConsumeInitialDraft={onClearQuickAskDraft}
           onAfterSend={onRefreshTelemetry}
           onOpenApprovals={() => onNavigate("approvals")}
         />

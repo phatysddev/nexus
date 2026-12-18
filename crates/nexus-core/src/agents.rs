@@ -156,6 +156,9 @@ pub struct AgentFrontmatter {
     /// Connected MCP server ids (e.g. `gmail`, `google-sheets`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<String>,
+    /// Optional cron expression for proactive agent scheduling (e.g. `0 0 9 1 * *`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
     /// Per-tool permission overrides keyed by `server:tool` or `tool`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tool_permissions: BTreeMap<String, ToolPermission>,
@@ -235,6 +238,7 @@ autonomy: adaptive
 max_tool_calls: 8
 max_duration_mins: 5
 execution_budget_usd: 0.25
+schedule: "0 0 9 1 * *"
 mcp_servers:
   - gmail
   - google-sheets

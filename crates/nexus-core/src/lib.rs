@@ -13,6 +13,7 @@ pub mod db;
 pub mod mcp;
 pub mod redact;
 pub mod router;
+pub mod scheduler;
 
 /// Crate version, useful for diagnostics in front-ends.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

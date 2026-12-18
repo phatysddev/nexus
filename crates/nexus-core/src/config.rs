@@ -202,6 +202,12 @@ pub struct NexusConfig {
     /// Configured MCP servers keyed by server id (`gmail`, `google-sheets`, ...).
     #[serde(default = "default_mcp_servers")]
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
+    /// Proactive scheduled jobs.
+    #[serde(default = "default_scheduled_jobs")]
+    pub schedules: Vec<ScheduledJobConfig>,
+    /// Desktop & in-app notification preferences and Quiet Hours.
+    #[serde(default)]
+    pub notifications: NotificationsConfig,
 }
 
 impl Default for NexusConfig {
@@ -229,6 +235,8 @@ impl Default for NexusConfig {
             routing: RoutingConfig::default(),
             runtime: RuntimeConfig::default(),
             mcp_servers: default_mcp_servers(),
+            schedules: default_scheduled_jobs(),
+            notifications: NotificationsConfig::default(),
         }
     }
 }
@@ -526,6 +534,101 @@ pub fn default_mcp_servers() -> BTreeMap<String, McpServerConfig> {
     ])
 }
 
+/// Configuration for a recurring proactive job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct ScheduledJobConfig {
+    pub id: String,
+    pub label: String,
+    pub agent_id: String,
+    /// 5-field or 6-field cron expression (e.g. `0 0 9 1 * *`).
+    pub cron: String,
+    pub prompt: String,
+    pub enabled: bool,
+}
+
+impl Default for ScheduledJobConfig {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            label: String::new(),
+            agent_id: String::new(),
+            cron: "0 0 9 1 * *".into(),
+            prompt: String::new(),
+            enabled: true,
+        }
+    }
+}
+
+/// Default scheduled proactive jobs.
+pub fn default_scheduled_jobs() -> Vec<ScheduledJobConfig> {
+    vec![ScheduledJobConfig {
+        id: "my-subscription-monthly".into(),
+        label: "Monthly Subscription Receipt Check".into(),
+        agent_id: "my-subscription".into(),
+        cron: "0 0 9 1 * *".into(),
+        prompt: "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?".into(),
+        enabled: true,
+    }]
+}
+
+/// Quiet Hours schedule for suppressing non-urgent OS notifications.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct QuietHoursConfig {
+    pub enabled: bool,
+    /// Start time in 24-hour `HH:MM` format (default `23:00`).
+    pub start: String,
+    /// End time in 24-hour `HH:MM` format (default `07:00`).
+    pub end: String,
+    /// Allow urgent alerts (approval required / critical errors) during Quiet Hours.
+    pub urgent_override: bool,
+}
+
+impl Default for QuietHoursConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            start: "23:00".into(),
+            end: "07:00".into(),
+            urgent_override: true,
+        }
+    }
+}
+
+/// Notification delivery, category toggles, and Quiet Hours configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct NotificationsConfig {
+    pub desktop_enabled: bool,
+    pub in_app_enabled: bool,
+    pub hide_sensitive_previews: bool,
+    pub agent_completed: bool,
+    pub agent_failed: bool,
+    pub approval_required: bool,
+    pub runtime_disconnected: bool,
+    pub task_reminders: bool,
+    pub scheduled_digest: bool,
+    pub quiet_hours: QuietHoursConfig,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            desktop_enabled: true,
+            in_app_enabled: true,
+            hide_sensitive_previews: true,
+            agent_completed: true,
+            agent_failed: true,
+            approval_required: true,
+            runtime_disconnected: true,
+            task_reminders: true,
+            scheduled_digest: true,
+            quiet_hours: QuietHoursConfig::default(),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // auth.json
 // ---------------------------------------------------------------------------
@@ -811,6 +914,33 @@ fn default_config_jsonc() -> String {
       }},
       "defaultPermission": "ask"
     }}
+  }},
+  "schedules": [
+    {{
+      "id": "my-subscription-monthly",
+      "label": "Monthly Subscription Receipt Check",
+      "agentId": "my-subscription",
+      "cron": "0 0 9 1 * *",
+      "prompt": "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?",
+      "enabled": true
+    }}
+  ],
+  "notifications": {{
+    "desktopEnabled": true,
+    "inAppEnabled": true,
+    "hideSensitivePreviews": true,
+    "agentCompleted": true,
+    "agentFailed": true,
+    "approvalRequired": true,
+    "runtimeDisconnected": true,
+    "taskReminders": true,
+    "scheduledDigest": true,
+    "quietHours": {{
+      "enabled": true,
+      "start": "23:00",
+      "end": "07:00",
+      "urgentOverride": true
+    }}
   }}
 }}
 "#
@@ -902,6 +1032,54 @@ pub fn update_mcp_server_in_file_with_env(
         message: e.to_string(),
     })?;
     servers_obj.insert(server_id.to_string(), server_val);
+
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| ConfigError::io(parent, e))?;
+    }
+    let mut json = serde_json::to_string_pretty(&value).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    json.push('\n');
+    fs::write(path, &json).map_err(|e| ConfigError::io(path, e))?;
+
+    parse_config(&json, path, env)
+}
+
+/// Updates `notifications` in `config.jsonc` while preserving raw `{env:...}` placeholders.
+pub fn update_notifications_in_file(
+    path: &Path,
+    notifications: &NotificationsConfig,
+) -> Result<NexusConfig> {
+    update_notifications_in_file_with_env(path, notifications, &|k| std::env::var(k).ok())
+}
+
+/// Environment-injectable variant of [`update_notifications_in_file`] for tests.
+pub fn update_notifications_in_file_with_env(
+    path: &Path,
+    notifications: &NotificationsConfig,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<NexusConfig> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) if !t.trim().is_empty() => t,
+        Ok(_) => default_config_jsonc(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => default_config_jsonc(),
+        Err(e) => return Err(ConfigError::io(path, e)),
+    };
+
+    let mut value: serde_json::Value =
+        jsonc_parser::parse_to_serde_value(&text, &jsonc_parser::ParseOptions::default())
+            .map_err(|e| ConfigError::parse(path, e))?;
+
+    let root = value.as_object_mut().ok_or_else(|| {
+        ConfigError::parse(path, "root value in config.jsonc must be a JSON object")
+    })?;
+
+    let notif_val = serde_json::to_value(notifications).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    root.insert("notifications".to_string(), notif_val);
 
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(|e| ConfigError::io(parent, e))?;
@@ -1620,6 +1798,40 @@ mod tests {
         assert!(on_disk.contains("{env:OPENAI_API_KEY}"), "{on_disk}");
         assert!(!on_disk.contains("sk-live-openai"), "{on_disk}");
         assert!(on_disk.contains("{env:GOOGLE_SECRET}"), "{on_disk}");
+    }
+
+    #[test]
+    fn legacy_config_omitting_schedules_and_notifications_gets_defaults() {
+        let (_d, paths) = setup(Some(r#"{ "models": { "primary": "openai/gpt-6.1-terra" } }"#), None);
+        let cfg = Config::load_with_env(paths, &env_from(&[])).unwrap();
+        assert_eq!(cfg.config.schedules.len(), 1);
+        assert_eq!(cfg.config.schedules[0].id, "my-subscription-monthly");
+        assert!(cfg.config.notifications.desktop_enabled);
+        assert_eq!(cfg.config.notifications.quiet_hours.start, "23:00");
+        assert_eq!(cfg.config.notifications.quiet_hours.end, "07:00");
+        assert!(cfg.config.notifications.quiet_hours.urgent_override);
+    }
+
+    #[test]
+    fn update_notifications_in_file_preserves_env_placeholders() {
+        let (_d, paths) = setup(Some(&default_config_jsonc()), None);
+        let next = NotificationsConfig {
+            hide_sensitive_previews: false,
+            quiet_hours: QuietHoursConfig {
+                start: "22:30".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let env = env_from(&[("OPENAI_API_KEY", "sk-live-openai-1234567890")]);
+        let cfg = update_notifications_in_file_with_env(&paths.config_file(), &next, &env).unwrap();
+        assert!(!cfg.notifications.hide_sensitive_previews);
+        assert_eq!(cfg.notifications.quiet_hours.start, "22:30");
+
+        let on_disk = fs::read_to_string(paths.config_file()).unwrap();
+        assert!(on_disk.contains("{env:OPENAI_API_KEY}"), "{on_disk}");
+        assert!(!on_disk.contains("sk-live-openai"), "{on_disk}");
     }
 
     // --- path resolution ------------------------------------------------------------

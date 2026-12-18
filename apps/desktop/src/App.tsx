@@ -24,6 +24,7 @@ function App() {
     useState<SettingsSection>("models");
   const [subBreadcrumb, setSubBreadcrumb] = useState<string | null>(null);
   const [temporaryChat, setTemporaryChat] = useState(false);
+  const [quickAskDraft, setQuickAskDraft] = useState<string | null>(null);
 
   const [coreVersion, setCoreVersion] = useState<string | null>(null);
   const [agents, setAgents] = useState<AgentSummary[]>([]);
@@ -177,6 +178,12 @@ function App() {
           budget={budget}
           providersStatus={providersStatus}
           pendingApprovals={pendingApprovals}
+          quickAskDraft={quickAskDraft}
+          onClearQuickAskDraft={() => setQuickAskDraft(null)}
+          onOpenQuickAsk={(prompt) => {
+            if (prompt) setQuickAskDraft(prompt);
+            handleNavigate("chat");
+          }}
           onNavigate={handleNavigate}
           onSelectSettingsSection={setSettingsSection}
           onSelectAgent={setSelectedAgent}
