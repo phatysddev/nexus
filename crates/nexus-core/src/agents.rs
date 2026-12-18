@@ -32,6 +32,16 @@ pub enum AgentError {
 
 pub type Result<T> = std::result::Result<T, AgentError>;
 
+/// Agent archetype defined in SRS §2.2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentArchetype {
+    #[default]
+    Native,
+    External,
+    Generative,
+}
+
 /// YAML frontmatter of an agent file.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -41,6 +51,9 @@ pub struct AgentFrontmatter {
     pub name: Option<String>,
     #[serde(default)]
     pub description: String,
+    /// Agent archetype (`native`, `external`, `generative`).
+    #[serde(default, alias = "type")]
+    pub archetype: Option<AgentArchetype>,
     /// Routing tier (`triage`, `primary`, `planning`, `multimodal`, `imageGen`).
     #[serde(default)]
     pub tier: Option<String>,
@@ -56,6 +69,12 @@ pub struct AgentFrontmatter {
     /// Style suffix applied to every image prompt.
     #[serde(default)]
     pub style_prompt: Option<String>,
+    /// Style reference paths or URLs for generative agents.
+    #[serde(default)]
+    pub style_references: Vec<String>,
+    /// Whether the agent is active in the registry (defaults to `true`).
+    #[serde(default)]
+    pub enabled: Option<bool>,
     /// Brain docs to inject as context (relative to `brain/`).
     #[serde(default)]
     pub brain: Vec<String>,
@@ -70,11 +89,30 @@ pub struct Agent {
     pub source: PathBuf,
 }
 
+impl Agent {
+    /// Effective archetype, inferring `Generative` when image fields are set.
+    pub fn archetype(&self) -> AgentArchetype {
+        if let Some(kind) = self.meta.archetype {
+            return kind;
+        }
+        if self.meta.image_model.is_some() || self.meta.tier.as_deref() == Some("imageGen") {
+            AgentArchetype::Generative
+        } else {
+            AgentArchetype::Native
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.meta.enabled.unwrap_or(true)
+    }
+}
+
 pub const PIXEL_GEN_STYLE: &str = "pixel-gen-style";
 
 pub const PIXEL_GEN_STYLE_TEMPLATE: &str = r#"---
 name: pixel-gen-style
 description: Generates consistent pixel-art game assets that follow the project's Art Bible.
+archetype: generative
 tier: imageGen
 prompt_enhancer_model: openai/gpt-6.1-terra
 image_model: openai/gpt-image-1
@@ -213,6 +251,38 @@ impl AgentRegistry {
         Ok((reg, errors))
     }
 
+    /// Writes an agent as `<dir>/<name>.md` (YAML frontmatter + Markdown system prompt).
+    pub fn save_agent(dir: &Path, agent: &Agent) -> Result<PathBuf> {
+        if !valid_name(&agent.name) {
+            return Err(AgentError::InvalidName(agent.name.clone()));
+        }
+        fs::create_dir_all(dir).map_err(|source| AgentError::Io {
+            path: dir.into(),
+            source,
+        })?;
+        let path = dir.join(format!("{}.md", agent.name));
+        let yaml_raw =
+            serde_yaml::to_string(&agent.meta).map_err(|e| AgentError::InvalidFrontmatter {
+                path: path.clone(),
+                message: redact(&e.to_string()).into_owned(),
+            })?;
+        let yaml = yaml_raw
+            .strip_prefix("---\n")
+            .unwrap_or(&yaml_raw)
+            .trim_end();
+        let body = agent.system_prompt.trim();
+        let content = if body.is_empty() {
+            format!("---\n{yaml}\n---\n")
+        } else {
+            format!("---\n{yaml}\n---\n{body}\n")
+        };
+        fs::write(&path, content).map_err(|source| AgentError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        Ok(path)
+    }
+
     pub fn get(&self, name: &str) -> Result<&Agent> {
         let name = name.strip_prefix('@').unwrap_or(name);
         self.agents
@@ -242,6 +312,8 @@ mod tests {
     fn parses_default_template() {
         let a = parse_agent(PIXEL_GEN_STYLE_TEMPLATE, Path::new("pixel-gen-style.md")).unwrap();
         assert_eq!(a.name, PIXEL_GEN_STYLE);
+        assert_eq!(a.archetype(), AgentArchetype::Generative);
+        assert!(a.is_enabled());
         assert_eq!(a.meta.tier.as_deref(), Some("imageGen"));
         assert_eq!(a.meta.image_model.as_deref(), Some("openai/gpt-image-1"));
         assert_eq!(a.meta.brain, ["projects/game-art-bible.md"]);
@@ -319,5 +391,39 @@ mod tests {
     fn missing_dir_is_empty_registry() {
         let (reg, errs) = AgentRegistry::load_dir(Path::new("/definitely/not/here")).unwrap();
         assert!(reg.is_empty() && errs.is_empty());
+    }
+
+    #[test]
+    fn archetype_inference_and_save_roundtrip() {
+        let d = TempDir::new().unwrap();
+        let ext = parse_agent(
+            "---\narchetype: external\nenabled: false\ndescription: Auditor\n---\nAudit repo.",
+            Path::new("sec-audit.md"),
+        )
+        .unwrap();
+        assert_eq!(ext.archetype(), AgentArchetype::External);
+        assert!(!ext.is_enabled());
+
+        let inferred_gen = parse_agent(
+            "---\nimage_model: openai/gpt-image-1\n---\nGen",
+            Path::new("img.md"),
+        )
+        .unwrap();
+        assert_eq!(inferred_gen.archetype(), AgentArchetype::Generative);
+        assert!(inferred_gen.is_enabled());
+
+        let native = parse_agent("---\ntier: triage\n---\nTriage", Path::new("sub.md")).unwrap();
+        assert_eq!(native.archetype(), AgentArchetype::Native);
+
+        let saved_path = AgentRegistry::save_agent(d.path(), &ext).unwrap();
+        assert_eq!(saved_path, d.path().join("sec-audit.md"));
+
+        let (reg, errs) = AgentRegistry::load_dir(d.path()).unwrap();
+        assert!(errs.is_empty());
+        let loaded = reg.get("sec-audit").unwrap();
+        assert_eq!(loaded.archetype(), AgentArchetype::External);
+        assert!(!loaded.is_enabled());
+        assert_eq!(loaded.meta.description, "Auditor");
+        assert_eq!(loaded.system_prompt, "Audit repo.");
     }
 }

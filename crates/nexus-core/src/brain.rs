@@ -31,6 +31,35 @@ fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> BrainError + '_ {
     }
 }
 
+/// Scope of a Personal Brain Markdown document (`Personal`, `Agents`, or `Projects`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BrainScope {
+    Personal,
+    Agents,
+    Projects,
+}
+
+impl BrainScope {
+    pub fn dir_name(self) -> &'static str {
+        match self {
+            BrainScope::Personal => "personal",
+            BrainScope::Agents => "agents",
+            BrainScope::Projects => "projects",
+        }
+    }
+
+    pub fn from_path(rel: &str) -> Self {
+        if rel.starts_with("agents/") {
+            BrainScope::Agents
+        } else if rel.starts_with("projects/") {
+            BrainScope::Projects
+        } else {
+            BrainScope::Personal
+        }
+    }
+}
+
 /// Summary of a brain document.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BrainDoc {
@@ -38,6 +67,8 @@ pub struct BrainDoc {
     pub path: String,
     /// First Markdown heading, or the file stem.
     pub title: String,
+    /// Logical scope derived from the relative path.
+    pub scope: BrainScope,
 }
 
 pub const PROFILE_DOC: &str = "profile.md";
@@ -82,9 +113,14 @@ impl Brain {
         Ok(out)
     }
 
-    /// Creates the brain dir with default `profile.md` and game art bible (never overwrites).
+    /// Creates the brain dir, scope directories (`personal/`, `agents/`, `projects/`),
+    /// and default `profile.md` and game art bible (never overwrites).
     pub fn ensure_defaults(&self) -> Result<()> {
         fs::create_dir_all(&self.root).map_err(io_err(&self.root))?;
+        for scope in [BrainScope::Personal, BrainScope::Agents, BrainScope::Projects] {
+            let dir = self.root.join(scope.dir_name());
+            fs::create_dir_all(&dir).map_err(io_err(&dir))?;
+        }
         for (rel, body) in [
             (PROFILE_DOC, DEFAULT_PROFILE),
             (GAME_ART_BIBLE_DOC, DEFAULT_ART_BIBLE),
@@ -95,6 +131,46 @@ impl Brain {
             }
         }
         Ok(())
+    }
+
+    /// Builds a scope-prefixed relative path (e.g. `agents/helper.md`).
+    pub fn scoped_path(scope: BrainScope, name: &str) -> String {
+        let prefix = format!("{}/", scope.dir_name());
+        if name.starts_with(&prefix) {
+            name.to_string()
+        } else {
+            format!("{prefix}{name}")
+        }
+    }
+
+    pub fn write_scoped(&self, scope: BrainScope, name: &str, content: &str) -> Result<String> {
+        let rel = Self::scoped_path(scope, name);
+        self.write(&rel, content)?;
+        Ok(rel)
+    }
+
+    pub fn read_scoped(&self, scope: BrainScope, name: &str) -> Result<String> {
+        let rel = Self::scoped_path(scope, name);
+        self.read(&rel)
+    }
+
+    pub fn list_by_scope(&self, scope: BrainScope) -> Result<Vec<BrainDoc>> {
+        Ok(self
+            .list()?
+            .into_iter()
+            .filter(|d| d.scope == scope)
+            .collect())
+    }
+
+    pub fn delete(&self, rel: &str) -> Result<()> {
+        let path = self.resolve(rel)?;
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(BrainError::NotFound(rel.into()))
+            }
+            Err(e) => Err(io_err(&path)(e)),
+        }
     }
 
     pub fn exists(&self, rel: &str) -> bool {
@@ -173,9 +249,11 @@ impl Brain {
                     .and_then(|s| s.to_str())
                     .unwrap_or_default()
                     .to_string();
+                let scope = BrainScope::from_path(&rel);
                 out.push(BrainDoc {
                     path: rel,
                     title: extract_title(&content).unwrap_or(stem),
+                    scope,
                 });
             }
         }
@@ -295,5 +373,74 @@ mod tests {
         assert!(ctx.starts_with("<brain path=\"projects/game-art-bible.md\">"));
         assert!(!ctx.contains("missing.md"));
         assert!(b.context_for(&["../x.md".into()]).is_err());
+    }
+
+    #[test]
+    fn ensure_defaults_creates_scope_directories() {
+        let (_d, b) = brain();
+        b.ensure_defaults().unwrap();
+        for scope in [BrainScope::Personal, BrainScope::Agents, BrainScope::Projects] {
+            assert!(
+                b.root().join(scope.dir_name()).is_dir(),
+                "missing scope dir {}",
+                scope.dir_name()
+            );
+        }
+    }
+
+    #[test]
+    fn scoped_write_read_list_and_delete() {
+        let (_d, b) = brain();
+        b.ensure_defaults().unwrap();
+
+        let p_rel = b
+            .write_scoped(BrainScope::Personal, "prefs.md", "# Prefs\nDark mode")
+            .unwrap();
+        let a_rel = b
+            .write_scoped(BrainScope::Agents, "pixel.md", "# Pixel\n16-bit")
+            .unwrap();
+        let j_rel = b
+            .write_scoped(BrainScope::Projects, "projects/nexus.md", "# Nexus\nOS")
+            .unwrap();
+
+        assert_eq!(p_rel, "personal/prefs.md");
+        assert_eq!(a_rel, "agents/pixel.md");
+        assert_eq!(j_rel, "projects/nexus.md");
+
+        assert_eq!(
+            b.read_scoped(BrainScope::Personal, "prefs.md").unwrap(),
+            "# Prefs\nDark mode"
+        );
+        assert_eq!(
+            b.read_scoped(BrainScope::Agents, "pixel.md").unwrap(),
+            "# Pixel\n16-bit"
+        );
+
+        let personal = b.list_by_scope(BrainScope::Personal).unwrap();
+        assert_eq!(
+            personal.iter().map(|d| d.path.as_str()).collect::<Vec<_>>(),
+            ["personal/prefs.md", "profile.md"]
+        );
+
+        let agents = b.list_by_scope(BrainScope::Agents).unwrap();
+        assert_eq!(
+            agents.iter().map(|d| d.path.as_str()).collect::<Vec<_>>(),
+            ["agents/pixel.md"]
+        );
+
+        let projects = b.list_by_scope(BrainScope::Projects).unwrap();
+        assert_eq!(
+            projects.iter().map(|d| d.path.as_str()).collect::<Vec<_>>(),
+            ["projects/game-art-bible.md", "projects/nexus.md"]
+        );
+
+        assert!(matches!(
+            b.write_scoped(BrainScope::Personal, "../escape.md", "bad"),
+            Err(BrainError::InvalidPath(_))
+        ));
+
+        b.delete(&a_rel).unwrap();
+        assert!(!b.exists(&a_rel));
+        assert!(matches!(b.delete(&a_rel), Err(BrainError::NotFound(_))));
     }
 }

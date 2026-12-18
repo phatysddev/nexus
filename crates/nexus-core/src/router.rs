@@ -174,6 +174,7 @@ impl ChatRequest {
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
     pub input_tokens: u64,
+    pub cached_tokens: u64,
     pub output_tokens: u64,
 }
 
@@ -460,11 +461,12 @@ impl Router {
                 None => return Err(err),
             },
         };
-        let rec = self.db().record_usage(
+        let rec = self.db().record_usage_with_cache(
             &model.to_string(),
             tier.as_str(),
             "chat",
             usage.input_tokens,
+            usage.cached_tokens,
             usage.output_tokens,
             0,
         )?;
@@ -608,6 +610,9 @@ impl Router {
             .to_string();
         let usage = Usage {
             input_tokens: v["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
+            cached_tokens: v["usage"]["prompt_tokens_details"]["cached_tokens"]
+                .as_u64()
+                .unwrap_or(0),
             output_tokens: v["usage"]["completion_tokens"].as_u64().unwrap_or(0),
         };
         Ok((content, usage))
@@ -692,6 +697,9 @@ impl Router {
         let content: String = parts.iter().filter_map(|p| p["text"].as_str()).collect();
         let usage = Usage {
             input_tokens: v["usageMetadata"]["promptTokenCount"].as_u64().unwrap_or(0),
+            cached_tokens: v["usageMetadata"]["cachedContentTokenCount"]
+                .as_u64()
+                .unwrap_or(0),
             output_tokens: v["usageMetadata"]["candidatesTokenCount"]
                 .as_u64()
                 .unwrap_or(0),
@@ -838,6 +846,7 @@ mod tests {
                 tier: "primary".into(),
                 kind: "chat".into(),
                 input_tokens: 0,
+                cached_tokens: 0,
                 output_tokens: 0,
                 images: 0,
                 cost_usd: usd,
@@ -913,6 +922,7 @@ mod tests {
             r.usage,
             Usage {
                 input_tokens: 1000,
+                cached_tokens: 0,
                 output_tokens: 200
             }
         );
@@ -1202,6 +1212,68 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, RouterError::InvalidResponse { .. }));
+    }
+
+    #[tokio::test]
+    async fn openai_and_gemini_cached_tokens_are_logged_and_discounted() {
+        let f = fixture().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "role": "assistant", "content": "cached openai" } }],
+                "usage": {
+                    "prompt_tokens": 1000,
+                    "prompt_tokens_details": { "cached_tokens": 800 },
+                    "completion_tokens": 100
+                }
+            })))
+            .expect(1)
+            .mount(&f.server)
+            .await;
+
+        let openai_resp = f
+            .router
+            .chat(ChatRequest::new(Tier::Primary, msgs()))
+            .await
+            .unwrap();
+        assert_eq!(
+            openai_resp.usage,
+            Usage {
+                input_tokens: 1000,
+                cached_tokens: 800,
+                output_tokens: 100,
+            }
+        );
+        // 200 * 1.25/1M + 800 * 0.625/1M + 100 * 5.00/1M = 0.00025 + 0.0005 + 0.0005 = 0.00125
+        assert!((openai_resp.cost_usd - 0.00125).abs() < 1e-12);
+
+        Mock::given(method("POST"))
+            .and(path("/models/gemini-2.5-flash-lite:generateContent"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "candidates": [{ "content": { "role": "model", "parts": [{ "text": "cached gemini" }] } }],
+                "usageMetadata": {
+                    "promptTokenCount": 1000,
+                    "cachedContentTokenCount": 600,
+                    "candidatesTokenCount": 100
+                }
+            })))
+            .expect(1)
+            .mount(&f.server)
+            .await;
+
+        let gemini_resp = f
+            .router
+            .chat(ChatRequest::new(Tier::Multimodal, msgs()))
+            .await
+            .unwrap();
+        assert_eq!(gemini_resp.usage.cached_tokens, 600);
+        // 400 * 0.10/1M + 600 * 0.025/1M + 100 * 0.40/1M = 0.00004 + 0.000015 + 0.00004 = 0.000095
+        assert!((gemini_resp.cost_usd - 0.000095).abs() < 1e-12);
+
+        let rows = usage_rows(&f);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].cached_tokens, 600);
+        assert_eq!(rows[1].cached_tokens, 800);
     }
 
     // --- images -------------------------------------------------------------

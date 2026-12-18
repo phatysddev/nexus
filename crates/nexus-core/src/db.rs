@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS api_usage (
     tier          TEXT    NOT NULL,
     kind          TEXT    NOT NULL,              -- 'chat' | 'image'
     input_tokens  INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0,
     images        INTEGER NOT NULL DEFAULT 0,
     cost_usd      REAL    NOT NULL DEFAULT 0
@@ -66,6 +67,7 @@ pub fn now_unix() -> i64 {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ModelPrice {
     pub input_per_m: f64,
+    pub cached_input_per_m: f64,
     pub output_per_m: f64,
     pub per_image: f64,
 }
@@ -82,23 +84,24 @@ pub struct Pricing {
 
 impl Default for Pricing {
     fn default() -> Self {
-        let p = |i, o, img| ModelPrice {
+        let p = |i, cached_i, o, img| ModelPrice {
             input_per_m: i,
+            cached_input_per_m: cached_i,
             output_per_m: o,
             per_image: img,
         };
         let prices = BTreeMap::from([
-            ("openai/gpt-6-luna".into(), p(0.10, 0.40, 0.0)),
-            ("openai/gpt-6.1-terra".into(), p(1.25, 5.00, 0.0)),
-            ("openai/gpt-6.2-sol".into(), p(5.00, 20.00, 0.0)),
-            ("openai/gpt-image-1".into(), p(0.0, 0.0, 0.04)),
-            ("gemini/gemini-2.5-flash-lite".into(), p(0.10, 0.40, 0.0)),
-            ("gemini/gemini-3.8-flash".into(), p(0.30, 2.50, 0.0)),
-            ("gemini/gemini-2.5-flash-image".into(), p(0.0, 0.0, 0.039)),
+            ("openai/gpt-6-luna".into(), p(0.10, 0.05, 0.40, 0.0)),
+            ("openai/gpt-6.1-terra".into(), p(1.25, 0.625, 5.00, 0.0)),
+            ("openai/gpt-6.2-sol".into(), p(5.00, 2.50, 20.00, 0.0)),
+            ("openai/gpt-image-1".into(), p(0.0, 0.0, 0.0, 0.04)),
+            ("gemini/gemini-2.5-flash-lite".into(), p(0.10, 0.025, 0.40, 0.0)),
+            ("gemini/gemini-3.8-flash".into(), p(0.30, 0.075, 2.50, 0.0)),
+            ("gemini/gemini-2.5-flash-image".into(), p(0.0, 0.0, 0.0, 0.039)),
         ]);
         Self {
             prices,
-            unknown: p(5.00, 20.00, 0.04),
+            unknown: p(5.00, 2.50, 20.00, 0.04),
         }
     }
 }
@@ -116,8 +119,24 @@ impl Pricing {
     }
 
     pub fn cost(&self, model: &str, input_tokens: u64, output_tokens: u64, images: u64) -> f64 {
+        self.cost_with_cache(model, input_tokens, 0, output_tokens, images)
+    }
+
+    pub fn cost_with_cache(
+        &self,
+        model: &str,
+        input_tokens: u64,
+        cached_tokens: u64,
+        output_tokens: u64,
+        images: u64,
+    ) -> f64 {
         let p = self.price(model);
-        (input_tokens as f64 * p.input_per_m + output_tokens as f64 * p.output_per_m) / 1_000_000.0
+        let cached = cached_tokens.min(input_tokens);
+        let uncached = input_tokens - cached;
+        (uncached as f64 * p.input_per_m
+            + cached as f64 * p.cached_input_per_m
+            + output_tokens as f64 * p.output_per_m)
+            / 1_000_000.0
             + images as f64 * p.per_image
     }
 }
@@ -134,6 +153,7 @@ pub struct UsageRecord {
     pub tier: String,
     pub kind: String,
     pub input_tokens: u64,
+    pub cached_tokens: u64,
     pub output_tokens: u64,
     pub images: u64,
     pub cost_usd: f64,
@@ -178,6 +198,13 @@ pub struct BudgetStatus {
     pub cap_usd: Option<f64>,
     pub fraction: f64,
     pub level: BudgetLevel,
+}
+
+impl BudgetStatus {
+    /// Percentage of the monthly budget spent (`0.0` when uncapped).
+    pub fn percentage(&self) -> f64 {
+        self.fraction * 100.0
+    }
 }
 
 pub fn budget_level(fraction: f64, cfg: &BudgetConfig) -> BudgetLevel {
@@ -226,6 +253,7 @@ impl Database {
         conn.pragma_update(None, "journal_mode", "WAL").ok(); // not supported in-memory; harmless
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA)?;
+        ensure_cached_tokens_column(&conn)?;
         Ok(Self {
             conn,
             pricing: Pricing::default(),
@@ -250,6 +278,21 @@ impl Database {
         output_tokens: u64,
         images: u64,
     ) -> Result<UsageRecord> {
+        self.record_usage_with_cache(model, tier, kind, input_tokens, 0, output_tokens, images)
+    }
+
+    /// Records usage including prompt-cached input tokens, computing discounted cost.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_usage_with_cache(
+        &self,
+        model: &str,
+        tier: &str,
+        kind: &str,
+        input_tokens: u64,
+        cached_tokens: u64,
+        output_tokens: u64,
+        images: u64,
+    ) -> Result<UsageRecord> {
         let provider = model
             .split_once('/')
             .map(|(p, _)| p)
@@ -262,11 +305,16 @@ impl Database {
             tier: tier.to_string(),
             kind: kind.to_string(),
             input_tokens,
+            cached_tokens,
             output_tokens,
             images,
-            cost_usd: self
-                .pricing
-                .cost(model, input_tokens, output_tokens, images),
+            cost_usd: self.pricing.cost_with_cache(
+                model,
+                input_tokens,
+                cached_tokens,
+                output_tokens,
+                images,
+            ),
         };
         self.insert_usage(&rec)?;
         Ok(rec)
@@ -275,11 +323,11 @@ impl Database {
     /// Inserts a pre-built record (explicit timestamp/cost; used by imports and tests).
     pub fn insert_usage(&self, r: &UsageRecord) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO api_usage (ts, provider, model, tier, kind, input_tokens, output_tokens, images, cost_usd)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO api_usage (ts, provider, model, tier, kind, input_tokens, cached_tokens, output_tokens, images, cost_usd)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 r.ts, r.provider, r.model, r.tier, r.kind,
-                r.input_tokens as i64, r.output_tokens as i64, r.images as i64, r.cost_usd
+                r.input_tokens as i64, r.cached_tokens as i64, r.output_tokens as i64, r.images as i64, r.cost_usd
             ],
         )?;
         Ok(())
@@ -287,7 +335,7 @@ impl Database {
 
     pub fn recent_usage(&self, limit: u32) -> Result<Vec<UsageRecord>> {
         let mut stmt = self.conn.prepare(
-            "SELECT ts, provider, model, tier, kind, input_tokens, output_tokens, images, cost_usd
+            "SELECT ts, provider, model, tier, kind, input_tokens, cached_tokens, output_tokens, images, cost_usd
              FROM api_usage ORDER BY id DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map([limit], |r| {
@@ -298,9 +346,10 @@ impl Database {
                 tier: r.get(3)?,
                 kind: r.get(4)?,
                 input_tokens: r.get::<_, i64>(5)? as u64,
-                output_tokens: r.get::<_, i64>(6)? as u64,
-                images: r.get::<_, i64>(7)? as u64,
-                cost_usd: r.get(8)?,
+                cached_tokens: r.get::<_, i64>(6)? as u64,
+                output_tokens: r.get::<_, i64>(7)? as u64,
+                images: r.get::<_, i64>(8)? as u64,
+                cost_usd: r.get(9)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -406,6 +455,25 @@ impl Database {
     }
 }
 
+fn ensure_cached_tokens_column(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(api_usage)")?;
+    let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
+    let mut has_cached = false;
+    for col in cols {
+        if col? == "cached_tokens" {
+            has_cached = true;
+            break;
+        }
+    }
+    if !has_cached {
+        conn.execute(
+            "ALTER TABLE api_usage ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -423,6 +491,7 @@ mod tests {
             tier: "primary".into(),
             kind: "chat".into(),
             input_tokens: 0,
+            cached_tokens: 0,
             output_tokens: 0,
             images: 0,
             cost_usd: cost,
@@ -436,6 +505,67 @@ mod tests {
         assert!((c - (1.25 + 0.5)).abs() < 1e-9);
         assert!((p.cost("openai/gpt-image-1", 0, 0, 3) - 0.12).abs() < 1e-9);
         assert_eq!(p.price("x/unknown"), p.unknown);
+    }
+
+    #[test]
+    fn cost_calculation_with_cached_tokens() {
+        let p = Pricing::default();
+        // 1M input tokens, 800k cached (0.625/M) + 200k uncached (1.25/M) = 0.50 + 0.25 = 0.75
+        let c = p.cost_with_cache("openai/gpt-6.1-terra", 1_000_000, 800_000, 0, 0);
+        assert!((c - 0.75).abs() < 1e-9);
+        // Clamp cached_tokens > input_tokens safely without underflow.
+        let clamped = p.cost_with_cache("gemini/gemini-3.8-flash", 1_000_000, 2_000_000, 0, 0);
+        assert!((clamped - 0.075).abs() < 1e-9);
+    }
+
+    #[test]
+    fn record_and_read_usage_with_cached_tokens() {
+        let db = Database::open_in_memory().unwrap();
+        let r = db
+            .record_usage_with_cache(
+                "openai/gpt-6.1-terra",
+                "primary",
+                "chat",
+                1_000_000,
+                500_000,
+                0,
+                0,
+            )
+            .unwrap();
+        assert_eq!(r.cached_tokens, 500_000);
+        assert!((r.cost_usd - (0.625 + 0.3125)).abs() < 1e-9);
+        let recent = db.recent_usage(10).unwrap();
+        assert_eq!(recent, vec![r]);
+    }
+
+    #[test]
+    fn migrates_legacy_api_usage_table_without_cached_tokens() {
+        let d = TempDir::new().unwrap();
+        let path = d.path().join("legacy.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE api_usage (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts INTEGER NOT NULL,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    tier TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    input_tokens INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    images INTEGER NOT NULL DEFAULT 0,
+                    cost_usd REAL NOT NULL DEFAULT 0
+                );",
+            )
+            .unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        let rec = db
+            .record_usage_with_cache("gemini/gemini-3.8-flash", "fallback", "chat", 1000, 400, 100, 0)
+            .unwrap();
+        assert_eq!(rec.cached_tokens, 400);
+        assert_eq!(db.recent_usage(5).unwrap(), vec![rec]);
     }
 
     #[test]
@@ -480,9 +610,12 @@ mod tests {
         assert_eq!(s.level, BudgetLevel::Exhausted);
         assert_eq!(s.cap_usd, Some(40.0));
         assert!((s.fraction - 1.0).abs() < 1e-9);
+        assert!((s.percentage() - 100.0).abs() < 1e-9);
 
         db.insert_usage(&usage(DEC, "gemini", 8.0)).unwrap(); // 80% of $10
-        assert_eq!(level(&db, "gemini"), BudgetLevel::Downgrade);
+        let gs = db.budget_status_at("gemini", &cfg, DEC).unwrap();
+        assert_eq!(gs.level, BudgetLevel::Downgrade);
+        assert!((gs.percentage() - 80.0).abs() < 1e-9);
         // Next month resets.
         assert_eq!(
             db.budget_status_at("openai", &cfg, DEC + 31 * 86_400)
