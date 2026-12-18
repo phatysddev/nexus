@@ -384,6 +384,37 @@ fn default_config_jsonc() -> String {
         "update_sheet": "ask"
       }},
       "defaultPermission": "ask"
+    }},
+    "google-drive": {{
+      "label": "Google Drive",
+      "description": "Search, read metadata, and export text from Drive files; governed uploads and sharing.",
+      "enabled": true,
+      "synthetic": true,
+      "permissions": {{
+        "search_files": "allow",
+        "read_file_metadata": "allow",
+        "export_text": "allow",
+        "upload_file": "ask",
+        "update_file": "ask",
+        "share_file": "ask",
+        "delete_file": "deny"
+      }},
+      "defaultPermission": "ask"
+    }},
+    "google-calendar": {{
+      "label": "Google Calendar",
+      "description": "Inspect upcoming events and free slots for Overview reminders; governed event writes.",
+      "enabled": true,
+      "synthetic": true,
+      "permissions": {{
+        "list_events": "allow",
+        "get_event": "allow",
+        "find_free_slots": "allow",
+        "create_event": "ask",
+        "update_event": "ask",
+        "delete_event": "deny"
+      }},
+      "defaultPermission": "ask"
     }}
   }},
   "schedules": [
@@ -437,6 +468,9 @@ pub fn load_raw_mcp_servers(path: &Path) -> Result<BTreeMap<String, McpServerCon
     };
     let mut servers: BTreeMap<String, McpServerConfig> =
         serde_json::from_value(raw_servers.clone()).map_err(|e| ConfigError::parse(path, e))?;
+    for (id, default_cfg) in default_mcp_servers() {
+        servers.entry(id).or_insert(default_cfg);
+    }
     for server in servers.values_mut() {
         for v in server.env.values_mut() {
             if !v.contains("{env:") {

@@ -2,7 +2,7 @@
 //!
 //! Supports:
 //! - JSON-RPC 2.0 over `tokio::process` stdio (newline-delimited frames)
-//! - Built-in synthetic/mock mode for offline dev & unit tests (`gmail`, `google-sheets`, custom)
+//! - Built-in synthetic/mock mode for offline dev & unit tests (`gmail`, `google-sheets`, `google-drive`, `google-calendar`, custom)
 //! - Per-tool permission enforcement (`allow` | `ask` | `deny`)
 //! - Secret redaction on all process errors and displayed env values
 
@@ -492,6 +492,90 @@ const SYNTHETIC_RECEIPTS: &[SyntheticReceipt] = &[
     },
 ];
 
+struct SyntheticDriveFile {
+    id: &'static str,
+    name: &'static str,
+    mime_type: &'static str,
+    folder: &'static str,
+    modified_time: &'static str,
+    size_bytes: u64,
+    text_content: &'static str,
+}
+
+const SYNTHETIC_DRIVE_FILES: &[SyntheticDriveFile] = &[
+    SyntheticDriveFile {
+        id: "drv_001",
+        name: "NEXUS Architecture Spec.md",
+        mime_type: "text/markdown",
+        folder: "NEXUS/Docs",
+        modified_time: "2026-12-16T10:30:00Z",
+        size_bytes: 18420,
+        text_content: "# NEXUS Architecture Spec\n\n100% Rust nexus-core backend with Governed Autonomy, Personal Brain hybrid search, and MCP tool policies.",
+    },
+    SyntheticDriveFile {
+        id: "drv_002",
+        name: "Q4 Subscription Audit.pdf",
+        mime_type: "application/pdf",
+        folder: "Finance/2026",
+        modified_time: "2026-12-14T15:45:00Z",
+        size_bytes: 245120,
+        text_content: "Q4 Subscription Audit Summary: Monthly recurring total 1,536.00 THB across Netflix, Spotify, ChatGPT Plus, iCloud+, and YouTube Premium.",
+    },
+    SyntheticDriveFile {
+        id: "drv_003",
+        name: "Sprint Planning Notes.gdoc",
+        mime_type: "application/vnd.google-apps.document",
+        folder: "Engineering/Sprints",
+        modified_time: "2026-12-18T08:15:00Z",
+        size_bytes: 9240,
+        text_content: "Sprint Goals (v0.4.0):\n- Google Drive & Calendar MCP connectors\n- Headless nexus-cli binary\n- Release packaging across macOS, Ubuntu, Windows.",
+    },
+];
+
+struct SyntheticCalendarEvent {
+    id: &'static str,
+    title: &'static str,
+    start: &'static str,
+    end: &'static str,
+    calendar: &'static str,
+    location: Option<&'static str>,
+    attendees: &'static [&'static str],
+    notes: &'static str,
+}
+
+const SYNTHETIC_CALENDAR_EVENTS: &[SyntheticCalendarEvent] = &[
+    SyntheticCalendarEvent {
+        id: "evt_001",
+        title: "Weekly Architecture Sync",
+        start: "2026-12-19T09:30:00+07:00",
+        end: "2026-12-19T10:15:00+07:00",
+        calendar: "Primary",
+        location: Some("Google Meet"),
+        attendees: &["alex@nexus.local", "maya@nexus.local"],
+        notes: "Review v0.4.0 release checklist and MCP governance rules.",
+    },
+    SyntheticCalendarEvent {
+        id: "evt_002",
+        title: "Subscription Budget Review",
+        start: "2026-12-19T14:00:00+07:00",
+        end: "2026-12-19T14:30:00+07:00",
+        calendar: "Personal",
+        location: None,
+        attendees: &["finance@nexus.local"],
+        notes: "Verify monthly OpenAI ($40) and Gemini ($10) API caps.",
+    },
+    SyntheticCalendarEvent {
+        id: "evt_003",
+        title: "Deep Work: NEXUS v0.4 Release",
+        start: "2026-12-20T10:00:00+07:00",
+        end: "2026-12-20T12:00:00+07:00",
+        calendar: "Focus",
+        location: Some("Local Studio"),
+        attendees: &[],
+        notes: "Finalize headless CLI integration tests and tag v0.4.0.",
+    },
+];
+
 fn synthetic_tools(server_id: &str, cfg: &McpServerConfig) -> Vec<McpTool> {
     let raw: Vec<(&str, &str, Value)> = match server_id {
         "gmail" => vec![
@@ -580,6 +664,170 @@ fn synthetic_tools(server_id: &str, cfg: &McpServerConfig) -> Vec<McpTool> {
                         "values": { "type": "array", "items": { "type": "array" } }
                     },
                     "required": ["spreadsheetId", "range", "values"]
+                }),
+            ),
+        ],
+        "google-drive" => vec![
+            (
+                "search_files",
+                "Search Google Drive files by filename or folder (read-only).",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string" },
+                        "maxResults": { "type": "integer", "default": 10 }
+                    }
+                }),
+            ),
+            (
+                "read_file_metadata",
+                "Read metadata for a Google Drive file by ID.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "fileId": { "type": "string" }
+                    },
+                    "required": ["fileId"]
+                }),
+            ),
+            (
+                "export_text",
+                "Export plain text or Markdown content from a Google Drive file.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "fileId": { "type": "string" },
+                        "mimeType": { "type": "string", "default": "text/plain" }
+                    },
+                    "required": ["fileId"]
+                }),
+            ),
+            (
+                "upload_file",
+                "Upload a new file to Google Drive.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string" },
+                        "folder": { "type": "string" },
+                        "mimeType": { "type": "string" },
+                        "content": { "type": "string" }
+                    },
+                    "required": ["name", "content"]
+                }),
+            ),
+            (
+                "update_file",
+                "Update metadata or contents of an existing Google Drive file.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "fileId": { "type": "string" },
+                        "name": { "type": "string" },
+                        "content": { "type": "string" }
+                    },
+                    "required": ["fileId"]
+                }),
+            ),
+            (
+                "share_file",
+                "Grant access to a Google Drive file for a recipient email.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "fileId": { "type": "string" },
+                        "email": { "type": "string" },
+                        "role": { "type": "string", "default": "reader" }
+                    },
+                    "required": ["fileId", "email"]
+                }),
+            ),
+            (
+                "delete_file",
+                "Permanently delete a file from Google Drive.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "fileId": { "type": "string" }
+                    },
+                    "required": ["fileId"]
+                }),
+            ),
+        ],
+        "google-calendar" => vec![
+            (
+                "list_events",
+                "List upcoming Google Calendar events (read-only).",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "calendarId": { "type": "string", "default": "primary" },
+                        "maxResults": { "type": "integer", "default": 10 }
+                    }
+                }),
+            ),
+            (
+                "get_event",
+                "Get full details of a Google Calendar event by ID.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "eventId": { "type": "string" }
+                    },
+                    "required": ["eventId"]
+                }),
+            ),
+            (
+                "find_free_slots",
+                "Find open time windows on Google Calendar.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "date": { "type": "string" },
+                        "durationMins": { "type": "integer", "default": 30 }
+                    }
+                }),
+            ),
+            (
+                "create_event",
+                "Create a new Google Calendar event.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "title": { "type": "string" },
+                        "start": { "type": "string" },
+                        "end": { "type": "string" },
+                        "attendees": { "type": "array", "items": { "type": "string" } },
+                        "location": { "type": "string" },
+                        "calendar": { "type": "string" }
+                    },
+                    "required": ["title", "start", "end"]
+                }),
+            ),
+            (
+                "update_event",
+                "Update an existing Google Calendar event.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "eventId": { "type": "string" },
+                        "title": { "type": "string" },
+                        "start": { "type": "string" },
+                        "end": { "type": "string" },
+                        "attendees": { "type": "array", "items": { "type": "string" } }
+                    },
+                    "required": ["eventId"]
+                }),
+            ),
+            (
+                "delete_event",
+                "Delete a Google Calendar event.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "eventId": { "type": "string" }
+                    },
+                    "required": ["eventId"]
                 }),
             ),
         ],
@@ -736,6 +984,310 @@ fn call_synthetic_tool(
                 "updatedRows": rows,
                 "updatedCells": rows * cols,
                 "operation": tool_name
+            });
+            Ok(McpToolCallResult {
+                server_id: server_id.to_string(),
+                tool_name: tool_name.to_string(),
+                is_error: false,
+                content: vec![json!({ "type": "text", "text": payload.to_string() })],
+                structured: Some(payload),
+            })
+        }
+        ("google-drive", "search_files") => {
+            let query = arguments
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let max_results = arguments
+                .get("maxResults")
+                .and_then(Value::as_u64)
+                .unwrap_or(10) as usize;
+            let files: Vec<Value> = SYNTHETIC_DRIVE_FILES
+                .iter()
+                .filter(|f| {
+                    query.is_empty()
+                        || f.name.to_ascii_lowercase().contains(&query)
+                        || f.folder.to_ascii_lowercase().contains(&query)
+                        || f.text_content.to_ascii_lowercase().contains(&query)
+                })
+                .take(max_results)
+                .map(|f| {
+                    json!({
+                        "fileId": f.id,
+                        "name": f.name,
+                        "mimeType": f.mime_type,
+                        "folder": f.folder,
+                        "modifiedTime": f.modified_time,
+                        "sizeBytes": f.size_bytes
+                    })
+                })
+                .collect();
+            let payload = json!({
+                "synthetic": true,
+                "count": files.len(),
+                "files": files
+            });
+            Ok(McpToolCallResult {
+                server_id: server_id.to_string(),
+                tool_name: tool_name.to_string(),
+                is_error: false,
+                content: vec![json!({ "type": "text", "text": payload.to_string() })],
+                structured: Some(payload),
+            })
+        }
+        ("google-drive", "read_file_metadata") => {
+            let file_id = arguments
+                .get("fileId")
+                .and_then(Value::as_str)
+                .unwrap_or("drv_001");
+            let file = SYNTHETIC_DRIVE_FILES
+                .iter()
+                .find(|f| f.id == file_id)
+                .unwrap_or(&SYNTHETIC_DRIVE_FILES[0]);
+            let payload = json!({
+                "synthetic": true,
+                "fileId": file.id,
+                "name": file.name,
+                "mimeType": file.mime_type,
+                "folder": file.folder,
+                "modifiedTime": file.modified_time,
+                "sizeBytes": file.size_bytes
+            });
+            Ok(McpToolCallResult {
+                server_id: server_id.to_string(),
+                tool_name: tool_name.to_string(),
+                is_error: false,
+                content: vec![json!({ "type": "text", "text": payload.to_string() })],
+                structured: Some(payload),
+            })
+        }
+        ("google-drive", "export_text") => {
+            let file_id = arguments
+                .get("fileId")
+                .and_then(Value::as_str)
+                .unwrap_or("drv_001");
+            let file = SYNTHETIC_DRIVE_FILES
+                .iter()
+                .find(|f| f.id == file_id)
+                .unwrap_or(&SYNTHETIC_DRIVE_FILES[0]);
+            let payload = json!({
+                "synthetic": true,
+                "fileId": file.id,
+                "name": file.name,
+                "mimeType": arguments.get("mimeType").and_then(Value::as_str).unwrap_or("text/plain"),
+                "text": file.text_content
+            });
+            Ok(McpToolCallResult {
+                server_id: server_id.to_string(),
+                tool_name: tool_name.to_string(),
+                is_error: false,
+                content: vec![json!({ "type": "text", "text": file.text_content })],
+                structured: Some(payload),
+            })
+        }
+        ("google-drive", "upload_file") => {
+            let name = arguments
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("nexus-upload.md");
+            let folder = arguments
+                .get("folder")
+                .and_then(Value::as_str)
+                .unwrap_or("My Drive");
+            let payload = json!({
+                "synthetic": true,
+                "fileId": "drv_synth_upload_001",
+                "name": name,
+                "folder": folder,
+                "status": "uploaded"
+            });
+            Ok(McpToolCallResult {
+                server_id: server_id.to_string(),
+                tool_name: tool_name.to_string(),
+                is_error: false,
+                content: vec![json!({ "type": "text", "text": payload.to_string() })],
+                structured: Some(payload),
+            })
+        }
+        ("google-drive", "update_file") => {
+            let file_id = arguments
+                .get("fileId")
+                .and_then(Value::as_str)
+                .unwrap_or("drv_001");
+            let payload = json!({
+                "synthetic": true,
+                "fileId": file_id,
+                "name": arguments.get("name").cloned().unwrap_or(Value::Null),
+                "status": "updated"
+            });
+            Ok(McpToolCallResult {
+                server_id: server_id.to_string(),
+                tool_name: tool_name.to_string(),
+                is_error: false,
+                content: vec![json!({ "type": "text", "text": payload.to_string() })],
+                structured: Some(payload),
+            })
+        }
+        ("google-drive", "share_file") => {
+            let file_id = arguments
+                .get("fileId")
+                .and_then(Value::as_str)
+                .unwrap_or("drv_001");
+            let email = arguments
+                .get("email")
+                .and_then(Value::as_str)
+                .unwrap_or("collaborator@nexus.local");
+            let role = arguments
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("reader");
+            let payload = json!({
+                "synthetic": true,
+                "fileId": file_id,
+                "sharedWith": email,
+                "role": role,
+                "status": "shared"
+            });
+            Ok(McpToolCallResult {
+                server_id: server_id.to_string(),
+                tool_name: tool_name.to_string(),
+                is_error: false,
+                content: vec![json!({ "type": "text", "text": payload.to_string() })],
+                structured: Some(payload),
+            })
+        }
+        ("google-calendar", "list_events") => {
+            let max_results = arguments
+                .get("maxResults")
+                .and_then(Value::as_u64)
+                .unwrap_or(10) as usize;
+            let events: Vec<Value> = SYNTHETIC_CALENDAR_EVENTS
+                .iter()
+                .take(max_results)
+                .map(|ev| {
+                    json!({
+                        "id": ev.id,
+                        "title": ev.title,
+                        "start": ev.start,
+                        "end": ev.end,
+                        "calendar": ev.calendar,
+                        "location": ev.location,
+                        "attendees": ev.attendees,
+                        "source": "google-calendar"
+                    })
+                })
+                .collect();
+            let payload = json!({
+                "synthetic": true,
+                "count": events.len(),
+                "events": events
+            });
+            Ok(McpToolCallResult {
+                server_id: server_id.to_string(),
+                tool_name: tool_name.to_string(),
+                is_error: false,
+                content: vec![json!({ "type": "text", "text": payload.to_string() })],
+                structured: Some(payload),
+            })
+        }
+        ("google-calendar", "get_event") => {
+            let event_id = arguments
+                .get("eventId")
+                .and_then(Value::as_str)
+                .unwrap_or("evt_001");
+            let ev = SYNTHETIC_CALENDAR_EVENTS
+                .iter()
+                .find(|e| e.id == event_id)
+                .unwrap_or(&SYNTHETIC_CALENDAR_EVENTS[0]);
+            let payload = json!({
+                "synthetic": true,
+                "id": ev.id,
+                "title": ev.title,
+                "start": ev.start,
+                "end": ev.end,
+                "calendar": ev.calendar,
+                "location": ev.location,
+                "attendees": ev.attendees,
+                "notes": ev.notes,
+                "source": "google-calendar"
+            });
+            Ok(McpToolCallResult {
+                server_id: server_id.to_string(),
+                tool_name: tool_name.to_string(),
+                is_error: false,
+                content: vec![json!({ "type": "text", "text": payload.to_string() })],
+                structured: Some(payload),
+            })
+        }
+        ("google-calendar", "find_free_slots") => {
+            let date = arguments
+                .get("date")
+                .and_then(Value::as_str)
+                .unwrap_or("2026-12-19");
+            let duration_mins = arguments
+                .get("durationMins")
+                .and_then(Value::as_u64)
+                .unwrap_or(30);
+            let payload = json!({
+                "synthetic": true,
+                "date": date,
+                "durationMins": duration_mins,
+                "slots": [
+                    { "start": format!("{date}T10:30:00+07:00"), "end": format!("{date}T12:00:00+07:00") },
+                    { "start": format!("{date}T15:00:00+07:00"), "end": format!("{date}T17:00:00+07:00") }
+                ]
+            });
+            Ok(McpToolCallResult {
+                server_id: server_id.to_string(),
+                tool_name: tool_name.to_string(),
+                is_error: false,
+                content: vec![json!({ "type": "text", "text": payload.to_string() })],
+                structured: Some(payload),
+            })
+        }
+        ("google-calendar", "create_event") => {
+            let title = arguments
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Untitled Event");
+            let start = arguments
+                .get("start")
+                .and_then(Value::as_str)
+                .unwrap_or("2026-12-20T14:00:00+07:00");
+            let end = arguments
+                .get("end")
+                .and_then(Value::as_str)
+                .unwrap_or("2026-12-20T14:30:00+07:00");
+            let payload = json!({
+                "synthetic": true,
+                "eventId": "evt_synth_created_001",
+                "title": title,
+                "start": start,
+                "end": end,
+                "attendees": arguments.get("attendees").cloned().unwrap_or_else(|| json!([])),
+                "status": "confirmed"
+            });
+            Ok(McpToolCallResult {
+                server_id: server_id.to_string(),
+                tool_name: tool_name.to_string(),
+                is_error: false,
+                content: vec![json!({ "type": "text", "text": payload.to_string() })],
+                structured: Some(payload),
+            })
+        }
+        ("google-calendar", "update_event") => {
+            let event_id = arguments
+                .get("eventId")
+                .and_then(Value::as_str)
+                .unwrap_or("evt_001");
+            let payload = json!({
+                "synthetic": true,
+                "eventId": event_id,
+                "title": arguments.get("title").cloned().unwrap_or(Value::Null),
+                "start": arguments.get("start").cloned().unwrap_or(Value::Null),
+                "end": arguments.get("end").cloned().unwrap_or(Value::Null),
+                "status": "updated"
             });
             Ok(McpToolCallResult {
                 server_id: server_id.to_string(),
@@ -1272,6 +1824,141 @@ mod tests {
         let test_sheets = mgr.test_connection("google-sheets").await;
         assert!(test_sheets.ok);
         assert_eq!(test_sheets.tool_count, 2);
+    }
+
+    #[tokio::test]
+    async fn synthetic_drive_and_calendar_policies_and_fixtures() {
+        let cfg = NexusConfig::default();
+        let mgr = McpManager::from_config(&cfg);
+
+        let servers = mgr.list_servers();
+        let drive = servers.iter().find(|s| s.id == "google-drive").unwrap();
+        assert_eq!(drive.status, "connected");
+        assert_eq!(
+            drive.permission_summary,
+            PermissionSummary {
+                allow: 3,
+                ask: 3,
+                deny: 1
+            }
+        );
+
+        let cal = servers.iter().find(|s| s.id == "google-calendar").unwrap();
+        assert_eq!(cal.status, "connected");
+        assert_eq!(
+            cal.permission_summary,
+            PermissionSummary {
+                allow: 3,
+                ask: 2,
+                deny: 1
+            }
+        );
+
+        let test_drive = mgr.test_connection("google-drive").await;
+        assert!(test_drive.ok);
+        assert_eq!(test_drive.tool_count, 7);
+
+        let test_cal = mgr.test_connection("google-calendar").await;
+        assert!(test_cal.ok);
+        assert_eq!(test_cal.tool_count, 6);
+
+        // Drive read tools succeed without approval; write requires approval; delete is denied.
+        let search_res = mgr
+            .call_tool(
+                "google-drive",
+                "search_files",
+                json!({ "query": "Architecture Spec" }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(search_res.structured.unwrap()["count"], 1);
+
+        let meta_res = mgr
+            .call_tool(
+                "google-drive",
+                "read_file_metadata",
+                json!({ "fileId": "drv_002" }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            meta_res.structured.unwrap()["name"],
+            "Q4 Subscription Audit.pdf"
+        );
+
+        let export_res = mgr
+            .call_tool("google-drive", "export_text", json!({ "fileId": "drv_001" }), false)
+            .await
+            .unwrap();
+        assert!(
+            export_res.structured.unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .contains("NEXUS Architecture Spec")
+        );
+
+        assert!(matches!(
+            mgr.call_tool(
+                "google-drive",
+                "upload_file",
+                json!({ "name": "notes.md", "content": "hi" }),
+                false
+            )
+            .await
+            .unwrap_err(),
+            McpError::ApprovalRequired { .. }
+        ));
+        assert!(matches!(
+            mgr.call_tool("google-drive", "delete_file", json!({ "fileId": "drv_001" }), true)
+                .await
+                .unwrap_err(),
+            McpError::PermissionDenied { .. }
+        ));
+
+        // Calendar read tools succeed; create_event requires approval; delete_event is denied.
+        let events_res = mgr
+            .call_tool("google-calendar", "list_events", json!({ "maxResults": 5 }), false)
+            .await
+            .unwrap();
+        assert_eq!(events_res.structured.unwrap()["count"], 3);
+
+        let slots_res = mgr
+            .call_tool(
+                "google-calendar",
+                "find_free_slots",
+                json!({ "date": "2026-12-19", "durationMins": 30 }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            slots_res.structured.unwrap()["slots"].as_array().unwrap().len(),
+            2
+        );
+
+        assert!(matches!(
+            mgr.call_tool(
+                "google-calendar",
+                "create_event",
+                json!({
+                    "title": "Demo",
+                    "start": "2026-12-20T14:00:00+07:00",
+                    "end": "2026-12-20T14:30:00+07:00"
+                }),
+                false
+            )
+            .await
+            .unwrap_err(),
+            McpError::ApprovalRequired { .. }
+        ));
+        assert!(matches!(
+            mgr.call_tool("google-calendar", "delete_event", json!({ "eventId": "evt_001" }), true)
+                .await
+                .unwrap_err(),
+            McpError::PermissionDenied { .. }
+        ));
     }
 
     #[tokio::test]

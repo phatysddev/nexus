@@ -699,7 +699,7 @@ pub struct ChatOutput {
     pub fell_back: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunAgentInput {
     pub conversation_id: String,
@@ -709,6 +709,10 @@ pub struct RunAgentInput {
     pub history: Vec<ChatMessage>,
     #[serde(default)]
     pub temporary: bool,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub local_only: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1057,7 +1061,7 @@ impl NexusRuntime {
                 .await;
         }
 
-        let local_only = self.current_config().privacy.is_local_only_enforced();
+        let local_only = input.local_only || self.current_config().privacy.is_local_only_enforced();
         let (brain_ctx, brain_sources, brain_citations) = self
             .retrieve_brain_context(&input.prompt, None, &agent.meta.brain, local_only)
             .await;
@@ -1108,7 +1112,13 @@ impl NexusRuntime {
                         run_id: Some(run_id),
                         project_name: None,
                         tier,
-                        model: agent.meta.model.clone(),
+                        model: input
+                            .model
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .or_else(|| agent.meta.model.clone()),
                         temperature: agent.meta.temperature,
                         messages,
                         mcp_servers: agent.meta.mcp_servers.clone(),
@@ -1116,7 +1126,7 @@ impl NexusRuntime {
                         max_tool_calls: agent.meta.max_tool_calls.unwrap_or(8),
                         execution_budget_usd: agent.meta.execution_budget_usd,
                         background: false,
-                        local_only: false,
+                        local_only: input.local_only,
                     },
                     &mcp,
                 )
@@ -1212,7 +1222,11 @@ impl NexusRuntime {
         }
 
         let mut req = ChatRequest::new(tier, messages);
-        req.model = agent.meta.model.clone();
+        req.model = input
+            .model
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| agent.meta.model.clone());
+        req.local_only = input.local_only;
         let resp = self.router().chat(req).await?;
 
         maybe_store_message(

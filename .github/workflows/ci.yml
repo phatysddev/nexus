@@ -51,6 +51,11 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm --dir apps/desktop install --frozen-lockfile
 
+      - name: Build and test nexus-cli
+        run: |
+          cargo build -p nexus-cli
+          cargo test -p nexus-cli
+
       - name: Run Rust workspace tests
         run: cargo test --workspace
 

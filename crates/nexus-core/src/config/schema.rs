@@ -181,6 +181,9 @@ impl NexusConfig {
                 entry.monthly_budget_usd = Some(0.0);
             }
         }
+        for (id, cfg) in default_mcp_servers() {
+            self.mcp_servers.entry(id).or_insert(cfg);
+        }
         for (provider, cfg) in &self.providers {
             if let Some(cap) = cfg.monthly_budget_usd
                 && cap > 0.0
@@ -626,7 +629,7 @@ impl fmt::Debug for McpServerConfig {
     }
 }
 
-/// Built-in default MCP server definitions (`gmail` and `google-sheets`).
+/// Built-in default MCP server definitions (`gmail`, `google-sheets`, `google-drive`, `google-calendar`).
 pub fn default_mcp_servers() -> BTreeMap<String, McpServerConfig> {
     let gmail_permissions = BTreeMap::from([
         ("search_messages".into(), ToolPermission::Allow),
@@ -638,6 +641,23 @@ pub fn default_mcp_servers() -> BTreeMap<String, McpServerConfig> {
     let sheets_permissions = BTreeMap::from([
         ("append_rows".into(), ToolPermission::Ask),
         ("update_sheet".into(), ToolPermission::Ask),
+    ]);
+    let drive_permissions = BTreeMap::from([
+        ("search_files".into(), ToolPermission::Allow),
+        ("read_file_metadata".into(), ToolPermission::Allow),
+        ("export_text".into(), ToolPermission::Allow),
+        ("upload_file".into(), ToolPermission::Ask),
+        ("update_file".into(), ToolPermission::Ask),
+        ("share_file".into(), ToolPermission::Ask),
+        ("delete_file".into(), ToolPermission::Deny),
+    ]);
+    let calendar_permissions = BTreeMap::from([
+        ("list_events".into(), ToolPermission::Allow),
+        ("get_event".into(), ToolPermission::Allow),
+        ("find_free_slots".into(), ToolPermission::Allow),
+        ("create_event".into(), ToolPermission::Ask),
+        ("update_event".into(), ToolPermission::Ask),
+        ("delete_event".into(), ToolPermission::Deny),
     ]);
 
     BTreeMap::from([
@@ -671,6 +691,40 @@ pub fn default_mcp_servers() -> BTreeMap<String, McpServerConfig> {
                 args: Vec::new(),
                 env: BTreeMap::new(),
                 permissions: sheets_permissions,
+                default_permission: ToolPermission::Ask,
+            },
+        ),
+        (
+            "google-drive".into(),
+            McpServerConfig {
+                label: Some("Google Drive".into()),
+                description: Some(
+                    "Search, read metadata, and export text from Drive files; governed uploads and sharing."
+                        .into(),
+                ),
+                enabled: true,
+                synthetic: true,
+                command: None,
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                permissions: drive_permissions,
+                default_permission: ToolPermission::Ask,
+            },
+        ),
+        (
+            "google-calendar".into(),
+            McpServerConfig {
+                label: Some("Google Calendar".into()),
+                description: Some(
+                    "Inspect upcoming events and free slots for Overview reminders; governed event writes."
+                        .into(),
+                ),
+                enabled: true,
+                synthetic: true,
+                command: None,
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                permissions: calendar_permissions,
                 default_permission: ToolPermission::Ask,
             },
         ),

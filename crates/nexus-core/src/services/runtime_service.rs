@@ -3,7 +3,9 @@ use std::sync::atomic::Ordering;
 use serde::{Deserialize, Serialize};
 
 use super::NexusRuntime;
-use crate::bridge::start_bridge_server;
+use crate::bridge::{
+    remove_bridge_info, start_bridge_server_with_stop, write_bridge_info,
+};
 use crate::config::{
     BudgetConfig, GovernanceConfig, RuntimeConfig, update_privacy_settings_in_file,
     update_runtime_settings_in_file,
@@ -59,12 +61,13 @@ pub struct SystemInfo {
 }
 
 impl NexusRuntime {
-    pub async fn start_bridge(&self) -> Result<Option<String>, crate::NexusError> {
+    pub async fn start_bridge(self: &std::sync::Arc<Self>) -> Result<Option<String>, crate::NexusError> {
         let cfg = self.current_config();
         if !cfg.runtime.bridge_enabled {
             if let Some(old) = self.bridge.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 old.shutdown();
             }
+            remove_bridge_info(self.config.paths.root());
             self.push_runtime_log(
                 "INFO",
                 "nexus_core::bridge",
@@ -77,14 +80,25 @@ impl NexusRuntime {
             old.shutdown();
         }
 
-        let handle = start_bridge_server(
+        let weak = std::sync::Arc::downgrade(self);
+        let stop_handler = std::sync::Arc::new(move || {
+            if let Some(rt) = weak.upgrade() {
+                rt.emergency_stop_all()
+            } else {
+                Err("NEXUS runtime is no longer active".into())
+            }
+        });
+
+        let handle = start_bridge_server_with_stop(
             cfg.runtime.bridge_port,
             self.db.clone(),
             self.config.paths.artifacts_dir(),
             self.events.clone(),
+            Some(stop_handler),
         )
         .await?;
         let addr_str = handle.addr.to_string();
+        write_bridge_info(self.config.paths.root(), &addr_str, &handle.token);
         self.push_runtime_log(
             "INFO",
             "nexus_core::bridge",
@@ -97,7 +111,7 @@ impl NexusRuntime {
         Ok(Some(addr_str))
     }
 
-    pub async fn restart_bridge(&self) -> Result<RuntimeStatus, crate::NexusError> {
+    pub async fn restart_bridge(self: &std::sync::Arc<Self>) -> Result<RuntimeStatus, crate::NexusError> {
         let _ = self.reload();
         let _ = self.start_bridge().await?;
         self.get_runtime_status()
@@ -256,7 +270,7 @@ impl NexusRuntime {
     }
 
     pub async fn update_runtime_settings(
-        &self,
+        self: &std::sync::Arc<Self>,
         input: RuntimeConfig,
     ) -> Result<RuntimeConfig, crate::NexusError> {
         let mut normalized = input;

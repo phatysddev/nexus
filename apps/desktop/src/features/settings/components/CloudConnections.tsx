@@ -110,7 +110,7 @@ export function CloudConnections({ model }: { model: PluginsConnectionsModel }) 
                     className="inline-flex items-center gap-1.5 rounded-lg border border-border-strong bg-surface-elevated px-2.5 py-1.5 text-xs font-medium text-primary transition-colors hover:border-mint/40 hover:text-mint"
                   >
                     <Settings2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                    <span>Manage</span>
+                    <span>{server.status === "connected" ? "Manage" : "Connect"}</span>
                   </button>
                 </div>
               </div>

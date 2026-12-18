@@ -1,0 +1,157 @@
+use std::process::Command;
+
+use nexus_core::approvals::{NewApproval, build_approval_payload, create_approval};
+use nexus_core::config::NexusPaths;
+use nexus_core::db::Database;
+use nexus_core::domain::approval::RiskLevel;
+use serde_json::{Value, json};
+
+fn run_nexus(config_dir: &std::path::Path, args: &[&str]) -> (bool, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_nexus"))
+        .env("NEXUS_CONFIG_DIR", config_dir)
+        .args(args)
+        .output()
+        .expect("failed to execute nexus binary");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn cli_status_budget_brain_agents_and_stop_work_headlessly() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    // 1. status (human + json)
+    let (ok, stdout, stderr) = run_nexus(root, &["status"]);
+    assert!(ok, "stderr: {stderr}");
+    assert!(stdout.contains("NEXUS v0.4.0"), "{stdout}");
+    assert!(stdout.contains("Pending Approvals: 0"), "{stdout}");
+
+    let (ok, stdout, stderr) = run_nexus(root, &["status", "--json"]);
+    assert!(ok, "stderr: {stderr}");
+    let status_json: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(status_json["version"], "0.4.0");
+    assert_eq!(status_json["pendingApprovals"], 0);
+    assert!(status_json["providers"].is_array());
+
+    // 2. budget --json
+    let (ok, stdout, stderr) = run_nexus(root, &["budget", "--json"]);
+    assert!(ok, "stderr: {stderr}");
+    let budget_json: Value = serde_json::from_str(&stdout).unwrap();
+    let budgets = budget_json["budgets"].as_array().unwrap();
+    let openai = budgets.iter().find(|b| b["provider"] == "openai").unwrap();
+    let gemini = budgets.iter().find(|b| b["provider"] == "gemini").unwrap();
+    assert_eq!(openai["capUsd"], 40.0);
+    assert_eq!(gemini["capUsd"], 10.0);
+
+    // 3. brain reindex & search
+    let (ok, stdout, stderr) = run_nexus(root, &["brain", "reindex", "--json"]);
+    assert!(ok, "stderr: {stderr}");
+    let reindex_json: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(reindex_json["filesScanned"].as_u64().unwrap() >= 1);
+
+    let (ok, stdout, stderr) = run_nexus(
+        root,
+        &[
+            "brain",
+            "search",
+            "NEXUS",
+            "--scope",
+            "personal",
+            "--top-k",
+            "5",
+            "--json",
+        ],
+    );
+    assert!(ok, "stderr: {stderr}");
+    let search_json: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(search_json["hits"].is_array());
+
+    // 4. agents list --json
+    let (ok, stdout, stderr) = run_nexus(root, &["agents", "list", "--json"]);
+    assert!(ok, "stderr: {stderr}");
+    let agents_json: Value = serde_json::from_str(&stdout).unwrap();
+    let agents = agents_json["agents"].as_array().unwrap();
+    assert!(agents.iter().any(|a| a["name"] == "my-subscription"));
+
+    // 5. approvals list --json (empty)
+    let (ok, stdout, stderr) = run_nexus(root, &["approvals", "list", "--json"]);
+    assert!(ok, "stderr: {stderr}");
+    let approvals_json: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(approvals_json["approvals"].as_array().unwrap().len(), 0);
+
+    // 6. stop --json
+    let (ok, stdout, stderr) = run_nexus(root, &["stop", "--json"]);
+    assert!(ok, "stderr: {stderr}");
+    let stop_json: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(
+        stop_json["message"]
+            .as_str()
+            .unwrap()
+            .contains("Emergency Stop")
+    );
+}
+
+#[test]
+fn cli_approvals_show_redacts_secrets_and_resolves_headlessly() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    // Initialize runtime files via `status` first so config & DB exist.
+    let (ok, _stdout, stderr) = run_nexus(root, &["status", "--json"]);
+    assert!(ok, "stderr: {stderr}");
+
+    let paths = NexusPaths::from_root(root);
+    let db = Database::open(&paths.database_file()).unwrap();
+    let payload = build_approval_payload(
+        "google-calendar",
+        "create_event",
+        &json!({
+            "title": "Q4 Release Review",
+            "start": "2026-12-20T14:00:00+07:00",
+            "end": "2026-12-20T14:30:00+07:00",
+            "attendees": ["alex@nexus.local"],
+            "apiKey": "sk-secret1234567890"
+        }),
+    );
+    let created = create_approval(
+        &db,
+        NewApproval {
+            run_id: "Run #777".into(),
+            agent_id: "my-subscription".into(),
+            project_name: "Personal Workspace".into(),
+            server_id: "google-calendar".into(),
+            tool_name: "create_event".into(),
+            action_label: "Create Google Calendar event".into(),
+            destination: "Google Calendar · Q4 Release Review".into(),
+            risk_level: RiskLevel::Medium,
+            payload_json: payload,
+        },
+    )
+    .unwrap();
+    drop(db);
+
+    let (ok, stdout, stderr) = run_nexus(root, &["approvals", "list", "--json"]);
+    assert!(ok, "stderr: {stderr}");
+    let list_json: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(list_json["approvals"].as_array().unwrap().len(), 1);
+
+    let id_str = created.id.to_string();
+    let (ok, stdout, stderr) = run_nexus(root, &["approvals", "show", &id_str, "--json"]);
+    assert!(ok, "stderr: {stderr}");
+    assert!(!stdout.contains("sk-secret"));
+    let show_json: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        show_json["payload"]["previewRows"][0],
+        json!(["Title", "Q4 Release Review"])
+    );
+
+    let (ok, stdout, stderr) = run_nexus(root, &["approvals", "deny", &id_str, "--json"]);
+    assert!(ok, "stderr: {stderr}");
+    let deny_json: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(deny_json["approval"]["status"], "denied");
+    assert_eq!(deny_json["executed"], false);
+}

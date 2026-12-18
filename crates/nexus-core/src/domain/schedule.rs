@@ -37,3 +37,16 @@ pub struct ScheduledJobView {
     pub last_run_at: Option<i64>,
     pub last_summary: Option<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarEventView {
+    pub id: String,
+    pub title: String,
+    pub start: String,
+    pub end: String,
+    pub calendar: String,
+    pub location: Option<String>,
+    pub attendees: Vec<String>,
+    pub source: String,
+}

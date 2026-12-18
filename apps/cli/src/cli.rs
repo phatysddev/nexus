@@ -1,0 +1,141 @@
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "nexus",
+    version,
+    about = "NEXUS headless terminal client — Personal AI OS & Governed Agent Control Plane"
+)]
+pub struct Cli {
+    /// Emit machine-readable JSON output
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Show config path, runtime health, Ollama/cloud provider status, pending approvals, and active worktrees
+    Status,
+    /// Display monthly OpenAI ($40) and Gemini ($10) usage, remaining USD, percentage, and auto-downgrade status
+    Budget,
+    /// Run a single turn or agentic flow directly from the terminal
+    Chat(ChatArgs),
+    /// Search or reindex the Personal Brain (sqlite-vec + FTS5 hybrid memory)
+    Brain(BrainArgs),
+    /// List configured agents or detect installed external coding agent CLIs
+    Agents(AgentsArgs),
+    /// Review and resolve Governed Autonomy approvals headlessly
+    Approvals(ApprovalsArgs),
+    /// Trigger Global Emergency Stop (cancel running tasks and notify active bridge if running)
+    Stop,
+}
+
+#[derive(Debug, Args)]
+pub struct ChatArgs {
+    /// Prompt text to send to NEXUS or the selected agent
+    pub prompt: String,
+    /// Optional agent ID (e.g. my-subscription, pixel-gen-style)
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// Optional explicit model override (`provider/model`)
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Strictly block outbound cloud requests and route to local Ollama only
+    #[arg(long)]
+    pub local_only: bool,
+    /// Temporary chat mode (do not persist messages to SQLite)
+    #[arg(long)]
+    pub temp: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct BrainArgs {
+    #[command(subcommand)]
+    pub command: BrainCommand,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum BrainScopeArg {
+    Personal,
+    Agents,
+    Projects,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BrainCommand {
+    /// Run sqlite-vec + FTS5 hybrid semantic search over Personal Brain Markdown files
+    Search {
+        /// Search query
+        query: String,
+        /// Optional scope filter
+        #[arg(long, value_enum)]
+        scope: Option<BrainScopeArg>,
+        /// Maximum number of ranked results to return
+        #[arg(long, default_value_t = 5)]
+        top_k: usize,
+    },
+    /// Rebuild the Personal Brain hybrid search index
+    Reindex,
+}
+
+#[derive(Debug, Args)]
+pub struct AgentsArgs {
+    #[command(subcommand)]
+    pub command: AgentsCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AgentsCommand {
+    /// List configured Native, External, and Generative agents
+    List,
+    /// Detect installed external agent CLIs (codex, claude, antigravity)
+    Detect,
+}
+
+#[derive(Debug, Args)]
+pub struct ApprovalsArgs {
+    #[command(subcommand)]
+    pub command: ApprovalsCommand,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum WorktreeStrategyArg {
+    #[value(name = "keep_branch")]
+    KeepBranch,
+    #[value(name = "apply_patch")]
+    ApplyPatch,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ApprovalsCommand {
+    /// List pending or historical approval requests
+    List {
+        /// Filter by status (`pending`, `history`, or `all`)
+        #[arg(long, default_value = "pending")]
+        status: String,
+    },
+    /// Inspect an approval's redacted Data Preview or Git Diff
+    Show {
+        /// Approval ID
+        id: i64,
+    },
+    /// Approve and execute a pending approval
+    Approve {
+        /// Approval ID
+        id: i64,
+        /// Git worktree strategy when approving a local code diff
+        #[arg(long, value_enum)]
+        strategy: Option<WorktreeStrategyArg>,
+        /// Approve and allow this server:tool for future runs (`approve_scoped`)
+        #[arg(long)]
+        scoped: bool,
+    },
+    /// Deny a pending approval without executing it
+    Deny {
+        /// Approval ID
+        id: i64,
+    },
+}

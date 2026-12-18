@@ -151,6 +151,33 @@ pub fn format_notification_body(cfg: &NotificationsConfig, raw_body: &str) -> St
     }
 }
 
+/// Evaluates `notifications.task_reminders` and Quiet Hours for a calendar event
+/// reminder at `(now_hour, now_minute)` and emits a native notification when allowed.
+pub fn dispatch_calendar_reminder_if_allowed(
+    events: &dyn EventEmitter,
+    cfg: &NotificationsConfig,
+    event: &CalendarEventView,
+    now_hour: u32,
+    now_minute: u32,
+) -> bool {
+    if !should_dispatch_notification(
+        cfg,
+        NotificationEventKind::TaskReminder,
+        false,
+        now_hour,
+        now_minute,
+    ) {
+        return false;
+    }
+    let title = format!("Upcoming · {}", redact(&event.title));
+    let raw_body = match event.location.as_deref().filter(|l| !l.trim().is_empty()) {
+        Some(loc) => format!("{} – {} ({loc})", event.start, event.end),
+        None => format!("{} – {}", event.start, event.end),
+    };
+    let body = format_notification_body(cfg, &raw_body);
+    events.notify(&title, &body).is_ok()
+}
+
 pub use crate::domain::schedule::*;
 pub use crate::storage::activity_repo::*;
 /// Merges scheduled jobs from `config.schedules` and agent frontmatter `schedule`
@@ -287,6 +314,7 @@ mod tests {
     use crate::agents::{AgentFrontmatter, MY_SUBSCRIPTION};
     use crate::db::now_unix;
     use std::path::PathBuf;
+    use std::sync::Mutex;
 
     #[test]
     fn normalizes_5_and_6_field_cron() {
@@ -355,6 +383,53 @@ mod tests {
             format_notification_body(&show_preview, "Key sk-secret1234567890"),
             "Key [REDACTED]"
         );
+    }
+
+    #[test]
+    fn calendar_reminder_respects_task_reminders_toggle_and_quiet_hours() {
+        struct RecordingEvents(Mutex<Vec<(String, String)>>);
+        impl EventEmitter for RecordingEvents {
+            fn emit(&self, _event: RuntimeEvent<'_>) {}
+            fn notify(&self, title: &str, body: &str) -> Result<(), String> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((title.to_string(), body.to_string()));
+                Ok(())
+            }
+        }
+
+        let emitter = RecordingEvents(Mutex::new(Vec::new()));
+        let event = CalendarEventView {
+            id: "evt_001".into(),
+            title: "Architecture Sync".into(),
+            start: "2026-12-19T09:30:00+07:00".into(),
+            end: "2026-12-19T10:15:00+07:00".into(),
+            calendar: "Primary".into(),
+            location: Some("Google Meet".into()),
+            attendees: vec![],
+            source: "google-calendar".into(),
+        };
+
+        let mut cfg = NotificationsConfig::default();
+        // Suppressed during Quiet Hours (23:30)
+        assert!(!dispatch_calendar_reminder_if_allowed(
+            &emitter, &cfg, &event, 23, 30
+        ));
+        assert!(emitter.0.lock().unwrap().is_empty());
+
+        // Allowed outside Quiet Hours (10:00)
+        assert!(dispatch_calendar_reminder_if_allowed(
+            &emitter, &cfg, &event, 10, 0
+        ));
+        assert_eq!(emitter.0.lock().unwrap().len(), 1);
+
+        // Suppressed when task_reminders is disabled
+        cfg.task_reminders = false;
+        assert!(!dispatch_calendar_reminder_if_allowed(
+            &emitter, &cfg, &event, 10, 0
+        ));
+        assert_eq!(emitter.0.lock().unwrap().len(), 1);
     }
 
     #[test]

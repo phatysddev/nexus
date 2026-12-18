@@ -1,7 +1,7 @@
 use super::*;
 #[tauri::command]
-pub fn get_overview_summary(state: State<'_, AppState>) -> Result<OverviewSummary, String> {
-    state.0.get_overview_summary().map_err(ipc_error)
+pub async fn get_overview_summary(state: State<'_, AppState>) -> Result<OverviewSummary, String> {
+    state.0.get_overview_summary().await.map_err(ipc_error)
 }
 #[tauri::command]
 pub async fn run_scheduled_job_now(

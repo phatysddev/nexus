@@ -4,13 +4,15 @@ use crate::governance::approvals::{ApprovalRecord, list_approvals as db_list_app
 use crate::mcp::{NativeSyntheticTestRequest, run_native_synthetic_test};
 use crate::providers::router::{ChatMessage, Tier};
 use crate::scheduler::{
-    ActivityRecord, JobRunRecord, NotificationEventKind, RuntimeEvent, ScheduledJobView,
-    collect_scheduled_jobs, list_scheduled_job_views, recent_activity, record_activity,
-    record_job_run, tasks_today_count,
+    ActivityRecord, CalendarEventView, JobRunRecord, NotificationEventKind, RuntimeEvent,
+    ScheduledJobView, collect_scheduled_jobs, dispatch_calendar_reminder_if_allowed,
+    list_scheduled_job_views, recent_activity, record_activity, record_job_run, tasks_today_count,
 };
 use crate::storage::agent_store::{Agent, AgentRegistry};
 use crate::storage::sqlite::now_unix;
+use chrono::Timelike;
 use serde::Serialize;
+use serde_json::json;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +21,7 @@ pub struct OverviewSummary {
     pub agents_working: usize,
     pub pending_approvals: usize,
     pub scheduled_jobs: Vec<ScheduledJobView>,
+    pub upcoming_events: Vec<CalendarEventView>,
     pub recent_activity: Vec<ActivityRecord>,
     pub pending_approval_items: Vec<ApprovalRecord>,
 }
@@ -185,25 +188,74 @@ impl NexusRuntime {
         Ok(run)
     }
 
-    pub fn get_overview_summary(&self) -> Result<OverviewSummary, crate::NexusError> {
+    pub async fn fetch_upcoming_calendar_events(&self) -> Vec<CalendarEventView> {
+        let snapshot = self.refresh();
+        let Some(cal_cfg) = snapshot.config.config.mcp_servers.get("google-calendar") else {
+            return Vec::new();
+        };
+        if !cal_cfg.enabled || (!cal_cfg.synthetic && cal_cfg.command.as_deref().is_none_or(|c| c.trim().is_empty())) {
+            return Vec::new();
+        }
+        let Ok(res) = snapshot
+            .mcp
+            .call_tool("google-calendar", "list_events", json!({ "maxResults": 5 }), false)
+            .await
+        else {
+            return Vec::new();
+        };
+        let Some(events_val) = res.structured.as_ref().and_then(|s| s.get("events")) else {
+            return Vec::new();
+        };
+        serde_json::from_value::<Vec<CalendarEventView>>(events_val.clone()).unwrap_or_default()
+    }
+
+    pub async fn sync_calendar_reminders(&self) -> usize {
+        let cfg = self.reload();
+        let events = self.fetch_upcoming_calendar_events().await;
+        if events.is_empty() {
+            return 0;
+        }
+        let now = chrono::Local::now();
+        let mut dispatched = 0usize;
+        for event in &events {
+            if dispatch_calendar_reminder_if_allowed(
+                self.events.as_ref(),
+                &cfg.config.notifications,
+                event,
+                now.hour(),
+                now.minute(),
+            ) {
+                dispatched += 1;
+            }
+        }
+        dispatched
+    }
+
+    pub async fn get_overview_summary(&self) -> Result<OverviewSummary, crate::NexusError> {
         let cfg = self.reload();
         let (reg, _) = AgentRegistry::load_dir(&cfg.paths.agents_dir())?;
         let agents: Vec<Agent> = reg.list().cloned().collect();
 
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let tasks_today = tasks_today_count(&db)? + db.tasks_created_today_count()?;
-        let pending_items = db_list_approvals(&db, Some("pending"))?;
+        let (tasks_today, pending_items, scheduled_jobs, recent, active_tasks) = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let tasks_today = tasks_today_count(&db)? + db.tasks_created_today_count()?;
+            let pending_items = db_list_approvals(&db, Some("pending"))?;
+            let scheduled_jobs = list_scheduled_job_views(&db, &cfg.config, &agents)?;
+            let recent = recent_activity(&db, 12)?;
+            let active_tasks = db.active_tasks_count()?;
+            (tasks_today, pending_items, scheduled_jobs, recent, active_tasks)
+        };
+
         let pending_approvals = pending_items.len();
-        let scheduled_jobs = list_scheduled_job_views(&db, &cfg.config, &agents)?;
-        let recent = recent_activity(&db, 12)?;
-        let active_tasks = db.active_tasks_count()?;
         let agents_working = agents.iter().filter(|a| a.is_enabled()).count().max(active_tasks);
+        let upcoming_events = self.fetch_upcoming_calendar_events().await;
 
         Ok(OverviewSummary {
             tasks_today,
             agents_working,
             pending_approvals,
             scheduled_jobs,
+            upcoming_events,
             recent_activity: recent,
             pending_approval_items: pending_items,
         })
@@ -222,5 +274,51 @@ impl NexusRuntime {
             .find(|j| j.id == job_id.trim())
             .ok_or_else(|| format!("scheduled job `{job_id}` not found"))?;
         self.execute_scheduled_job(job).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{NexusPaths, update_mcp_server_in_file};
+    use crate::scheduler::EventEmitter;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct TestEvents(Mutex<Vec<(String, String)>>);
+
+    impl EventEmitter for TestEvents {
+        fn emit(&self, _event: RuntimeEvent<'_>) {}
+        fn notify(&self, title: &str, body: &str) -> Result<(), String> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((title.to_string(), body.to_string()));
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn overview_summary_includes_upcoming_calendar_events_when_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        let events = Arc::new(TestEvents::default());
+        let runtime = NexusRuntime::at(paths.clone(), events).unwrap();
+
+        let summary = runtime.get_overview_summary().await.unwrap();
+        assert!(!summary.upcoming_events.is_empty());
+        assert_eq!(summary.upcoming_events[0].source, "google-calendar");
+
+        let mut cal = runtime
+            .current_config()
+            .mcp_servers
+            .get("google-calendar")
+            .cloned()
+            .unwrap();
+        cal.enabled = false;
+        update_mcp_server_in_file(&paths.config_file(), "google-calendar", &cal).unwrap();
+
+        let disabled_summary = runtime.get_overview_summary().await.unwrap();
+        assert!(disabled_summary.upcoming_events.is_empty());
     }
 }

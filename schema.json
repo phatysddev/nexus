@@ -70,6 +70,37 @@
           },
           "synthetic": true
         },
+        "google-calendar": {
+          "defaultPermission": "ask",
+          "description": "Inspect upcoming events and free slots for Overview reminders; governed event writes.",
+          "enabled": true,
+          "label": "Google Calendar",
+          "permissions": {
+            "create_event": "ask",
+            "delete_event": "deny",
+            "find_free_slots": "allow",
+            "get_event": "allow",
+            "list_events": "allow",
+            "update_event": "ask"
+          },
+          "synthetic": true
+        },
+        "google-drive": {
+          "defaultPermission": "ask",
+          "description": "Search, read metadata, and export text from Drive files; governed uploads and sharing.",
+          "enabled": true,
+          "label": "Google Drive",
+          "permissions": {
+            "delete_file": "deny",
+            "export_text": "allow",
+            "read_file_metadata": "allow",
+            "search_files": "allow",
+            "share_file": "ask",
+            "update_file": "ask",
+            "upload_file": "ask"
+          },
+          "synthetic": true
+        },
         "google-sheets": {
           "defaultPermission": "ask",
           "description": "Append structured rows and update spreadsheets for reports and audits.",

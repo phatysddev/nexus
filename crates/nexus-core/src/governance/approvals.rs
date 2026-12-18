@@ -62,6 +62,76 @@ pub fn classify_tool_approval(
                 RiskLevel::Medium,
             )
         }
+        ("google-drive", "upload_file") => {
+            let name = args
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("untitled-file");
+            let folder = args
+                .get("folder")
+                .and_then(Value::as_str)
+                .unwrap_or("My Drive");
+            (
+                "Upload file to Google Drive".into(),
+                format!("Google Drive · {folder}/{name}"),
+                RiskLevel::High,
+            )
+        }
+        ("google-drive", "update_file") => {
+            let target = args
+                .get("name")
+                .and_then(Value::as_str)
+                .or_else(|| args.get("fileId").and_then(Value::as_str))
+                .unwrap_or("file");
+            (
+                "Update file in Google Drive".into(),
+                format!("Google Drive · {target}"),
+                RiskLevel::High,
+            )
+        }
+        ("google-drive", "share_file") => {
+            let target = args
+                .get("name")
+                .and_then(Value::as_str)
+                .or_else(|| args.get("fileId").and_then(Value::as_str))
+                .unwrap_or("file");
+            let recipient = args
+                .get("email")
+                .and_then(Value::as_str)
+                .unwrap_or("recipient");
+            (
+                "Share Google Drive file".into(),
+                format!("Google Drive · {target} -> {recipient}"),
+                RiskLevel::High,
+            )
+        }
+        ("google-calendar", "create_event") => {
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Untitled Event");
+            let start = args
+                .get("start")
+                .and_then(Value::as_str)
+                .unwrap_or("scheduled");
+            (
+                "Create Google Calendar event".into(),
+                format!("Google Calendar · {title} ({start})"),
+                RiskLevel::Medium,
+            )
+        }
+        ("google-calendar", "update_event") => {
+            let target = args
+                .get("title")
+                .and_then(Value::as_str)
+                .or_else(|| args.get("eventId").and_then(Value::as_str))
+                .unwrap_or("event");
+            (
+                "Update Google Calendar event".into(),
+                format!("Google Calendar · {target}"),
+                RiskLevel::Medium,
+            )
+        }
         _ => (
             format!("Execute {server_id}:{tool_name}"),
             format!("MCP · {server_id}"),
@@ -70,22 +140,110 @@ pub fn classify_tool_approval(
     }
 }
 
+fn is_sensitive_arg_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "token"
+            | "accesstoken"
+            | "access_token"
+            | "refreshtoken"
+            | "refresh_token"
+            | "apikey"
+            | "api_key"
+            | "secret"
+            | "authorization"
+            | "password"
+            | "credentials"
+    )
+}
+
+fn format_preview_value(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|x| x.as_str().map(str::to_string))
+            .collect::<Vec<_>>()
+            .join(", "),
+        other => other.to_string(),
+    }
+}
+
 /// Builds a redacted JSON payload storing the raw `arguments` for execution and
 /// structured preview rows/fields for the Approvals inspector table.
 pub fn build_approval_payload(server_id: &str, tool_name: &str, args: &Value) -> String {
-    let preview_rows: Vec<Value> =
-        if let Some(values) = args.get("values").and_then(Value::as_array) {
-            values.clone()
-        } else if let Some(obj) = args.as_object() {
-            obj.iter().map(|(k, v)| json!([k, v.to_string()])).collect()
-        } else {
-            Vec::new()
-        };
+    let preview_rows: Vec<Value> = match (server_id, tool_name) {
+        ("google-calendar", "create_event" | "update_event") => {
+            let fields = [
+                ("title", "Title"),
+                ("start", "Start"),
+                ("end", "End"),
+                ("attendees", "Attendees"),
+                ("location", "Location"),
+                ("calendar", "Calendar"),
+                ("eventId", "Event ID"),
+            ];
+            let mut rows = Vec::new();
+            for (key, label) in fields {
+                if let Some(val) = args.get(key).filter(|v| !v.is_null()) {
+                    let rendered = format_preview_value(val);
+                    if !rendered.is_empty() {
+                        rows.push(json!([label, rendered]));
+                    }
+                }
+            }
+            rows
+        }
+        ("google-drive", "upload_file" | "update_file" | "share_file") => {
+            let fields = [
+                ("name", "File Name"),
+                ("folder", "Destination"),
+                ("fileId", "File ID"),
+                ("mimeType", "MIME Type"),
+                ("email", "Share With"),
+                ("role", "Role"),
+            ];
+            let mut rows = Vec::new();
+            for (key, label) in fields {
+                if let Some(val) = args.get(key).filter(|v| !v.is_null()) {
+                    let rendered = format_preview_value(val);
+                    if !rendered.is_empty() {
+                        rows.push(json!([label, rendered]));
+                    }
+                }
+            }
+            rows
+        }
+        _ => {
+            if let Some(values) = args.get("values").and_then(Value::as_array) {
+                values.clone()
+            } else if let Some(obj) = args.as_object() {
+                obj.iter()
+                    .filter(|(k, _)| !is_sensitive_arg_key(k))
+                    .map(|(k, v)| json!([k, format_preview_value(v)]))
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        }
+    };
+
+    let sanitized_args = if let Some(obj) = args.as_object() {
+        let filtered: serde_json::Map<String, Value> = obj
+            .iter()
+            .filter(|(k, _)| !is_sensitive_arg_key(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        Value::Object(filtered)
+    } else {
+        args.clone()
+    };
 
     let payload = json!({
         "serverId": server_id,
         "toolName": tool_name,
-        "arguments": args,
+        "arguments": sanitized_args,
         "previewRows": preview_rows,
         "excludedSecrets": ["API keys", "OAuth tokens", "auth.json"],
     });
@@ -378,5 +536,101 @@ mod tests {
         let logs = recent_audit_logs(&guard, 10).unwrap();
         assert_eq!(logs.len(), 1);
         assert_eq!(logs[0].outcome, "denied");
+    }
+
+    #[tokio::test]
+    async fn drive_and_calendar_approvals_preview_and_execute_without_leaking_credentials() {
+        let (cal_label, cal_dest, cal_risk) = classify_tool_approval(
+            "google-calendar",
+            "create_event",
+            &json!({
+                "title": "v0.4 Release Review",
+                "start": "2026-12-20T14:00:00+07:00",
+                "end": "2026-12-20T14:30:00+07:00",
+                "attendees": ["alex@nexus.local", "maya@nexus.local"]
+            }),
+        );
+        assert_eq!(cal_label, "Create Google Calendar event");
+        assert!(cal_dest.contains("v0.4 Release Review"));
+        assert_eq!(cal_risk, RiskLevel::Medium);
+
+        let cal_payload = build_approval_payload(
+            "google-calendar",
+            "create_event",
+            &json!({
+                "title": "v0.4 Release Review",
+                "start": "2026-12-20T14:00:00+07:00",
+                "end": "2026-12-20T14:30:00+07:00",
+                "attendees": ["alex@nexus.local", "maya@nexus.local"],
+                "accessToken": "ya29.secret_oauth_token",
+                "apiKey": "sk-secret123456789"
+            }),
+        );
+        assert!(!cal_payload.contains("ya29.secret"));
+        assert!(!cal_payload.contains("sk-secret"));
+        let cal_json: Value = serde_json::from_str(&cal_payload).unwrap();
+        assert_eq!(cal_json["previewRows"][0], json!(["Title", "v0.4 Release Review"]));
+        assert_eq!(
+            cal_json["previewRows"][3],
+            json!(["Attendees", "alex@nexus.local, maya@nexus.local"])
+        );
+
+        let (drv_label, drv_dest, drv_risk) = classify_tool_approval(
+            "google-drive",
+            "upload_file",
+            &json!({
+                "name": "release-notes.md",
+                "folder": "NEXUS/Releases",
+                "content": "# v0.4.0"
+            }),
+        );
+        assert_eq!(drv_label, "Upload file to Google Drive");
+        assert_eq!(drv_dest, "Google Drive · NEXUS/Releases/release-notes.md");
+        assert_eq!(drv_risk, RiskLevel::High);
+
+        let drv_payload = build_approval_payload(
+            "google-drive",
+            "upload_file",
+            &json!({
+                "name": "release-notes.md",
+                "folder": "NEXUS/Releases",
+                "content": "# v0.4.0",
+                "token": "AIzaSySecret12345678"
+            }),
+        );
+        assert!(!drv_payload.contains("AIzaSySecret"));
+        let drv_json: Value = serde_json::from_str(&drv_payload).unwrap();
+        assert_eq!(drv_json["previewRows"][0], json!(["File Name", "release-notes.md"]));
+        assert_eq!(drv_json["previewRows"][1], json!(["Destination", "NEXUS/Releases"]));
+
+        let db = Mutex::new(Database::open_in_memory().unwrap());
+        let created = {
+            let guard = db.lock().unwrap();
+            create_approval(
+                &guard,
+                NewApproval {
+                    run_id: "Run #0099".into(),
+                    agent_id: "calendar-assistant".into(),
+                    project_name: "Personal Workspace".into(),
+                    server_id: "google-calendar".into(),
+                    tool_name: "create_event".into(),
+                    action_label: cal_label,
+                    destination: cal_dest,
+                    risk_level: cal_risk,
+                    payload_json: cal_payload,
+                },
+            )
+            .unwrap()
+        };
+
+        let mcp = McpManager::from_config(&NexusConfig::default());
+        let res = resolve_and_execute_approval(&db, &mcp, created.id, ApprovalDecision::ApproveOnce)
+            .await
+            .unwrap();
+        assert!(res.executed);
+        assert_eq!(
+            res.tool_result.unwrap().structured.unwrap()["status"],
+            "confirmed"
+        );
     }
 }

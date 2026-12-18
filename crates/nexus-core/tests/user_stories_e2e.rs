@@ -160,6 +160,7 @@ async fn story1_my_subscription_reads_receipts_and_pauses_sheets_at_approval_gat
             prompt: "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่? แล้วบันทึกเข้า Google Sheets".into(),
             history: Vec::<ChatMessage>::new(),
             temporary: false,
+            ..Default::default()
         })
         .await
         .unwrap();

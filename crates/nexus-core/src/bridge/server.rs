@@ -1,7 +1,9 @@
 use std::fs;
 use std::net::SocketAddr;
+use std::path::Path as FsPath;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -18,9 +20,15 @@ use crate::db::Database;
 use crate::domain::approval::{NewApproval, RiskLevel};
 use crate::domain::task::{TaskLogEvent, TaskStatus};
 use crate::governance::approvals::{build_approval_payload, create_approval};
+use crate::governance::limits::EmergencyStopReport;
 use crate::redact::redact;
-use crate::scheduler::{EventEmitter, RuntimeEvent};
+use crate::scheduler::{EventEmitter, RuntimeEvent, record_activity};
 use crate::storage::sqlite::now_unix;
+
+pub const BRIDGE_INFO_FILE: &str = "bridge.json";
+
+pub type EmergencyStopHandler =
+    Arc<dyn Fn() -> Result<EmergencyStopReport, crate::NexusError> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct BridgeState {
@@ -28,6 +36,7 @@ pub struct BridgeState {
     pub db: Arc<Mutex<Database>>,
     pub artifacts_dir: PathBuf,
     pub events: Arc<dyn EventEmitter>,
+    pub on_emergency_stop: Option<EmergencyStopHandler>,
 }
 
 /// Handle to a running localhost-only (`127.0.0.1`) Axum bridge server.
@@ -273,12 +282,148 @@ async fn post_artifact(
     }))
 }
 
+async fn post_emergency_stop(
+    State(state): State<BridgeState>,
+    headers: HeaderMap,
+) -> Result<Json<EmergencyStopReport>, Response> {
+    authorize(&headers, &state.token)?;
+    if let Some(ref handler) = state.on_emergency_stop {
+        let report = handler().map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": redact(&e.to_string()) })),
+            )
+                .into_response()
+        })?;
+        return Ok(Json(report));
+    }
+
+    let now = now_unix();
+    let mut cancelled_tasks = 0usize;
+    let mut updated_tasks = Vec::new();
+    {
+        let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = db.interrupt_trees();
+        let tasks = db.list_tasks().map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": redact(&e.to_string()) })),
+            )
+                .into_response()
+        })?;
+        for task in tasks {
+            if task.status == TaskStatus::InProgress
+                && let Ok(Some(updated)) = db.update_task_status(
+                    &task.id,
+                    TaskStatus::Cancelled,
+                    Some(now),
+                    Some("Interrupted via local bridge Emergency Stop."),
+                )
+            {
+                cancelled_tasks += 1;
+                updated_tasks.push(updated);
+            }
+        }
+        let detail = format!(
+            "Bridge Emergency Stop triggered: cancelled {cancelled_tasks} task(s)."
+        );
+        let _ = record_activity(
+            &db,
+            "emergency_stop",
+            "nexus-bridge",
+            "Global Emergency Stop",
+            &detail,
+            "cancelled",
+        );
+    }
+
+    for t in &updated_tasks {
+        state.events.emit(RuntimeEvent::TaskUpdated(t));
+    }
+    let report = EmergencyStopReport {
+        cancelled_tasks,
+        killed_processes: 0,
+        ts: now,
+        message: format!(
+            "Emergency Stop executed via bridge: cancelled {cancelled_tasks} active task(s)."
+        ),
+    };
+    state.events.emit(RuntimeEvent::EmergencyStopped(&report));
+    state.events.emit(RuntimeEvent::ActivityUpdated);
+    Ok(Json(report))
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BridgeConnectionInfo {
+    addr: String,
+    token: String,
+}
+
+pub fn write_bridge_info(config_dir: &FsPath, addr: &str, token: &str) {
+    let path = config_dir.join(BRIDGE_INFO_FILE);
+    let payload = json!({ "addr": addr, "token": token });
+    let Ok(bytes) = serde_json::to_vec_pretty(&payload) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    if let Ok(mut file) = opts.open(&path) {
+        use std::io::Write;
+        let _ = file.write_all(&bytes);
+    }
+}
+
+pub fn remove_bridge_info(config_dir: &FsPath) {
+    let path = config_dir.join(BRIDGE_INFO_FILE);
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Attempts to notify a running local Axum bridge (discovered via `<config_dir>/bridge.json`)
+/// to execute an emergency stop. Returns `None` if no bridge is reachable.
+pub async fn notify_running_bridge_emergency_stop(
+    config_dir: &FsPath,
+) -> Option<EmergencyStopReport> {
+    let path = config_dir.join(BRIDGE_INFO_FILE);
+    let raw = fs::read_to_string(path).ok()?;
+    let info: BridgeConnectionInfo = serde_json::from_str(&raw).ok()?;
+    if info.addr.trim().is_empty() || info.token.trim().is_empty() {
+        return None;
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .ok()?;
+    let url = format!("http://{}/v1/emergency-stop", info.addr.trim());
+    let resp = client
+        .post(url)
+        .bearer_auth(info.token.trim())
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    resp.json::<EmergencyStopReport>().await.ok()
+}
+
 pub fn build_bridge_router(state: BridgeState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/v1/tasks/assigned", get(assigned_tasks))
         .route("/v1/tasks/{id}/progress", post(post_progress))
         .route("/v1/tasks/{id}/artifacts", post(post_artifact))
+        .route("/v1/emergency-stop", post(post_emergency_stop))
         .with_state(state)
 }
 
@@ -288,6 +433,18 @@ pub async fn start_bridge_server(
     db: Arc<Mutex<Database>>,
     artifacts_dir: PathBuf,
     events: Arc<dyn EventEmitter>,
+) -> std::io::Result<BridgeHandle> {
+    start_bridge_server_with_stop(port, db, artifacts_dir, events, None).await
+}
+
+/// Starts the localhost-only (`127.0.0.1`) Axum bridge server with an optional
+/// runtime emergency-stop handler.
+pub async fn start_bridge_server_with_stop(
+    port: u16,
+    db: Arc<Mutex<Database>>,
+    artifacts_dir: PathBuf,
+    events: Arc<dyn EventEmitter>,
+    on_emergency_stop: Option<EmergencyStopHandler>,
 ) -> std::io::Result<BridgeHandle> {
     let bind_addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = TcpListener::bind(bind_addr).await?;
@@ -300,6 +457,7 @@ pub async fn start_bridge_server(
         db,
         artifacts_dir,
         events,
+        on_emergency_stop,
     });
 
     let signal = shutdown.clone();
@@ -396,6 +554,24 @@ mod tests {
         .unwrap();
         assert_eq!(approvals.len(), 1);
         assert_eq!(approvals[0].risk_level, RiskLevel::High);
+
+        // Unauthorized emergency-stop rejected; authorized succeeds
+        let unauth_stop = client
+            .post(format!("{base}/v1/emergency-stop"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_stop.status().as_u16(), 401);
+
+        let ok_stop = client
+            .post(format!("{base}/v1/emergency-stop"))
+            .bearer_auth(&handle.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_stop.status().as_u16(), 200);
+        let report: EmergencyStopReport = ok_stop.json().await.unwrap();
+        assert!(report.message.contains("Emergency Stop"));
 
         handle.shutdown();
     }

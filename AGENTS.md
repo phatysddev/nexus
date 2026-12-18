@@ -76,6 +76,11 @@ In `apps/desktop/src-tauri/src/`, `lib.rs` wires plugins, startup and command re
 
 Future CLI and Axum hosts should share the runtime and supply their own event adapters. Keep external process supervision, workspace isolation, task coordination and emergency-stop orchestration in core. A cooperative stop signal alone does not terminate subprocesses or revoke grants.
 
+### Headless CLI (`apps/cli` — `nexus-cli`)
+- `apps/cli` produces the `nexus` binary and depends **only** on `nexus-core`, `clap` (derive), `tokio`, and `serde_json` — never add `tauri` or UI dependencies.
+- Reuse `NexusRuntime::initialize` with a no-op `EventEmitter`, share the exact same XDG config (`config.jsonc`, `auth.json`), SQLite DB, Personal Brain, MCP client, and Approval Gate as the desktop shell, and pass all stdout/stderr output through `nexus_core::redact::redact`.
+- Keep `apps/cli/src/` modular (`cli.rs`, `commands.rs`, `output.rs`, `main.rs`), support `--json` across subcommands, and cover CLI behavior with integration tests in `apps/cli/tests/` using `tempfile` and `NEXUS_CONFIG_DIR`.
+
 ## 6. Desktop frontend boundaries
 
 Read `docs/DESIGN.md` before changing desktop UI. Under `apps/desktop/src/`, keep the Dark Calm Obsidian tokens in `styles/tokens.css` and global styles in `styles/index.css`.

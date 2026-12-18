@@ -1,0 +1,534 @@
+use nexus_core::NexusRuntime;
+use nexus_core::bridge::notify_running_bridge_emergency_stop;
+use nexus_core::domain::agent::ExternalAdapterKind;
+use nexus_core::domain::brain::BrainScope;
+use nexus_core::domain::usage::BudgetLevel;
+use nexus_core::orchestrator::worktree::Strategy;
+use nexus_core::providers::router::ChatMessage;
+use nexus_core::services::{ChatInput, RunAgentInput, SearchBrainInput};
+use serde_json::{Value, json};
+
+use crate::cli::{
+    AgentsCommand, ApprovalsCommand, BrainCommand, BrainScopeArg, ChatArgs, Command,
+    WorktreeStrategyArg,
+};
+use crate::output::{print_json, print_redacted};
+
+pub async fn dispatch(runtime: &NexusRuntime, command: Command, as_json: bool) -> Result<(), String> {
+    match command {
+        Command::Status => run_status(runtime, as_json).await,
+        Command::Budget => run_budget(runtime, as_json),
+        Command::Chat(args) => run_chat(runtime, args, as_json).await,
+        Command::Brain(args) => match args.command {
+            BrainCommand::Search {
+                query,
+                scope,
+                top_k,
+            } => run_brain_search(runtime, query, scope, top_k, as_json).await,
+            BrainCommand::Reindex => run_brain_reindex(runtime, as_json).await,
+        },
+        Command::Agents(args) => match args.command {
+            AgentsCommand::List => run_agents_list(runtime, as_json),
+            AgentsCommand::Detect => run_agents_detect(runtime, as_json).await,
+        },
+        Command::Approvals(args) => match args.command {
+            ApprovalsCommand::List { status } => run_approvals_list(runtime, status, as_json),
+            ApprovalsCommand::Show { id } => run_approvals_show(runtime, id, as_json),
+            ApprovalsCommand::Approve {
+                id,
+                strategy,
+                scoped,
+            } => run_approvals_approve(runtime, id, strategy, scoped, as_json).await,
+            ApprovalsCommand::Deny { id } => run_approvals_deny(runtime, id, as_json).await,
+        },
+        Command::Stop => run_stop(runtime, as_json).await,
+    }
+}
+
+async fn run_status(runtime: &NexusRuntime, as_json: bool) -> Result<(), String> {
+    let providers = runtime.get_providers_status().map_err(|e| e.to_string())?;
+    let rt_status = runtime.get_runtime_status().map_err(|e| e.to_string())?;
+    let pending_approvals = runtime
+        .get_pending_approval_count()
+        .map_err(|e| e.to_string())?;
+    let worktrees = runtime.list_worktrees().map_err(|e| e.to_string())?;
+    let ollama = runtime.list_ollama_models().await.ok();
+
+    if as_json {
+        return print_json(&json!({
+            "version": nexus_core::VERSION,
+            "configDir": providers.config_dir,
+            "configPath": providers.config_path,
+            "authExists": providers.auth_exists,
+            "authPermissionsOk": providers.auth_permissions_ok,
+            "runtime": rt_status,
+            "privacy": providers.privacy,
+            "providers": providers.providers,
+            "ollama": ollama,
+            "pendingApprovals": pending_approvals,
+            "activeWorktrees": worktrees,
+        }));
+    }
+
+    print_redacted(&format!("NEXUS v{} — Status", nexus_core::VERSION));
+    print_redacted(&format!("Config Path: {}", providers.config_path));
+    print_redacted(&format!(
+        "Runtime: {} (active tasks: {}, local-only: {})",
+        if rt_status.running { "healthy" } else { "stopped" },
+        rt_status.active_tasks,
+        providers.privacy.is_local_only_enforced()
+    ));
+    print_redacted(&format!("Pending Approvals: {pending_approvals}"));
+    print_redacted(&format!("Active Worktrees: {}", worktrees.len()));
+
+    print_redacted("\nProviders:");
+    for p in &providers.providers {
+        if p.id == "ollama" {
+            let detail = match &ollama {
+                Some(o) if o.available => format!("online ({} models at {})", o.models.len(), o.base_url),
+                Some(o) => format!("offline ({})", o.message),
+                None => p.status.clone(),
+            };
+            print_redacted(&format!("  - {} ({}): {}", p.label, p.id, detail));
+        } else {
+            let key_info = p
+                .key_source
+                .as_deref()
+                .map(|s| format!("via {s}"))
+                .unwrap_or_else(|| "no key".to_string());
+            print_redacted(&format!("  - {} ({}): {} [{}]", p.label, p.id, p.status, key_info));
+        }
+    }
+
+    if !worktrees.is_empty() {
+        print_redacted("\nWorktrees:");
+        for w in &worktrees {
+            print_redacted(&format!(
+                "  - {} [{}] branch={} (+{}/-{})",
+                w.run_id, w.status, w.branch_name, w.insertions, w.deletions
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn budget_level_label(level: BudgetLevel) -> &'static str {
+    match level {
+        BudgetLevel::Normal => "normal",
+        BudgetLevel::Downgrade => "auto-downgrade (planning -> primary)",
+        BudgetLevel::Pause => "paused (chat -> triage)",
+        BudgetLevel::Exhausted => "exhausted",
+    }
+}
+
+fn run_budget(runtime: &NexusRuntime, as_json: bool) -> Result<(), String> {
+    let items = runtime.get_budget_status().map_err(|e| e.to_string())?;
+    if as_json {
+        let enriched: Vec<Value> = items
+            .iter()
+            .map(|b| {
+                let remaining = b.cap_usd.map(|cap| (cap - b.spent_usd).max(0.0));
+                json!({
+                    "provider": b.provider,
+                    "month": b.month,
+                    "spentUsd": b.spent_usd,
+                    "capUsd": b.cap_usd,
+                    "remainingUsd": remaining,
+                    "percentage": b.percentage(),
+                    "fraction": b.fraction,
+                    "level": b.level,
+                    "statusLabel": budget_level_label(b.level),
+                })
+            })
+            .collect();
+        return print_json(&json!({ "budgets": enriched }));
+    }
+
+    print_redacted("Monthly Provider Budgets:");
+    for b in &items {
+        let cap_str = b
+            .cap_usd
+            .map(|c| format!("${c:.2}"))
+            .unwrap_or_else(|| "uncapped".into());
+        let rem_str = b
+            .cap_usd
+            .map(|c| format!("${:.2}", (c - b.spent_usd).max(0.0)))
+            .unwrap_or_else(|| "n/a".into());
+        print_redacted(&format!(
+            "  - {} ({}): ${:.4} / {} ({:.1}%) · remaining {} · {}",
+            b.provider,
+            b.month,
+            b.spent_usd,
+            cap_str,
+            b.percentage(),
+            rem_str,
+            budget_level_label(b.level)
+        ));
+    }
+    Ok(())
+}
+
+async fn run_chat(runtime: &NexusRuntime, args: ChatArgs, as_json: bool) -> Result<(), String> {
+    let conv_id = if args.temp {
+        "cli-temp".to_string()
+    } else {
+        "cli-default".to_string()
+    };
+
+    if let Some(agent_name) = args.agent {
+        let res = runtime
+            .run_agent(RunAgentInput {
+                conversation_id: conv_id,
+                agent_name,
+                prompt: args.prompt,
+                history: Vec::new(),
+                temporary: args.temp,
+                model: args.model,
+                local_only: args.local_only,
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+
+        if as_json {
+            return print_json(&json!(res));
+        }
+
+        print_redacted(&res.content);
+        if let Some(path) = &res.artifact_path {
+            print_redacted(&format!("\n[artifact] {path}"));
+        }
+        if !res.pending_approvals.is_empty() {
+            print_redacted(&format!(
+                "\n[approvals] {} action(s) paused for approval (run `nexus approvals list`):",
+                res.pending_approvals.len()
+            ));
+            for a in &res.pending_approvals {
+                print_redacted(&format!("  #{} {} -> {}", a.id, a.action_label, a.destination));
+            }
+        }
+        print_redacted(&format!(
+            "\n[{}] cost=${:.6} tokens=in:{} cached:{} out:{}",
+            res.model, res.cost_usd, res.input_tokens, res.cached_tokens, res.output_tokens
+        ));
+        return Ok(());
+    }
+
+    let res = runtime
+        .chat(ChatInput {
+            conversation_id: conv_id,
+            messages: vec![ChatMessage::user(args.prompt)],
+            tier: None,
+            model: args.model,
+            temporary: args.temp,
+            local_only: args.local_only,
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if as_json {
+        return print_json(&json!(res));
+    }
+
+    print_redacted(&res.content);
+    print_redacted(&format!(
+        "\n[{}] cost=${:.6} tokens=in:{} cached:{} out:{}",
+        res.model, res.cost_usd, res.input_tokens, res.cached_tokens, res.output_tokens
+    ));
+    Ok(())
+}
+
+async fn run_brain_search(
+    runtime: &NexusRuntime,
+    query: String,
+    scope: Option<BrainScopeArg>,
+    top_k: usize,
+    as_json: bool,
+) -> Result<(), String> {
+    let scopes = scope.map(|s| {
+        vec![match s {
+            BrainScopeArg::Personal => BrainScope::Personal,
+            BrainScopeArg::Agents => BrainScope::Agents,
+            BrainScopeArg::Projects => BrainScope::Projects,
+        }]
+    });
+    let hits = runtime
+        .search_brain(SearchBrainInput {
+            query: query.clone(),
+            scopes,
+            top_k: Some(top_k),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if as_json {
+        return print_json(&json!({ "query": query, "hits": hits }));
+    }
+
+    if hits.is_empty() {
+        print_redacted(&format!("No Personal Brain matches for \"{query}\"."));
+        return Ok(());
+    }
+
+    for (idx, hit) in hits.iter().enumerate() {
+        print_redacted(&format!(
+            "{}. [{}] {} — {} (score={:.3}, mode={:?})",
+            idx + 1,
+            hit.scope.dir_name(),
+            hit.file_path,
+            hit.heading,
+            hit.score,
+            hit.match_mode
+        ));
+        print_redacted(&format!("   {}", hit.snippet.trim()));
+    }
+    Ok(())
+}
+
+async fn run_brain_reindex(runtime: &NexusRuntime, as_json: bool) -> Result<(), String> {
+    let report = runtime.reindex_brain().await.map_err(|e| e.to_string())?;
+    if as_json {
+        return print_json(&json!(report));
+    }
+
+    print_redacted(&format!(
+        "Brain reindex complete: scanned={} updated={} removed={} chunks={} (source={})",
+        report.files_scanned,
+        report.files_updated,
+        report.files_removed,
+        report.chunks_indexed,
+        report.status.active_source
+    ));
+    Ok(())
+}
+
+fn run_agents_list(runtime: &NexusRuntime, as_json: bool) -> Result<(), String> {
+    let agents = runtime.list_agents().map_err(|e| e.to_string())?;
+    if as_json {
+        return print_json(&json!({ "agents": agents }));
+    }
+
+    if agents.is_empty() {
+        print_redacted("No agents configured.");
+        return Ok(());
+    }
+
+    for a in &agents {
+        let model_or_adapter = a
+            .adapter
+            .map(|ad| format!("adapter={}", ad.as_str()))
+            .or_else(|| a.model.as_deref().map(|m| format!("model={m}")))
+            .unwrap_or_else(|| "default".into());
+        print_redacted(&format!(
+            "  - @{} [{} | {} | {}] — {}",
+            a.name,
+            a.archetype,
+            if a.enabled { "enabled" } else { "disabled" },
+            model_or_adapter,
+            a.description
+        ));
+    }
+    Ok(())
+}
+
+async fn run_agents_detect(runtime: &NexusRuntime, as_json: bool) -> Result<(), String> {
+    let kinds = [
+        ExternalAdapterKind::Codex,
+        ExternalAdapterKind::ClaudeCode,
+        ExternalAdapterKind::Antigravity,
+    ];
+    let mut results = Vec::with_capacity(kinds.len());
+    for kind in kinds {
+        let det = runtime
+            .detect_external_adapter(kind, None, false)
+            .await
+            .map_err(|e| e.to_string())?;
+        results.push(det);
+    }
+
+    if as_json {
+        return print_json(&json!({ "adapters": results }));
+    }
+
+    print_redacted("External Coding Agent Detection:");
+    for r in &results {
+        let path = r.executable_path.as_deref().unwrap_or("-");
+        let ver = r.version.as_deref().unwrap_or("-");
+        print_redacted(&format!(
+            "  - {} ({}): installed={} path={} version={} auth={} — {}",
+            r.adapter.display_name(),
+            r.adapter.as_str(),
+            r.installed,
+            path,
+            ver,
+            r.auth_status,
+            r.message
+        ));
+    }
+    Ok(())
+}
+
+fn run_approvals_list(runtime: &NexusRuntime, status: String, as_json: bool) -> Result<(), String> {
+    let filter = match status.trim().to_ascii_lowercase().as_str() {
+        "all" => None,
+        "history" => Some("history".to_string()),
+        _ => Some("pending".to_string()),
+    };
+    let items = runtime.list_approvals(filter).map_err(|e| e.to_string())?;
+    if as_json {
+        return print_json(&json!({ "approvals": items }));
+    }
+
+    if items.is_empty() {
+        print_redacted(&format!("No approvals matching status `{status}`."));
+        return Ok(());
+    }
+
+    for a in &items {
+        print_redacted(&format!(
+            "  #{} [{} | {}] {} -> {} (agent=@{}, run={})",
+            a.id,
+            a.status.as_str(),
+            a.risk_level.as_str(),
+            a.action_label,
+            a.destination,
+            a.agent_id,
+            a.run_id
+        ));
+    }
+    Ok(())
+}
+
+fn run_approvals_show(runtime: &NexusRuntime, id: i64, as_json: bool) -> Result<(), String> {
+    let items = runtime.list_approvals(None).map_err(|e| e.to_string())?;
+    let record = items
+        .into_iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| format!("approval #{id} not found"))?;
+    let parsed_payload: Value =
+        serde_json::from_str(&record.payload_json).unwrap_or_else(|_| json!({}));
+
+    if as_json {
+        return print_json(&json!({
+            "approval": record,
+            "payload": parsed_payload,
+        }));
+    }
+
+    print_redacted(&format!(
+        "Approval #{} [{} | {}]",
+        record.id,
+        record.status.as_str(),
+        record.risk_level.as_str()
+    ));
+    print_redacted(&format!("  Action:      {}", record.action_label));
+    print_redacted(&format!("  Destination: {}", record.destination));
+    print_redacted(&format!(
+        "  Agent / Run: @{} ({})",
+        record.agent_id, record.run_id
+    ));
+    print_redacted(&format!(
+        "  Tool:        {}:{}",
+        record.server_id, record.tool_name
+    ));
+
+    if record.server_id == "worktree" && record.tool_name == "git_diff" {
+        if let Some(files) = parsed_payload.get("files").and_then(Value::as_array) {
+            print_redacted(&format!("\nChanged Files ({}):", files.len()));
+            for f in files {
+                let path = f.get("path").and_then(Value::as_str).unwrap_or("?");
+                let status = f.get("status").and_then(Value::as_str).unwrap_or("?");
+                let ins = f.get("insertions").and_then(Value::as_u64).unwrap_or(0);
+                let del = f.get("deletions").and_then(Value::as_u64).unwrap_or(0);
+                print_redacted(&format!("  - [{status}] {path} (+{ins}/-{del})"));
+            }
+        }
+        if let Some(preview) = parsed_payload.get("preview").and_then(Value::as_str) {
+            print_redacted("\nGit Diff Preview:");
+            print_redacted(preview);
+        }
+    } else if let Some(rows) = parsed_payload.get("previewRows").and_then(Value::as_array) {
+        print_redacted("\nDATA PREVIEW:");
+        for row in rows {
+            if let Some(cols) = row.as_array() {
+                let cells: Vec<String> = cols
+                    .iter()
+                    .map(|c| c.as_str().map(str::to_string).unwrap_or_else(|| c.to_string()))
+                    .collect();
+                print_redacted(&format!("  {}", cells.join(" | ")));
+            } else {
+                print_redacted(&format!("  {row}"));
+            }
+        }
+    } else {
+        print_redacted(&format!("\nPayload:\n{}", record.payload_json));
+    }
+    Ok(())
+}
+
+async fn run_approvals_approve(
+    runtime: &NexusRuntime,
+    id: i64,
+    strategy: Option<WorktreeStrategyArg>,
+    scoped: bool,
+    as_json: bool,
+) -> Result<(), String> {
+    let decision = if scoped {
+        "approve_scoped"
+    } else {
+        "approve_once"
+    };
+    let mapped_strategy = strategy.map(|s| match s {
+        WorktreeStrategyArg::KeepBranch => Strategy::KeepBranch,
+        WorktreeStrategyArg::ApplyPatch => Strategy::ApplyPatch,
+    });
+    let res = runtime
+        .resolve_approval_with_strategy(id, decision.to_string(), mapped_strategy)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if as_json {
+        return print_json(&json!(res));
+    }
+
+    print_redacted(&format!(
+        "Approval #{}: {} (executed={})",
+        res.approval.id, res.execution_outcome, res.executed
+    ));
+    Ok(())
+}
+
+async fn run_approvals_deny(
+    runtime: &NexusRuntime,
+    id: i64,
+    as_json: bool,
+) -> Result<(), String> {
+    let res = runtime
+        .resolve_approval_with_strategy(id, "deny".to_string(), None)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if as_json {
+        return print_json(&json!(res));
+    }
+
+    print_redacted(&format!(
+        "Approval #{}: {}",
+        res.approval.id, res.execution_outcome
+    ));
+    Ok(())
+}
+
+async fn run_stop(runtime: &NexusRuntime, as_json: bool) -> Result<(), String> {
+    let via_bridge = notify_running_bridge_emergency_stop(runtime.paths().root()).await;
+    let report = match via_bridge {
+        Some(r) => r,
+        None => runtime.emergency_stop_all().map_err(|e| e.to_string())?,
+    };
+
+    if as_json {
+        return print_json(&json!(report));
+    }
+
+    print_redacted(&report.message);
+    Ok(())
+}

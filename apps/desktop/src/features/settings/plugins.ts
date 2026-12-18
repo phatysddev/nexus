@@ -18,22 +18,7 @@ export interface LocalToolItem {
   policies: { label: string; policy: ActionPolicy }[];
 }
 
-export const COMING_LATER_CLOUD: ComingSoonPlugin[] = [
-  {
-    id: "google-drive",
-    label: "Google Drive",
-    description:
-      "Read project docs, PDFs, and shared folders as scoped knowledge sources.",
-    icon: "drive",
-  },
-  {
-    id: "google-calendar",
-    label: "Google Calendar",
-    description:
-      "Check upcoming schedule events and surface proactive reminders in Overview.",
-    icon: "calendar",
-  },
-];
+export const COMING_LATER_CLOUD: ComingSoonPlugin[] = [];
 
 export const LOCAL_TOOLS: LocalToolItem[] = [
   {
@@ -115,6 +100,51 @@ export const OFFLINE_FALLBACK_SERVERS: McpServerSummary[] = [
     defaultPermission: "ask",
     status: "connected",
     permissionSummary: { allow: 0, ask: 2, deny: 0 },
+  },
+  {
+    id: "google-drive",
+    label: "Google Drive",
+    description:
+      "Search, read metadata, and export text from Drive files; governed uploads and sharing.",
+    enabled: true,
+    synthetic: true,
+    command: null,
+    args: [],
+    env: {},
+    permissions: {
+      search_files: "allow",
+      read_file_metadata: "allow",
+      export_text: "allow",
+      upload_file: "ask",
+      update_file: "ask",
+      share_file: "ask",
+      delete_file: "deny",
+    },
+    defaultPermission: "ask",
+    status: "connected",
+    permissionSummary: { allow: 3, ask: 3, deny: 1 },
+  },
+  {
+    id: "google-calendar",
+    label: "Google Calendar",
+    description:
+      "Inspect upcoming events and free slots for Overview reminders; governed event writes.",
+    enabled: true,
+    synthetic: true,
+    command: null,
+    args: [],
+    env: {},
+    permissions: {
+      list_events: "allow",
+      get_event: "allow",
+      find_free_slots: "allow",
+      create_event: "ask",
+      update_event: "ask",
+      delete_event: "deny",
+    },
+    defaultPermission: "ask",
+    status: "connected",
+    permissionSummary: { allow: 3, ask: 2, deny: 1 },
   },
 ];
 

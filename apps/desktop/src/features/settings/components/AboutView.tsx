@@ -13,7 +13,7 @@ export function AboutView({ model }: { model: SettingsModel }) {
     void getSystemInfo().then(setInfo).catch(() => {});
   }, []);
 
-  const version = info?.appVersion ?? coreVersion ?? "0.3.0";
+  const version = info?.appVersion ?? coreVersion ?? "0.4.0";
 
   return (
     <Card>

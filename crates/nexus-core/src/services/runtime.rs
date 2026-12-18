@@ -196,6 +196,7 @@ impl NexusRuntime {
         })
         .await?;
         *self.scheduler.lock().unwrap_or_else(|e| e.into_inner()) = Some(scheduler);
+        let _ = self.sync_calendar_reminders().await;
         self.events.emit(RuntimeEvent::Status("ready"));
         Ok(())
     }
@@ -239,9 +240,10 @@ mod tests {
         assert_eq!(*events.0.lock().unwrap(), ["offline"]);
         drop(runtime);
         let runtime = NexusRuntime::at(paths, events).unwrap();
-        let overview = serde_json::to_value(runtime.get_overview_summary().unwrap()).unwrap();
+        let overview = serde_json::to_value(runtime.get_overview_summary().await.unwrap()).unwrap();
         assert_eq!(overview["recentActivity"][0]["status"], "failed");
         assert!(overview["pendingApprovalItems"].is_array());
         assert!(overview["scheduledJobs"].is_array());
+        assert!(overview["upcomingEvents"].is_array());
     }
 }

@@ -71,3 +71,49 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+  publish-cli:
+    needs: publish-tauri
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            archive: nexus-cli-macos.tar.gz
+          - platform: ubuntu-22.04
+            archive: nexus-cli-linux-x86_64.tar.gz
+          - platform: windows-latest
+            archive: nexus-cli-windows-x86_64.zip
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build nexus-cli release binary
+        run: cargo build --release -p nexus-cli
+
+      - name: Package nexus-cli archive (Unix)
+        if: matrix.platform != 'windows-latest'
+        run: |
+          mkdir -p dist-cli
+          cp target/release/nexus dist-cli/nexus
+          cp README.md LICENSE dist-cli/
+          tar -czf "${{ matrix.archive }}" -C dist-cli .
+
+      - name: Package nexus-cli archive (Windows)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-cli | Out-Null
+          Copy-Item target/release/nexus.exe dist-cli/nexus.exe
+          Copy-Item README.md, LICENSE dist-cli/
+          Compress-Archive -Path dist-cli/* -DestinationPath "${{ matrix.archive }}" -Force
+
+      - name: Upload nexus-cli archive to draft release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" "${{ matrix.archive }}" --clobber

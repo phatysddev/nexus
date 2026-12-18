@@ -33,11 +33,23 @@ export interface JobRunRecord {
   finishedAt: number;
 }
 
+export interface CalendarEventView {
+  id: string;
+  title: string;
+  start: string;
+  end: string;
+  calendar: string;
+  location: string | null;
+  attendees: string[];
+  source: string;
+}
+
 export interface OverviewSummary {
   tasksToday: number;
   agentsWorking: number;
   pendingApprovals: number;
   scheduledJobs: ScheduledJobView[];
+  upcomingEvents: CalendarEventView[];
   recentActivity: ActivityRecord[];
   pendingApprovalItems: ApprovalRecord[];
 }
