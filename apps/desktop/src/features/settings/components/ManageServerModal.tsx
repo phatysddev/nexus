@@ -1,16 +1,24 @@
-import { Activity, X } from "lucide-react";
+import { Activity, KeyRound, X } from "lucide-react";
 import { Button, Modal, ToggleSwitch } from "../../../components/ui";
+import { type McpServerMode } from "../../../types";
 import { type PluginsConnectionsModel } from "../hooks/usePluginsConnections";
+import { isGoogleWorkspaceServer, serverModeLabel } from "../plugins";
 import { StdioFields } from "./StdioFields";
 import { ToolPermissions } from "./ToolPermissions";
 
 export function ManageServerModal({ model }: { model: PluginsConnectionsModel }) {
   const {
     testingId, setManagingServer, managingServer, setDraft,
-    draft, saving, saveMessage, handleTestConnection,
-    handleSaveDraft,
+    draft, saving, saveMessage, googleAuth, setGoogleModalOpen,
+    handleTestConnection, handleSaveDraft,
   } = model;
   if (!managingServer || !draft) return null;
+
+  const isGoogle = isGoogleWorkspaceServer(managingServer.id);
+  const availableModes: McpServerMode[] = isGoogle
+    ? ["live_native", "stdio", "mock"]
+    : ["stdio", "mock"];
+
   return (
     <Modal
       variant="settings"
@@ -31,8 +39,8 @@ export function ManageServerModal({ model }: { model: PluginsConnectionsModel })
               </span>
             </div>
             <p className="mt-0.5 text-xs text-secondary">
-              Configure transport, environment interpolation, and per-tool
-              governed autonomy policies.
+              Configure transport mode, credentials, and per-tool governed
+              autonomy policies.
             </p>
           </div>
           <button
@@ -66,24 +74,64 @@ export function ManageServerModal({ model }: { model: PluginsConnectionsModel })
               />
             </div>
 
-            <div className="flex items-center justify-between rounded-lg border border-border-subtle bg-canvas px-3.5 py-2.5">
-              <div>
-                <div className="text-[13px] font-medium text-primary">
-                  Synthetic / Mock mode
-                </div>
-                <div className="text-[11px] text-muted">
-                  Offline fixtures without live credentials
-                </div>
-              </div>
-              <ToggleSwitch
-                checked={draft.synthetic}
-                onChange={(synthetic) => setDraft({ ...draft, synthetic })}
-              />
+            <div className="flex flex-col justify-center rounded-lg border border-border-subtle bg-canvas px-3.5 py-2.5">
+              <label className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                Transport Mode
+              </label>
+              <select
+                value={draft.mode}
+                onChange={(e) => {
+                  const mode = e.target.value as McpServerMode;
+                  setDraft({ ...draft, mode, synthetic: mode === "mock" });
+                }}
+                className="mt-1 w-full rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5 text-xs text-primary focus:border-border-strong focus:outline-none"
+              >
+                {availableModes.map((m) => (
+                  <option key={m} value={m}>
+                    {serverModeLabel(m)}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
+          {draft.mode === "live_native" && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-subtle bg-canvas p-4">
+              <div>
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                  Google OAuth 2.0 Native Connector
+                </div>
+                <p className="mt-1 text-xs text-secondary">
+                  {googleAuth.reauthRequired
+                    ? "Re-authentication required before live calls can run."
+                    : googleAuth.connected
+                      ? `Connected · ${googleAuth.accountEmail ?? "Google account"}`
+                      : "Connect your Google account via PKCE loopback to activate live API calls."}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGoogleModalOpen(true)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                  googleAuth.reauthRequired
+                    ? "bg-amber text-mint-text"
+                    : "border border-border-strong bg-surface-elevated text-primary hover:border-mint/40 hover:text-mint"
+                }`}
+              >
+                <KeyRound className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>
+                  {googleAuth.reauthRequired
+                    ? "Re-authenticate"
+                    : googleAuth.connected
+                      ? "Manage Google OAuth"
+                      : "Connect Google Account"}
+                </span>
+              </button>
+            </div>
+          )}
+
           {/* Stdio Command & Args */}
-          <StdioFields model={model} />
+          {draft.mode === "stdio" && <StdioFields model={model} />}
 
           {/* Per-Tool Permissions */}
           <ToolPermissions model={model} />

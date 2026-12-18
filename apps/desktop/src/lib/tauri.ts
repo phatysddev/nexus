@@ -22,7 +22,19 @@ import type {
   UpdateMemorySearchSettingsInput,
 } from "../types/brain";
 import type { AgentRunOutput, ChatInput, ChatOutput, RunAgentInput, RunGenerativeAgentInput } from "../types/chat";
-import type { McpConnectionTestResult, McpServerSummary, McpTool, NativeSyntheticTestRequest, NativeSyntheticTestResult, UpdateMcpServerInput } from "../types/mcp";
+import type {
+  GoogleAuthStatus,
+  GoogleOAuthCompletedEvent,
+  McpConnectionTestResult,
+  McpServerMode,
+  McpServerSummary,
+  McpTool,
+  NativeSyntheticTestRequest,
+  NativeSyntheticTestResult,
+  StartGoogleOAuthInput,
+  StartGoogleOAuthResponse,
+  UpdateMcpServerInput,
+} from "../types/mcp";
 import type { JobRunRecord, OverviewSummary } from "../types/overview";
 import type { Project, SaveProjectInput, WorkspaceAccess } from "../types/project";
 import type {
@@ -64,6 +76,7 @@ interface RuntimeEvents {
   "task:log": TaskLogEvent;
   "runtime:emergency_stopped": EmergencyStopReport;
   "quickbar:handoff": QuickBarHandoff;
+  "mcp:oauth_completed": GoogleOAuthCompletedEvent;
   "runtime:status": string;
 }
 
@@ -108,6 +121,10 @@ interface Commands {
   test_mcp_connection: Command<McpConnectionTestResult, { serverId: string }>;
   list_mcp_tools: Command<McpTool[], { serverId: string }>;
   update_mcp_server_config: Command<McpServerSummary, { input: UpdateMcpServerInput }>;
+  start_google_oauth: Command<StartGoogleOAuthResponse, { input: StartGoogleOAuthInput | null }>;
+  get_google_auth_status: Command<GoogleAuthStatus>;
+  disconnect_google_oauth: Command<GoogleAuthStatus>;
+  set_plugin_mode: Command<McpServerSummary, { serverId: string; mode: McpServerMode }>;
   list_approvals: Command<ApprovalRecord[], { status: "pending" | "history" | "all" | null }>;
   get_pending_approval_count: Command<number>;
   list_worktrees: Command<Worktree[]>;
@@ -324,6 +341,27 @@ export async function updateMcpServerConfig(
   input: UpdateMcpServerInput,
 ): Promise<McpServerSummary> {
   return invoke("update_mcp_server_config", { input });
+}
+
+export async function startGoogleOAuth(
+  input?: StartGoogleOAuthInput,
+): Promise<StartGoogleOAuthResponse> {
+  return invoke("start_google_oauth", { input: input ?? null });
+}
+
+export async function getGoogleAuthStatus(): Promise<GoogleAuthStatus> {
+  return invoke("get_google_auth_status");
+}
+
+export async function disconnectGoogleOAuth(): Promise<GoogleAuthStatus> {
+  return invoke("disconnect_google_oauth");
+}
+
+export async function setPluginMode(
+  serverId: string,
+  mode: McpServerMode,
+): Promise<McpServerSummary> {
+  return invoke("set_plugin_mode", { serverId, mode });
 }
 
 export async function listApprovals(

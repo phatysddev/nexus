@@ -4,7 +4,7 @@ use crate::bridge::BridgeHandle;
 use crate::config::{Config, NexusConfig, NexusPaths, load_raw_mcp_servers};
 use crate::governance::approvals::ApprovalGate;
 use crate::governance::limits::EmergencyStopController;
-use crate::mcp::McpManager;
+use crate::mcp::{GoogleAuthManager, McpManager};
 use crate::providers::router::Router;
 use crate::redact::redact;
 use crate::scheduler::{EventEmitter, ProactiveScheduler, RuntimeEvent, collect_scheduled_jobs};
@@ -25,11 +25,17 @@ pub(super) struct LiveConfig {
 }
 
 impl LiveConfig {
-    fn new(config: Config, db: Arc<Mutex<Database>>, fallback_router: Option<Arc<Router>>) -> Self {
+    fn new(
+        config: Config,
+        db: Arc<Mutex<Database>>,
+        google_auth: Arc<GoogleAuthManager>,
+        fallback_router: Option<Arc<Router>>,
+    ) -> Self {
         let mcp = match load_raw_mcp_servers(&config.paths.config_file()) {
             Ok(raw) => McpManager::with_raw_servers(&config.config, raw),
             Err(_) => McpManager::from_config(&config.config),
-        };
+        }
+        .with_google_auth(google_auth);
         let router = Router::from_config(&config, db)
             .map(Arc::new)
             .unwrap_or_else(|_| {
@@ -49,6 +55,7 @@ pub struct NexusRuntime {
     pub(super) config: Config,
     pub(super) events: Arc<dyn EventEmitter>,
     pub(super) gate: ApprovalGate,
+    pub(super) google_auth: Arc<GoogleAuthManager>,
     live: RwLock<Arc<LiveConfig>>,
     scheduler: Mutex<Option<ProactiveScheduler>>,
     pub(super) active_task_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
@@ -85,6 +92,7 @@ impl NexusRuntime {
         }
         let db = Arc::new(Mutex::new(db));
         let router = Arc::new(Router::from_config(&config, db.clone())?);
+        let google_auth = Arc::new(GoogleAuthManager::new(config.paths.auth_file()));
 
         let mut logs = VecDeque::with_capacity(64);
         let started_at = now_unix();
@@ -99,11 +107,13 @@ impl NexusRuntime {
             live: RwLock::new(Arc::new(LiveConfig::new(
                 config.clone(),
                 db.clone(),
+                google_auth.clone(),
                 Some(router.clone()),
             ))),
             events,
             tree_lock: Default::default(),
             gate: ApprovalGate(db.clone()),
+            google_auth,
             scheduler: Mutex::new(None),
             active_task_cancels: Mutex::new(HashMap::new()),
             stop_controller: Arc::new(EmergencyStopController::new()),
@@ -138,6 +148,7 @@ impl NexusRuntime {
         let next = Arc::new(LiveConfig::new(
             cfg,
             self.db.clone(),
+            self.google_auth.clone(),
             Some(self.router.clone()),
         ));
         *self.live.write().unwrap_or_else(|e| e.into_inner()) = next.clone();

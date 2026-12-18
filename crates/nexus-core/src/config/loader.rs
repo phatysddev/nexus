@@ -199,23 +199,59 @@ impl AuthStore {
             .map(AuthEntry::key)
             .filter(|k| !k.trim().is_empty())
     }
+
+    pub fn google_oauth(&self) -> Option<&GoogleOAuthTokens> {
+        self.google_oauth.as_ref()
+    }
+
+    pub fn set_google_oauth(&mut self, tokens: GoogleOAuthTokens) {
+        self.google_oauth = Some(tokens);
+    }
+
+    pub fn clear_google_oauth(&mut self) {
+        self.google_oauth = None;
+    }
 }
 
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(|e| ConfigError::io(parent, e))?;
     }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("auth.json");
+    let tmp_path = path.with_file_name(format!(".{file_name}.{}.{nanos}.tmp", std::process::id()));
+
     let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts.open(path).map_err(|e| ConfigError::io(path, e))?;
-    file.write_all(bytes)
-        .map_err(|e| ConfigError::io(path, e))?;
-    // `mode` only applies on creation; also fix pre-existing files.
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ConfigError::io(path, err));
+    }
+    if let Err(err) = enforce_private_permissions(&tmp_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ConfigError::io(path, err));
+    }
     enforce_private_permissions(path)
 }
 
@@ -364,6 +400,7 @@ fn default_config_jsonc() -> String {
       "label": "Gmail",
       "description": "Search and read receipt emails for subscription tracking and summaries.",
       "enabled": true,
+      "mode": "mock",
       "synthetic": true,
       "permissions": {{
         "search_messages": "allow",
@@ -378,6 +415,7 @@ fn default_config_jsonc() -> String {
       "label": "Google Sheets",
       "description": "Append structured rows and update spreadsheets for reports and audits.",
       "enabled": true,
+      "mode": "mock",
       "synthetic": true,
       "permissions": {{
         "append_rows": "ask",
@@ -389,6 +427,7 @@ fn default_config_jsonc() -> String {
       "label": "Google Drive",
       "description": "Search, read metadata, and export text from Drive files; governed uploads and sharing.",
       "enabled": true,
+      "mode": "mock",
       "synthetic": true,
       "permissions": {{
         "search_files": "allow",
@@ -405,6 +444,7 @@ fn default_config_jsonc() -> String {
       "label": "Google Calendar",
       "description": "Inspect upcoming events and free slots for Overview reminders; governed event writes.",
       "enabled": true,
+      "mode": "mock",
       "synthetic": true,
       "permissions": {{
         "list_events": "allow",
@@ -1536,6 +1576,7 @@ mod tests {
             label: Some("Gmail".into()),
             description: Some("Updated Gmail".into()),
             enabled: true,
+            mode: Some(McpServerMode::Stdio),
             synthetic: false,
             command: Some("gmail-mcp".into()),
             args: vec!["--stdio".into()],
@@ -1705,5 +1746,67 @@ mod tests {
         })
         .unwrap();
         assert_eq!(p.root(), Path::new(r"C:\Users\u\AppData\Roaming\nexus"));
+    }
+
+    #[test]
+    fn auth_google_oauth_roundtrip_and_masked_debug() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join(AUTH_FILE);
+        let mut store = AuthStore::default();
+        store.set_api_key("openai", "sk-roundtrip-123456");
+        store.set_google_oauth(GoogleOAuthTokens {
+            client_id: "12345.apps.googleusercontent.com".into(),
+            client_secret: Some("GOCSPX-secret98765".into()),
+            access_token: "ya29.accessSecretToken".into(),
+            refresh_token: Some("1//0gRefreshSecretToken".into()),
+            expires_at: 1_900_000_000,
+            granted_scopes: vec!["https://www.googleapis.com/auth/gmail.readonly".into()],
+            account_email: Some("user@gmail.com".into()),
+        });
+
+        let dbg = format!("{:?}", store.google_oauth().unwrap());
+        assert!(!dbg.contains("GOCSPX-secret98765"), "{dbg}");
+        assert!(!dbg.contains("ya29.accessSecretToken"), "{dbg}");
+        assert!(!dbg.contains("1//0gRefreshSecretToken"), "{dbg}");
+        assert!(dbg.contains("12345.apps.googleusercontent.com"), "{dbg}");
+
+        store.save(&path).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"googleOAuth\""), "{raw}");
+
+        let loaded = AuthStore::load(&path).unwrap();
+        assert_eq!(loaded.api_key("openai"), Some("sk-roundtrip-123456"));
+        let oauth = loaded.google_oauth().unwrap();
+        assert_eq!(oauth.account_email.as_deref(), Some("user@gmail.com"));
+        assert_eq!(oauth.access_token, "ya29.accessSecretToken");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[test]
+    fn mcp_server_mode_falls_back_safely_when_omitted() {
+        let (_d, paths) = setup(
+            Some(
+                r#"{
+                    "mcpServers": {
+                        "gmail": { "enabled": true, "synthetic": true },
+                        "custom": { "enabled": true, "synthetic": false, "command": "node" },
+                        "live": { "enabled": true, "mode": "live_native", "synthetic": false }
+                    }
+                }"#,
+            ),
+            None,
+        );
+        let cfg = Config::load_with_env(paths, &env_from(&[])).unwrap();
+        assert_eq!(cfg.config.mcp_servers["gmail"].effective_mode(), McpServerMode::Mock);
+        assert_eq!(cfg.config.mcp_servers["custom"].effective_mode(), McpServerMode::Stdio);
+        assert_eq!(cfg.config.mcp_servers["live"].effective_mode(), McpServerMode::LiveNative);
     }
 }

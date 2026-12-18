@@ -17,8 +17,10 @@ pub enum NexusError {
     Router(crate::router::RouterError),
     #[error("{}", redact(.0))]
     LocalOnlyPolicyBlocked(String),
+    #[error("Google OAuth re-authentication required: {}", redact(.0))]
+    ReauthRequired(String),
     #[error("{}", redact(&.0.to_string()))]
-    Mcp(#[from] crate::mcp::McpError),
+    Mcp(crate::mcp::McpError),
     #[error("{}", redact(&.0.to_string()))]
     Scheduler(#[from] crate::scheduler::SchedulerError),
     #[error("{}", redact(&.0.to_string()))]
@@ -40,6 +42,15 @@ impl From<crate::router::RouterError> for NexusError {
                 Self::LocalOnlyPolicyBlocked(msg)
             }
             other => Self::Router(other),
+        }
+    }
+}
+
+impl From<crate::mcp::McpError> for NexusError {
+    fn from(err: crate::mcp::McpError) -> Self {
+        match err {
+            crate::mcp::McpError::ReauthRequired(msg) => Self::ReauthRequired(msg),
+            other => Self::Mcp(other),
         }
     }
 }

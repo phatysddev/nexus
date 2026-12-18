@@ -41,6 +41,37 @@ export interface NativeSyntheticTestResult {
 
 export type ToolPermission = "allow" | "ask" | "deny";
 
+export type McpServerMode = "mock" | "live_native" | "stdio";
+
+export interface GoogleAuthStatus {
+  connected: boolean;
+  reauthRequired: boolean;
+  clientIdConfigured: boolean;
+  clientId: string | null;
+  hasClientSecret: boolean;
+  accountEmail: string | null;
+  grantedScopes: string[];
+  expiresAt: number | null;
+  isExpired: boolean;
+}
+
+export interface StartGoogleOAuthInput {
+  clientId?: string | null;
+  clientSecret?: string | null;
+}
+
+export interface StartGoogleOAuthResponse {
+  authorizationUrl: string;
+  redirectUri: string;
+  scopes: string[];
+}
+
+export interface GoogleOAuthCompletedEvent {
+  ok: boolean;
+  status: GoogleAuthStatus;
+  error: string | null;
+}
+
 export interface PermissionSummary {
   allow: number;
   ask: number;
@@ -52,13 +83,14 @@ export interface McpServerSummary {
   label: string;
   description: string;
   enabled: boolean;
+  mode: McpServerMode;
   synthetic: boolean;
   command: string | null;
   args: string[];
   env: Record<string, string>;
   permissions: Record<string, ToolPermission>;
   defaultPermission: ToolPermission;
-  status: "connected" | "disabled" | "unconfigured" | string;
+  status: "connected" | "disabled" | "unconfigured" | "reauth_required" | string;
   permissionSummary: PermissionSummary;
 }
 
@@ -85,6 +117,7 @@ export interface UpdateMcpServerInput {
   label: string | null;
   description: string | null;
   enabled: boolean;
+  mode?: McpServerMode;
   synthetic: boolean;
   command: string | null;
   args: string[];

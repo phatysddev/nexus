@@ -1,5 +1,11 @@
 import { type ActionPolicy, type StatusTone } from "../../components/ui";
-import { type McpServerSummary, type ToolPermission } from "../../types";
+import {
+  type GoogleAuthStatus,
+  type McpServerMode,
+  type McpServerSummary,
+  type ToolPermission,
+  type UpdateMcpServerInput,
+} from "../../types";
 
 export type PluginTab = "all" | "connected" | "available";
 
@@ -61,6 +67,35 @@ export const LOCAL_TOOLS: LocalToolItem[] = [
   },
 ];
 
+export const EMPTY_GOOGLE_AUTH_STATUS: GoogleAuthStatus = {
+  connected: false,
+  reauthRequired: false,
+  clientIdConfigured: false,
+  clientId: null,
+  hasClientSecret: false,
+  accountEmail: null,
+  grantedScopes: [],
+  expiresAt: null,
+  isExpired: true,
+};
+
+export const GOOGLE_WORKSPACE_IDS = new Set([
+  "gmail",
+  "google-sheets",
+  "google-drive",
+  "google-calendar",
+]);
+
+export function isGoogleWorkspaceServer(serverId: string): boolean {
+  return GOOGLE_WORKSPACE_IDS.has(serverId);
+}
+
+export function serverModeLabel(mode: McpServerMode): string {
+  if (mode === "live_native") return "Live (Google OAuth)";
+  if (mode === "stdio") return "Custom MCP (stdio)";
+  return "Mock (Offline Test)";
+}
+
 export const OFFLINE_FALLBACK_SERVERS: McpServerSummary[] = [
   {
     id: "gmail",
@@ -68,6 +103,7 @@ export const OFFLINE_FALLBACK_SERVERS: McpServerSummary[] = [
     description:
       "Search and read receipt emails for subscription tracking and summaries.",
     enabled: true,
+    mode: "mock",
     synthetic: true,
     command: null,
     args: [],
@@ -89,6 +125,7 @@ export const OFFLINE_FALLBACK_SERVERS: McpServerSummary[] = [
     description:
       "Append structured rows and update spreadsheets for reports and audits.",
     enabled: true,
+    mode: "mock",
     synthetic: true,
     command: null,
     args: [],
@@ -107,6 +144,7 @@ export const OFFLINE_FALLBACK_SERVERS: McpServerSummary[] = [
     description:
       "Search, read metadata, and export text from Drive files; governed uploads and sharing.",
     enabled: true,
+    mode: "mock",
     synthetic: true,
     command: null,
     args: [],
@@ -130,6 +168,7 @@ export const OFFLINE_FALLBACK_SERVERS: McpServerSummary[] = [
     description:
       "Inspect upcoming events and free slots for Overview reminders; governed event writes.",
     enabled: true,
+    mode: "mock",
     synthetic: true,
     command: null,
     args: [],
@@ -150,8 +189,9 @@ export const OFFLINE_FALLBACK_SERVERS: McpServerSummary[] = [
 
 export function serverStatusBadge(status: string): { tone: StatusTone; label: string } {
   if (status === "connected") return { tone: "mint", label: "Connected" };
+  if (status === "reauth_required") return { tone: "amber", label: "Re-authenticate" };
   if (status === "disabled") return { tone: "neutral", label: "Disabled" };
-  return { tone: "amber", label: "Needs command" };
+  return { tone: "amber", label: "Needs setup" };
 }
 
 export interface EnvRow {
@@ -164,6 +204,7 @@ export interface ManageDraft {
   label: string;
   description: string;
   enabled: boolean;
+  mode: McpServerMode;
   synthetic: boolean;
   command: string;
   argsText: string;
@@ -173,16 +214,40 @@ export interface ManageDraft {
 }
 
 export function buildDraft(server: McpServerSummary): ManageDraft {
+  const mode: McpServerMode = server.mode ?? (server.synthetic ? "mock" : "stdio");
   return {
     serverId: server.id,
     label: server.label,
     description: server.description,
     enabled: server.enabled,
-    synthetic: server.synthetic,
+    mode,
+    synthetic: mode === "mock",
     command: server.command ?? "",
     argsText: server.args.join(" "),
     envRows: Object.entries(server.env).map(([key, value]) => ({ key, value })),
     permissions: { ...server.permissions },
     defaultPermission: server.defaultPermission,
+  };
+}
+
+export function draftToUpdateInput(draft: ManageDraft): UpdateMcpServerInput {
+  const args = draft.argsText.split(/\s+/).map((s) => s.trim()).filter(Boolean);
+  const env: Record<string, string> = {};
+  for (const row of draft.envRows) {
+    const k = row.key.trim();
+    if (k) env[k] = row.value;
+  }
+  return {
+    serverId: draft.serverId,
+    label: draft.label.trim() || null,
+    description: draft.description.trim() || null,
+    enabled: draft.enabled,
+    mode: draft.mode,
+    synthetic: draft.mode === "mock",
+    command: draft.command.trim() || null,
+    args,
+    env,
+    permissions: draft.permissions,
+    defaultPermission: draft.defaultPermission,
   };
 }

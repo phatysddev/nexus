@@ -3,13 +3,14 @@ use nexus_core::bridge::notify_running_bridge_emergency_stop;
 use nexus_core::domain::agent::ExternalAdapterKind;
 use nexus_core::domain::brain::BrainScope;
 use nexus_core::domain::usage::BudgetLevel;
+use nexus_core::mcp::StartGoogleOAuthInput;
 use nexus_core::orchestrator::worktree::Strategy;
 use nexus_core::providers::router::ChatMessage;
 use nexus_core::services::{ChatInput, RunAgentInput, SearchBrainInput};
 use serde_json::{Value, json};
 
 use crate::cli::{
-    AgentsCommand, ApprovalsCommand, BrainCommand, BrainScopeArg, ChatArgs, Command,
+    AgentsCommand, ApprovalsCommand, AuthCommand, BrainCommand, BrainScopeArg, ChatArgs, Command,
     WorktreeStrategyArg,
 };
 use crate::output::{print_json, print_redacted};
@@ -40,6 +41,15 @@ pub async fn dispatch(runtime: &NexusRuntime, command: Command, as_json: bool) -
                 scoped,
             } => run_approvals_approve(runtime, id, strategy, scoped, as_json).await,
             ApprovalsCommand::Deny { id } => run_approvals_deny(runtime, id, as_json).await,
+        },
+        Command::Auth(args) => match args.command {
+            AuthCommand::Google {
+                client_id,
+                client_secret,
+                no_browser,
+            } => run_auth_google(runtime, client_id, client_secret, no_browser, as_json).await,
+            AuthCommand::Status => run_auth_status(runtime, as_json),
+            AuthCommand::Revoke => run_auth_revoke(runtime, as_json).await,
         },
         Command::Stop => run_stop(runtime, as_json).await,
     }
@@ -531,4 +541,139 @@ async fn run_stop(runtime: &NexusRuntime, as_json: bool) -> Result<(), String> {
 
     print_redacted(&report.message);
     Ok(())
+}
+
+async fn run_auth_google(
+    runtime: &NexusRuntime,
+    client_id: Option<String>,
+    client_secret: Option<String>,
+    no_browser: bool,
+    as_json: bool,
+) -> Result<(), String> {
+    let flow = runtime
+        .prepare_google_oauth(StartGoogleOAuthInput {
+            client_id,
+            client_secret,
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    let info = flow.start_response();
+
+    if !as_json {
+        print_redacted("Open this URL in your browser to authorize NEXUS with Google Workspace:");
+        print_redacted(&format!("  {}", info.authorization_url));
+        print_redacted(&format!(
+            "Waiting up to 3 minutes for loopback callback on {} ...",
+            info.redirect_uri
+        ));
+    }
+
+    if !no_browser {
+        open_url_best_effort(&info.authorization_url);
+    }
+
+    let status = runtime
+        .complete_google_oauth(flow)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if as_json {
+        return print_json(&json!({
+            "ok": true,
+            "status": status,
+        }));
+    }
+
+    let who = status
+        .account_email
+        .as_deref()
+        .unwrap_or("connected account");
+    print_redacted(&format!(
+        "Google Workspace connected ({who}) with {} scope(s).",
+        status.granted_scopes.len()
+    ));
+    Ok(())
+}
+
+fn run_auth_status(runtime: &NexusRuntime, as_json: bool) -> Result<(), String> {
+    let status = runtime.get_google_auth_status().map_err(|e| e.to_string())?;
+    let servers: Vec<_> = runtime
+        .list_mcp_servers()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|s| {
+            matches!(
+                s.id.as_str(),
+                "gmail" | "google-sheets" | "google-drive" | "google-calendar"
+            )
+        })
+        .collect();
+
+    if as_json {
+        return print_json(&json!({
+            "googleAuth": status,
+            "googlePlugins": servers,
+        }));
+    }
+
+    let state_label = if status.reauth_required {
+        "re-authentication required"
+    } else if status.connected {
+        "connected"
+    } else {
+        "not connected"
+    };
+    print_redacted(&format!("Google Workspace OAuth: {state_label}"));
+    if let Some(email) = status.account_email.as_deref() {
+        print_redacted(&format!("  Account: {email}"));
+    }
+    if let Some(cid) = status.client_id.as_deref() {
+        print_redacted(&format!("  Client ID: {cid}"));
+    }
+    if !status.granted_scopes.is_empty() {
+        print_redacted(&format!("  Scopes: {}", status.granted_scopes.join(", ")));
+    }
+    print_redacted("\nGoogle Plugins:");
+    for srv in servers {
+        print_redacted(&format!(
+            "  - {} ({}): mode={} status={}",
+            srv.label,
+            srv.id,
+            srv.mode.as_str(),
+            srv.status
+        ));
+    }
+    Ok(())
+}
+
+async fn run_auth_revoke(runtime: &NexusRuntime, as_json: bool) -> Result<(), String> {
+    let status = runtime
+        .disconnect_google_oauth()
+        .await
+        .map_err(|e| e.to_string())?;
+    if as_json {
+        return print_json(&json!({
+            "ok": true,
+            "status": status,
+        }));
+    }
+    print_redacted("Disconnected Google Workspace OAuth and cleared credentials from auth.json.");
+    Ok(())
+}
+
+fn open_url_best_effort(url: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn();
+    }
 }

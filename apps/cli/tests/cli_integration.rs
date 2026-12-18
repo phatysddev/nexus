@@ -155,3 +155,43 @@ fn cli_approvals_show_redacts_secrets_and_resolves_headlessly() {
     assert_eq!(deny_json["approval"]["status"], "denied");
     assert_eq!(deny_json["executed"], false);
 }
+
+#[test]
+fn cli_auth_status_and_revoke_redact_tokens_and_clear_google_oauth() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    let (ok, _stdout, stderr) = run_nexus(root, &["status", "--json"]);
+    assert!(ok, "stderr: {stderr}");
+
+    let paths = NexusPaths::from_root(root);
+    let mut store = nexus_core::config::AuthStore::load(&paths.auth_file()).unwrap();
+    store.set_google_oauth(nexus_core::config::GoogleOAuthTokens {
+        client_id: "desktop-cli-test.apps.googleusercontent.com".into(),
+        client_secret: Some("GOCSPX-cliSecretValue123".into()),
+        access_token: "ya29.cliSecretAccessToken".into(),
+        refresh_token: Some("1//0gCliSecretRefresh".into()),
+        expires_at: 4_102_444_800,
+        granted_scopes: vec!["https://www.googleapis.com/auth/gmail.readonly".into()],
+        account_email: Some("cli-user@gmail.com".into()),
+    });
+    store.save(&paths.auth_file()).unwrap();
+
+    let (ok, stdout, stderr) = run_nexus(root, &["auth", "status", "--json"]);
+    assert!(ok, "stderr: {stderr}");
+    assert!(!stdout.contains("ya29.cliSecretAccessToken"));
+    assert!(!stdout.contains("1//0gCliSecretRefresh"));
+    assert!(!stdout.contains("GOCSPX-cliSecretValue123"));
+    let auth_json: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(auth_json["googleAuth"]["connected"], true);
+    assert_eq!(auth_json["googleAuth"]["accountEmail"], "cli-user@gmail.com");
+
+    let (ok, stdout, stderr) = run_nexus(root, &["auth", "revoke", "--json"]);
+    assert!(ok, "stderr: {stderr}");
+    let revoke_json: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(revoke_json["ok"], true);
+    assert_eq!(revoke_json["status"]["connected"], false);
+
+    let reloaded = nexus_core::config::AuthStore::load(&paths.auth_file()).unwrap();
+    assert!(reloaded.google_oauth().is_none());
+}

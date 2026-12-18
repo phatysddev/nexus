@@ -29,6 +29,8 @@ pub enum Command {
     Agents(AgentsArgs),
     /// Review and resolve Governed Autonomy approvals headlessly
     Approvals(ApprovalsArgs),
+    /// Connect or inspect Google Workspace OAuth 2.0 PKCE credentials headlessly
+    Auth(AuthArgs),
     /// Trigger Global Emergency Stop (cancel running tasks and notify active bridge if running)
     Stop,
 }
@@ -138,4 +140,30 @@ pub enum ApprovalsCommand {
         /// Approval ID
         id: i64,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct AuthArgs {
+    #[command(subcommand)]
+    pub command: AuthCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AuthCommand {
+    /// Start Google OAuth 2.0 PKCE loopback authentication
+    Google {
+        /// Google OAuth Desktop Client ID (or set NEXUS_GOOGLE_CLIENT_ID)
+        #[arg(long)]
+        client_id: Option<String>,
+        /// Optional Google OAuth Client Secret (if required by your Google client)
+        #[arg(long)]
+        client_secret: Option<String>,
+        /// Print the consent URL instead of opening a system browser
+        #[arg(long)]
+        no_browser: bool,
+    },
+    /// Show Google OAuth connection status and Google Workspace plugin modes
+    Status,
+    /// Revoke Google OAuth tokens and clear Google credentials from auth.json
+    Revoke,
 }

@@ -2,6 +2,66 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+/// Transport/execution mode for an MCP server (`mock` | `live_native` | `stdio`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum McpServerMode {
+    Mock,
+    LiveNative,
+    Stdio,
+}
+
+impl McpServerMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mock => "mock",
+            Self::LiveNative => "live_native",
+            Self::Stdio => "stdio",
+        }
+    }
+}
+
+/// Safe metadata snapshot of Google OAuth 2.0 connection state (never contains raw tokens).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleAuthStatus {
+    pub connected: bool,
+    pub reauth_required: bool,
+    pub client_id_configured: bool,
+    pub client_id: Option<String>,
+    pub has_client_secret: bool,
+    pub account_email: Option<String>,
+    pub granted_scopes: Vec<String>,
+    pub expires_at: Option<i64>,
+    pub is_expired: bool,
+}
+
+/// Input to start a browser-based Google OAuth 2.0 PKCE loopback flow.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartGoogleOAuthInput {
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
+}
+
+/// Immediate response after binding the loopback listener and constructing the consent URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartGoogleOAuthResponse {
+    pub authorization_url: String,
+    pub redirect_uri: String,
+    pub scopes: Vec<String>,
+}
+
+/// Event payload emitted on `mcp:oauth_completed` when the loopback OAuth flow finishes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleOAuthCompletedEvent {
+    pub ok: bool,
+    pub status: GoogleAuthStatus,
+    pub error: Option<String>,
+}
+
 /// Per-tool execution permission policy for an MCP server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -39,13 +99,14 @@ pub struct McpServerSummary {
     pub label: String,
     pub description: String,
     pub enabled: bool,
+    pub mode: McpServerMode,
     pub synthetic: bool,
     pub command: Option<String>,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub permissions: BTreeMap<String, ToolPermission>,
     pub default_permission: ToolPermission,
-    /// `"connected"` | `"disabled"` | `"unconfigured"`
+    /// `"connected"` | `"disabled"` | `"unconfigured"` | `"reauth_required"`
     pub status: String,
     pub permission_summary: PermissionSummary,
 }

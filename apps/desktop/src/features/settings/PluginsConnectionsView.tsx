@@ -1,5 +1,7 @@
 import { CloudConnections } from "./components/CloudConnections";
 import { ConnectionFilters } from "./components/ConnectionFilters";
+import { GoogleOAuthModal } from "./components/GoogleOAuthModal";
+import { GoogleWorkspaceCard } from "./components/GoogleWorkspaceCard";
 import { LocalTools } from "./components/LocalTools";
 import { ManageServerModal } from "./components/ManageServerModal";
 import { usePluginsConnections } from "./hooks/usePluginsConnections";
@@ -7,7 +9,7 @@ import { usePluginsConnections } from "./hooks/usePluginsConnections";
 export function PluginsConnectionsView() {
   const model = usePluginsConnections();
   const {
-    loadError, searchQuery, managingServer, draft,
+    loadError, searchQuery, managingServer, draft, googleModalOpen,
     filteredServers, filteredComingLater, filteredLocalTools, noMatches,
   } = model;
 
@@ -21,6 +23,9 @@ export function PluginsConnectionsView() {
           Failed to load MCP servers: {loadError}
         </div>
       )}
+
+      {/* Google Workspace OAuth 2.0 PKCE Card */}
+      <GoogleWorkspaceCard model={model} />
 
       {/* CLOUD CONNECTIONS */}
       {(filteredServers.length > 0 || filteredComingLater.length > 0) && (
@@ -42,6 +47,9 @@ export function PluginsConnectionsView() {
           </p>
         </div>
       )}
+
+      {/* Google Workspace OAuth Modal */}
+      {googleModalOpen && <GoogleOAuthModal model={model} />}
 
       {/* Manage MCP Server Modal */}
       {managingServer && draft && (

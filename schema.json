@@ -61,6 +61,7 @@
           "description": "Search and read receipt emails for subscription tracking and summaries.",
           "enabled": true,
           "label": "Gmail",
+          "mode": "mock",
           "permissions": {
             "create_draft": "ask",
             "delete_email": "deny",
@@ -75,6 +76,7 @@
           "description": "Inspect upcoming events and free slots for Overview reminders; governed event writes.",
           "enabled": true,
           "label": "Google Calendar",
+          "mode": "mock",
           "permissions": {
             "create_event": "ask",
             "delete_event": "deny",
@@ -90,6 +92,7 @@
           "description": "Search, read metadata, and export text from Drive files; governed uploads and sharing.",
           "enabled": true,
           "label": "Google Drive",
+          "mode": "mock",
           "permissions": {
             "delete_file": "deny",
             "export_text": "allow",
@@ -106,6 +109,7 @@
           "description": "Append structured rows and update spreadsheets for reports and audits.",
           "enabled": true,
           "label": "Google Sheets",
+          "mode": "mock",
           "permissions": {
             "append_rows": "ask",
             "update_sheet": "ask"
@@ -410,6 +414,17 @@
             "null"
           ]
         },
+        "mode": {
+          "description": "Execution mode: `\"mock\"` (built-in fixtures), `\"live_native\"` (100% Rust OAuth API), or `\"stdio\"`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpServerMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "permissions": {
           "description": "Explicit permission overrides keyed by MCP tool name.",
           "type": "object",
@@ -425,6 +440,15 @@
         }
       },
       "additionalProperties": false
+    },
+    "McpServerMode": {
+      "description": "Transport/execution mode for an MCP server (`mock` | `live_native` | `stdio`).",
+      "type": "string",
+      "enum": [
+        "mock",
+        "live_native",
+        "stdio"
+      ]
     },
     "MemoryConfig": {
       "description": "Semantic Personal Brain indexing & hybrid retrieval configuration (`memory` in `config.jsonc`).",

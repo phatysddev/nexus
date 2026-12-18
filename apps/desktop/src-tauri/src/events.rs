@@ -15,6 +15,7 @@ impl EventEmitter for DesktopEvents {
             RuntimeEvent::EmergencyStopped(report) => {
                 self.0.emit("runtime:emergency_stopped", report)
             }
+            RuntimeEvent::McpOAuthCompleted(evt) => self.0.emit("mcp:oauth_completed", evt),
             RuntimeEvent::Status(s) => self.0.emit("runtime:status", s),
         };
     }

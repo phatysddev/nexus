@@ -7,8 +7,9 @@ use nexus_core::{
     config::NotificationsConfig,
     db::BudgetStatus,
     mcp::{
-        McpConnectionTestResult, McpServerSummary, McpTool, NativeSyntheticTestRequest,
-        NativeSyntheticTestResult, run_native_synthetic_test,
+        GoogleAuthStatus, McpConnectionTestResult, McpServerMode, McpServerSummary, McpTool,
+        NativeSyntheticTestRequest, NativeSyntheticTestResult, StartGoogleOAuthInput,
+        StartGoogleOAuthResponse, run_native_synthetic_test,
     },
     router::ProviderTestResult,
     scheduler::JobRunRecord,

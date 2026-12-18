@@ -23,6 +23,7 @@ pub enum RuntimeEvent<'a> {
     TaskUpdated(&'a TaskRecord),
     TaskLog(&'a TaskLogEvent),
     EmergencyStopped(&'a EmergencyStopReport),
+    McpOAuthCompleted(&'a crate::mcp::GoogleOAuthCompletedEvent),
     Status(&'a str),
 }
 pub trait EventEmitter: Send + Sync {

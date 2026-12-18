@@ -1,16 +1,28 @@
 import { useMemo } from "react";
-import { type McpServerSummary } from "../../../types";
-import { listMcpTools, updateMcpServerConfig } from "../api";
-import { COMING_LATER_CLOUD, LOCAL_TOOLS, buildDraft } from "../plugins";
+import { type McpServerMode, type McpServerSummary } from "../../../types";
+import {
+  disconnectGoogleOAuth,
+  listMcpTools,
+  setPluginMode,
+  startGoogleOAuth,
+  updateMcpServerConfig,
+} from "../api";
+import {
+  COMING_LATER_CLOUD,
+  LOCAL_TOOLS,
+  buildDraft,
+  draftToUpdateInput,
+} from "../plugins";
 import { useConnections } from "./useConnections";
 
 export function usePluginsConnections() {
   const connections = useConnections();
   const {
-    inTauri, setServers, servers, activeTab,
+    inTauri, setServers, servers, setGoogleAuth, activeTab,
     searchQuery, setManagingServer, setDraft, draft,
     setModalTools, setLoadingTools, setToolsError, setSaving,
-    setSaveMessage,
+    setSaveMessage, setOauthPending, setOauthMessage,
+    setSwitchingModeId, refreshServers,
   } = connections;
 
   async function openManageModal(server: McpServerSummary) {
@@ -83,28 +95,7 @@ export function usePluginsConnections() {
     setSaving(true);
     setSaveMessage(null);
     try {
-      const parsedArgs = draft.argsText
-        .split(/\s+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const envObj: Record<string, string> = {};
-      for (const row of draft.envRows) {
-        const k = row.key.trim();
-        if (k) envObj[k] = row.value;
-      }
-
-      const updated = await updateMcpServerConfig({
-        serverId: draft.serverId,
-        label: draft.label.trim() || null,
-        description: draft.description.trim() || null,
-        enabled: draft.enabled,
-        synthetic: draft.synthetic,
-        command: draft.command.trim() || null,
-        args: parsedArgs,
-        env: envObj,
-        permissions: draft.permissions,
-        defaultPermission: draft.defaultPermission,
-      });
+      const updated = await updateMcpServerConfig(draftToUpdateInput(draft));
 
       setServers((prev) =>
         prev.map((s) => (s.id === updated.id ? updated : s)),
@@ -116,6 +107,63 @@ export function usePluginsConnections() {
       setSaveMessage(`Error: ${String(err)}`);
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleStartGoogleOAuth(clientId: string, clientSecret: string) {
+    if (!inTauri) {
+      setOauthMessage("Google OAuth requires the Tauri desktop runtime.");
+      return;
+    }
+    setOauthPending(true);
+    setOauthMessage("Opening Google sign-in in your default browser…");
+    try {
+      const resp = await startGoogleOAuth({
+        clientId: clientId.trim() || null,
+        clientSecret: clientSecret.trim() || null,
+      });
+      setOauthMessage(
+        `Waiting for callback on ${resp.redirectUri} (${resp.scopes.length} least-privilege scopes)…`,
+      );
+    } catch (err) {
+      setOauthPending(false);
+      setOauthMessage(`Error: ${String(err)}`);
+    }
+  }
+
+  async function handleDisconnectGoogleOAuth() {
+    if (!inTauri) return;
+    setOauthPending(true);
+    setOauthMessage(null);
+    try {
+      const next = await disconnectGoogleOAuth();
+      setGoogleAuth(next);
+      setOauthMessage("Disconnected Google Workspace account.");
+      await refreshServers();
+    } catch (err) {
+      setOauthMessage(`Error: ${String(err)}`);
+    } finally {
+      setOauthPending(false);
+    }
+  }
+
+  async function handleSetPluginMode(serverId: string, mode: McpServerMode) {
+    if (!inTauri) {
+      setServers((prev) =>
+        prev.map((s) =>
+          s.id === serverId ? { ...s, mode, synthetic: mode === "mock" } : s,
+        ),
+      );
+      return;
+    }
+    setSwitchingModeId(serverId);
+    try {
+      const updated = await setPluginMode(serverId, mode);
+      setServers((prev) =>
+        prev.map((s) => (s.id === updated.id ? updated : s)),
+      );
+    } finally {
+      setSwitchingModeId(null);
     }
   }
 
@@ -182,7 +230,9 @@ export function usePluginsConnections() {
 
   return {
     ...connections,
-    openManageModal, handleSaveDraft, filteredServers, filteredComingLater,
+    openManageModal, handleSaveDraft, handleStartGoogleOAuth,
+    handleDisconnectGoogleOAuth, handleSetPluginMode,
+    filteredServers, filteredComingLater,
     filteredLocalTools, tabCounts, noMatches,
   };
 }

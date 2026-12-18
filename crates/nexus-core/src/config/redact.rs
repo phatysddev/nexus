@@ -17,17 +17,70 @@ static SECRET_PATTERNS: LazyLock<Option<Regex>> = LazyLock::new(|| {
         sk-ant-[A-Za-z0-9_\-]{6,} | \bsk-ant-[A-Za-z0-9_\-]+   # Anthropic API keys (sk-ant-...)
         | sk-[A-Za-z0-9_\-]{8,} | \bsk-[A-Za-z0-9_\-]+          # OpenAI / generic sk-* keys (sk-..., sk-proj-...)
         | AIza[0-9A-Za-z_\-]{10,} | \bAIza[0-9A-Za-z_\-]+       # Google / Gemini API keys
+        | ya29\.[0-9A-Za-z_\-\.]+                               # Google OAuth access tokens
+        | 1//[0-9A-Za-z_\-\.]+                                 # Google OAuth refresh tokens
+        | GOCSPX-[0-9A-Za-z_\-]+                                # Google OAuth client secrets
         ",
     )
     .ok()
 });
 
-/// Masks API key patterns (`sk-ant-*`, `sk-*`, `AIza*`) with `[REDACTED]`.
+static BEARER_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(Bearer\s+)([A-Za-z0-9_\-\.~+/=]+)").ok()
+});
+
+static KV_SECRET_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)("?(?:refresh_token|refreshToken|client_secret|clientSecret)"?\s*[:=]\s*"?)([^\["&\s,}\]]+)("?)"#,
+    )
+    .ok()
+});
+
+/// Masks API key and OAuth token patterns (`sk-ant-*`, `sk-*`, `AIza*`, `ya29.*`,
+/// `1//*`, `GOCSPX-*`, `Bearer <token>`, `refresh_token`, `client_secret`) with `[REDACTED]`.
 pub fn redact(input: &str) -> Cow<'_, str> {
-    match SECRET_PATTERNS.as_ref() {
+    let mut current: Cow<'_, str> = match SECRET_PATTERNS.as_ref() {
         Some(pattern) => pattern.replace_all(input, REDACTED),
-        None => Cow::Borrowed(REDACTED),
+        None => return Cow::Borrowed(REDACTED),
+    };
+
+    if let Some(bearer) = BEARER_PATTERN.as_ref()
+        && bearer.is_match(current.as_ref())
+    {
+        let replaced = bearer
+            .replace_all(current.as_ref(), |caps: &regex::Captures<'_>| {
+                format!("{}{REDACTED}", &caps[1])
+            })
+            .into_owned();
+        current = Cow::Owned(replaced);
     }
+
+    if let Some(kv) = KV_SECRET_PATTERN.as_ref()
+        && kv.is_match(current.as_ref())
+    {
+        let mut any_changed = false;
+        let replaced = kv
+            .replace_all(current.as_ref(), |caps: &regex::Captures<'_>| {
+                let val = &caps[2];
+                if val.eq_ignore_ascii_case("null")
+                    || val.eq_ignore_ascii_case("true")
+                    || val.eq_ignore_ascii_case("false")
+                    || val.starts_with("{env:")
+                    || val == REDACTED
+                {
+                    caps[0].to_string()
+                } else {
+                    any_changed = true;
+                    format!("{}{REDACTED}{}", &caps[1], &caps[3])
+                }
+            })
+            .into_owned();
+        if any_changed {
+            current = Cow::Owned(replaced);
+        }
+    }
+
+    current
 }
 
 /// Hide entire dotenv hunks, including context, comments and multiline values.
@@ -123,5 +176,30 @@ mod tests {
         assert_eq!(mask_key_prefix("sk-proj-secret123456"), "sk-••••••••");
         assert_eq!(mask_key_prefix("AIzaSyA1b2C3d4E5f6"), "AIza••••••••");
         assert_eq!(mask_key_prefix("custom-token-value"), "••••••••");
+    }
+
+    #[test]
+    fn redacts_google_oauth_tokens_and_secrets() {
+        let s = "Authorization: Bearer ya29.a0AfH6SMBxSecretToken123 refresh_token=1//0gAbCdEfGhIjKlMnOp client_secret=GOCSPX-abc123XYZ_456";
+        let out = redact(s);
+        assert!(!out.contains("ya29.a0AfH6SMBxSecretToken123"), "{out}");
+        assert!(!out.contains("1//0gAbCdEfGhIjKlMnOp"), "{out}");
+        assert!(!out.contains("GOCSPX-abc123XYZ_456"), "{out}");
+        assert_eq!(
+            out,
+            "Authorization: Bearer [REDACTED] refresh_token=[REDACTED] client_secret=[REDACTED]"
+        );
+        // Idempotent on already redacted text
+        assert_eq!(redact(&out), out);
+    }
+
+    #[test]
+    fn redacts_json_bearer_refresh_token_and_client_secret() {
+        let raw = r#"{"headers":"Bearer custom.opaque.jwt_token","refreshToken":"opaque-rt-999","clientSecret":"custom-sec-888","note":null}"#;
+        let out = redact(raw);
+        assert!(!out.contains("custom.opaque.jwt_token"), "{out}");
+        assert!(!out.contains("opaque-rt-999"), "{out}");
+        assert!(!out.contains("custom-sec-888"), "{out}");
+        assert!(out.contains(r#""note":null"#), "{out}");
     }
 }

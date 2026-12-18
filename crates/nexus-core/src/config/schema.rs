@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 pub use crate::domain::agent::AutonomyLevel;
-pub use crate::domain::mcp::ToolPermission;
+pub use crate::domain::mcp::{McpServerMode, ToolPermission};
 use crate::redact::mask_secret;
 pub type ProvidersConfig = BTreeMap<String, ProviderConfig>;
 pub type McpConfig = BTreeMap<String, McpServerConfig>;
@@ -574,6 +574,9 @@ pub struct McpServerConfig {
     pub description: Option<String>,
     /// Whether this MCP server is enabled.
     pub enabled: bool,
+    /// Execution mode: `"mock"` (built-in fixtures), `"live_native"` (100% Rust OAuth API), or `"stdio"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<McpServerMode>,
     /// Use built-in synthetic/mock responses instead of spawning a stdio process.
     pub synthetic: bool,
     /// Executable command for stdio JSON-RPC 2.0 transport.
@@ -592,12 +595,25 @@ pub struct McpServerConfig {
     pub default_permission: ToolPermission,
 }
 
+impl McpServerConfig {
+    /// Resolves the effective transport/execution mode, falling back safely to
+    /// legacy `synthetic` boolean when `mode` is omitted in existing configs.
+    pub fn effective_mode(&self) -> McpServerMode {
+        self.mode.unwrap_or(if self.synthetic {
+            McpServerMode::Mock
+        } else {
+            McpServerMode::Stdio
+        })
+    }
+}
+
 impl Default for McpServerConfig {
     fn default() -> Self {
         Self {
             label: None,
             description: None,
             enabled: true,
+            mode: None,
             synthetic: false,
             command: None,
             args: Vec::new(),
@@ -619,6 +635,7 @@ impl fmt::Debug for McpServerConfig {
             .field("label", &self.label)
             .field("description", &self.description)
             .field("enabled", &self.enabled)
+            .field("mode", &self.mode)
             .field("synthetic", &self.synthetic)
             .field("command", &self.command)
             .field("args", &self.args)
@@ -670,6 +687,7 @@ pub fn default_mcp_servers() -> BTreeMap<String, McpServerConfig> {
                         .into(),
                 ),
                 enabled: true,
+                mode: Some(McpServerMode::Mock),
                 synthetic: true,
                 command: None,
                 args: Vec::new(),
@@ -686,6 +704,7 @@ pub fn default_mcp_servers() -> BTreeMap<String, McpServerConfig> {
                     "Append structured rows and update spreadsheets for reports and audits.".into(),
                 ),
                 enabled: true,
+                mode: Some(McpServerMode::Mock),
                 synthetic: true,
                 command: None,
                 args: Vec::new(),
@@ -703,6 +722,7 @@ pub fn default_mcp_servers() -> BTreeMap<String, McpServerConfig> {
                         .into(),
                 ),
                 enabled: true,
+                mode: Some(McpServerMode::Mock),
                 synthetic: true,
                 command: None,
                 args: Vec::new(),
@@ -720,6 +740,7 @@ pub fn default_mcp_servers() -> BTreeMap<String, McpServerConfig> {
                         .into(),
                 ),
                 enabled: true,
+                mode: Some(McpServerMode::Mock),
                 synthetic: true,
                 command: None,
                 args: Vec::new(),
@@ -845,10 +866,49 @@ pub struct ExternalAdapterConfig {
 // auth.json
 // ---------------------------------------------------------------------------
 
-/// Contents of `auth.json`: provider id → credential.
+/// Stored Google OAuth 2.0 PKCE tokens & client metadata in `auth.json`.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GoogleOAuthTokens {
+    pub client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+    pub access_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+    pub expires_at: i64,
+    #[serde(default)]
+    pub granted_scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_email: Option<String>,
+}
+
+impl fmt::Debug for GoogleOAuthTokens {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GoogleOAuthTokens")
+            .field("client_id", &self.client_id)
+            .field("client_secret", &self.client_secret.as_deref().map(mask_secret))
+            .field("access_token", &mask_secret(&self.access_token))
+            .field("refresh_token", &self.refresh_token.as_deref().map(mask_secret))
+            .field("expires_at", &self.expires_at)
+            .field("granted_scopes", &self.granted_scopes)
+            .field("account_email", &self.account_email)
+            .finish()
+    }
+}
+
+/// Contents of `auth.json`: optional `googleOAuth` block + provider id → credential.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(transparent, default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AuthStore {
+    #[serde(
+        rename = "googleOAuth",
+        alias = "googleOauth",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub google_oauth: Option<GoogleOAuthTokens>,
+    #[serde(flatten)]
     pub entries: BTreeMap<String, AuthEntry>,
 }
 

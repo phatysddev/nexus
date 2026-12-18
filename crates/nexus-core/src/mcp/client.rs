@@ -16,6 +16,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufRea
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use crate::config::{McpServerConfig, NexusConfig};
+use crate::mcp::google_auth::GoogleAuthManager;
+use crate::mcp::google_live::{GoogleLiveClient, is_google_native_server};
 use crate::redact::redact;
 
 /// MCP protocol version advertised during `initialize`.
@@ -48,6 +50,12 @@ pub enum McpError {
     PermissionDenied { server: String, tool: String },
     #[error("tool `{tool}` on MCP server `{server}` requires explicit user approval")]
     ApprovalRequired { server: String, tool: String },
+    #[error("Google OAuth re-authentication required: {0}")]
+    ReauthRequired(String),
+    #[error("Google OAuth error: {0}")]
+    Auth(String),
+    #[error("MCP HTTP error: {0}")]
+    Http(String),
     #[error("MCP I/O error: {0}")]
     Io(String),
 }
@@ -576,7 +584,7 @@ const SYNTHETIC_CALENDAR_EVENTS: &[SyntheticCalendarEvent] = &[
     },
 ];
 
-fn synthetic_tools(server_id: &str, cfg: &McpServerConfig) -> Vec<McpTool> {
+pub(crate) fn synthetic_tools(server_id: &str, cfg: &McpServerConfig) -> Vec<McpTool> {
     let raw: Vec<(&str, &str, Value)> = match server_id {
         "gmail" => vec![
             (
@@ -1320,12 +1328,14 @@ fn call_synthetic_tool(
 // McpManager
 // ---------------------------------------------------------------------------
 
-/// High-level manager over configured MCP servers (synthetic and stdio).
+/// High-level manager over configured MCP servers (`mock`, `live_native`, and `stdio`).
 #[derive(Debug, Clone)]
 pub struct McpManager {
     servers: BTreeMap<String, McpServerConfig>,
     raw_servers: Option<BTreeMap<String, McpServerConfig>>,
     timeout: Duration,
+    google_auth: Option<std::sync::Arc<GoogleAuthManager>>,
+    google_live: Option<GoogleLiveClient>,
 }
 
 impl McpManager {
@@ -1334,6 +1344,8 @@ impl McpManager {
             servers: config.mcp_servers.clone(),
             raw_servers: None,
             timeout: DEFAULT_MCP_TIMEOUT,
+            google_auth: None,
+            google_live: None,
         }
     }
 
@@ -1345,7 +1357,20 @@ impl McpManager {
             servers: config.mcp_servers.clone(),
             raw_servers: Some(raw_servers),
             timeout: DEFAULT_MCP_TIMEOUT,
+            google_auth: None,
+            google_live: None,
         }
+    }
+
+    pub fn with_google_auth(mut self, auth: std::sync::Arc<GoogleAuthManager>) -> Self {
+        self.google_live = Some(GoogleLiveClient::new(auth.clone()));
+        self.google_auth = Some(auth);
+        self
+    }
+
+    pub fn with_google_live(mut self, live: GoogleLiveClient) -> Self {
+        self.google_live = Some(live);
+        self
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -1361,6 +1386,11 @@ impl McpManager {
 
     /// Lists all configured MCP servers with connection status and permission summaries.
     pub fn list_servers(&self) -> Vec<McpServerSummary> {
+        let google_status = self
+            .google_auth
+            .as_ref()
+            .and_then(|auth| auth.status().ok());
+
         self.servers
             .iter()
             .map(|(id, cfg)| {
@@ -1385,13 +1415,36 @@ impl McpManager {
                     }
                 }
 
+                let mode = cfg.effective_mode();
                 let has_cmd = cfg.command.as_deref().is_some_and(|c| !c.trim().is_empty());
                 let status = if !cfg.enabled {
                     "disabled"
-                } else if cfg.synthetic || has_cmd {
-                    "connected"
                 } else {
-                    "unconfigured"
+                    match mode {
+                        McpServerMode::Mock => "connected",
+                        McpServerMode::LiveNative => {
+                            if !is_google_native_server(id) {
+                                "unconfigured"
+                            } else if let Some(ref gs) = google_status {
+                                if gs.reauth_required {
+                                    "reauth_required"
+                                } else if gs.connected {
+                                    "connected"
+                                } else {
+                                    "unconfigured"
+                                }
+                            } else {
+                                "unconfigured"
+                            }
+                        }
+                        McpServerMode::Stdio => {
+                            if has_cmd {
+                                "connected"
+                            } else {
+                                "unconfigured"
+                            }
+                        }
+                    }
                 };
 
                 McpServerSummary {
@@ -1399,7 +1452,8 @@ impl McpManager {
                     label: cfg.label.clone().unwrap_or_else(|| id.clone()),
                     description: cfg.description.clone().unwrap_or_default(),
                     enabled: cfg.enabled,
-                    synthetic: cfg.synthetic,
+                    mode,
+                    synthetic: mode == McpServerMode::Mock,
                     command: cfg.command.clone(),
                     args: cfg.args.clone(),
                     env: raw_env,
@@ -1412,7 +1466,7 @@ impl McpManager {
             .collect()
     }
 
-    /// Tests connectivity to `server_id` (`initialize` + `tools/list`).
+    /// Tests connectivity to `server_id` (`initialize` + `tools/list`, or live OAuth probe).
     pub async fn test_connection(&self, server_id: &str) -> McpConnectionTestResult {
         let start = Instant::now();
         let cfg = match self.server(server_id) {
@@ -1431,12 +1485,18 @@ impl McpManager {
             }
         };
 
-        let mode = if cfg.synthetic { "synthetic" } else { "stdio" };
+        let eff_mode = cfg.effective_mode();
+        let mode_label = match eff_mode {
+            McpServerMode::Mock => "synthetic",
+            McpServerMode::LiveNative => "live_native",
+            McpServerMode::Stdio => "stdio",
+        };
+
         if !cfg.enabled {
             return McpConnectionTestResult {
                 server_id: server_id.to_string(),
                 ok: false,
-                mode: mode.into(),
+                mode: mode_label.into(),
                 latency_ms: start.elapsed().as_millis() as u64,
                 protocol_version: None,
                 server_info: None,
@@ -1445,26 +1505,60 @@ impl McpManager {
             };
         }
 
-        if cfg.synthetic {
-            let tools = synthetic_tools(server_id, cfg);
-            return McpConnectionTestResult {
-                server_id: server_id.to_string(),
-                ok: true,
-                mode: "synthetic".into(),
-                latency_ms: start.elapsed().as_millis() as u64,
-                protocol_version: Some(MCP_PROTOCOL_VERSION.into()),
-                server_info: Some(format!("nexus-synthetic-{server_id} v{}", crate::VERSION)),
-                tool_count: tools.len(),
-                message: format!(
-                    "Synthetic mode ready ({} tools loaded; offline mock enabled).",
-                    tools.len()
-                ),
-            };
+        match eff_mode {
+            McpServerMode::Mock => {
+                let tools = synthetic_tools(server_id, cfg);
+                return McpConnectionTestResult {
+                    server_id: server_id.to_string(),
+                    ok: true,
+                    mode: "synthetic".into(),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    protocol_version: Some(MCP_PROTOCOL_VERSION.into()),
+                    server_info: Some(format!("nexus-synthetic-{server_id} v{}", crate::VERSION)),
+                    tool_count: tools.len(),
+                    message: format!(
+                        "Synthetic mode ready ({} tools loaded; offline mock enabled).",
+                        tools.len()
+                    ),
+                };
+            }
+            McpServerMode::LiveNative => {
+                let Some(ref live) = self.google_live else {
+                    return McpConnectionTestResult {
+                        server_id: server_id.to_string(),
+                        ok: false,
+                        mode: "live_native".into(),
+                        latency_ms: start.elapsed().as_millis() as u64,
+                        protocol_version: None,
+                        server_info: None,
+                        tool_count: 0,
+                        message: "Google OAuth manager is not initialized in this runtime.".into(),
+                    };
+                };
+                return live.test_connection(server_id, cfg).await;
+            }
+            McpServerMode::Stdio => {}
         }
 
-        match StdioMcpClient::connect(server_id, cfg, self.timeout).await {
+        let resolved_cfg = match self.prepare_stdio_cfg(cfg).await {
+            Ok(c) => c,
+            Err(err) => {
+                return McpConnectionTestResult {
+                    server_id: server_id.to_string(),
+                    ok: false,
+                    mode: "stdio".into(),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    protocol_version: None,
+                    server_info: None,
+                    tool_count: 0,
+                    message: redacted_str(err),
+                };
+            }
+        };
+
+        match StdioMcpClient::connect(server_id, &resolved_cfg, self.timeout).await {
             Ok((mut client, init)) => {
-                let tools_res = client.list_tools(cfg).await;
+                let tools_res = client.list_tools(&resolved_cfg).await;
                 client.shutdown().await;
                 let latency_ms = start.elapsed().as_millis() as u64;
                 match tools_res {
@@ -1512,11 +1606,22 @@ impl McpManager {
         if !cfg.enabled {
             return Err(McpError::ServerDisabled(server_id.to_string()));
         }
-        if cfg.synthetic {
-            return Ok(synthetic_tools(server_id, cfg));
+        match cfg.effective_mode() {
+            McpServerMode::Mock => return Ok(synthetic_tools(server_id, cfg)),
+            McpServerMode::LiveNative => {
+                if !is_google_native_server(server_id) {
+                    return Err(McpError::InvalidConfig(format!(
+                        "`{server_id}` does not support live_native mode"
+                    )));
+                }
+                return Ok(synthetic_tools(server_id, cfg));
+            }
+            McpServerMode::Stdio => {}
         }
-        let (mut client, _init) = StdioMcpClient::connect(server_id, cfg, self.timeout).await?;
-        let res = client.list_tools(cfg).await;
+        let resolved_cfg = self.prepare_stdio_cfg(cfg).await?;
+        let (mut client, _init) =
+            StdioMcpClient::connect(server_id, &resolved_cfg, self.timeout).await?;
+        let res = client.list_tools(&resolved_cfg).await;
         client.shutdown().await;
         res
     }
@@ -1550,14 +1655,57 @@ impl McpManager {
             ToolPermission::Allow | ToolPermission::Ask => {}
         }
 
-        if cfg.synthetic {
-            return call_synthetic_tool(server_id, tool_name, &arguments);
+        match cfg.effective_mode() {
+            McpServerMode::Mock => return call_synthetic_tool(server_id, tool_name, &arguments),
+            McpServerMode::LiveNative => {
+                let live = self.google_live.as_ref().ok_or_else(|| {
+                    McpError::Auth("Google OAuth manager is not initialized in this runtime".into())
+                })?;
+                return live.call_tool(server_id, tool_name, &arguments).await;
+            }
+            McpServerMode::Stdio => {}
         }
 
-        let (mut client, _init) = StdioMcpClient::connect(server_id, cfg, self.timeout).await?;
+        let resolved_cfg = self.prepare_stdio_cfg(cfg).await?;
+        let (mut client, _init) =
+            StdioMcpClient::connect(server_id, &resolved_cfg, self.timeout).await?;
         let res = client.call_tool(tool_name, arguments).await;
         client.shutdown().await;
         res
+    }
+
+    /// Injects a freshly validated Google OAuth access token into a child stdio process's
+    /// environment ONLY when explicitly requested via `{google_oauth:access_token}` or an empty
+    /// `GOOGLE_OAUTH_ACCESS_TOKEN` / `GOOGLE_ACCESS_TOKEN` entry.
+    async fn prepare_stdio_cfg(&self, cfg: &McpServerConfig) -> Result<McpServerConfig, McpError> {
+        let needs_token = cfg.env.iter().any(|(k, v)| {
+            v == "{google_oauth:access_token}"
+                || ((k == "GOOGLE_OAUTH_ACCESS_TOKEN" || k == "GOOGLE_ACCESS_TOKEN")
+                    && v.trim().is_empty())
+        });
+        if !needs_token {
+            return Ok(cfg.clone());
+        }
+        let Some(ref auth) = self.google_auth else {
+            return Err(McpError::Auth(
+                "Stdio MCP server requested Google OAuth token, but GoogleAuthManager is unavailable"
+                    .into(),
+            ));
+        };
+        let token = auth.get_valid_access_token().await.map_err(|err| match err {
+            crate::NexusError::ReauthRequired(m) => McpError::ReauthRequired(m),
+            other => McpError::Auth(redacted_str(other)),
+        })?;
+        let mut cloned = cfg.clone();
+        for (k, v) in cloned.env.iter_mut() {
+            if v == "{google_oauth:access_token}"
+                || ((k == "GOOGLE_OAUTH_ACCESS_TOKEN" || k == "GOOGLE_ACCESS_TOKEN")
+                    && v.trim().is_empty())
+            {
+                *v = token.clone();
+            }
+        }
+        Ok(cloned)
     }
 }
 
