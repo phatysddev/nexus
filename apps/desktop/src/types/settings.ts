@@ -74,3 +74,55 @@ export interface NotificationTestResult {
   suppressedByQuietHours: boolean;
   message: string;
 }
+
+export interface GovernanceConfig {
+  autonomyLevel: "manual" | "adaptive" | "autonomous";
+  actionMatrix: Record<string, "allow" | "ask" | "deny">;
+  maxToolCalls: number;
+  maxDurationMins: number;
+}
+
+export interface BudgetConfig {
+  monthlyUsd: Record<string, number>;
+  downgradeThreshold: number;
+  pauseThreshold: number;
+}
+
+export interface PrivacySettings {
+  governance: GovernanceConfig;
+  budget: BudgetConfig;
+}
+
+export interface RuntimeConfig {
+  errorBodyLimit: number;
+  startAtLogin: boolean;
+  continueInTray: boolean;
+  maxConcurrentRuns: number;
+  bridgeEnabled: boolean;
+  bridgePort: number;
+}
+
+export interface RuntimeStatus {
+  running: boolean;
+  uptimeSecs: number;
+  activeTasks: number;
+  bridgeEnabled: boolean;
+  bridgeAddr: string | null;
+  bridgeToken: string | null;
+  maskedBridgeToken: string | null;
+  config: RuntimeConfig;
+}
+
+export interface RuntimeLogEntry {
+  ts: number;
+  level: string;
+  target: string;
+  message: string;
+}
+
+export interface EmergencyStopReport {
+  cancelledTasks: number;
+  killedProcesses: number;
+  ts: number;
+  message: string;
+}

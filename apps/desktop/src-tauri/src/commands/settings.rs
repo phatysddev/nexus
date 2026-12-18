@@ -34,3 +34,16 @@ pub fn send_test_notification(
 ) -> Result<NotificationTestResult, String> {
     state.0.send_test_notification().map_err(ipc_error)
 }
+
+#[tauri::command]
+pub fn get_privacy_settings(state: State<'_, AppState>) -> Result<PrivacySettings, String> {
+    state.0.get_privacy_settings().map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn update_privacy_settings(
+    state: State<'_, AppState>,
+    input: PrivacySettings,
+) -> Result<PrivacySettings, String> {
+    state.0.update_privacy_settings(input).map_err(ipc_error)
+}

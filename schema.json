@@ -32,6 +32,23 @@
       },
       "default": {}
     },
+    "governance": {
+      "description": "Global Governed Autonomy & action permission matrix.",
+      "$ref": "#/$defs/GovernanceConfig",
+      "default": {
+        "actionMatrix": {
+          "external_cloud_read": "allow",
+          "external_cloud_write": "ask",
+          "git_operations": "ask",
+          "local_file_read": "allow",
+          "local_file_write": "ask",
+          "terminal_shell": "ask"
+        },
+        "autonomyLevel": "adaptive",
+        "maxDurationMins": 30,
+        "maxToolCalls": 12
+      }
+    },
     "mcpServers": {
       "description": "Configured MCP servers keyed by server id (`gmail`, `google-sheets`, ...).",
       "type": "object",
@@ -129,7 +146,12 @@
       "description": "Runtime operational limits.",
       "$ref": "#/$defs/RuntimeConfig",
       "default": {
-        "errorBodyLimit": 500
+        "bridgeEnabled": true,
+        "bridgePort": 0,
+        "continueInTray": true,
+        "errorBodyLimit": 500,
+        "maxConcurrentRuns": 2,
+        "startAtLogin": false
       }
     },
     "schedules": {
@@ -152,6 +174,15 @@
   },
   "additionalProperties": false,
   "$defs": {
+    "AutonomyLevel": {
+      "description": "Autonomy level defined in SRS §2.5.",
+      "type": "string",
+      "enum": [
+        "manual",
+        "adaptive",
+        "autonomous"
+      ]
+    },
     "BudgetConfig": {
       "type": "object",
       "properties": {
@@ -204,6 +235,43 @@
           "description": "Run this adapter in deterministic synthetic/fixture mode.",
           "type": "boolean",
           "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "GovernanceConfig": {
+      "description": "Global Governed Autonomy policy and action permission matrix.",
+      "type": "object",
+      "properties": {
+        "actionMatrix": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ToolPermission"
+          },
+          "default": {
+            "external_cloud_read": "allow",
+            "external_cloud_write": "ask",
+            "git_operations": "ask",
+            "local_file_read": "allow",
+            "local_file_write": "ask",
+            "terminal_shell": "ask"
+          }
+        },
+        "autonomyLevel": {
+          "$ref": "#/$defs/AutonomyLevel",
+          "default": "adaptive"
+        },
+        "maxDurationMins": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 30,
+          "minimum": 0
+        },
+        "maxToolCalls": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 12,
+          "minimum": 0
         }
       },
       "additionalProperties": false
@@ -430,15 +498,46 @@
       "additionalProperties": false
     },
     "RuntimeConfig": {
-      "description": "Runtime operational limits.",
+      "description": "Runtime operational limits and desktop daemon behavior.",
       "type": "object",
       "properties": {
+        "bridgeEnabled": {
+          "description": "Enable local 127.0.0.1 Axum bridge server for IDE/External Agents.",
+          "type": "boolean",
+          "default": true
+        },
+        "bridgePort": {
+          "description": "Local Axum bridge TCP port (`0` selects an available ephemeral localhost port).",
+          "type": "integer",
+          "format": "uint16",
+          "default": 0,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "continueInTray": {
+          "description": "Keep NEXUS running in the system tray when the main window is closed.",
+          "type": "boolean",
+          "default": true
+        },
         "errorBodyLimit": {
           "description": "Maximum character count retained from upstream error bodies.",
           "type": "integer",
           "format": "uint",
           "default": 500,
           "minimum": 0
+        },
+        "maxConcurrentRuns": {
+          "description": "Maximum concurrent external agent / goal runs allowed.",
+          "type": "integer",
+          "format": "uint8",
+          "default": 2,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "startAtLogin": {
+          "description": "Launch NEXUS automatically at OS login.",
+          "type": "boolean",
+          "default": false
         }
       },
       "additionalProperties": false

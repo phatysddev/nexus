@@ -13,6 +13,10 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         .setup(|app| {
             let runtime = Arc::new(nexus_core::NexusRuntime::initialize(Arc::new(
                 events::DesktopEvents(app.handle().clone()),
@@ -20,6 +24,9 @@ pub fn run() {
             app.manage(state::AppState(runtime.clone()));
             tray::install(app, runtime.paths().root().to_path_buf())?;
             tauri::async_runtime::spawn(async move {
+                if let Err(err) = runtime.start_bridge().await {
+                    tracing::warn!(error=%err,"failed to start local Axum bridge");
+                }
                 if let Err(err) = runtime.start_scheduler().await {
                     tracing::warn!(error=%err,"failed to start ProactiveScheduler");
                 }
@@ -68,6 +75,13 @@ pub fn run() {
             commands::plan_and_dispatch_goal,
             commands::cancel_task_run,
             commands::get_task_logs,
+            commands::get_runtime_status,
+            commands::get_runtime_logs,
+            commands::emergency_stop_all,
+            commands::restart_bridge,
+            commands::update_runtime_settings,
+            commands::get_privacy_settings,
+            commands::update_privacy_settings,
         ]);
 
     if let Err(err) = builder.run(tauri::generate_context!()) {

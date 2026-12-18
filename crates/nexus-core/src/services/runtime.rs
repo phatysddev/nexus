@@ -1,13 +1,17 @@
 use super::err_str;
+use super::runtime_service::RuntimeLogEntry;
+use crate::bridge::BridgeHandle;
 use crate::config::{Config, NexusConfig, NexusPaths, load_raw_mcp_servers};
 use crate::governance::approvals::ApprovalGate;
+use crate::governance::limits::EmergencyStopController;
 use crate::mcp::McpManager;
 use crate::providers::router::Router;
+use crate::redact::redact;
 use crate::scheduler::{EventEmitter, ProactiveScheduler, RuntimeEvent, collect_scheduled_jobs};
 use crate::storage::agent_store::AgentRegistry;
 use crate::storage::brain_store::Brain;
-use crate::storage::sqlite::Database;
-use std::collections::HashMap;
+use crate::storage::sqlite::{Database, now_unix};
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
@@ -38,6 +42,10 @@ pub struct NexusRuntime {
     live: RwLock<Arc<LiveConfig>>,
     scheduler: Mutex<Option<ProactiveScheduler>>,
     pub(super) active_task_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    pub(super) stop_controller: Arc<EmergencyStopController>,
+    pub(super) started_at: i64,
+    pub(super) runtime_logs: Arc<Mutex<VecDeque<RuntimeLogEntry>>>,
+    pub(super) bridge: Mutex<Option<BridgeHandle>>,
 
     pub(super) brain: Brain,
     pub(super) db: Arc<Mutex<Database>>,
@@ -60,12 +68,25 @@ impl NexusRuntime {
         let db = Arc::new(Mutex::new(db));
         let router = Router::from_config(&config, db.clone())?;
 
+        let mut logs = VecDeque::with_capacity(64);
+        let started_at = now_unix();
+        logs.push_back(RuntimeLogEntry {
+            ts: started_at,
+            level: "INFO".into(),
+            target: "nexus_core::runtime".into(),
+            message: "NEXUS runtime initialized".into(),
+        });
+
         Ok(Self {
             live: RwLock::new(Arc::new(LiveConfig::new(config.clone()))),
             events,
             gate: ApprovalGate(db.clone()),
             scheduler: Mutex::new(None),
             active_task_cancels: Mutex::new(HashMap::new()),
+            stop_controller: Arc::new(EmergencyStopController::new()),
+            started_at,
+            runtime_logs: Arc::new(Mutex::new(logs)),
+            bridge: Mutex::new(None),
             config,
             brain,
             db,
@@ -107,6 +128,19 @@ impl NexusRuntime {
             .config
             .config
             .clone()
+    }
+
+    pub fn push_runtime_log(&self, level: &str, target: &str, message: &str) {
+        let mut guard = self.runtime_logs.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= 500 {
+            guard.pop_front();
+        }
+        guard.push_back(RuntimeLogEntry {
+            ts: now_unix(),
+            level: level.to_string(),
+            target: target.to_string(),
+            message: redact(message).into_owned(),
+        });
     }
     pub async fn start_scheduler(self: &Arc<Self>) -> Result<(), crate::NexusError> {
         let agents = AgentRegistry::load_dir(&self.config.paths.agents_dir())

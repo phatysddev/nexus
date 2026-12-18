@@ -13,6 +13,7 @@ use crate::domain::task::{
 use crate::redact::redact;
 use crate::scheduler::{EventEmitter, RuntimeEvent};
 use crate::storage::sqlite::now_unix;
+use tokio_util::sync::CancellationToken;
 
 use super::adapter::{AdapterOptions, ExternalAgentAdapter, ExternalTaskRequest, adapter_for};
 
@@ -162,6 +163,7 @@ struct SubtaskDispatchCtx {
     factory: AdapterFactory,
     events: Arc<dyn EventEmitter>,
     cancel_flag: Arc<AtomicBool>,
+    cancel_token: CancellationToken,
     semaphore: Arc<Semaphore>,
     synthetic: bool,
 }
@@ -177,6 +179,7 @@ async fn run_one_subtask(
         factory,
         events,
         cancel_flag,
+        cancel_token,
         semaphore,
         synthetic,
     } = ctx;
@@ -184,7 +187,7 @@ async fn run_one_subtask(
     let started_at = now_unix();
     let mut log_lines = Vec::new();
 
-    if cancel_flag.load(Ordering::Relaxed) {
+    if cancel_flag.load(Ordering::Relaxed) || cancel_token.is_cancelled() {
         emit_log(
             events.as_ref(),
             &mut log_lines,
@@ -212,7 +215,7 @@ async fn run_one_subtask(
     }
 
     let _permit = semaphore.acquire().await.ok();
-    if cancel_flag.load(Ordering::Relaxed) {
+    if cancel_flag.load(Ordering::Relaxed) || cancel_token.is_cancelled() {
         emit_log(
             events.as_ref(),
             &mut log_lines,
@@ -275,8 +278,22 @@ async fn run_one_subtask(
         synthetic,
     };
 
-    let exec_res = adapter.execute_task(&req, &opts).await;
-    if cancel_flag.load(Ordering::Relaxed) {
+    let exec_res = tokio::select! {
+        _ = cancel_token.cancelled() => {
+            cancel_flag.store(true, Ordering::Relaxed);
+            return cancelled_run(
+                &run_id,
+                &task_id,
+                &sub,
+                started_at,
+                events.as_ref(),
+                &mut log_lines,
+                "Run cancelled by Emergency Stop.",
+            );
+        }
+        res = adapter.execute_task(&req, &opts) => res,
+    };
+    if cancel_flag.load(Ordering::Relaxed) || cancel_token.is_cancelled() {
         emit_log(
             events.as_ref(),
             &mut log_lines,
@@ -388,6 +405,27 @@ pub async fn dispatch_plan(
     cancel_flag: Arc<AtomicBool>,
     synthetic: bool,
 ) -> Vec<(TaskRunRecord, Vec<AuditFinding>)> {
+    dispatch_plan_with_token(
+        task_id,
+        plan,
+        factory,
+        events,
+        cancel_flag,
+        CancellationToken::new(),
+        synthetic,
+    )
+    .await
+}
+
+pub async fn dispatch_plan_with_token(
+    task_id: &str,
+    plan: &ExecutionPlan,
+    factory: AdapterFactory,
+    events: Arc<dyn EventEmitter>,
+    cancel_flag: Arc<AtomicBool>,
+    cancel_token: CancellationToken,
+    synthetic: bool,
+) -> Vec<(TaskRunRecord, Vec<AuditFinding>)> {
     let max_conc = plan
         .sub_tasks
         .iter()
@@ -404,6 +442,7 @@ pub async fn dispatch_plan(
             factory: factory.clone(),
             events: events.clone(),
             cancel_flag: cancel_flag.clone(),
+            cancel_token: cancel_token.clone(),
             semaphore: semaphore.clone(),
             synthetic,
         };
@@ -418,6 +457,41 @@ pub async fn dispatch_plan(
     }
     results.sort_by(|a, b| a.0.id.cmp(&b.0.id));
     results
+}
+
+fn cancelled_run(
+    run_id: &str,
+    task_id: &str,
+    sub: &PlannedSubTask,
+    started_at: i64,
+    events: &dyn EventEmitter,
+    log_lines: &mut Vec<String>,
+    reason: &str,
+) -> (TaskRunRecord, Vec<AuditFinding>) {
+    emit_log(
+        events,
+        log_lines,
+        task_id,
+        run_id,
+        &sub.agent_id,
+        "system",
+        reason,
+    );
+    (
+        TaskRunRecord {
+            id: run_id.to_string(),
+            task_id: task_id.to_string(),
+            agent_id: sub.agent_id.clone(),
+            adapter: Some(sub.adapter),
+            status: TaskStatus::Cancelled,
+            focus_area: sub.focus_area.clone(),
+            started_at,
+            completed_at: Some(now_unix()),
+            exit_code: None,
+            log_lines: log_lines.clone(),
+        },
+        Vec::new(),
+    )
 }
 
 #[cfg(test)]

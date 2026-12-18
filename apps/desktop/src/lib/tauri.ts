@@ -14,7 +14,18 @@ import type { AgentRunOutput, ChatInput, ChatOutput, RunAgentInput, RunGenerativ
 import type { McpConnectionTestResult, McpServerSummary, McpTool, NativeSyntheticTestRequest, NativeSyntheticTestResult, UpdateMcpServerInput } from "../types/mcp";
 import type { JobRunRecord, OverviewSummary } from "../types/overview";
 import type { Project, SaveProjectInput, WorkspaceAccess } from "../types/project";
-import type { BudgetStatus, NotificationsConfig, NotificationTestResult, ProvidersStatus, ProviderTestResult } from "../types/settings";
+import type {
+  BudgetStatus,
+  EmergencyStopReport,
+  NotificationsConfig,
+  NotificationTestResult,
+  PrivacySettings,
+  ProvidersStatus,
+  ProviderTestResult,
+  RuntimeConfig,
+  RuntimeLogEntry,
+  RuntimeStatus,
+} from "../types/settings";
 import type {
   CreateTaskInput,
   GoalDispatchResult,
@@ -31,6 +42,7 @@ interface RuntimeEvents {
   "job:completed": JobRunRecord;
   "task:updated": TaskRecord;
   "task:log": TaskLogEvent;
+  "runtime:emergency_stopped": EmergencyStopReport;
   "runtime:status": string;
 }
 
@@ -106,6 +118,13 @@ interface Commands {
   >;
   cancel_task_run: Command<TaskRecord, { taskId: string }>;
   get_task_logs: Command<TaskRunRecord[], { taskId: string }>;
+  get_runtime_status: Command<RuntimeStatus>;
+  get_runtime_logs: Command<RuntimeLogEntry[], { filter: string | null }>;
+  emergency_stop_all: Command<EmergencyStopReport>;
+  restart_bridge: Command<RuntimeStatus>;
+  update_runtime_settings: Command<RuntimeConfig, { input: RuntimeConfig }>;
+  get_privacy_settings: Command<PrivacySettings>;
+  update_privacy_settings: Command<PrivacySettings, { input: PrivacySettings }>;
 }
 
 async function invoke<K extends keyof Commands>(
@@ -346,4 +365,38 @@ export async function cancelTaskRun(taskId: string): Promise<TaskRecord> {
 
 export async function getTaskLogs(taskId: string): Promise<TaskRunRecord[]> {
   return invoke("get_task_logs", { taskId });
+}
+
+export async function getRuntimeStatus(): Promise<RuntimeStatus> {
+  return invoke("get_runtime_status");
+}
+
+export async function getRuntimeLogs(
+  filter?: string | null,
+): Promise<RuntimeLogEntry[]> {
+  return invoke("get_runtime_logs", { filter: filter ?? null });
+}
+
+export async function emergencyStopAll(): Promise<EmergencyStopReport> {
+  return invoke("emergency_stop_all");
+}
+
+export async function restartBridge(): Promise<RuntimeStatus> {
+  return invoke("restart_bridge");
+}
+
+export async function updateRuntimeSettings(
+  input: RuntimeConfig,
+): Promise<RuntimeConfig> {
+  return invoke("update_runtime_settings", { input });
+}
+
+export async function getPrivacySettings(): Promise<PrivacySettings> {
+  return invoke("get_privacy_settings");
+}
+
+export async function updatePrivacySettings(
+  input: PrivacySettings,
+): Promise<PrivacySettings> {
+  return invoke("update_privacy_settings", { input });
 }

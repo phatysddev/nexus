@@ -1,0 +1,141 @@
+import { useCallback, useEffect, useState } from "react";
+import type {
+  AdapterDetectionResult,
+  ExternalAdapterKind,
+  RuntimeConfig,
+  RuntimeLogEntry,
+  RuntimeStatus,
+} from "../../../types";
+import {
+  detectExternalAdapter,
+  getRuntimeLogs,
+  getRuntimeStatus,
+  isTauriRuntime,
+  restartBridge,
+  updateRuntimeSettings,
+} from "../api";
+
+const ADAPTERS: ExternalAdapterKind[] = [
+  "codex",
+  "claude_code",
+  "antigravity",
+];
+
+export function useRuntimeDiagnostics() {
+  const inTauri = isTauriRuntime();
+  const [status, setStatus] = useState<RuntimeStatus | null>(null);
+  const [logs, setLogs] = useState<RuntimeLogEntry[]>([]);
+  const [logFilter, setLogFilter] = useState("");
+  const [adapterHealth, setAdapterHealth] = useState<AdapterDetectionResult[]>(
+    [],
+  );
+  const [checkingAdapters, setCheckingAdapters] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [restarting, setRestarting] = useState(false);
+  const [copiedToken, setCopiedToken] = useState(false);
+  const [copiedLogs, setCopiedLogs] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const refreshStatusAndLogs = useCallback(
+    async (filterValue?: string) => {
+      if (!inTauri) return;
+      try {
+        const [st, logList] = await Promise.all([
+          getRuntimeStatus(),
+          getRuntimeLogs(filterValue ?? logFilter),
+        ]);
+        setStatus(st);
+        setLogs(logList);
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [inTauri, logFilter],
+  );
+
+  const checkAdapters = useCallback(async () => {
+    if (!inTauri) return;
+    setCheckingAdapters(true);
+    try {
+      const results = await Promise.all(
+        ADAPTERS.map((kind) => detectExternalAdapter(kind, null, false)),
+      );
+      setAdapterHealth(results);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setCheckingAdapters(false);
+    }
+  }, [inTauri]);
+
+  useEffect(() => {
+    void refreshStatusAndLogs("");
+    void checkAdapters();
+  }, [refreshStatusAndLogs, checkAdapters]);
+
+  async function saveRuntimeConfig(next: RuntimeConfig) {
+    if (!inTauri) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await updateRuntimeSettings(next);
+      await refreshStatusAndLogs();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleRestartBridge() {
+    if (!inTauri) return;
+    setRestarting(true);
+    setError(null);
+    try {
+      const next = await restartBridge();
+      setStatus(next);
+      await refreshStatusAndLogs();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setRestarting(false);
+    }
+  }
+
+  async function handleCopyToken() {
+    if (!status?.bridgeToken) return;
+    await navigator.clipboard?.writeText(status.bridgeToken);
+    setCopiedToken(true);
+    window.setTimeout(() => setCopiedToken(false), 1800);
+  }
+
+  async function handleCopyLogs() {
+    const text = logs
+      .map((l) => `[${l.level}] ${l.target}: ${l.message}`)
+      .join("\n");
+    await navigator.clipboard?.writeText(text);
+    setCopiedLogs(true);
+    window.setTimeout(() => setCopiedLogs(false), 1800);
+  }
+
+  return {
+    inTauri,
+    status,
+    logs,
+    logFilter,
+    setLogFilter,
+    adapterHealth,
+    checkingAdapters,
+    saving,
+    restarting,
+    copiedToken,
+    copiedLogs,
+    error,
+    refreshStatusAndLogs,
+    checkAdapters,
+    saveRuntimeConfig,
+    handleRestartBridge,
+    handleCopyToken,
+    handleCopyLogs,
+  };
+}

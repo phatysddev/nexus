@@ -8,7 +8,7 @@ use crate::domain::task::{
 };
 use crate::orchestrator::{
     PlanContext, build_execution_plan, deduplicate_and_sort_findings, default_adapter_factory,
-    dispatch_plan, queue_sheets_export_approval, save_audit_report,
+    dispatch_plan_with_token, queue_sheets_export_approval, save_audit_report,
 };
 use crate::scheduler::{NotificationEventKind, RuntimeEvent, record_activity};
 use crate::storage::agent_store::AgentRegistry;
@@ -197,12 +197,25 @@ impl NexusRuntime {
         };
         self.events.emit(RuntimeEvent::TaskUpdated(&running_task));
 
-        let dispatched = dispatch_plan(
+        let child_token = self.stop_controller.child_token();
+        self.push_runtime_log(
+            "INFO",
+            "nexus_core::orchestrator",
+            &format!(
+                "Dispatched goal {} ({} sub-tasks, access={})",
+                task_id,
+                plan.sub_tasks.len(),
+                plan.workspace_access.as_str()
+            ),
+        );
+
+        let dispatched = dispatch_plan_with_token(
             &task_id,
             &plan,
             default_adapter_factory(),
             self.events.clone(),
             cancel_flag.clone(),
+            child_token,
             synthetic,
         )
         .await;

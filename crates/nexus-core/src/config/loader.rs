@@ -499,18 +499,11 @@ pub fn update_mcp_server_in_file_with_env(
     parse_config(&json, path, env)
 }
 
-/// Updates `notifications` in `config.jsonc` while preserving raw `{env:...}` placeholders.
-pub fn update_notifications_in_file(
+/// Shared helper to update one or more top-level sections in `config.jsonc`
+/// while preserving raw `{env:...}` placeholders.
+fn update_config_sections_with_env(
     path: &Path,
-    notifications: &NotificationsConfig,
-) -> Result<NexusConfig> {
-    update_notifications_in_file_with_env(path, notifications, &|k| std::env::var(k).ok())
-}
-
-/// Environment-injectable variant of [`update_notifications_in_file`] for tests.
-pub fn update_notifications_in_file_with_env(
-    path: &Path,
-    notifications: &NotificationsConfig,
+    updates: &[(&str, serde_json::Value)],
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<NexusConfig> {
     let text = match fs::read_to_string(path) {
@@ -528,11 +521,9 @@ pub fn update_notifications_in_file_with_env(
         ConfigError::parse(path, "root value in config.jsonc must be a JSON object")
     })?;
 
-    let notif_val = serde_json::to_value(notifications).map_err(|e| ConfigError::Serialize {
-        what: CONFIG_FILE,
-        message: e.to_string(),
-    })?;
-    root.insert("notifications".to_string(), notif_val);
+    for (key, val) in updates {
+        root.insert((*key).to_string(), val.clone());
+    }
 
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(|e| ConfigError::io(parent, e))?;
@@ -545,6 +536,60 @@ pub fn update_notifications_in_file_with_env(
     fs::write(path, &json).map_err(|e| ConfigError::io(path, e))?;
 
     parse_config(&json, path, env)
+}
+
+/// Updates `notifications` in `config.jsonc` while preserving raw `{env:...}` placeholders.
+pub fn update_notifications_in_file(
+    path: &Path,
+    notifications: &NotificationsConfig,
+) -> Result<NexusConfig> {
+    update_notifications_in_file_with_env(path, notifications, &|k| std::env::var(k).ok())
+}
+
+/// Environment-injectable variant of [`update_notifications_in_file`] for tests.
+pub fn update_notifications_in_file_with_env(
+    path: &Path,
+    notifications: &NotificationsConfig,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<NexusConfig> {
+    let notif_val = serde_json::to_value(notifications).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    update_config_sections_with_env(path, &[("notifications", notif_val)], env)
+}
+
+/// Updates `governance` and `budget` in `config.jsonc` while preserving `{env:...}` placeholders.
+pub fn update_privacy_settings_in_file(
+    path: &Path,
+    governance: &GovernanceConfig,
+    budget: &BudgetConfig,
+) -> Result<NexusConfig> {
+    let gov_val = serde_json::to_value(governance).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    let budget_val = serde_json::to_value(budget).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    update_config_sections_with_env(
+        path,
+        &[("governance", gov_val), ("budget", budget_val)],
+        &|k| std::env::var(k).ok(),
+    )
+}
+
+/// Updates `runtime` in `config.jsonc` while preserving `{env:...}` placeholders.
+pub fn update_runtime_settings_in_file(
+    path: &Path,
+    runtime: &RuntimeConfig,
+) -> Result<NexusConfig> {
+    let rt_val = serde_json::to_value(runtime).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    update_config_sections_with_env(path, &[("runtime", rt_val)], &|k| std::env::var(k).ok())
 }
 
 // ---------------------------------------------------------------------------
@@ -1300,6 +1345,33 @@ mod tests {
         let on_disk = fs::read_to_string(paths.config_file()).unwrap();
         assert!(on_disk.contains("{env:OPENAI_API_KEY}"), "{on_disk}");
         assert!(!on_disk.contains("sk-live-openai"), "{on_disk}");
+    }
+
+    #[test]
+    fn legacy_config_omitting_governance_and_new_runtime_fields_gets_defaults() {
+        let cfg = parse_config(
+            r#"{
+              "runtime": { "errorBodyLimit": 250 }
+            }"#,
+            Path::new("config.jsonc"),
+            &|_| None,
+        )
+        .unwrap();
+        assert_eq!(cfg.runtime.error_body_limit, 250);
+        assert!(cfg.runtime.continue_in_tray);
+        assert!(!cfg.runtime.start_at_login);
+        assert_eq!(cfg.runtime.max_concurrent_runs, 2);
+        assert!(cfg.runtime.bridge_enabled);
+        assert_eq!(cfg.runtime.bridge_port, 0);
+        assert_eq!(cfg.governance.autonomy_level, AutonomyLevel::Adaptive);
+        assert_eq!(
+            cfg.governance.action_matrix.get("local_file_read"),
+            Some(&ToolPermission::Allow)
+        );
+        assert_eq!(
+            cfg.governance.action_matrix.get("local_file_write"),
+            Some(&ToolPermission::Ask)
+        );
     }
 
     // --- path resolution ------------------------------------------------------------

@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use crate::domain::approval::ApprovalRecord;
 use crate::domain::task::{TaskLogEvent, TaskRecord};
+use crate::governance::limits::EmergencyStopReport;
 use chrono::Timelike;
 pub enum RuntimeEvent<'a> {
     ApprovalCreated(&'a ApprovalRecord),
@@ -19,6 +20,7 @@ pub enum RuntimeEvent<'a> {
     JobCompleted(&'a JobRunRecord),
     TaskUpdated(&'a TaskRecord),
     TaskLog(&'a TaskLogEvent),
+    EmergencyStopped(&'a EmergencyStopReport),
     Status(&'a str),
 }
 pub trait EventEmitter: Send + Sync {

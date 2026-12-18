@@ -5,6 +5,7 @@
 //! UI-agnostic and must never depend on `tauri`.
 //!
 
+pub mod bridge;
 pub mod config;
 pub mod domain;
 pub mod error;

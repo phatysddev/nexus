@@ -11,7 +11,9 @@ pub use adapter::{
     ClaudeCodeAdapter, CodexAdapter, ExternalAgentAdapter, ExternalTaskRequest, ExternalTaskResult,
     SandboxCheckItem, SandboxValidationResult, adapter_for, check_auth_status, resolve_executable,
 };
-pub use dispatcher::{AdapterFactory, default_adapter_factory, dispatch_plan};
+pub use dispatcher::{
+    AdapterFactory, default_adapter_factory, dispatch_plan, dispatch_plan_with_token,
+};
 pub use isolation::{OrchestratorError, WorkspaceIsolation, run_sandbox_checks};
 pub use planner::{PlanContext, build_execution_plan, goal_requests_sheets_export};
 pub use synthesizer::{

@@ -1,12 +1,21 @@
 export {
+  detectExternalAdapter,
+  emergencyStopAll,
   getNotificationsConfig,
+  getPrivacySettings,
+  getRuntimeLogs,
+  getRuntimeStatus,
   isTauriRuntime,
   listMcpServers,
   listMcpTools,
   openConfigDir,
+  restartBridge,
   sendTestNotification,
+  subscribe,
   testMcpConnection,
   testProviderConnection,
   updateMcpServerConfig,
-  updateNotificationsConfig
+  updateNotificationsConfig,
+  updatePrivacySettings,
+  updateRuntimeSettings,
 } from "../../lib/tauri";

@@ -4,13 +4,13 @@ import { MasterDetailLayout } from "../../components/ui";
 import { AboutView } from "./components/AboutView";
 import { ModelsProvidersView } from "./components/ModelsProvidersView";
 import { PreferencesView } from "./components/PreferencesView";
-import { PrivacyView } from "./components/PrivacyView";
 import { ProfileView } from "./components/ProfileView";
-import { SettingsPlaceholder } from "./components/SettingsPlaceholder";
 import { StorageView } from "./components/StorageView";
 import { useSettings } from "./hooks/useSettings";
 import { NotificationsView } from "./NotificationsView";
 import { PluginsConnectionsView } from "./PluginsConnectionsView";
+import { PrivacyPermissionsView } from "./PrivacyPermissionsView";
+import { RuntimeView } from "./RuntimeView";
 import { type SettingsLayoutProps } from "./settings";
 
 export function SettingsLayout(props: SettingsLayoutProps) {
@@ -111,9 +111,7 @@ export function SettingsLayout(props: SettingsLayoutProps) {
             <StorageView model={model} />
           )}
 
-          {activeSection === "privacy" && (
-            <PrivacyView />
-          )}
+          {activeSection === "privacy" && <PrivacyPermissionsView />}
 
           {activeSection === "about" && (
             <AboutView model={model} />
@@ -121,7 +119,7 @@ export function SettingsLayout(props: SettingsLayoutProps) {
 
           {activeSection === "profile" && <ProfileView />}
           {activeSection === "preferences" && <PreferencesView />}
-          {activeSection === "runtime" && <SettingsPlaceholder section="runtime" />}
+          {activeSection === "runtime" && <RuntimeView />}
         </div>
       </div>
     </MasterDetailLayout>

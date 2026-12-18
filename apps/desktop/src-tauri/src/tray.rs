@@ -60,7 +60,14 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     if window.label() == "main"
         && let WindowEvent::CloseRequested { api, .. } = event
     {
-        let _ = window.hide();
-        api.prevent_close();
+        let continue_in_tray = window
+            .app_handle()
+            .try_state::<crate::state::AppState>()
+            .map(|s| s.0.current_config().runtime.continue_in_tray)
+            .unwrap_or(true);
+        if continue_in_tray {
+            let _ = window.hide();
+            api.prevent_close();
+        }
     }
 }

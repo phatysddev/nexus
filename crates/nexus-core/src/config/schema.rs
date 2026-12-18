@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
+pub use crate::domain::agent::AutonomyLevel;
 pub use crate::domain::mcp::ToolPermission;
 use crate::redact::mask_secret;
 pub type ProvidersConfig = BTreeMap<String, ProviderConfig>;
@@ -72,6 +73,9 @@ pub struct NexusConfig {
     /// Per-adapter overrides for external CLI agents (`codex`, `claude_code`, `antigravity`).
     #[serde(default)]
     pub external_adapters: BTreeMap<String, ExternalAdapterConfig>,
+    /// Global Governed Autonomy & action permission matrix.
+    #[serde(default)]
+    pub governance: GovernanceConfig,
 }
 
 impl Default for NexusConfig {
@@ -102,6 +106,7 @@ impl Default for NexusConfig {
             schedules: default_scheduled_jobs(),
             notifications: NotificationsConfig::default(),
             external_adapters: BTreeMap::new(),
+            governance: GovernanceConfig::default(),
         }
     }
 }
@@ -215,18 +220,84 @@ impl Default for RoutingConfig {
     }
 }
 
-/// Runtime operational limits.
+fn default_true() -> bool {
+    true
+}
+
+fn default_error_body_limit() -> usize {
+    DEFAULT_ERROR_BODY_LIMIT
+}
+
+fn default_max_concurrent_runs() -> u8 {
+    2
+}
+
+/// Runtime operational limits and desktop daemon behavior.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct RuntimeConfig {
     /// Maximum character count retained from upstream error bodies.
+    #[serde(default = "default_error_body_limit")]
     pub error_body_limit: usize,
+    /// Launch NEXUS automatically at OS login.
+    #[serde(default)]
+    pub start_at_login: bool,
+    /// Keep NEXUS running in the system tray when the main window is closed.
+    #[serde(default = "default_true")]
+    pub continue_in_tray: bool,
+    /// Maximum concurrent external agent / goal runs allowed.
+    #[serde(default = "default_max_concurrent_runs")]
+    pub max_concurrent_runs: u8,
+    /// Enable local 127.0.0.1 Axum bridge server for IDE/External Agents.
+    #[serde(default = "default_true")]
+    pub bridge_enabled: bool,
+    /// Local Axum bridge TCP port (`0` selects an available ephemeral localhost port).
+    #[serde(default)]
+    pub bridge_port: u16,
 }
 
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
             error_body_limit: DEFAULT_ERROR_BODY_LIMIT,
+            start_at_login: false,
+            continue_in_tray: true,
+            max_concurrent_runs: 2,
+            bridge_enabled: true,
+            bridge_port: 0,
+        }
+    }
+}
+
+pub fn default_action_matrix() -> BTreeMap<String, ToolPermission> {
+    BTreeMap::from([
+        ("local_file_read".into(), ToolPermission::Allow),
+        ("local_file_write".into(), ToolPermission::Ask),
+        ("terminal_shell".into(), ToolPermission::Ask),
+        ("git_operations".into(), ToolPermission::Ask),
+        ("external_cloud_read".into(), ToolPermission::Allow),
+        ("external_cloud_write".into(), ToolPermission::Ask),
+    ])
+}
+
+/// Global Governed Autonomy policy and action permission matrix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct GovernanceConfig {
+    pub autonomy_level: AutonomyLevel,
+    #[serde(default = "default_action_matrix")]
+    pub action_matrix: BTreeMap<String, ToolPermission>,
+    pub max_tool_calls: u32,
+    pub max_duration_mins: u32,
+}
+
+impl Default for GovernanceConfig {
+    fn default() -> Self {
+        Self {
+            autonomy_level: AutonomyLevel::Adaptive,
+            action_matrix: default_action_matrix(),
+            max_tool_calls: 12,
+            max_duration_mins: 30,
         }
     }
 }

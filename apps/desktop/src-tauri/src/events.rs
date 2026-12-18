@@ -11,6 +11,9 @@ impl EventEmitter for DesktopEvents {
             RuntimeEvent::JobCompleted(j) => self.0.emit("job:completed", j),
             RuntimeEvent::TaskUpdated(t) => self.0.emit("task:updated", t),
             RuntimeEvent::TaskLog(l) => self.0.emit("task:log", l),
+            RuntimeEvent::EmergencyStopped(report) => {
+                self.0.emit("runtime:emergency_stopped", report)
+            }
             RuntimeEvent::Status(s) => self.0.emit("runtime:status", s),
         };
     }
