@@ -2,6 +2,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::NexusRuntime;
+use crate::config::{
+    DEFAULT_GRACEFUL_SHUTDOWN_SECS, ExternalAdapterConfig, update_external_adapter_config_in_file,
+};
 use crate::domain::agent::ExternalAdapterKind;
 use crate::domain::project::{Project, SaveProjectInput, WorkspaceAccess};
 use crate::orchestrator::{
@@ -159,19 +162,100 @@ impl NexusRuntime {
         executable_path: Option<String>,
         synthetic: bool,
     ) -> AdapterOptions {
-        let cfg = self.current_config();
-        let entry = cfg.external_adapters.get(adapter.as_str());
+        let cfg = self.reload().config;
+        let entry = cfg.adapter_config(adapter.as_str());
         let executable_override = executable_path
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .or_else(|| entry.and_then(|c| c.executable_path.clone()));
         let extra_args = entry.map(|c| c.extra_args.clone()).unwrap_or_default();
+        let args_template = entry.map(|c| c.args_template.clone()).unwrap_or_default();
+        let graceful_shutdown_secs = entry
+            .map(|c| c.graceful_shutdown_secs)
+            .unwrap_or(DEFAULT_GRACEFUL_SHUTDOWN_SECS);
+        let env_allowlist = entry.map(|c| c.env_allowlist.clone()).unwrap_or_default();
         let use_synthetic = synthetic || entry.is_some_and(|c| c.synthetic);
         AdapterOptions {
             executable_override,
             extra_args,
+            args_template,
+            graceful_shutdown_secs,
+            max_log_bytes: cfg.runtime.max_log_bytes_per_run,
+            env_allowlist,
+            run_id: None,
+            run_log_path: None,
+            timeout_secs_override: None,
             synthetic: use_synthetic,
         }
+    }
+
+    pub async fn run_adapter_preflight(
+        &self,
+        adapter: Option<ExternalAdapterKind>,
+        executable_path: Option<String>,
+        synthetic: bool,
+    ) -> Result<Vec<AdapterDetectionResult>, crate::NexusError> {
+        let kinds = match adapter {
+            Some(kind) => vec![kind],
+            None => vec![
+                ExternalAdapterKind::Codex,
+                ExternalAdapterKind::ClaudeCode,
+                ExternalAdapterKind::Antigravity,
+            ],
+        };
+        let mut results = Vec::with_capacity(kinds.len());
+        for kind in kinds {
+            let override_path = if adapter.is_some() {
+                executable_path.clone()
+            } else {
+                None
+            };
+            let opts = self.adapter_options(kind, override_path, synthetic);
+            let runner = adapter_for(kind);
+            results.push(runner.detect_installation(&opts).await?);
+        }
+        Ok(results)
+    }
+
+    pub fn update_external_adapter_config(
+        &self,
+        adapter: ExternalAdapterKind,
+        executable_path: Option<String>,
+        extra_args: Vec<String>,
+        graceful_shutdown_secs: Option<u64>,
+    ) -> Result<ExternalAdapterConfig, crate::NexusError> {
+        let current = self.reload().config;
+        let mut next = current
+            .adapter_config(adapter.as_str())
+            .cloned()
+            .unwrap_or_default();
+        next.executable_path = executable_path
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        next.extra_args = extra_args
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if let Some(secs) = graceful_shutdown_secs {
+            next.graceful_shutdown_secs = secs.clamp(1, 60);
+        }
+
+        let updated = update_external_adapter_config_in_file(
+            &self.config.paths.config_file(),
+            adapter.as_str(),
+            &next,
+        )?;
+        let _ = self.refresh();
+        self.push_runtime_log(
+            "INFO",
+            "nexus_core::orchestrator",
+            &format!("Updated adapter profile for {}", adapter.as_str()),
+        );
+        Ok(updated
+            .adapter_config(adapter.as_str())
+            .cloned()
+            .unwrap_or(next))
     }
 
     pub async fn detect_external_adapter(

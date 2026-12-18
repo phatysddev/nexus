@@ -1,37 +1,91 @@
+use std::collections::VecDeque;
+use std::fs::{File, OpenOptions};
 use std::future::Future;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio_util::sync::CancellationToken;
 
+use crate::config::{DEFAULT_GRACEFUL_SHUTDOWN_SECS, DEFAULT_MAX_LOG_BYTES_PER_RUN};
 use crate::domain::agent::ExternalAdapterKind;
 use crate::domain::project::WorkspaceAccess;
-use crate::redact::redact;
+use crate::domain::task::TaskLogEvent;
+use crate::redact::{redact, sanitize_stream_line};
+use crate::scheduler::{EventEmitter, RuntimeEvent};
+use crate::storage::sqlite::now_unix;
 
 use super::isolation::{OrchestratorError, WorkspaceIsolation, run_sandbox_checks};
+use super::process::{ManagedProcess, ProcessRegistry};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(10);
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdapterPreflightStatus {
+    Ready,
+    MissingBinary,
+    AuthRequired,
+    VersionUnsupported,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AdapterOptions {
     pub executable_override: Option<String>,
-    #[serde(default)]
     pub extra_args: Vec<String>,
-    #[serde(default)]
+    pub args_template: Vec<String>,
+    pub graceful_shutdown_secs: u64,
+    pub max_log_bytes: usize,
+    pub env_allowlist: Vec<String>,
+    pub run_id: Option<String>,
+    pub run_log_path: Option<PathBuf>,
+    pub timeout_secs_override: Option<u64>,
     pub synthetic: bool,
+}
+
+impl Default for AdapterOptions {
+    fn default() -> Self {
+        Self {
+            executable_override: None,
+            extra_args: Vec::new(),
+            args_template: Vec::new(),
+            graceful_shutdown_secs: DEFAULT_GRACEFUL_SHUTDOWN_SECS,
+            max_log_bytes: DEFAULT_MAX_LOG_BYTES_PER_RUN,
+            env_allowlist: Vec::new(),
+            run_id: None,
+            run_log_path: None,
+            timeout_secs_override: None,
+            synthetic: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdapterDetectionResult {
     pub adapter: ExternalAdapterKind,
+    pub status: AdapterPreflightStatus,
     pub installed: bool,
     pub executable_path: Option<String>,
+    pub binary_path: Option<String>,
+    pub executable_ok: bool,
     pub version: Option<String>,
     pub auth_status: String,
     pub auth_detail: String,
+    pub latency_ms: u64,
+    pub remediation_hint: Option<String>,
+    pub extra_args: Vec<String>,
+    pub graceful_shutdown_secs: u64,
     pub synthetic: bool,
     pub message: String,
 }
@@ -40,10 +94,13 @@ pub struct AdapterDetectionResult {
 #[serde(rename_all = "camelCase")]
 pub struct AdapterConnectionTestResult {
     pub adapter: ExternalAdapterKind,
+    pub status: AdapterPreflightStatus,
     pub ok: bool,
     pub latency_ms: u64,
     pub executable_path: Option<String>,
+    pub version: Option<String>,
     pub auth_status: String,
+    pub remediation_hint: Option<String>,
     pub synthetic: bool,
     pub message: String,
 }
@@ -91,6 +148,14 @@ pub struct ExternalTaskResult {
     pub stderr: String,
     pub duration_ms: u64,
     pub synthetic: bool,
+    #[serde(default)]
+    pub timed_out: bool,
+    #[serde(default)]
+    pub cancelled: bool,
+    #[serde(default)]
+    pub log_truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_path: Option<String>,
 }
 
 /// Unified contract for external BYOA coding agent adapters (`codex`, `claude_code`, `antigravity`).
@@ -138,14 +203,16 @@ pub fn adapter_for(kind: ExternalAdapterKind) -> Box<dyn ExternalAgentAdapter + 
 pub fn resolve_executable(binaries: &[&str], override_path: Option<&str>) -> Option<PathBuf> {
     if let Some(raw) = override_path.map(str::trim).filter(|s| !s.is_empty()) {
         let candidate = PathBuf::from(raw);
-        return candidate.is_file().then_some(candidate);
+        return candidate
+            .is_file()
+            .then(|| candidate.canonicalize().unwrap_or(candidate));
     }
 
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
             for bin in binaries {
                 if let Some(found) = probe_binary_in_dir(&dir, bin) {
-                    return Some(found);
+                    return Some(found.canonicalize().unwrap_or(found));
                 }
             }
         }
@@ -160,7 +227,7 @@ pub fn resolve_executable(binaries: &[&str], override_path: Option<&str>) -> Opt
             if let Some(first_line) = stdout.lines().map(str::trim).find(|l| !l.is_empty()) {
                 let candidate = PathBuf::from(first_line);
                 if candidate.is_file() {
-                    return Some(candidate);
+                    return Some(candidate.canonicalize().unwrap_or(candidate));
                 }
             }
         }
@@ -185,6 +252,20 @@ fn probe_binary_in_dir(dir: &Path, bin: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 fn user_home_dir() -> Option<PathBuf> {
@@ -242,39 +323,116 @@ pub fn check_auth_status(kind: ExternalAdapterKind) -> (String, String) {
     }
 }
 
-async fn probe_version(executable: &Path) -> Option<String> {
+enum VersionProbe {
+    Ok(String),
+    Unsupported(String),
+    Failed(String),
+}
+
+async fn probe_version(executable: &Path, allowlist: &[String]) -> VersionProbe {
     let mut cmd = tokio::process::Command::new(executable);
     cmd.arg("--version");
-    let clean = WorkspaceIsolation::sanitized_env(std::env::vars());
+    let clean = WorkspaceIsolation::sanitized_env_with_allowlist(std::env::vars(), allowlist);
     cmd.env_clear();
     cmd.envs(clean);
+    cmd.env("TERM", "dumb");
+    cmd.env("NO_COLOR", "1");
+    cmd.stdin(std::process::Stdio::null());
 
-    let output = tokio::time::timeout(Duration::from_secs(5), cmd.output())
-        .await
-        .ok()?
-        .ok()?;
+    let output = match tokio::time::timeout(VERSION_PROBE_TIMEOUT, cmd.output()).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(err)) => return VersionProbe::Failed(redact(&err.to_string()).into_owned()),
+        Err(_) => return VersionProbe::Failed("`--version` probe timed out".into()),
+    };
+
     let raw = if output.stdout.is_empty() {
         String::from_utf8_lossy(&output.stderr).to_string()
     } else {
         String::from_utf8_lossy(&output.stdout).to_string()
     };
-    let line = raw.lines().map(str::trim).find(|l| !l.is_empty())?;
-    Some(redact(line).into_owned())
+    let line = raw
+        .lines()
+        .map(sanitize_stream_line)
+        .find(|l| !l.trim().is_empty());
+
+    if !output.status.success() {
+        return VersionProbe::Unsupported(
+            line.unwrap_or_else(|| format!("exit code {:?}", output.status.code())),
+        );
+    }
+
+    match line {
+        Some(ver) => VersionProbe::Ok(ver),
+        None => VersionProbe::Unsupported("empty `--version` output".into()),
+    }
+}
+
+fn remediation_for(
+    kind: ExternalAdapterKind,
+    status: AdapterPreflightStatus,
+    path: Option<&str>,
+) -> Option<String> {
+    match status {
+        AdapterPreflightStatus::Ready => None,
+        AdapterPreflightStatus::MissingBinary => Some(match kind {
+            ExternalAdapterKind::Codex => {
+                "Install Codex CLI (`npm i -g @openai/codex`) or set a custom binary path override."
+                    .into()
+            }
+            ExternalAdapterKind::ClaudeCode => {
+                "Install Claude Code (`npm i -g @anthropic-ai/claude-code`) or set a custom binary path override."
+                    .into()
+            }
+            ExternalAdapterKind::Antigravity => {
+                "Install Antigravity CLI (`agy`) on PATH, set a custom binary path, or use GUI/MCP bridge mode."
+                    .into()
+            }
+        }),
+        AdapterPreflightStatus::AuthRequired => Some(match kind {
+            ExternalAdapterKind::Codex => {
+                "Run `codex login` in your terminal to initialize ~/.codex/auth.json.".into()
+            }
+            ExternalAdapterKind::ClaudeCode => {
+                "Run `claude` in your terminal once to complete authentication (~/.claude).".into()
+            }
+            ExternalAdapterKind::Antigravity => {
+                "Open Antigravity desktop and sign in, or verify ~/.gemini/antigravity.".into()
+            }
+        }),
+        AdapterPreflightStatus::VersionUnsupported => Some(format!(
+            "Verify `{}` supports `--version` and update the {} CLI to a recent release.",
+            path.unwrap_or(kind.default_binaries()[0]),
+            kind.display_name()
+        )),
+        AdapterPreflightStatus::Error => Some(format!(
+            "Check file permissions (`chmod +x {}`) and verify the binary runs cleanly.",
+            path.unwrap_or(kind.default_binaries()[0])
+        )),
+    }
 }
 
 async fn detect_common(
     kind: ExternalAdapterKind,
     opts: &AdapterOptions,
 ) -> Result<AdapterDetectionResult, OrchestratorError> {
+    let start = Instant::now();
     if opts.synthetic {
         let bin = kind.default_binaries()[0];
+        let synthetic_path = format!("/synthetic/bin/{bin}");
         return Ok(AdapterDetectionResult {
             adapter: kind,
+            status: AdapterPreflightStatus::Ready,
             installed: true,
-            executable_path: Some(format!("/synthetic/bin/{bin}")),
+            executable_path: Some(synthetic_path.clone()),
+            binary_path: Some(synthetic_path),
+            executable_ok: true,
             version: Some(format!("{bin} 0.9.0-synthetic")),
             auth_status: "authenticated".into(),
             auth_detail: "Synthetic fixture session active (no secrets read)".into(),
+            latency_ms: start.elapsed().as_millis() as u64,
+            remediation_hint: None,
+            extra_args: opts.extra_args.clone(),
+            graceful_shutdown_secs: opts.graceful_shutdown_secs.max(1),
             synthetic: true,
             message: format!(
                 "{} synthetic fixture detected and ready",
@@ -283,37 +441,143 @@ async fn detect_common(
         });
     }
 
-    let found = resolve_executable(kind.default_binaries(), opts.executable_override.as_deref());
-    let (auth_status, auth_detail) = check_auth_status(kind);
+    let inner = async {
+        let found =
+            resolve_executable(kind.default_binaries(), opts.executable_override.as_deref());
+        let (auth_status, auth_detail) = check_auth_status(kind);
 
-    match found {
-        Some(path) => {
-            let version = probe_version(&path).await;
-            let path_str = path.display().to_string();
-            Ok(AdapterDetectionResult {
+        let Some(path) = found else {
+            let status = AdapterPreflightStatus::MissingBinary;
+            return AdapterDetectionResult {
                 adapter: kind,
-                installed: true,
-                executable_path: Some(path_str.clone()),
-                version,
+                status,
+                installed: false,
+                executable_path: None,
+                binary_path: None,
+                executable_ok: false,
+                version: None,
                 auth_status,
                 auth_detail,
+                latency_ms: start.elapsed().as_millis() as u64,
+                remediation_hint: remediation_for(kind, status, None),
+                extra_args: opts.extra_args.clone(),
+                graceful_shutdown_secs: opts.graceful_shutdown_secs.max(1),
                 synthetic: false,
-                message: format!("Detected {} at {}", kind.display_name(), path_str),
-            })
+                message: format!(
+                    "{} executable not found on PATH. Set a custom binary path or use synthetic fixture mode.",
+                    kind.display_name()
+                ),
+            };
+        };
+
+        let path_str = path.display().to_string();
+        let executable_ok = is_executable_file(&path);
+        if !executable_ok {
+            let status = AdapterPreflightStatus::Error;
+            return AdapterDetectionResult {
+                adapter: kind,
+                status,
+                installed: true,
+                executable_path: Some(path_str.clone()),
+                binary_path: Some(path_str.clone()),
+                executable_ok: false,
+                version: None,
+                auth_status,
+                auth_detail,
+                latency_ms: start.elapsed().as_millis() as u64,
+                remediation_hint: remediation_for(kind, status, Some(&path_str)),
+                extra_args: opts.extra_args.clone(),
+                graceful_shutdown_secs: opts.graceful_shutdown_secs.max(1),
+                synthetic: false,
+                message: format!(
+                    "{} binary at {} is not executable",
+                    kind.display_name(),
+                    path_str
+                ),
+            };
         }
-        None => Ok(AdapterDetectionResult {
+
+        let (version, version_err, unsupported) = match probe_version(&path, &opts.env_allowlist).await {
+            VersionProbe::Ok(ver) => (Some(ver), None, false),
+            VersionProbe::Unsupported(detail) => (None, Some(detail), true),
+            VersionProbe::Failed(detail) => (None, Some(detail), false),
+        };
+
+        let status = if let Some(ref _err) = version_err {
+            if unsupported {
+                AdapterPreflightStatus::VersionUnsupported
+            } else {
+                AdapterPreflightStatus::Error
+            }
+        } else if auth_status == "unauthenticated" {
+            AdapterPreflightStatus::AuthRequired
+        } else {
+            AdapterPreflightStatus::Ready
+        };
+
+        let message = match (&version, &version_err) {
+            (Some(ver), _) if status == AdapterPreflightStatus::AuthRequired => {
+                format!(
+                    "Detected {} ({ver}) at {path_str}, but authentication is required",
+                    kind.display_name()
+                )
+            }
+            (Some(ver), _) => {
+                format!(
+                    "Detected {} ({ver}) at {path_str}",
+                    kind.display_name()
+                )
+            }
+            (None, Some(err)) => {
+                format!(
+                    "{} found at {path_str}, but `--version` probe failed: {err}",
+                    kind.display_name()
+                )
+            }
+            (None, None) => format!("Detected {} at {path_str}", kind.display_name()),
+        };
+
+        AdapterDetectionResult {
             adapter: kind,
-            installed: false,
-            executable_path: None,
-            version: None,
+            status,
+            installed: true,
+            executable_path: Some(path_str.clone()),
+            binary_path: Some(path_str.clone()),
+            executable_ok: true,
+            version,
             auth_status,
             auth_detail,
+            latency_ms: start.elapsed().as_millis() as u64,
+            remediation_hint: remediation_for(kind, status, Some(&path_str)),
+            extra_args: opts.extra_args.clone(),
+            graceful_shutdown_secs: opts.graceful_shutdown_secs.max(1),
             synthetic: false,
-            message: format!(
-                "{} executable not found on PATH. Set an executable path override or use synthetic fixture mode.",
-                kind.display_name()
-            ),
-        }),
+            message: redact(&message).into_owned(),
+        }
+    };
+
+    match tokio::time::timeout(PREFLIGHT_TIMEOUT, inner).await {
+        Ok(res) => Ok(res),
+        Err(_) => {
+            let status = AdapterPreflightStatus::Error;
+            Ok(AdapterDetectionResult {
+                adapter: kind,
+                status,
+                installed: false,
+                executable_path: None,
+                binary_path: None,
+                executable_ok: false,
+                version: None,
+                auth_status: "unknown".into(),
+                auth_detail: "Pre-flight check timed out after 10s".into(),
+                latency_ms: start.elapsed().as_millis() as u64,
+                remediation_hint: remediation_for(kind, status, None),
+                extra_args: opts.extra_args.clone(),
+                graceful_shutdown_secs: opts.graceful_shutdown_secs.max(1),
+                synthetic: false,
+                message: format!("{} pre-flight diagnostics timed out after 10s", kind.display_name()),
+            })
+        }
     }
 }
 
@@ -328,10 +592,13 @@ async fn test_connection_common(
     if opts.synthetic {
         return Ok(AdapterConnectionTestResult {
             adapter: kind,
+            status: AdapterPreflightStatus::Ready,
             ok: true,
             latency_ms,
             executable_path: detection.executable_path,
+            version: detection.version,
             auth_status: detection.auth_status,
+            remediation_hint: None,
             synthetic: true,
             message: format!(
                 "{} synthetic connection check passed ({} ms)",
@@ -341,7 +608,7 @@ async fn test_connection_common(
         });
     }
 
-    let ok = detection.installed && detection.version.is_some();
+    let ok = detection.status == AdapterPreflightStatus::Ready;
     let message = if ok {
         format!(
             "{} responded ({}) · auth: {}",
@@ -349,22 +616,19 @@ async fn test_connection_common(
             detection.version.as_deref().unwrap_or("ok"),
             detection.auth_status
         )
-    } else if !detection.installed {
-        detection.message
     } else {
-        format!(
-            "{} found at {} but failed `--version` health check",
-            kind.display_name(),
-            detection.executable_path.as_deref().unwrap_or("unknown")
-        )
+        detection.message.clone()
     };
 
     Ok(AdapterConnectionTestResult {
         adapter: kind,
+        status: detection.status,
         ok,
         latency_ms,
         executable_path: detection.executable_path,
+        version: detection.version,
         auth_status: detection.auth_status,
+        remediation_hint: detection.remediation_hint,
         synthetic: false,
         message: redact(&message).into_owned(),
     })
@@ -380,7 +644,7 @@ async fn sandbox_validation_common(
     let mut checks = run_sandbox_checks(trimmed.map(Path::new), access);
 
     let detection = detect_common(kind, opts).await?;
-    let adapter_ready = opts.synthetic || detection.installed;
+    let adapter_ready = opts.synthetic || (detection.installed && detection.executable_ok);
     checks.push(SandboxCheckItem {
         id: "adapter_binary".into(),
         label: format!("{} adapter readiness", kind.display_name()),
@@ -388,7 +652,11 @@ async fn sandbox_validation_common(
         detail: if opts.synthetic {
             format!("Synthetic {} fixture verified", kind.display_name())
         } else if let Some(path) = detection.executable_path {
-            format!("Resolved binary at {path}")
+            if detection.executable_ok {
+                format!("Resolved executable binary at {path}")
+            } else {
+                format!("Binary at {path} is not executable")
+            }
         } else {
             "Executable not found; configure executable path or enable synthetic validation".into()
         },
@@ -422,13 +690,208 @@ async fn sandbox_validation_common(
     })
 }
 
-type Supervisor = std::sync::Arc<crate::governance::limits::EmergencyStopController>;
-tokio::task_local! {pub(super) static SUPERVISOR: Option<Supervisor>;}
-struct ChildRegistration(Supervisor, u32);
-impl Drop for ChildRegistration {
-    fn drop(&mut self) {
-        self.0.unregister_pid(self.1);
+pub(super) type Supervisor = Arc<crate::governance::limits::EmergencyStopController>;
+
+#[derive(Clone)]
+pub(super) struct LiveLogContext {
+    pub task_id: String,
+    pub run_id: String,
+    pub agent_id: String,
+    pub events: Arc<dyn EventEmitter>,
+    pub ring_buffer: Arc<Mutex<VecDeque<String>>>,
+    pub streamed: Arc<AtomicBool>,
+}
+
+tokio::task_local! {
+    pub(super) static SUPERVISOR: Option<Supervisor>;
+    pub(super) static LIVE_LOG_CTX: Option<LiveLogContext>;
+    pub(super) static TASK_CANCEL_TOKEN: Option<CancellationToken>;
+}
+
+const MAX_RING_LINES: usize = 200;
+
+struct BoundedLogWriter {
+    file: Option<File>,
+    written_bytes: usize,
+    max_bytes: usize,
+    truncated: bool,
+}
+
+impl BoundedLogWriter {
+    fn open(path: Option<&Path>, max_bytes: usize) -> Self {
+        let file = path.and_then(|p| {
+            if let Some(parent) = p.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(p)
+                .ok()
+        });
+        Self {
+            file,
+            written_bytes: 0,
+            max_bytes: max_bytes.max(128),
+            truncated: false,
+        }
     }
+
+    fn write_line(&mut self, stream: &str, clean_line: &str) {
+        if self.truncated {
+            return;
+        }
+        let formatted = format!("[{stream}] {clean_line}\n");
+        let bytes = formatted.as_bytes();
+        if self.written_bytes + bytes.len() > self.max_bytes {
+            self.truncated = true;
+            let notice = format!(
+                "[system] [log truncated after {} bytes limit]\n",
+                self.max_bytes
+            );
+            if let Some(f) = self.file.as_mut() {
+                let _ = f.write_all(notice.as_bytes());
+                let _ = f.flush();
+            }
+            return;
+        }
+        self.written_bytes += bytes.len();
+        if let Some(f) = self.file.as_mut() {
+            let _ = f.write_all(bytes);
+        }
+    }
+}
+
+fn push_bounded_mem(buf: &mut String, line: &str, max_bytes: usize) {
+    if buf.len() >= max_bytes {
+        return;
+    }
+    let add_len = line.len() + usize::from(!buf.is_empty());
+    if buf.len() + add_len > max_bytes {
+        let remain = max_bytes.saturating_sub(buf.len());
+        if remain > 0 {
+            if !buf.is_empty() {
+                buf.push('\n');
+            }
+            let take = remain.saturating_sub(1);
+            let safe_end = line
+                .char_indices()
+                .take_while(|(idx, _)| *idx <= take)
+                .last()
+                .map(|(idx, _)| idx)
+                .unwrap_or(0);
+            buf.push_str(&line[..safe_end]);
+        }
+        return;
+    }
+    if !buf.is_empty() {
+        buf.push('\n');
+    }
+    buf.push_str(line);
+}
+
+fn build_cli_args(
+    kind: ExternalAdapterKind,
+    access: WorkspaceAccess,
+    workspace: &Path,
+    prompt: &str,
+    opts: &AdapterOptions,
+) -> Vec<String> {
+    let ws = workspace.display().to_string();
+    if !opts.args_template.is_empty() {
+        let mut args: Vec<String> = opts
+            .args_template
+            .iter()
+            .map(|tok| {
+                tok.replace("{prompt}", prompt)
+                    .replace("{workspace}", &ws)
+                    .replace("{access}", access.as_str())
+            })
+            .collect();
+        args.extend(opts.extra_args.iter().cloned());
+        return args;
+    }
+
+    let mut args = Vec::new();
+    match kind {
+        ExternalAdapterKind::Codex => {
+            args.push("exec".into());
+            args.extend(["--color".into(), "never".into()]);
+            if access == WorkspaceAccess::ReadOnly {
+                args.extend(["--sandbox".into(), "read-only".into()]);
+            } else if access == WorkspaceAccess::Worktree {
+                args.extend(["--sandbox".into(), "workspace-write".into()]);
+            }
+            args.extend(opts.extra_args.iter().cloned());
+            args.push(prompt.to_string());
+        }
+        ExternalAdapterKind::ClaudeCode => {
+            args.extend(["-p".into(), prompt.to_string()]);
+            if access == WorkspaceAccess::ReadOnly {
+                args.extend(["--permission-mode".into(), "plan".into()]);
+            } else if access == WorkspaceAccess::Worktree {
+                args.extend([
+                    "--permission-mode".into(),
+                    "acceptEdits".into(),
+                    "--tools".into(),
+                    "Read,Edit,Write,Glob,Grep".into(),
+                ]);
+            }
+            args.extend(opts.extra_args.iter().cloned());
+        }
+        ExternalAdapterKind::Antigravity => {
+            args.extend(["run".into(), "--workspace".into(), ws]);
+            args.extend(opts.extra_args.iter().cloned());
+            args.push(prompt.to_string());
+        }
+    }
+    args
+}
+
+async fn pump_stream<R>(
+    reader: R,
+    stream_name: &'static str,
+    max_bytes: usize,
+    writer: Arc<Mutex<BoundedLogWriter>>,
+    live_ctx: Option<LiveLogContext>,
+) -> String
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    let mut lines = BufReader::new(reader).lines();
+    let mut collected = String::new();
+    while let Ok(Some(raw)) = lines.next_line().await {
+        let clean = sanitize_stream_line(&raw);
+        if clean.trim().is_empty() {
+            continue;
+        }
+        push_bounded_mem(&mut collected, &clean, max_bytes);
+        {
+            let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
+            guard.write_line(stream_name, &clean);
+        }
+        if let Some(ref ctx) = live_ctx {
+            ctx.streamed.store(true, Ordering::Release);
+            {
+                let mut ring = ctx.ring_buffer.lock().unwrap_or_else(|e| e.into_inner());
+                if ring.len() >= MAX_RING_LINES {
+                    ring.pop_front();
+                }
+                ring.push_back(clean.clone());
+            }
+            let ev = TaskLogEvent {
+                task_id: ctx.task_id.clone(),
+                run_id: ctx.run_id.clone(),
+                agent_id: ctx.agent_id.clone(),
+                stream: stream_name.to_string(),
+                line: clean,
+                ts: now_unix(),
+            };
+            ctx.events.emit(RuntimeEvent::TaskLog(&ev));
+        }
+    }
+    collected
 }
 
 async fn execute_task_common(
@@ -505,6 +968,13 @@ async fn execute_task_common(
             stderr: String::new(),
             duration_ms: start.elapsed().as_millis() as u64,
             synthetic: true,
+            timed_out: false,
+            cancelled: false,
+            log_truncated: false,
+            log_path: opts
+                .run_log_path
+                .as_ref()
+                .map(|p| p.display().to_string()),
         });
     }
 
@@ -534,79 +1004,148 @@ async fn execute_task_common(
                 "Adapter requires a supported isolated worktree".into(),
             ));
         }
-        prompt_text.push_str("\nEdit only this directory. Never delete files, commit or push. Return changes for review.");
+        prompt_text.push_str(
+            "\nEdit only this directory. Never delete files, commit or push. Return changes for review.",
+        );
     }
-    isolation.apply_to_command(&mut cmd);
+    isolation.apply_to_command_with_allowlist(&mut cmd, &opts.env_allowlist);
     if isolation.access() == WorkspaceAccess::Worktree {
         cmd.env("GIT_ALLOW_PROTOCOL", "");
     }
-    for arg in &opts.extra_args {
-        cmd.arg(arg);
-    }
-    match kind {
-        ExternalAdapterKind::Codex => {
-            cmd.arg("exec");
-            if isolation.access() == WorkspaceAccess::ReadOnly {
-                cmd.args(["--sandbox", "read-only"]);
-            } else if isolation.access() == WorkspaceAccess::Worktree {
-                cmd.args(["--sandbox", "workspace-write"]);
-            }
-            cmd.arg(&prompt_text);
-        }
-        ExternalAdapterKind::ClaudeCode => {
-            cmd.args(["-p", &prompt_text]);
-            if isolation.access() == WorkspaceAccess::ReadOnly {
-                cmd.args(["--permission-mode", "plan"]);
-            } else if isolation.access() == WorkspaceAccess::Worktree {
-                cmd.args([
-                    "--permission-mode",
-                    "acceptEdits",
-                    "--tools",
-                    "Read,Edit,Write,Glob,Grep",
-                ]);
-            }
-        }
-        ExternalAdapterKind::Antigravity => {
-            cmd.args([
-                "run",
-                "--workspace",
-                &isolation.root_path().display().to_string(),
-                &prompt_text,
-            ]);
-        }
-    }
 
-    let timeout_secs = u64::from(req.timeout_mins.max(1)) * 60;
-    let child = cmd
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .stdin(std::process::Stdio::null())
-        .spawn()?;
-    let _registration = child.id().and_then(|pid| {
-        let controller = SUPERVISOR.try_with(Clone::clone).ok().flatten()?;
-        controller.register_pid(pid);
-        Some(ChildRegistration(controller, pid))
+    let cli_args = build_cli_args(
+        kind,
+        isolation.access(),
+        isolation.root_path(),
+        &prompt_text,
+        opts,
+    );
+    cmd.args(&cli_args);
+
+    let registry: Option<Arc<ProcessRegistry>> = SUPERVISOR
+        .try_with(Clone::clone)
+        .ok()
+        .flatten()
+        .map(|ctrl| Arc::clone(ctrl.process_registry()));
+    let run_id = opts
+        .run_id
+        .clone()
+        .unwrap_or_else(|| format!("{}-{}", kind.as_str(), now_unix()));
+    let grace = Duration::from_secs(opts.graceful_shutdown_secs.max(1));
+
+    let mut managed = ManagedProcess::spawn(cmd, run_id, grace, registry)?;
+    let max_bytes = opts.max_log_bytes.max(128);
+    let writer = Arc::new(Mutex::new(BoundedLogWriter::open(
+        opts.run_log_path.as_deref(),
+        max_bytes,
+    )));
+    let live_ctx = LIVE_LOG_CTX.try_with(Clone::clone).ok().flatten();
+
+    let stdout_task = managed.take_stdout().map(|out| {
+        tokio::spawn(pump_stream(
+            out,
+            "stdout",
+            max_bytes,
+            Arc::clone(&writer),
+            live_ctx.clone(),
+        ))
     });
-    let output = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
-        .await
-        .map_err(|_| {
-            OrchestratorError::AdapterExecution(format!(
-                "{} timed out after {}m",
-                kind.display_name(),
-                req.timeout_mins.max(1)
-            ))
-        })??;
+    let stderr_task = managed.take_stderr().map(|err| {
+        tokio::spawn(pump_stream(
+            err,
+            "stderr",
+            max_bytes,
+            Arc::clone(&writer),
+            live_ctx.clone(),
+        ))
+    });
 
-    let stdout = redact(&String::from_utf8_lossy(&output.stdout)).into_owned();
-    let stderr = redact(&String::from_utf8_lossy(&output.stderr)).into_owned();
+    let timeout_dur = opts
+        .timeout_secs_override
+        .map(Duration::from_secs)
+        .unwrap_or_else(|| Duration::from_secs(u64::from(req.timeout_mins.max(1)) * 60));
+    let cancel_token = TASK_CANCEL_TOKEN.try_with(Clone::clone).ok().flatten();
+
+    let mut timed_out = false;
+    let mut cancelled = false;
+    let exit_status: Option<std::process::ExitStatus>;
+
+    let cancel_fut = async {
+        if let Some(ref tok) = cancel_token {
+            tok.cancelled().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+
+    tokio::select! {
+        res = managed.wait() => {
+            exit_status = res.ok();
+        }
+        _ = tokio::time::sleep(timeout_dur) => {
+            timed_out = true;
+            exit_status = managed.terminate_and_wait().await.ok().flatten();
+        }
+        _ = cancel_fut => {
+            cancelled = true;
+            exit_status = managed.terminate_and_wait().await.ok().flatten();
+        }
+    }
+
+    let stdout = match stdout_task {
+        Some(handle) => tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let mut stderr = match stderr_task {
+        Some(handle) => tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+
+    if timed_out {
+        let note = format!("{} timed out and was terminated.", kind.display_name());
+        push_bounded_mem(&mut stderr, &note, max_bytes);
+        writer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .write_line("system", &note);
+    } else if cancelled {
+        let note = format!("{} was cancelled and terminated.", kind.display_name());
+        push_bounded_mem(&mut stderr, &note, max_bytes);
+        writer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .write_line("system", &note);
+    }
+
+    let log_truncated = writer
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .truncated;
+
+    let ok = !timed_out && !cancelled && exit_status.is_some_and(|s| s.success());
     Ok(ExternalTaskResult {
         adapter: kind,
-        ok: output.status.success(),
-        exit_code: output.status.code(),
+        ok,
+        exit_code: exit_status.and_then(|s| s.code()),
         stdout,
         stderr,
         duration_ms: start.elapsed().as_millis() as u64,
         synthetic: false,
+        timed_out,
+        cancelled,
+        log_truncated,
+        log_path: opts
+            .run_log_path
+            .as_ref()
+            .map(|p| p.display().to_string()),
     })
 }
 
@@ -672,18 +1211,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn detection_fallback_reports_not_installed_for_missing_override() {
+    async fn detection_fallback_reports_missing_binary_for_missing_override() {
         let adapter = adapter_for(ExternalAdapterKind::Codex);
         let res = adapter
             .detect_installation(&AdapterOptions {
                 executable_override: Some("/definitely/missing/codex-bin".into()),
-                extra_args: vec![],
-                synthetic: false,
+                ..Default::default()
             })
             .await
             .unwrap();
         assert!(!res.installed);
+        assert_eq!(res.status, AdapterPreflightStatus::MissingBinary);
         assert!(res.executable_path.is_none());
+        assert!(res.remediation_hint.is_some());
         assert!(!res.synthetic);
     }
 
@@ -703,9 +1243,11 @@ mod tests {
             let adapter = adapter_for(kind);
             let detected = adapter.detect_installation(&opts).await.unwrap();
             assert!(detected.installed && detected.synthetic);
+            assert_eq!(detected.status, AdapterPreflightStatus::Ready);
 
             let tested = adapter.test_connection(&opts).await.unwrap();
             assert!(tested.ok && tested.synthetic);
+            assert_eq!(tested.status, AdapterPreflightStatus::Ready);
 
             let validated = adapter
                 .run_sandbox_validation(
@@ -734,5 +1276,126 @@ mod tests {
                 .unwrap();
             assert!(executed.ok && executed.synthetic);
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn preflight_detects_real_script_and_sanitizes_ansi_and_secrets() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().unwrap();
+        let bin = dir.path().join("fake-codex");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf '\\033[32mcodex 1.4.2\\033[0m\\n'; exit 0; fi\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&bin, perms).unwrap();
+
+        let adapter = adapter_for(ExternalAdapterKind::Codex);
+        let det = adapter
+            .detect_installation(&AdapterOptions {
+                executable_override: Some(bin.display().to_string()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(det.installed);
+        assert!(det.executable_ok);
+        assert_eq!(det.version.as_deref(), Some("codex 1.4.2"));
+        assert!(
+            det.status == AdapterPreflightStatus::Ready
+                || det.status == AdapterPreflightStatus::AuthRequired
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_task_strips_ansi_redacts_secrets_enforces_log_bounds_and_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+
+        // Script emits ANSI + secrets + lots of lines, checking TERM=dumb & NO_COLOR=1 & stripped OPENAI_API_KEY
+        let script = dir.path().join("noisy-cli");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\n\
+             echo \"ENV_TERM=$TERM NO_COLOR=$NO_COLOR KEY=$OPENAI_API_KEY\"\n\
+             echo \"\x1b[31mLEAK sk-proj-topsecret123456\x1b[0m\"\n\
+             i=0; while [ $i -lt 25 ]; do echo \"line-$i padding-payload-0123456789abcdef\"; i=$((i+1)); done\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        let log_path = dir.path().join("runs/run-bounds.log");
+        let adapter = adapter_for(ExternalAdapterKind::ClaudeCode);
+        let res = adapter
+            .execute_task(
+                &ExternalTaskRequest {
+                    prompt: "Audit".into(),
+                    workspace_path: ws.display().to_string(),
+                    workspace_access: WorkspaceAccess::ReadOnly,
+                    timeout_mins: 1,
+                    brain_context: None,
+                    synthetic: false,
+                },
+                &AdapterOptions {
+                    executable_override: Some(script.display().to_string()),
+                    max_log_bytes: 256,
+                    run_id: Some("run-bounds".into()),
+                    run_log_path: Some(log_path.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert!(res.ok);
+        assert!(res.log_truncated);
+        assert!(res.stdout.contains("ENV_TERM=dumb NO_COLOR=1 KEY="));
+        assert!(!res.stdout.contains("sk-proj-topsecret"));
+        assert!(!res.stdout.contains('\x1b'));
+        let disk_log = std::fs::read_to_string(&log_path).unwrap();
+        assert!(disk_log.contains("log truncated after 256 bytes"));
+        assert!(!disk_log.contains("sk-proj-topsecret"));
+
+        // Timeout test: sleeping script should terminate via ManagedProcess and set timed_out = true.
+        let slow_script = dir.path().join("slow-cli");
+        std::fs::write(&slow_script, "#!/bin/sh\necho started\nsleep 30\n").unwrap();
+        let mut sperms = std::fs::metadata(&slow_script).unwrap().permissions();
+        sperms.set_mode(0o755);
+        std::fs::set_permissions(&slow_script, sperms).unwrap();
+
+        let timed = adapter
+            .execute_task(
+                &ExternalTaskRequest {
+                    prompt: "Audit".into(),
+                    workspace_path: ws.display().to_string(),
+                    workspace_access: WorkspaceAccess::ReadOnly,
+                    timeout_mins: 1,
+                    brain_context: None,
+                    synthetic: false,
+                },
+                &AdapterOptions {
+                    executable_override: Some(slow_script.display().to_string()),
+                    graceful_shutdown_secs: 1,
+                    timeout_secs_override: Some(1),
+                    run_id: Some("run-timeout".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert!(!timed.ok);
+        assert!(timed.timed_out);
+        assert!(!timed.cancelled);
     }
 }

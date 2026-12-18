@@ -8,7 +8,7 @@ use crate::domain::task::{
 };
 use crate::orchestrator::{
     PlanContext, build_execution_plan, deduplicate_and_sort_findings, default_adapter_factory,
-    dispatcher::dispatch_supervised, queue_sheets_export_approval, save_audit_report,
+    dispatcher::dispatch_supervised_with_config, queue_sheets_export_approval, save_audit_report,
 };
 use crate::scheduler::{NotificationEventKind, RuntimeEvent, record_activity};
 use crate::storage::agent_store::AgentRegistry;
@@ -85,18 +85,51 @@ impl NexusRuntime {
 
     pub fn get_task_logs(&self, task_id: String) -> Result<Vec<TaskRunRecord>, crate::NexusError> {
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        db.list_task_runs(task_id.trim()).map_err(Into::into)
+        let mut runs = db.list_task_runs(task_id.trim())?;
+        for run in &mut runs {
+            let candidate = self.config.paths.run_log_file(&run.id);
+            if candidate.is_file() {
+                run.log_path = Some(candidate.display().to_string());
+            }
+        }
+        Ok(runs)
+    }
+
+    pub fn get_run_log_path(&self, run_id: &str) -> Result<std::path::PathBuf, crate::NexusError> {
+        let trimmed = run_id.trim();
+        if trimmed.is_empty() {
+            return Err("run_id is required".into());
+        }
+        let path = self.config.paths.run_log_file(trimmed);
+        if !path.is_file() {
+            return Err(format!("run log for `{trimmed}` does not exist yet").into());
+        }
+        let logs_root = self.config.paths.run_logs_dir().canonicalize()?;
+        let canonical = path.canonicalize()?;
+        if !canonical.starts_with(&logs_root) {
+            return Err("run log path is outside the NEXUS run logs directory".into());
+        }
+        Ok(canonical)
     }
 
     pub fn cancel_task_run(&self, task_id: String) -> Result<TaskRecord, crate::NexusError> {
         let id = task_id.trim();
-        if let Some(flag) = self
+        if let Some((flag, token)) = self
             .active_task_cancels
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(id)
         {
             flag.store(true, Ordering::Relaxed);
+            token.cancel();
+        }
+        let stopped_procs = self.stop_controller.process_registry().stop_runs_for_task(id);
+        if stopped_procs > 0 {
+            self.push_runtime_log(
+                "WARN",
+                "nexus_core::orchestrator",
+                &format!("Sent termination signal to {stopped_procs} active process tree(s) for task {id}"),
+            );
         }
 
         let updated = {
@@ -186,7 +219,10 @@ impl NexusRuntime {
         self.active_task_cancels
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(task_id.clone(), cancel_flag.clone());
+            .insert(
+                task_id.clone(),
+                (cancel_flag.clone(), child_token.clone()),
+            );
 
         let initial_task = TaskRecord {
             id: task_id.clone(),
@@ -209,7 +245,26 @@ impl NexusRuntime {
 
         let running_task = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            db.upsert_task(&initial_task)?
+            let rec = db.upsert_task(&initial_task)?;
+            for (idx, sub) in plan.sub_tasks.iter().enumerate() {
+                let sub_run_id = format!("{task_id}-run-{}", idx + 1);
+                let run_log = cfg.paths.run_log_file(&sub_run_id);
+                db.upsert_task_run(&TaskRunRecord {
+                    id: sub_run_id,
+                    task_id: task_id.clone(),
+                    agent_id: sub.agent_id.clone(),
+                    adapter: Some(sub.adapter),
+                    status: TaskStatus::InProgress,
+                    focus_area: sub.focus_area.clone(),
+                    started_at: now,
+                    completed_at: None,
+                    exit_code: None,
+                    log_lines: Vec::new(),
+                    log_path: Some(run_log.display().to_string()),
+                    parse_warning: None,
+                })?;
+            }
+            rec
         };
         self.events.emit(RuntimeEvent::TaskUpdated(&running_task));
 
@@ -224,13 +279,15 @@ impl NexusRuntime {
             ),
         );
 
-        let dispatched = dispatch_supervised(
+        let dispatched = dispatch_supervised_with_config(
             &task_id,
             &plan,
             default_adapter_factory(),
             self.events.clone(),
             cancel_flag.clone(),
             (child_token, Some(self.stop_controller.clone())),
+            Some(cfg.paths.run_logs_dir()),
+            Some(Arc::new(cfg.config.clone())),
             synthetic,
         )
         .await;

@@ -3,15 +3,298 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use serde::Deserialize;
 use serde_json::json;
 
 use crate::db::{Database, DbError};
 use crate::domain::approval::{ApprovalRecord, NewApproval, RiskLevel};
 use crate::domain::task::{AuditFinding, ExecutionPlan};
 use crate::governance::approvals::{build_approval_payload, create_approval};
-use crate::redact::redact;
+use crate::redact::{redact, strip_ansi};
 
 use super::isolation::OrchestratorError;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractionResult {
+    pub findings: Vec<AuditFinding>,
+    pub strategy: String,
+    pub warning: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawFindingPayload {
+    #[serde(default)]
+    findings: Vec<RawFindingItem>,
+}
+
+#[derive(Deserialize)]
+struct RawFindingItem {
+    #[serde(default = "default_finding_severity")]
+    severity: String,
+    finding: String,
+    #[serde(default = "default_finding_file")]
+    file: String,
+    #[serde(default)]
+    recommendation: String,
+}
+
+fn default_finding_severity() -> String {
+    "Medium".into()
+}
+
+fn default_finding_file() -> String {
+    "workspace".into()
+}
+
+fn to_audit_findings(items: Vec<RawFindingItem>, agent_id: &str) -> Vec<AuditFinding> {
+    items
+        .into_iter()
+        .filter(|f| !f.finding.trim().is_empty())
+        .map(|f| AuditFinding {
+            severity: normalize_severity(&f.severity),
+            finding: redact(f.finding.trim()).into_owned(),
+            file: f.file.trim().to_string(),
+            recommendation: redact(f.recommendation.trim()).into_owned(),
+            reported_by: vec![agent_id.to_string()],
+        })
+        .collect()
+}
+
+fn parse_json_candidate(candidate: &str, agent_id: &str) -> Option<Vec<AuditFinding>> {
+    if let Ok(parsed) = serde_json::from_str::<RawFindingPayload>(candidate) {
+        let items = to_audit_findings(parsed.findings, agent_id);
+        if !items.is_empty() {
+            return Some(items);
+        }
+    }
+    if let Ok(items) = serde_json::from_str::<Vec<RawFindingItem>>(candidate) {
+        let mapped = to_audit_findings(items, agent_id);
+        if !mapped.is_empty() {
+            return Some(mapped);
+        }
+    }
+    None
+}
+
+fn extract_fenced_blocks(text: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut in_fence = false;
+    let mut current = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            if in_fence {
+                if !current.trim().is_empty() {
+                    blocks.push(std::mem::take(&mut current));
+                }
+                in_fence = false;
+            } else {
+                in_fence = true;
+                current.clear();
+            }
+            continue;
+        }
+        if in_fence {
+            current.push_str(line);
+            current.push('\n');
+        }
+    }
+    blocks
+}
+
+fn scan_balanced_json_candidates(text: &str) -> Vec<String> {
+    let mut candidates = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let open = bytes[i];
+        if open != b'{' && open != b'[' {
+            i += 1;
+            continue;
+        }
+        let close = if open == b'{' { b'}' } else { b']' };
+        let mut depth = 0usize;
+        let mut in_str = false;
+        let mut escaped = false;
+        let mut j = i;
+        while j < bytes.len() {
+            let b = bytes[j];
+            if in_str {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    in_str = false;
+                }
+            } else if b == b'"' {
+                in_str = true;
+            } else if b == open {
+                depth += 1;
+            } else if b == close {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    if let Some(slice) = text.get(i..=j) {
+                        candidates.push(slice.to_string());
+                    }
+                    break;
+                }
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    candidates
+}
+
+fn parse_markdown_table(text: &str, agent_id: &str) -> Vec<AuditFinding> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('|') {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed
+            .trim_matches('|')
+            .split('|')
+            .map(str::trim)
+            .collect();
+        if cols.len() < 4 {
+            continue;
+        }
+        if cols[0].eq_ignore_ascii_case("severity") || cols[0].chars().all(|c| c == '-' || c == ':')
+        {
+            continue;
+        }
+        if cols[1].is_empty() {
+            continue;
+        }
+        out.push(AuditFinding {
+            severity: normalize_severity(cols[0]),
+            finding: redact(cols[1]).into_owned(),
+            file: cols[2].to_string(),
+            recommendation: redact(cols[3]).into_owned(),
+            reported_by: vec![agent_id.to_string()],
+        });
+    }
+    out
+}
+
+fn parse_markdown_bullets(text: &str, agent_id: &str) -> Vec<AuditFinding> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let body = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("### "))
+            .or_else(|| trimmed.strip_prefix("## "));
+        let Some(rest) = body else {
+            continue;
+        };
+        let lower = rest.to_ascii_lowercase();
+        let matched_sev = ["critical", "high", "medium", "low", "info"]
+            .into_iter()
+            .find(|sev| {
+                lower.contains(&format!("[{sev}]"))
+                    || lower.starts_with(&format!("{sev}:"))
+                    || lower.contains(&format!("**{sev}**"))
+                    || lower.contains(&format!("severity: {sev}"))
+            });
+        let Some(sev) = matched_sev else {
+            continue;
+        };
+
+        let cleaned = rest
+            .replace("**", "")
+            .replace("[Critical]", "")
+            .replace("[High]", "")
+            .replace("[Medium]", "")
+            .replace("[Low]", "")
+            .replace("[Info]", "")
+            .replace("[critical]", "")
+            .replace("[high]", "")
+            .replace("[medium]", "")
+            .replace("[low]", "")
+            .replace("[info]", "");
+        let cleaned = cleaned.trim().trim_start_matches(':').trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        let (finding_part, rec_part) = match cleaned.split_once(" — ").or_else(|| cleaned.split_once(" -> ")) {
+            Some((f, r)) => (f.trim(), r.trim()),
+            None => (cleaned, "Review and remediate finding."),
+        };
+
+        out.push(AuditFinding {
+            severity: normalize_severity(sev),
+            finding: redact(finding_part).into_owned(),
+            file: "workspace".into(),
+            recommendation: redact(rec_part).into_owned(),
+            reported_by: vec![agent_id.to_string()],
+        });
+    }
+    out
+}
+
+/// Resiliently extracts structured audit findings from noisy external CLI output:
+/// 1. Fenced JSON code blocks (```` ```json ... ``` ````)
+/// 2. Balanced JSON objects/arrays embedded in noisy text
+/// 3. Structured Markdown tables (with warning)
+/// 4. Structured Markdown bullet/heading findings (with warning)
+pub fn extract_structured_findings(raw_output: &str, agent_id: &str) -> ExtractionResult {
+    let no_ansi = strip_ansi(raw_output);
+    let clean = redact(no_ansi.as_ref());
+
+    for block in extract_fenced_blocks(clean.as_ref()) {
+        if let Some(findings) = parse_json_candidate(block.trim(), agent_id) {
+            return ExtractionResult {
+                findings,
+                strategy: "fenced_json".into(),
+                warning: None,
+            };
+        }
+    }
+
+    for candidate in scan_balanced_json_candidates(clean.as_ref()) {
+        if let Some(findings) = parse_json_candidate(&candidate, agent_id) {
+            return ExtractionResult {
+                findings,
+                strategy: "balanced_json".into(),
+                warning: None,
+            };
+        }
+    }
+
+    let table = parse_markdown_table(clean.as_ref(), agent_id);
+    if !table.is_empty() {
+        return ExtractionResult {
+            findings: table,
+            strategy: "markdown_table".into(),
+            warning: Some(
+                "Extracted findings from Markdown table fallback (no valid JSON block found)."
+                    .into(),
+            ),
+        };
+    }
+
+    let bullets = parse_markdown_bullets(clean.as_ref(), agent_id);
+    if !bullets.is_empty() {
+        return ExtractionResult {
+            findings: bullets,
+            strategy: "markdown_bullets".into(),
+            warning: Some(
+                "Extracted findings from unstructured Markdown fallback; verify results.".into(),
+            ),
+        };
+    }
+
+    ExtractionResult {
+        findings: Vec::new(),
+        strategy: "none".into(),
+        warning: Some("No structured findings extracted from CLI output.".into()),
+    }
+}
 
 fn severity_rank(raw: &str) -> u8 {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -256,5 +539,38 @@ mod tests {
         assert_eq!(approval.tool_name, "append_rows");
         assert!(approval.payload_json.contains("previewRows"));
         assert!(approval.payload_json.contains("excludedSecrets"));
+    }
+
+    #[test]
+    fn extracts_fenced_and_balanced_json_from_noisy_cli_banners() {
+        let noisy_fenced = "\x1b[36mCodex CLI v1.2.3\x1b[0m\n{banner_noise}\n```json\n{\"findings\":[{\"severity\":\"High\",\"finding\":\"Token sk-proj-secret123456 in logs\",\"file\":\"src/log.rs\",\"recommendation\":\"Mask tokens\"}]}\n```\nDone.";
+        let res = extract_structured_findings(noisy_fenced, "codex");
+        assert_eq!(res.strategy, "fenced_json");
+        assert!(res.warning.is_none());
+        assert_eq!(res.findings.len(), 1);
+        assert!(res.findings[0].finding.contains("[REDACTED]"));
+
+        let noisy_balanced = "Init {\"status\":\"ok\"} ... payload: {\"findings\":[{\"severity\":\"Critical\",\"finding\":\"SQL injection\",\"file\":\"src/db.rs\",\"recommendation\":\"Use params\"}]} trailing [1,2,3]";
+        let res2 = extract_structured_findings(noisy_balanced, "claude_code");
+        assert_eq!(res2.strategy, "balanced_json");
+        assert!(res2.warning.is_none());
+        assert_eq!(res2.findings.len(), 1);
+        assert_eq!(res2.findings[0].severity, "Critical");
+    }
+
+    #[test]
+    fn falls_back_to_markdown_table_and_bullets_with_warning() {
+        let md_table = "Summary:\n| Severity | Finding | File | Recommendation |\n| --- | --- | --- | --- |\n| High | Weak hash | src/hash.rs | Use Argon2 |";
+        let res_table = extract_structured_findings(md_table, "antigravity");
+        assert_eq!(res_table.strategy, "markdown_table");
+        assert!(res_table.warning.is_some());
+        assert_eq!(res_table.findings.len(), 1);
+
+        let md_bullets = "Audit complete:\n- **[High]** Missing CSRF protection — Enforce anti-CSRF token";
+        let res_bullets = extract_structured_findings(md_bullets, "codex");
+        assert_eq!(res_bullets.strategy, "markdown_bullets");
+        assert!(res_bullets.warning.is_some());
+        assert_eq!(res_bullets.findings.len(), 1);
+        assert_eq!(res_bullets.findings[0].severity, "High");
     }
 }

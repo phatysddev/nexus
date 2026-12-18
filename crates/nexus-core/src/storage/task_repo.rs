@@ -57,6 +57,8 @@ fn row_to_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRunRecord> {
         completed_at: row.get(7)?,
         exit_code: row.get(8)?,
         log_lines: parse_string_vec(&logs_raw),
+        log_path: row.get(10)?,
+        parse_warning: row.get(11)?,
     })
 }
 
@@ -188,17 +190,23 @@ impl Database {
             .map(|l| redact(l).into_owned())
             .collect();
         let logs_json = serde_json::to_string(&redacted_logs).unwrap_or_else(|_| "[]".into());
+        let clean_warning = run
+            .parse_warning
+            .as_deref()
+            .map(|w| redact(w).into_owned());
         self.conn.execute(
             "INSERT INTO task_runs (
                 id, task_id, agent_id, adapter, status, focus_area,
-                started_at, completed_at, exit_code, log_lines
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                started_at, completed_at, exit_code, log_lines, log_path, parse_warning
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(id) DO UPDATE SET
                 status = excluded.status,
                 focus_area = excluded.focus_area,
                 completed_at = excluded.completed_at,
                 exit_code = excluded.exit_code,
-                log_lines = excluded.log_lines",
+                log_lines = excluded.log_lines,
+                log_path = COALESCE(excluded.log_path, task_runs.log_path),
+                parse_warning = excluded.parse_warning",
             params![
                 run.id,
                 run.task_id,
@@ -210,6 +218,8 @@ impl Database {
                 run.completed_at,
                 run.exit_code,
                 logs_json,
+                run.log_path,
+                clean_warning,
             ],
         )?;
         Ok(())
@@ -218,7 +228,7 @@ impl Database {
     pub fn list_task_runs(&self, task_id: &str) -> Result<Vec<TaskRunRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, task_id, agent_id, adapter, status, focus_area,
-                    started_at, completed_at, exit_code, log_lines
+                    started_at, completed_at, exit_code, log_lines, log_path, parse_warning
              FROM task_runs
              WHERE task_id = ?1
              ORDER BY started_at ASC, id ASC",
@@ -229,6 +239,49 @@ impl Database {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    /// Reconciles any `task_runs` and `tasks` left `in_progress` after an abrupt crash/restart.
+    pub fn recover_orphaned_runs(&self, now: i64) -> Result<(usize, usize)> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, log_lines FROM task_runs WHERE status = 'in_progress'",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut stale_runs = Vec::new();
+        for row in rows {
+            stale_runs.push(row?);
+        }
+        drop(stmt);
+
+        let mut recovered_runs = 0usize;
+        for (run_id, logs_raw) in stale_runs {
+            let mut logs = parse_string_vec(&logs_raw);
+            logs.push("Interrupted by runtime restart".to_string());
+            let logs_json = serde_json::to_string(&logs).unwrap_or_else(|_| "[]".into());
+            let changed = self.conn.execute(
+                "UPDATE task_runs
+                 SET status = 'failed',
+                     completed_at = COALESCE(completed_at, ?2),
+                     log_lines = ?3
+                 WHERE id = ?1 AND status = 'in_progress'",
+                params![run_id, now, logs_json],
+            )?;
+            recovered_runs += changed;
+        }
+
+        let recovered_tasks = self.conn.execute(
+            "UPDATE tasks
+             SET status = 'failed',
+                 completed_at = COALESCE(completed_at, ?1),
+                 summary = 'Interrupted by runtime restart',
+                 updated_at = ?1
+             WHERE status = 'in_progress'",
+            params![now],
+        )?;
+
+        Ok((recovered_runs, recovered_tasks))
     }
 
     pub fn active_tasks_count(&self) -> Result<usize> {
@@ -294,6 +347,8 @@ mod tests {
             completed_at: Some(now + 2),
             exit_code: Some(0),
             log_lines: vec!["key AIzaSySecretKey123456 leaked".into()],
+            log_path: None,
+            parse_warning: None,
         };
         db.upsert_task_run(&run).unwrap();
         let runs = db.list_task_runs("task-001").unwrap();
@@ -342,5 +397,60 @@ mod tests {
         let db = Database::open(&path).unwrap();
         assert_eq!(db.list_projects().unwrap().len(), 1);
         assert!(db.list_tasks().unwrap().is_empty());
+    }
+
+    #[test]
+    fn recovers_orphaned_in_progress_tasks_and_runs() {
+        let db = Database::open_in_memory().unwrap();
+        let now = now_unix();
+        db.upsert_task(&TaskRecord {
+            id: "task-orphan".into(),
+            title: "Orphaned audit".into(),
+            project_id: None,
+            goal_prompt: "Audit".into(),
+            assigned_agent_id: Some("codex".into()),
+            participating_agents: vec!["codex".into()],
+            status: TaskStatus::InProgress,
+            priority: TaskPriority::High,
+            scheduled_at: None,
+            started_at: Some(now - 60),
+            completed_at: None,
+            output_artifact_path: None,
+            approval_id: None,
+            summary: None,
+            created_at: now - 60,
+            updated_at: now - 60,
+        })
+        .unwrap();
+        db.upsert_task_run(&TaskRunRecord {
+            id: "task-orphan-run-1".into(),
+            task_id: "task-orphan".into(),
+            agent_id: "codex".into(),
+            adapter: Some(ExternalAdapterKind::Codex),
+            status: TaskStatus::InProgress,
+            focus_area: "Auth".into(),
+            started_at: now - 60,
+            completed_at: None,
+            exit_code: None,
+            log_lines: vec!["started".into()],
+            log_path: None,
+            parse_warning: None,
+        })
+        .unwrap();
+
+        let (runs, tasks) = db.recover_orphaned_runs(now).unwrap();
+        assert_eq!(runs, 1);
+        assert_eq!(tasks, 1);
+
+        let task = db.get_task("task-orphan").unwrap().unwrap();
+        assert_eq!(task.status, TaskStatus::Failed);
+        assert_eq!(task.summary.as_deref(), Some("Interrupted by runtime restart"));
+
+        let run_list = db.list_task_runs("task-orphan").unwrap();
+        assert_eq!(run_list[0].status, TaskStatus::Failed);
+        assert!(run_list[0]
+            .log_lines
+            .iter()
+            .any(|l| l == "Interrupted by runtime restart"));
     }
 }

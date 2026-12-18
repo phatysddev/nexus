@@ -36,6 +36,31 @@ static KV_SECRET_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| {
     .ok()
 });
 
+static ANSI_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\\-_]").ok()
+});
+
+/// Strips ANSI/VT100 escape sequences (CSI, OSC, and 2-byte ESC sequences)
+/// and carriage returns (`\r`).
+pub fn strip_ansi(input: &str) -> Cow<'_, str> {
+    let mut current: Cow<'_, str> = match ANSI_PATTERN.as_ref() {
+        Some(pattern) if input.contains('\x1b') => pattern.replace_all(input, ""),
+        _ => Cow::Borrowed(input),
+    };
+    if current.contains('\r') {
+        current = Cow::Owned(current.replace('\r', ""));
+    }
+    current
+}
+
+/// Sanitizes a streamed CLI output line: strips ANSI/VT100 escapes, redacts
+/// secret patterns, and trims trailing `\r`/`\n`.
+pub fn sanitize_stream_line(input: &str) -> String {
+    let no_ansi = strip_ansi(input);
+    let redacted = redact(no_ansi.as_ref());
+    redacted.trim_end_matches(['\r', '\n']).to_string()
+}
+
 /// Masks API key and OAuth token patterns (`sk-ant-*`, `sk-*`, `AIza*`, `ya29.*`,
 /// `1//*`, `GOCSPX-*`, `Bearer <token>`, `refresh_token`, `client_secret`) with `[REDACTED]`.
 pub fn redact(input: &str) -> Cow<'_, str> {
@@ -201,5 +226,17 @@ mod tests {
         assert!(!out.contains("opaque-rt-999"), "{out}");
         assert!(!out.contains("custom-sec-888"), "{out}");
         assert!(out.contains(r#""note":null"#), "{out}");
+    }
+
+    #[test]
+    fn strips_ansi_sequences_and_redacts_stream_lines() {
+        let raw = "\x1b[31mERROR\x1b[0m \x1b]0;title\x07Bearer sk-ant-secret123456 and AIzaSyAbCdEf123456\r\n";
+        let clean = sanitize_stream_line(raw);
+        assert!(!clean.contains('\x1b'), "{clean}");
+        assert!(!clean.contains('\r'), "{clean}");
+        assert!(!clean.contains('\n'), "{clean}");
+        assert!(!clean.contains("sk-ant-secret"), "{clean}");
+        assert!(!clean.contains("AIzaSyAbCdEf"), "{clean}");
+        assert_eq!(clean, "ERROR Bearer [REDACTED] and [REDACTED]");
     }
 }

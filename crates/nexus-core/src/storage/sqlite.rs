@@ -182,7 +182,9 @@ CREATE TABLE IF NOT EXISTS task_runs (
     started_at   INTEGER NOT NULL,
     completed_at INTEGER,
     exit_code    INTEGER,
-    log_lines    TEXT    NOT NULL DEFAULT '[]'
+    log_lines    TEXT    NOT NULL DEFAULT '[]',
+    log_path     TEXT,
+    parse_warning TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_task_runs_task_id ON task_runs(task_id, started_at ASC);
 "#;
@@ -313,6 +315,10 @@ impl Database {
             tx.execute_batch(WORKTREE_SCHEMA)?;
             tx.pragma_update(None, "user_version", 6)?;
         }
+        if version < 7 {
+            ensure_task_runs_columns(&tx)?;
+            tx.pragma_update(None, "user_version", 7)?;
+        }
         tx.commit()?;
         Ok(Self {
             conn,
@@ -347,6 +353,27 @@ fn ensure_cached_tokens_column(conn: &Connection) -> Result<()> {
             "ALTER TABLE api_usage ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
+    }
+    Ok(())
+}
+
+fn ensure_task_runs_columns(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(task_runs)")?;
+    let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
+    let mut has_log_path = false;
+    let mut has_parse_warning = false;
+    for col in cols {
+        match col?.as_str() {
+            "log_path" => has_log_path = true,
+            "parse_warning" => has_parse_warning = true,
+            _ => {}
+        }
+    }
+    if !has_log_path {
+        conn.execute("ALTER TABLE task_runs ADD COLUMN log_path TEXT", [])?;
+    }
+    if !has_parse_warning {
+        conn.execute("ALTER TABLE task_runs ADD COLUMN parse_warning TEXT", [])?;
     }
     Ok(())
 }

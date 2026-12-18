@@ -3,6 +3,7 @@ import type {
   ExternalAdapterKind,
   MemoryEntry,
   Project,
+  SaveAgentInput,
   ToolPermission,
 } from "../../types";
 
@@ -114,4 +115,52 @@ export function initialExternalPermissions(): Record<string, ToolPermission> {
   return Object.fromEntries(
     DEFAULT_EXTERNAL_PERMISSIONS.map((item) => [item.key, item.defaultPolicy]),
   );
+}
+
+export function buildExternalSaveInput(
+  form: {
+    name: string;
+    description: string;
+    selectedBrain: string[];
+    systemPrompt: string;
+    category: string;
+    capabilitiesInput: string;
+    selectedMcp: string[];
+    toolPermissions: Record<string, ToolPermission>;
+    adapter: ExternalAdapterKind;
+    executionRuntime: SaveAgentInput["executionRuntime"];
+    projectId: string;
+    workspacePath: string;
+    workspaceAccess: SaveAgentInput["workspaceAccess"];
+    executablePath: string;
+    timeoutMins: string;
+    maxConcurrentRuns: string;
+    sessionStrategy: SaveAgentInput["sessionStrategy"];
+  },
+  enabled: boolean,
+): SaveAgentInput {
+  return {
+    name: form.name.trim(),
+    description: form.description.trim(),
+    archetype: "external",
+    enabled,
+    brain: form.selectedBrain,
+    systemPrompt: form.systemPrompt.trim(),
+    category: form.category.trim() || null,
+    capabilities: form.capabilitiesInput
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+    mcpServers: form.selectedMcp,
+    toolPermissions: form.toolPermissions,
+    adapter: form.adapter,
+    executionRuntime: form.executionRuntime,
+    projectId: form.projectId.trim() || null,
+    workspacePath: form.workspacePath.trim() || null,
+    workspaceAccess: form.workspaceAccess,
+    executablePath: form.executablePath.trim() || null,
+    timeoutMins: Math.max(1, Number(form.timeoutMins) || 30),
+    maxConcurrentRuns: Math.max(1, Number(form.maxConcurrentRuns) || 1),
+    sessionStrategy: form.sessionStrategy,
+  };
 }

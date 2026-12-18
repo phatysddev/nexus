@@ -195,3 +195,22 @@ fn cli_auth_status_and_revoke_redact_tokens_and_clear_google_oauth() {
     let reloaded = nexus_core::config::AuthStore::load(&paths.auth_file()).unwrap();
     assert!(reloaded.google_oauth().is_none());
 }
+
+#[test]
+fn cli_agents_detect_verbose_json_returns_preflight_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    let (ok, stdout, stderr) = run_nexus(root, &["agents", "detect", "--verbose", "--json"]);
+    assert!(ok, "stderr: {stderr}");
+
+    let payload: Value = serde_json::from_str(&stdout).unwrap();
+    let adapters = payload["adapters"].as_array().unwrap();
+    assert_eq!(adapters.len(), 3);
+    for entry in adapters {
+        assert!(entry.get("status").is_some(), "{entry}");
+        assert!(entry.get("latencyMs").is_some(), "{entry}");
+        assert!(entry.get("executableOk").is_some(), "{entry}");
+        assert!(entry.get("remediationHint").is_some(), "{entry}");
+    }
+}

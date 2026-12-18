@@ -7,14 +7,19 @@ import type {
   ToolPermission,
 } from "../../../types";
 import {
-  detectExternalAdapter,
   isTauriRuntime,
   pickDirectory,
+  runAdapterPreflight,
   saveAgent,
   testExternalAdapter,
+  updateExternalAdapterConfig,
   validateExternalSandbox,
 } from "../api";
-import { EXTERNAL_ADAPTERS, type ExternalAgentWizardProps } from "../external";
+import {
+  EXTERNAL_ADAPTERS,
+  buildExternalSaveInput,
+  type ExternalAgentWizardProps,
+} from "../external";
 import { useExternalForm } from "./useExternalForm";
 
 export function useExternalAgentWizard({
@@ -26,7 +31,9 @@ export function useExternalAgentWizard({
   const form = useExternalForm(initialAgent, projects);
   const [step, setStep] = useState(0);
   const [syntheticMode, setSyntheticMode] = useState(false);
+  const [extraArgsInput, setExtraArgsInput] = useState("");
   const [detecting, setDetecting] = useState(false);
+  const [savingOverride, setSavingOverride] = useState(false);
   const [testingConn, setTestingConn] = useState(false);
   const [validating, setValidating] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -84,19 +91,41 @@ export function useExternalAgentWizard({
     setDetecting(true);
     setError(null);
     try {
-      const res = await detectExternalAdapter(
-        form.adapter,
-        form.executablePath.trim() || null,
-        syntheticMode,
-      );
-      setDetection(res);
-      if (res.executablePath && !form.executablePath.trim() && !res.synthetic) {
-        form.setExecutablePath(res.executablePath);
+      const [res] = await runAdapterPreflight({
+        adapter: form.adapter,
+        executablePath: form.executablePath.trim() || null,
+        synthetic: syntheticMode,
+      });
+      if (res) {
+        setDetection(res);
+        setExtraArgsInput(res.extraArgs.join(" "));
+        const resolved = res.binaryPath ?? res.executablePath;
+        if (resolved && !form.executablePath.trim() && !res.synthetic) {
+          form.setExecutablePath(resolved);
+        }
       }
     } catch (e) {
       setError(String(e));
     } finally {
       setDetecting(false);
+    }
+  }
+
+  async function handleSaveAdapterOverride() {
+    if (!isTauriRuntime()) return;
+    setSavingOverride(true);
+    setError(null);
+    try {
+      await updateExternalAdapterConfig({
+        adapter: form.adapter,
+        executablePath: form.executablePath.trim() || null,
+        extraArgs: extraArgsInput.split(/\s+/).map((s) => s.trim()).filter(Boolean),
+      });
+      await handleDetect();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSavingOverride(false);
     }
   }
 
@@ -175,30 +204,7 @@ export function useExternalAgentWizard({
     setSaving(true);
     setError(null);
     try {
-      const saved = await saveAgent({
-        name: form.name.trim(),
-        description: form.description.trim(),
-        archetype: "external",
-        enabled,
-        brain: form.selectedBrain,
-        systemPrompt: form.systemPrompt.trim(),
-        category: form.category.trim() || null,
-        capabilities: form.capabilitiesInput
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean),
-        mcpServers: form.selectedMcp,
-        toolPermissions: form.toolPermissions,
-        adapter: form.adapter,
-        executionRuntime: form.executionRuntime,
-        projectId: form.projectId.trim() || null,
-        workspacePath: form.workspacePath.trim() || null,
-        workspaceAccess: form.workspaceAccess,
-        executablePath: form.executablePath.trim() || null,
-        timeoutMins: Math.max(1, Number(form.timeoutMins) || 30),
-        maxConcurrentRuns: Math.max(1, Number(form.maxConcurrentRuns) || 1),
-        sessionStrategy: form.sessionStrategy,
-      });
+      const saved = await saveAgent(buildExternalSaveInput(form, enabled));
       await onSaved(saved);
     } catch (e) {
       setError(String(e));
@@ -213,33 +219,13 @@ export function useExternalAgentWizard({
       form.setWorkspaceAccess(mode);
       setValidationResult(null);
     },
-    memories,
-    projects,
-    step,
-    setStep,
-    selectAdapter,
-    handleSelectProject,
-    setToolPolicy,
-    permissionCounts,
-    toggleMcp,
-    toggleBrain,
-    syntheticMode,
-    setSyntheticMode,
-    detecting,
-    testingConn,
-    validating,
-    saving,
-    error,
-    detection,
-    connectionTest,
-    validationResult,
-    slugValid,
-    canContinue,
-    handlePickWorkspace,
-    handleDetect,
-    handleTestConnection,
-    handleValidateSandbox,
-    persistAgent,
+    memories, projects, step, setStep, selectAdapter, handleSelectProject,
+    setToolPolicy, permissionCounts, toggleMcp, toggleBrain,
+    syntheticMode, setSyntheticMode, extraArgsInput, setExtraArgsInput,
+    detecting, savingOverride, testingConn, validating, saving, error,
+    detection, connectionTest, validationResult, slugValid, canContinue,
+    handlePickWorkspace, handleDetect, handleSaveAdapterOverride,
+    handleTestConnection, handleValidateSandbox, persistAgent,
   };
 }
 

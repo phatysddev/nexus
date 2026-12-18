@@ -2603,6 +2603,7 @@ dependencies = [
  "chrono",
  "directories",
  "jsonc-parser",
+ "libc",
  "notify",
  "rand",
  "regex",

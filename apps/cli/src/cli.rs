@@ -94,7 +94,11 @@ pub enum AgentsCommand {
     /// List configured Native, External, and Generative agents
     List,
     /// Detect installed external agent CLIs (codex, claude, antigravity)
-    Detect,
+    Detect {
+        /// Show detailed pre-flight diagnostics (binary path, permissions, latency, remediation hints)
+        #[arg(short, long)]
+        verbose: bool,
+    },
 }
 
 #[derive(Debug, Args)]

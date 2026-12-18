@@ -1,4 +1,4 @@
-import { ExternalLink, FileText, OctagonX, ShieldAlert, Terminal } from "lucide-react";
+import { AlertTriangle, ExternalLink, FileText, OctagonX, ShieldAlert, Terminal } from "lucide-react";
 import { InspectorPanel, StatusPill } from "../../../components/ui";
 import { type TasksModel } from "../hooks/useTasks";
 import { STATUS_LABEL, statusTone } from "../tasks";
@@ -12,6 +12,7 @@ export function TaskInspector({ model }: { model: TasksModel }) {
     error,
     handleCancelRun,
     handleRevealArtifact,
+    handleOpenRunLog,
     onOpenApprovals,
   } = model;
 
@@ -142,13 +143,33 @@ export function TaskInspector({ model }: { model: TasksModel }) {
                       </span>
                       <StatusPill
                         tone={statusTone(run.status)}
-                        label={STATUS_LABEL[run.status]}
+                        label={
+                          cancelling && run.status === "in_progress"
+                            ? "Stopping…"
+                            : STATUS_LABEL[run.status]
+                        }
                         dot={false}
                       />
                     </div>
-                    <div className="mt-1 text-[11px] text-muted">
-                      Focus: {run.focusArea}
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
+                      <span>Focus: {run.focusArea}</span>
+                      {run.logPath && (
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenRunLog(run.id)}
+                          className="inline-flex items-center gap-1 rounded border border-border-subtle bg-surface px-2 py-0.5 font-mono text-[10px] text-primary transition-colors hover:border-border-strong"
+                        >
+                          <FileText className="h-3 w-3 text-mint" strokeWidth={1.75} />
+                          <span>Open full log</span>
+                        </button>
+                      )}
                     </div>
+                    {run.parseWarning && (
+                      <div className="mt-2 flex items-start gap-1.5 rounded-lg border border-amber/30 bg-amber-bg/40 px-2.5 py-1.5 text-[11px] text-amber">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                        <span>{run.parseWarning}</span>
+                      </div>
+                    )}
                     {run.logLines.length > 0 && (
                       <pre className="mt-2 max-h-36 overflow-y-auto whitespace-pre-wrap rounded-lg border border-border-subtle bg-surface p-2 font-mono text-[10px] leading-relaxed text-secondary">
                         {run.logLines.join("\n")}

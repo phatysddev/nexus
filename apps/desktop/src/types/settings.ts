@@ -159,6 +159,7 @@ export interface RuntimeConfig {
   maxConcurrentRuns: number;
   bridgeEnabled: boolean;
   bridgePort: number;
+  maxLogBytesPerRun: number;
 }
 
 export interface RuntimeStatus {

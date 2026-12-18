@@ -32,3 +32,6 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 [dev-dependencies]
 tempfile = "3.27.0"
 wiremock = "0.6.5"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

@@ -117,6 +117,27 @@ impl NexusPaths {
     pub fn artifacts_dir(&self) -> PathBuf {
         self.root.join("artifacts")
     }
+    pub fn logs_dir(&self) -> PathBuf {
+        self.root.join("logs")
+    }
+    pub fn run_logs_dir(&self) -> PathBuf {
+        self.logs_dir().join("runs")
+    }
+    pub fn run_log_file(&self, run_id: &str) -> PathBuf {
+        let safe: String = run_id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let trimmed = safe.trim_matches('.');
+        let name = if trimmed.is_empty() { "run" } else { trimmed };
+        self.run_logs_dir().join(format!("{name}.log"))
+    }
     pub fn database_file(&self) -> PathBuf {
         self.root.join("nexus.db")
     }
@@ -682,6 +703,73 @@ pub fn update_runtime_settings_in_file(
         message: e.to_string(),
     })?;
     update_config_sections_with_env(path, &[("runtime", rt_val)], &|k| std::env::var(k).ok())
+}
+
+/// Updates `orchestrator.adapters.<adapter_id>` in `config.jsonc` while preserving `{env:...}` placeholders.
+pub fn update_external_adapter_config_in_file(
+    path: &Path,
+    adapter_id: &str,
+    cfg: &ExternalAdapterConfig,
+) -> Result<NexusConfig> {
+    update_external_adapter_config_in_file_with_env(path, adapter_id, cfg, &|k| {
+        std::env::var(k).ok()
+    })
+}
+
+/// Environment-injectable variant of [`update_external_adapter_config_in_file`] for tests.
+pub fn update_external_adapter_config_in_file_with_env(
+    path: &Path,
+    adapter_id: &str,
+    cfg: &ExternalAdapterConfig,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<NexusConfig> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) if !t.trim().is_empty() => t,
+        Ok(_) => default_config_jsonc(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => default_config_jsonc(),
+        Err(e) => return Err(ConfigError::io(path, e)),
+    };
+    let mut value: serde_json::Value =
+        jsonc_parser::parse_to_serde_value(&text, &jsonc_parser::ParseOptions::default())
+            .map_err(|e| ConfigError::parse(path, e))?;
+
+    let root = value.as_object_mut().ok_or_else(|| {
+        ConfigError::parse(path, "root value in config.jsonc must be a JSON object")
+    })?;
+
+    let orch = root
+        .entry("orchestrator")
+        .or_insert_with(|| serde_json::json!({}));
+    if !orch.is_object() {
+        *orch = serde_json::json!({});
+    }
+    let adapters = orch
+        .as_object_mut()
+        .ok_or_else(|| ConfigError::parse(path, "orchestrator must be an object"))?
+        .entry("adapters")
+        .or_insert_with(|| serde_json::json!({}));
+    if !adapters.is_object() {
+        *adapters = serde_json::json!({});
+    }
+    let cfg_val = serde_json::to_value(cfg).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    if let Some(map) = adapters.as_object_mut() {
+        map.insert(adapter_id.to_string(), cfg_val.clone());
+    }
+    if let Some(legacy) = root.get_mut("externalAdapters").and_then(|v| v.as_object_mut())
+        && legacy.contains_key(adapter_id)
+    {
+        legacy.insert(adapter_id.to_string(), cfg_val);
+    }
+
+    let orch_val = root.get("orchestrator").cloned().unwrap_or_else(|| serde_json::json!({}));
+    let mut updates = vec![("orchestrator", orch_val)];
+    if let Some(legacy_val) = root.get("externalAdapters").cloned() {
+        updates.push(("externalAdapters", legacy_val));
+    }
+    update_config_sections_with_env(path, &updates, env)
 }
 
 /// Updates `memory` in `config.jsonc` while preserving `{env:...}` placeholders.

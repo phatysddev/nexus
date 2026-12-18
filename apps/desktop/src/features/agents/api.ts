@@ -4,9 +4,11 @@ export {
   listMcpServers,
   pickDirectory,
   revealArtifact,
+  runAdapterPreflight,
   runGenerativeAgent,
   saveAgent,
   testExternalAdapter,
   testNativeAgent,
+  updateExternalAdapterConfig,
   validateExternalSandbox,
 } from "../../lib/tauri";

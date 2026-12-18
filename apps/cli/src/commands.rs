@@ -1,6 +1,5 @@
 use nexus_core::NexusRuntime;
 use nexus_core::bridge::notify_running_bridge_emergency_stop;
-use nexus_core::domain::agent::ExternalAdapterKind;
 use nexus_core::domain::brain::BrainScope;
 use nexus_core::domain::usage::BudgetLevel;
 use nexus_core::mcp::StartGoogleOAuthInput;
@@ -30,7 +29,7 @@ pub async fn dispatch(runtime: &NexusRuntime, command: Command, as_json: bool) -
         },
         Command::Agents(args) => match args.command {
             AgentsCommand::List => run_agents_list(runtime, as_json),
-            AgentsCommand::Detect => run_agents_detect(runtime, as_json).await,
+            AgentsCommand::Detect { verbose } => run_agents_detect(runtime, verbose, as_json).await,
         },
         Command::Approvals(args) => match args.command {
             ApprovalsCommand::List { status } => run_approvals_list(runtime, status, as_json),
@@ -340,39 +339,57 @@ fn run_agents_list(runtime: &NexusRuntime, as_json: bool) -> Result<(), String> 
     Ok(())
 }
 
-async fn run_agents_detect(runtime: &NexusRuntime, as_json: bool) -> Result<(), String> {
-    let kinds = [
-        ExternalAdapterKind::Codex,
-        ExternalAdapterKind::ClaudeCode,
-        ExternalAdapterKind::Antigravity,
-    ];
-    let mut results = Vec::with_capacity(kinds.len());
-    for kind in kinds {
-        let det = runtime
-            .detect_external_adapter(kind, None, false)
-            .await
-            .map_err(|e| e.to_string())?;
-        results.push(det);
-    }
+async fn run_agents_detect(
+    runtime: &NexusRuntime,
+    verbose: bool,
+    as_json: bool,
+) -> Result<(), String> {
+    let results = runtime
+        .run_adapter_preflight(None, None, false)
+        .await
+        .map_err(|e| e.to_string())?;
 
     if as_json {
         return print_json(&json!({ "adapters": results }));
     }
 
-    print_redacted("External Coding Agent Detection:");
+    print_redacted("External Coding Agent Pre-flight Diagnostics:");
     for r in &results {
-        let path = r.executable_path.as_deref().unwrap_or("-");
+        let path = r
+            .binary_path
+            .as_deref()
+            .or(r.executable_path.as_deref())
+            .unwrap_or("-");
         let ver = r.version.as_deref().unwrap_or("-");
         print_redacted(&format!(
-            "  - {} ({}): installed={} path={} version={} auth={} — {}",
+            "  - {} ({}): status={:?} installed={} path={} version={} auth={} — {}",
             r.adapter.display_name(),
             r.adapter.as_str(),
+            r.status,
             r.installed,
             path,
             ver,
             r.auth_status,
             r.message
         ));
+        if verbose {
+            let extra = if r.extra_args.is_empty() {
+                "-".to_string()
+            } else {
+                r.extra_args.join(" ")
+            };
+            print_redacted(&format!(
+                "      executable_ok={} latency={}ms grace={}s extra_args=[{}] auth_detail={}",
+                r.executable_ok,
+                r.latency_ms,
+                r.graceful_shutdown_secs,
+                extra,
+                r.auth_detail
+            ));
+            if let Some(hint) = &r.remediation_hint {
+                print_redacted(&format!("      hint: {hint}"));
+            }
+        }
     }
     Ok(())
 }

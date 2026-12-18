@@ -1,15 +1,8 @@
-import { Activity, Copy, RefreshCw } from "lucide-react";
-import { Button, Card, StatusPill, ToggleSwitch } from "../../components/ui";
+import { Card, ToggleSwitch } from "../../components/ui";
 import { AdapterHealthCard } from "./components/AdapterHealthCard";
+import { RuntimeBridgeCard } from "./components/RuntimeBridgeCard";
 import { RuntimeLogsCard } from "./components/RuntimeLogsCard";
 import { useRuntimeDiagnostics } from "./hooks/useRuntimeDiagnostics";
-
-function formatUptime(secs: number): string {
-  const hrs = Math.floor(secs / 3600);
-  const mins = Math.floor((secs % 3600) / 60);
-  const rem = secs % 60;
-  return hrs > 0 ? `${hrs}h ${mins}m` : mins > 0 ? `${mins}m ${rem}s` : `${rem}s`;
-}
 
 export function RuntimeView() {
   const {
@@ -19,6 +12,7 @@ export function RuntimeView() {
     setLogFilter,
     adapterHealth,
     checkingAdapters,
+    savingAdapter,
     saving,
     restarting,
     copiedToken,
@@ -26,6 +20,7 @@ export function RuntimeView() {
     error,
     refreshStatusAndLogs,
     checkAdapters,
+    saveAdapterOverride,
     saveRuntimeConfig,
     handleRestartBridge,
     handleCopyToken,
@@ -39,7 +34,12 @@ export function RuntimeView() {
     maxConcurrentRuns: 2,
     bridgeEnabled: true,
     bridgePort: 0,
+    maxLogBytesPerRun: 2 * 1024 * 1024,
   };
+  const logLimitMib = Math.max(
+    1,
+    Math.round((cfg.maxLogBytesPerRun || 2 * 1024 * 1024) / (1024 * 1024)),
+  );
 
   return (
     <div className="space-y-5">
@@ -49,66 +49,13 @@ export function RuntimeView() {
         </div>
       )}
 
-      <Card variant="form">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Activity className="h-4 w-4 text-mint" strokeWidth={1.75} />
-            <div>
-              <h2 className="text-sm font-medium text-primary">
-                Local Rust Runtime &amp; Axum Bridge
-              </h2>
-              <p className="text-xs text-secondary">
-                Bound strictly to 127.0.0.1 with a per-session bearer token.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <StatusPill
-              tone={status?.running ? "mint" : "neutral"}
-              label={status?.running ? "Running" : "Starting"}
-            />
-            <Button
-              variant="secondary"
-              disabled={restarting}
-              onClick={() => void handleRestartBridge()}
-            >
-              <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span>{restarting ? "Restarting…" : "Restart bridge"}</span>
-            </Button>
-          </div>
-        </div>
-
-        <dl className="grid grid-cols-1 gap-3 rounded-xl border border-border-subtle bg-canvas p-4 text-xs sm:grid-cols-3">
-          <div>
-            <dt className="text-muted">Uptime / Active Tasks</dt>
-            <dd className="mt-1 font-mono text-primary">
-              {formatUptime(status?.uptimeSecs ?? 0)} ·{" "}
-              {status?.activeTasks ?? 0} running
-            </dd>
-          </div>
-          <div>
-            <dt className="text-muted">Local Bridge Address</dt>
-            <dd className="mt-1 font-mono text-mint">
-              {status?.bridgeAddr ? `http://${status.bridgeAddr}` : "Disabled"}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-muted">Session Bearer Token</dt>
-            <dd className="mt-1 flex items-center gap-2">
-              <span className="font-mono text-secondary">
-                {status?.maskedBridgeToken ?? "—"}
-              </span>
-              {status?.bridgeToken && (
-                <Button variant="compact" onClick={() => void handleCopyToken()}>
-                  <Copy className="h-3 w-3" strokeWidth={1.75} />
-                  <span>{copiedToken ? "Copied" : "Copy"}</span>
-                </Button>
-              )}
-            </dd>
-          </div>
-        </dl>
-      </Card>
+      <RuntimeBridgeCard
+        status={status}
+        restarting={restarting}
+        copiedToken={copiedToken}
+        onRestartBridge={() => void handleRestartBridge()}
+        onCopyToken={() => void handleCopyToken()}
+      />
 
       <Card variant="form">
         <h2 className="text-sm font-medium text-primary">
@@ -198,13 +145,42 @@ export function RuntimeView() {
               className="w-20 rounded-lg border border-border-subtle bg-surface px-3 py-1 text-center font-mono text-xs text-primary focus:border-border-strong focus:outline-none"
             />
           </div>
+
+          <div className="flex items-center justify-between gap-4 border-t border-border-subtle pt-3">
+            <div>
+              <div className="text-xs font-medium text-primary">
+                Max log size per run (MiB)
+              </div>
+              <div className="text-[11px] text-muted">
+                Bound per-run redacted logs under logs/runs/&lt;run_id&gt;.log (default 2 MiB).
+              </div>
+            </div>
+            <input
+              type="number"
+              min={1}
+              max={64}
+              value={logLimitMib}
+              onChange={(e) =>
+                void saveRuntimeConfig({
+                  ...cfg,
+                  maxLogBytesPerRun:
+                    Math.max(1, Math.min(64, Number(e.target.value) || 2)) *
+                    1024 *
+                    1024,
+                })
+              }
+              className="w-20 rounded-lg border border-border-subtle bg-surface px-3 py-1 text-center font-mono text-xs text-primary focus:border-border-strong focus:outline-none"
+            />
+          </div>
         </div>
       </Card>
 
       <AdapterHealthCard
         adapterHealth={adapterHealth}
         checking={checkingAdapters}
+        savingAdapter={savingAdapter}
         onRecheck={() => void checkAdapters()}
+        onSaveAdapter={saveAdapterOverride}
       />
 
       <RuntimeLogsCard

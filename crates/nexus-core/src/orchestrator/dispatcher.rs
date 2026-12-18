@@ -1,22 +1,30 @@
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
-use serde::Deserialize;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+use crate::config::{DEFAULT_GRACEFUL_SHUTDOWN_SECS, DEFAULT_MAX_LOG_BYTES_PER_RUN, NexusConfig};
 use crate::domain::agent::ExternalAdapterKind;
 #[cfg(test)]
 use crate::domain::project::WorkspaceAccess;
 use crate::domain::task::{
     AuditFinding, ExecutionPlan, PlannedSubTask, TaskLogEvent, TaskRunRecord, TaskStatus,
 };
-use crate::redact::redact;
+use crate::redact::sanitize_stream_line;
 use crate::scheduler::{EventEmitter, RuntimeEvent};
 use crate::storage::sqlite::now_unix;
 use tokio_util::sync::CancellationToken;
 
-use super::adapter::{AdapterOptions, ExternalAgentAdapter, ExternalTaskRequest, adapter_for};
+use super::adapter::{
+    AdapterOptions, ExternalAgentAdapter, ExternalTaskRequest, LIVE_LOG_CTX, LiveLogContext,
+    SUPERVISOR, TASK_CANCEL_TOKEN, adapter_for,
+};
+use super::synthesizer::extract_structured_findings;
+
+const MAX_IN_MEMORY_LOG_LINES: usize = 200;
 
 pub type AdapterFactory =
     Arc<dyn Fn(ExternalAdapterKind) -> Box<dyn ExternalAgentAdapter + Send + Sync> + Send + Sync>;
@@ -25,115 +33,17 @@ pub fn default_adapter_factory() -> AdapterFactory {
     Arc::new(adapter_for)
 }
 
-#[derive(Deserialize)]
-struct RawFindingPayload {
-    #[serde(default)]
-    findings: Vec<RawFindingItem>,
-}
-
-#[derive(Deserialize)]
-struct RawFindingItem {
-    #[serde(default = "default_severity")]
-    severity: String,
-    finding: String,
-    #[serde(default = "default_file")]
-    file: String,
-    #[serde(default)]
-    recommendation: String,
-}
-
-fn default_severity() -> String {
-    "Medium".into()
-}
-
-fn default_file() -> String {
-    "workspace".into()
-}
-
 /// Parses structured findings from JSON (`{"findings":[...]}` / `[...]`) or
 /// Markdown tables (`| Severity | Finding | File | Recommendation |`).
 pub fn parse_structured_findings(raw_output: &str, agent_id: &str) -> Vec<AuditFinding> {
-    let clean = redact(raw_output);
-    if let Some(json_findings) = try_parse_json_findings(&clean, agent_id)
-        && !json_findings.is_empty()
-    {
-        return json_findings;
-    }
-    try_parse_markdown_table(&clean, agent_id)
+    extract_structured_findings(raw_output, agent_id).findings
 }
 
-fn try_parse_json_findings(text: &str, agent_id: &str) -> Option<Vec<AuditFinding>> {
-    if let Some(start) = text.find('{')
-        && let Some(end) = text.rfind('}')
-        && end >= start
-        && let Ok(parsed) = serde_json::from_str::<RawFindingPayload>(&text[start..=end])
-    {
-        return Some(
-            parsed
-                .findings
-                .into_iter()
-                .map(|f| AuditFinding {
-                    severity: f.severity,
-                    finding: f.finding,
-                    file: f.file,
-                    recommendation: f.recommendation,
-                    reported_by: vec![agent_id.to_string()],
-                })
-                .collect(),
-        );
+fn push_ring_line(log_lines: &mut Vec<String>, line: String) {
+    if log_lines.len() >= MAX_IN_MEMORY_LOG_LINES {
+        log_lines.remove(0);
     }
-    if let Some(start) = text.find('[')
-        && let Some(end) = text.rfind(']')
-        && end >= start
-        && let Ok(items) = serde_json::from_str::<Vec<RawFindingItem>>(&text[start..=end])
-    {
-        return Some(
-            items
-                .into_iter()
-                .map(|f| AuditFinding {
-                    severity: f.severity,
-                    finding: f.finding,
-                    file: f.file,
-                    recommendation: f.recommendation,
-                    reported_by: vec![agent_id.to_string()],
-                })
-                .collect(),
-        );
-    }
-    None
-}
-
-fn try_parse_markdown_table(text: &str, agent_id: &str) -> Vec<AuditFinding> {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with('|') {
-            continue;
-        }
-        let cols: Vec<&str> = trimmed
-            .trim_matches('|')
-            .split('|')
-            .map(str::trim)
-            .collect();
-        if cols.len() < 4 {
-            continue;
-        }
-        if cols[0].eq_ignore_ascii_case("severity") || cols[0].chars().all(|c| c == '-' || c == ':')
-        {
-            continue;
-        }
-        if cols[1].is_empty() {
-            continue;
-        }
-        out.push(AuditFinding {
-            severity: cols[0].to_string(),
-            finding: cols[1].to_string(),
-            file: cols[2].to_string(),
-            recommendation: cols[3].to_string(),
-            reported_by: vec![agent_id.to_string()],
-        });
-    }
-    out
+    log_lines.push(line);
 }
 
 fn emit_log(
@@ -145,8 +55,11 @@ fn emit_log(
     stream: &str,
     raw_line: &str,
 ) {
-    let clean = redact(raw_line).into_owned();
-    log_lines.push(clean.clone());
+    let clean = sanitize_stream_line(raw_line);
+    if clean.trim().is_empty() {
+        return;
+    }
+    push_ring_line(log_lines, clean.clone());
     let ev = TaskLogEvent {
         task_id: task_id.to_string(),
         run_id: run_id.to_string(),
@@ -168,6 +81,8 @@ struct SubtaskDispatchCtx {
     cancel_flag: Arc<AtomicBool>,
     cancel_token: CancellationToken,
     semaphore: Arc<Semaphore>,
+    run_logs_dir: Option<PathBuf>,
+    config: Option<Arc<NexusConfig>>,
     synthetic: bool,
 }
 
@@ -185,9 +100,13 @@ async fn run_one_subtask(
         cancel_flag,
         cancel_token,
         semaphore,
+        run_logs_dir,
+        config,
         synthetic,
     } = ctx;
     let run_id = format!("{task_id}-run-{}", run_idx + 1);
+    let run_log_path = run_logs_dir.as_ref().map(|dir| dir.join(format!("{run_id}.log")));
+    let run_log_path_str = run_log_path.as_ref().map(|p| p.display().to_string());
     let started_at = now_unix();
     let mut log_lines = Vec::new();
 
@@ -213,6 +132,8 @@ async fn run_one_subtask(
                 completed_at: Some(now_unix()),
                 exit_code: None,
                 log_lines,
+                log_path: run_log_path_str,
+                parse_warning: None,
             },
             Vec::new(),
         );
@@ -241,6 +162,8 @@ async fn run_one_subtask(
                 completed_at: Some(now_unix()),
                 exit_code: None,
                 log_lines,
+                log_path: run_log_path_str,
+                parse_warning: None,
             },
             Vec::new(),
         );
@@ -268,9 +191,34 @@ async fn run_one_subtask(
     );
 
     let adapter = factory(sub.adapter);
+    let adapter_cfg = config
+        .as_deref()
+        .and_then(|c| c.adapter_config(sub.adapter.as_str()));
+    let max_log_bytes = config
+        .as_deref()
+        .map(|c| c.runtime.max_log_bytes_per_run)
+        .unwrap_or(DEFAULT_MAX_LOG_BYTES_PER_RUN);
     let opts = AdapterOptions {
-        executable_override: sub.executable_path.clone(),
-        extra_args: vec![],
+        executable_override: sub
+            .executable_path
+            .clone()
+            .or_else(|| adapter_cfg.and_then(|c| c.executable_path.clone())),
+        extra_args: adapter_cfg
+            .map(|c| c.extra_args.clone())
+            .unwrap_or_default(),
+        args_template: adapter_cfg
+            .map(|c| c.args_template.clone())
+            .unwrap_or_default(),
+        graceful_shutdown_secs: adapter_cfg
+            .map(|c| c.graceful_shutdown_secs)
+            .unwrap_or(DEFAULT_GRACEFUL_SHUTDOWN_SECS),
+        max_log_bytes,
+        env_allowlist: adapter_cfg
+            .map(|c| c.env_allowlist.clone())
+            .unwrap_or_default(),
+        run_id: Some(run_id.clone()),
+        run_log_path: run_log_path.clone(),
+        timeout_secs_override: None,
         synthetic,
     };
     let req = ExternalTaskRequest {
@@ -282,73 +230,112 @@ async fn run_one_subtask(
         synthetic,
     };
 
-    let exec_res = tokio::select! {
-        _ = cancel_token.cancelled() => {
-            cancel_flag.store(true, Ordering::Relaxed);
-            return cancelled_run(
-                &run_id,
-                &task_id,
-                &sub,
-                started_at,
-                events.as_ref(),
-                &mut log_lines,
-                "Run cancelled by Emergency Stop.",
-            );
-        }
-        res = super::adapter::SUPERVISOR.scope(supervisor,adapter.execute_task(&req, &opts)) => res,
+    let ring_buffer = Arc::new(Mutex::new(VecDeque::new()));
+    let streamed_flag = Arc::new(AtomicBool::new(false));
+    let live_ctx = LiveLogContext {
+        task_id: task_id.clone(),
+        run_id: run_id.clone(),
+        agent_id: sub.agent_id.clone(),
+        events: events.clone(),
+        ring_buffer: ring_buffer.clone(),
+        streamed: streamed_flag.clone(),
     };
-    if cancel_flag.load(Ordering::Relaxed) || cancel_token.is_cancelled() {
-        emit_log(
-            events.as_ref(),
-            &mut log_lines,
-            &task_id,
-            &run_id,
-            &sub.agent_id,
-            "system",
-            "Run stopped by user cancellation signal.",
-        );
-        return (
-            TaskRunRecord {
-                id: run_id,
-                task_id,
-                agent_id: sub.agent_id,
-                adapter: Some(sub.adapter),
-                status: TaskStatus::Cancelled,
-                focus_area: sub.focus_area,
-                started_at,
-                completed_at: Some(now_unix()),
-                exit_code: None,
-                log_lines,
-            },
-            Vec::new(),
-        );
+
+    let exec_res = SUPERVISOR
+        .scope(
+            supervisor,
+            LIVE_LOG_CTX.scope(
+                Some(live_ctx),
+                TASK_CANCEL_TOKEN.scope(
+                    Some(cancel_token.clone()),
+                    adapter.execute_task(&req, &opts),
+                ),
+            ),
+        )
+        .await;
+
+    if streamed_flag.load(Ordering::Acquire) {
+        let guard = ring_buffer.lock().unwrap_or_else(|e| e.into_inner());
+        for line in guard.iter() {
+            push_ring_line(&mut log_lines, line.clone());
+        }
     }
 
     match exec_res {
         Ok(res) => {
-            for line in res.stdout.lines().filter(|l| !l.trim().is_empty()) {
+            if !streamed_flag.load(Ordering::Acquire) {
+                for line in res.stdout.lines().filter(|l| !l.trim().is_empty()) {
+                    emit_log(
+                        events.as_ref(),
+                        &mut log_lines,
+                        &task_id,
+                        &run_id,
+                        &sub.agent_id,
+                        "stdout",
+                        line,
+                    );
+                }
+                for line in res.stderr.lines().filter(|l| !l.trim().is_empty()) {
+                    emit_log(
+                        events.as_ref(),
+                        &mut log_lines,
+                        &task_id,
+                        &run_id,
+                        &sub.agent_id,
+                        "stderr",
+                        line,
+                    );
+                }
+            }
+            if res.cancelled || cancel_flag.load(Ordering::Relaxed) || cancel_token.is_cancelled() {
                 emit_log(
                     events.as_ref(),
                     &mut log_lines,
                     &task_id,
                     &run_id,
                     &sub.agent_id,
-                    "stdout",
-                    line,
+                    "system",
+                    "Run cancelled and process tree terminated.",
+                );
+                return (
+                    TaskRunRecord {
+                        id: run_id,
+                        task_id,
+                        agent_id: sub.agent_id,
+                        adapter: Some(sub.adapter),
+                        status: TaskStatus::Cancelled,
+                        focus_area: sub.focus_area,
+                        started_at,
+                        completed_at: Some(now_unix()),
+                        exit_code: res.exit_code,
+                        log_lines,
+                        log_path: res.log_path.or(run_log_path_str),
+                        parse_warning: None,
+                    },
+                    Vec::new(),
                 );
             }
-            for line in res.stderr.lines().filter(|l| !l.trim().is_empty()) {
+            if res.timed_out {
                 emit_log(
                     events.as_ref(),
                     &mut log_lines,
                     &task_id,
                     &run_id,
                     &sub.agent_id,
-                    "stderr",
-                    line,
+                    "system",
+                    "Run timed out and process tree was terminated.",
                 );
             }
-            let findings = parse_structured_findings(&res.stdout, &sub.agent_id);
+
+            let extracted = if res.ok {
+                extract_structured_findings(&res.stdout, &sub.agent_id)
+            } else {
+                super::synthesizer::ExtractionResult {
+                    findings: Vec::new(),
+                    strategy: "none".into(),
+                    warning: None,
+                }
+            };
             let status = if res.ok {
                 TaskStatus::Done
             } else {
@@ -366,8 +353,10 @@ async fn run_one_subtask(
                     completed_at: Some(now_unix()),
                     exit_code: res.exit_code,
                     log_lines,
+                    log_path: res.log_path.or(run_log_path_str),
+                    parse_warning: extracted.warning,
                 },
-                findings,
+                extracted.findings,
             )
         }
         Err(err) => {
@@ -380,18 +369,25 @@ async fn run_one_subtask(
                 "stderr",
                 &err.to_string(),
             );
+            let status = if cancel_flag.load(Ordering::Relaxed) || cancel_token.is_cancelled() {
+                TaskStatus::Cancelled
+            } else {
+                TaskStatus::Failed
+            };
             (
                 TaskRunRecord {
                     id: run_id,
                     task_id,
                     agent_id: sub.agent_id,
                     adapter: Some(sub.adapter),
-                    status: TaskStatus::Failed,
+                    status,
                     focus_area: sub.focus_area,
                     started_at,
                     completed_at: Some(now_unix()),
                     exit_code: None,
                     log_lines,
+                    log_path: run_log_path_str,
+                    parse_warning: None,
                 },
                 Vec::new(),
             )
@@ -430,25 +426,30 @@ pub async fn dispatch_plan_with_token(
     cancel_token: CancellationToken,
     synthetic: bool,
 ) -> Vec<(TaskRunRecord, Vec<AuditFinding>)> {
-    dispatch_supervised(
+    dispatch_supervised_with_config(
         task_id,
         plan,
         factory,
         events,
         cancel_flag,
         (cancel_token, None),
+        None,
+        None,
         synthetic,
     )
     .await
 }
 
-pub(crate) async fn dispatch_supervised(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn dispatch_supervised_with_config(
     task_id: &str,
     plan: &ExecutionPlan,
     factory: AdapterFactory,
     events: Arc<dyn EventEmitter>,
     cancel_flag: Arc<AtomicBool>,
     controls: (CancellationToken, Option<Arc<EmergencyStopController>>),
+    run_logs_dir: Option<PathBuf>,
+    config: Option<Arc<NexusConfig>>,
     synthetic: bool,
 ) -> Vec<(TaskRunRecord, Vec<AuditFinding>)> {
     let (cancel_token, supervisor) = controls;
@@ -471,6 +472,8 @@ pub(crate) async fn dispatch_supervised(
             cancel_flag: cancel_flag.clone(),
             cancel_token: cancel_token.clone(),
             semaphore: semaphore.clone(),
+            run_logs_dir: run_logs_dir.clone(),
+            config: config.clone(),
             synthetic,
         };
         set.spawn(async move { run_one_subtask(idx, sub, ctx).await });
@@ -484,41 +487,6 @@ pub(crate) async fn dispatch_supervised(
     }
     results.sort_by(|a, b| a.0.id.cmp(&b.0.id));
     results
-}
-
-fn cancelled_run(
-    run_id: &str,
-    task_id: &str,
-    sub: &PlannedSubTask,
-    started_at: i64,
-    events: &dyn EventEmitter,
-    log_lines: &mut Vec<String>,
-    reason: &str,
-) -> (TaskRunRecord, Vec<AuditFinding>) {
-    emit_log(
-        events,
-        log_lines,
-        task_id,
-        run_id,
-        &sub.agent_id,
-        "system",
-        reason,
-    );
-    (
-        TaskRunRecord {
-            id: run_id.to_string(),
-            task_id: task_id.to_string(),
-            agent_id: sub.agent_id.clone(),
-            adapter: Some(sub.adapter),
-            status: TaskStatus::Cancelled,
-            focus_area: sub.focus_area.clone(),
-            started_at,
-            completed_at: Some(now_unix()),
-            exit_code: None,
-            log_lines: log_lines.clone(),
-        },
-        Vec::new(),
-    )
 }
 
 #[cfg(test)]
@@ -584,6 +552,10 @@ mod tests {
                     stderr: String::new(),
                     duration_ms: 5,
                     synthetic: true,
+                    timed_out: false,
+                    cancelled: false,
+                    log_truncated: false,
+                    log_path: None,
                 })
             })
         }

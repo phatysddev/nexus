@@ -12,13 +12,17 @@ export function ConfigurationStep({
   const {
     executablePath,
     setExecutablePath,
+    extraArgsInput,
+    setExtraArgsInput,
     syntheticMode,
     setSyntheticMode,
     detecting,
+    savingOverride,
     testingConn,
     detection,
     connectionTest,
     handleDetect,
+    handleSaveAdapterOverride,
     handleTestConnection,
     executionRuntime,
     setExecutionRuntime,
@@ -54,13 +58,17 @@ export function ConfigurationStep({
       <AdapterCheckCard
         executablePath={executablePath}
         onExecutablePathChange={setExecutablePath}
+        extraArgsInput={extraArgsInput}
+        onExtraArgsInputChange={setExtraArgsInput}
         syntheticMode={syntheticMode}
         onSyntheticModeChange={setSyntheticMode}
         detecting={detecting}
+        savingOverride={savingOverride}
         testingConn={testingConn}
         detection={detection}
         connectionTest={connectionTest}
         onDetect={() => void handleDetect()}
+        onSaveOverride={() => void handleSaveAdapterOverride()}
         onTestConnection={() => void handleTestConnection()}
       />
 

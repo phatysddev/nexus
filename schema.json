@@ -168,6 +168,7 @@
     "orchestrator": {
       "$ref": "#/$defs/OrchestratorConfig",
       "default": {
+        "adapters": {},
         "worktreeRoot": null
       }
     },
@@ -229,6 +230,7 @@
         "continueInTray": true,
         "errorBodyLimit": 500,
         "maxConcurrentRuns": 2,
+        "maxLogBytesPerRun": 2097152,
         "startAtLogin": false
       }
     },
@@ -303,9 +305,23 @@
       ]
     },
     "ExternalAdapterConfig": {
-      "description": "Optional per-adapter overrides in `config.jsonc` (`externalAdapters.<id>`).",
+      "description": "Optional per-adapter overrides in `config.jsonc` (`orchestrator.adapters.<id>` / `externalAdapters.<id>`).",
       "type": "object",
       "properties": {
+        "argsTemplate": {
+          "description": "Optional full command argument template supporting `{prompt}`, `{workspace}`, and `{access}` placeholders.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "envAllowlist": {
+          "description": "Explicit environment variable names allowed to pass through to this child CLI.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "executablePath": {
           "description": "Custom executable path overriding PATH / `which` / `where` lookup.",
           "type": [
@@ -319,6 +335,13 @@
           "items": {
             "type": "string"
           }
+        },
+        "gracefulShutdownSecs": {
+          "description": "Grace period in seconds between SIGTERM and SIGKILL when stopping the child process tree.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 5,
+          "minimum": 0
         },
         "synthetic": {
           "description": "Run this adapter in deterministic synthetic/fixture mode.",
@@ -599,6 +622,14 @@
     "OrchestratorConfig": {
       "type": "object",
       "properties": {
+        "adapters": {
+          "description": "Per-adapter CLI configuration keyed by adapter id (`codex`, `claude_code`, `antigravity`).",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ExternalAdapterConfig"
+          },
+          "default": {}
+        },
         "worktreeRoot": {
           "type": [
             "string",
@@ -760,6 +791,13 @@
           "format": "uint8",
           "default": 2,
           "maximum": 255,
+          "minimum": 0
+        },
+        "maxLogBytesPerRun": {
+          "description": "Maximum bytes written per external run log file (`logs/runs/<run_id>.log`, default 2 MiB).",
+          "type": "integer",
+          "format": "uint",
+          "default": 2097152,
           "minimum": 0
         },
         "startAtLogin": {

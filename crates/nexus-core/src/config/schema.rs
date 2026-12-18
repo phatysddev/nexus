@@ -21,6 +21,8 @@ pub const DEFAULT_LOCAL_INFERENCE_MODEL: &str = "ollama/llama3.2";
 pub const DEFAULT_IMAGE_MODEL: &str = "openai/gpt-image-2.5-sunburst";
 pub const DEFAULT_RETIRED_OPENAI_IMAGE_MODEL: &str = "openai/gpt-image-1";
 pub const DEFAULT_ERROR_BODY_LIMIT: usize = 500;
+pub const DEFAULT_MAX_LOG_BYTES_PER_RUN: usize = 2 * 1024 * 1024;
+pub const DEFAULT_GRACEFUL_SHUTDOWN_SECS: u64 = 5;
 
 /// Alias for [`NexusConfig`] with defaults resolved for runtime consumers.
 pub type ResolvedConfig = NexusConfig;
@@ -56,6 +58,9 @@ pub fn resolve_model_id<'a>(config: &'a ResolvedConfig, raw_model: &'a str) -> &
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct OrchestratorConfig {
     pub worktree_root: Option<std::path::PathBuf>,
+    /// Per-adapter CLI configuration keyed by adapter id (`codex`, `claude_code`, `antigravity`).
+    #[serde(default)]
+    pub adapters: BTreeMap<String, ExternalAdapterConfig>,
 }
 
 /// Root of `config.jsonc`.
@@ -215,6 +220,15 @@ impl NexusConfig {
             &self.models.image_gen
         }
     }
+
+    /// Resolves per-adapter configuration preferring `orchestrator.adapters.<id>`
+    /// over legacy `externalAdapters.<id>`.
+    pub fn adapter_config(&self, adapter: &str) -> Option<&ExternalAdapterConfig> {
+        self.orchestrator
+            .adapters
+            .get(adapter)
+            .or_else(|| self.external_adapters.get(adapter))
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -351,6 +365,10 @@ fn default_max_concurrent_runs() -> u8 {
     2
 }
 
+fn default_max_log_bytes_per_run() -> usize {
+    DEFAULT_MAX_LOG_BYTES_PER_RUN
+}
+
 /// Runtime operational limits and desktop daemon behavior.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
@@ -373,6 +391,9 @@ pub struct RuntimeConfig {
     /// Local Axum bridge TCP port (`0` selects an available ephemeral localhost port).
     #[serde(default)]
     pub bridge_port: u16,
+    /// Maximum bytes written per external run log file (`logs/runs/<run_id>.log`, default 2 MiB).
+    #[serde(default = "default_max_log_bytes_per_run")]
+    pub max_log_bytes_per_run: usize,
 }
 
 impl Default for RuntimeConfig {
@@ -384,6 +405,7 @@ impl Default for RuntimeConfig {
             max_concurrent_runs: 2,
             bridge_enabled: true,
             bridge_port: 0,
+            max_log_bytes_per_run: DEFAULT_MAX_LOG_BYTES_PER_RUN,
         }
     }
 }
@@ -847,19 +869,45 @@ impl Default for NotificationsConfig {
     }
 }
 
-/// Optional per-adapter overrides in `config.jsonc` (`externalAdapters.<id>`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+fn default_graceful_shutdown_secs() -> u64 {
+    DEFAULT_GRACEFUL_SHUTDOWN_SECS
+}
+
+/// Optional per-adapter overrides in `config.jsonc` (`orchestrator.adapters.<id>` / `externalAdapters.<id>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct ExternalAdapterConfig {
     /// Custom executable path overriding PATH / `which` / `where` lookup.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(alias = "binaryPath", skip_serializing_if = "Option::is_none")]
     pub executable_path: Option<String>,
     /// Extra CLI arguments appended when invoking this adapter.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_args: Vec<String>,
+    /// Optional full command argument template supporting `{prompt}`, `{workspace}`, and `{access}` placeholders.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args_template: Vec<String>,
+    /// Grace period in seconds between SIGTERM and SIGKILL when stopping the child process tree.
+    #[serde(default = "default_graceful_shutdown_secs")]
+    pub graceful_shutdown_secs: u64,
+    /// Explicit environment variable names allowed to pass through to this child CLI.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_allowlist: Vec<String>,
     /// Run this adapter in deterministic synthetic/fixture mode.
     #[serde(default)]
     pub synthetic: bool,
+}
+
+impl Default for ExternalAdapterConfig {
+    fn default() -> Self {
+        Self {
+            executable_path: None,
+            extra_args: Vec::new(),
+            args_template: Vec::new(),
+            graceful_shutdown_secs: DEFAULT_GRACEFUL_SHUTDOWN_SECS,
+            env_allowlist: Vec::new(),
+            synthetic: false,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

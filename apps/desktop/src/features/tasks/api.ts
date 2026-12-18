@@ -5,6 +5,7 @@ export {
   isTauriRuntime,
   listWorktrees,
   listTasks,
+  openRunLog,
   planAndDispatchGoal,
   revealArtifact,
   subscribe,

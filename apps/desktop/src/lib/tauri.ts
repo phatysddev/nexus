@@ -5,6 +5,7 @@ import type {
   AdapterConnectionTestResult,
   AdapterDetectionResult,
   AgentSummary,
+  ExternalAdapterConfig,
   ExternalAdapterKind,
   SandboxValidationResult,
   SaveAgentInput,
@@ -170,6 +171,20 @@ interface Commands {
   get_runtime_logs: Command<RuntimeLogEntry[], { filter: string | null }>;
   emergency_stop_all: Command<EmergencyStopReport>;
   restart_bridge: Command<RuntimeStatus>;
+  run_adapter_preflight: Command<
+    AdapterDetectionResult[],
+    { adapter: ExternalAdapterKind | null; executablePath: string | null; synthetic?: boolean }
+  >;
+  update_external_adapter_config: Command<
+    ExternalAdapterConfig,
+    {
+      adapter: ExternalAdapterKind;
+      executablePath: string | null;
+      extraArgs: string[];
+      gracefulShutdownSecs: number | null;
+    }
+  >;
+  open_run_log: Command<string, { runId: string }>;
   update_runtime_settings: Command<RuntimeConfig, { input: RuntimeConfig }>;
   get_privacy_settings: Command<PrivacySettings>;
   update_privacy_settings: Command<PrivacySettings, { input: PrivacySettings }>;
@@ -502,6 +517,36 @@ export async function emergencyStopAll(): Promise<EmergencyStopReport> {
 
 export async function restartBridge(): Promise<RuntimeStatus> {
   return invoke("restart_bridge");
+}
+
+export async function runAdapterPreflight(params?: {
+  adapter?: ExternalAdapterKind | null;
+  executablePath?: string | null;
+  synthetic?: boolean;
+}): Promise<AdapterDetectionResult[]> {
+  return invoke("run_adapter_preflight", {
+    adapter: params?.adapter ?? null,
+    executablePath: params?.executablePath ?? null,
+    synthetic: params?.synthetic ?? false,
+  });
+}
+
+export async function updateExternalAdapterConfig(params: {
+  adapter: ExternalAdapterKind;
+  executablePath?: string | null;
+  extraArgs: string[];
+  gracefulShutdownSecs?: number | null;
+}): Promise<ExternalAdapterConfig> {
+  return invoke("update_external_adapter_config", {
+    adapter: params.adapter,
+    executablePath: params.executablePath ?? null,
+    extraArgs: params.extraArgs,
+    gracefulShutdownSecs: params.gracefulShutdownSecs ?? null,
+  });
+}
+
+export async function openRunLog(runId: string): Promise<string> {
+  return invoke("open_run_log", { runId });
 }
 
 export async function updateRuntimeSettings(

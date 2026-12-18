@@ -178,8 +178,9 @@ impl NexusRuntime {
                 .active_task_cancels
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            for flag in flags.values() {
+            for (flag, token) in flags.values() {
                 flag.store(true, Ordering::Relaxed);
+                token.cancel();
             }
             flags.clear();
         }

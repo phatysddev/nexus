@@ -7,19 +7,14 @@ import type {
   RuntimeStatus,
 } from "../../../types";
 import {
-  detectExternalAdapter,
   getRuntimeLogs,
   getRuntimeStatus,
   isTauriRuntime,
   restartBridge,
+  runAdapterPreflight,
+  updateExternalAdapterConfig,
   updateRuntimeSettings,
 } from "../api";
-
-const ADAPTERS: ExternalAdapterKind[] = [
-  "codex",
-  "claude_code",
-  "antigravity",
-];
 
 export function useRuntimeDiagnostics() {
   const inTauri = isTauriRuntime();
@@ -30,6 +25,8 @@ export function useRuntimeDiagnostics() {
     [],
   );
   const [checkingAdapters, setCheckingAdapters] = useState(false);
+  const [savingAdapter, setSavingAdapter] =
+    useState<ExternalAdapterKind | null>(null);
   const [saving, setSaving] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
@@ -57,9 +54,7 @@ export function useRuntimeDiagnostics() {
     if (!inTauri) return;
     setCheckingAdapters(true);
     try {
-      const results = await Promise.all(
-        ADAPTERS.map((kind) => detectExternalAdapter(kind, null, false)),
-      );
+      const results = await runAdapterPreflight();
       setAdapterHealth(results);
     } catch (e) {
       setError(String(e));
@@ -67,6 +62,34 @@ export function useRuntimeDiagnostics() {
       setCheckingAdapters(false);
     }
   }, [inTauri]);
+
+  async function saveAdapterOverride(params: {
+    adapter: ExternalAdapterKind;
+    executablePath: string;
+    extraArgsText: string;
+    gracefulShutdownSecs?: number;
+  }) {
+    if (!inTauri) return;
+    setSavingAdapter(params.adapter);
+    setError(null);
+    try {
+      const extraArgs = params.extraArgsText
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      await updateExternalAdapterConfig({
+        adapter: params.adapter,
+        executablePath: params.executablePath.trim() || null,
+        extraArgs,
+        gracefulShutdownSecs: params.gracefulShutdownSecs ?? null,
+      });
+      await checkAdapters();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSavingAdapter(null);
+    }
+  }
 
   useEffect(() => {
     void refreshStatusAndLogs("");
@@ -126,6 +149,7 @@ export function useRuntimeDiagnostics() {
     setLogFilter,
     adapterHealth,
     checkingAdapters,
+    savingAdapter,
     saving,
     restarting,
     copiedToken,
@@ -133,6 +157,7 @@ export function useRuntimeDiagnostics() {
     error,
     refreshStatusAndLogs,
     checkAdapters,
+    saveAdapterOverride,
     saveRuntimeConfig,
     handleRestartBridge,
     handleCopyToken,

@@ -106,6 +106,10 @@ pub struct TaskRunRecord {
     pub completed_at: Option<i64>,
     pub exit_code: Option<i32>,
     pub log_lines: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parse_warning: Option<String>,
 }
 
 /// Live streamed log line emitted while an external agent run executes.

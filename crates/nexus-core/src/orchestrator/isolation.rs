@@ -27,6 +27,10 @@ const SENSITIVE_EXACT_KEYS: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "CLAUDE_API_KEY",
     "NEXUS_API_KEY",
+    "NEXUS_BRIDGE_TOKEN",
+    "GOOGLE_OAUTH_CLIENT_SECRET",
+    "GOOGLE_OAUTH_REFRESH_TOKEN",
+    "GOOGLE_OAUTH_ACCESS_TOKEN",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
     "GITHUB_TOKEN",
@@ -154,19 +158,48 @@ impl WorkspaceIsolation {
     pub fn sanitized_env(
         base_env: impl IntoIterator<Item = (String, String)>,
     ) -> BTreeMap<String, String> {
+        Self::sanitized_env_with_allowlist(base_env, &[])
+    }
+
+    pub fn sanitized_env_with_allowlist(
+        base_env: impl IntoIterator<Item = (String, String)>,
+        opt_in_allowlist: &[String],
+    ) -> BTreeMap<String, String> {
+        let allow: std::collections::BTreeSet<String> = opt_in_allowlist
+            .iter()
+            .map(|k| k.trim().to_ascii_uppercase())
+            .filter(|k| !k.is_empty())
+            .collect();
         base_env
             .into_iter()
             .filter(|(k, _)| {
-                !k.to_ascii_uppercase().starts_with("GIT_") && !Self::is_sensitive_env_key(k)
+                let upper = k.trim().to_ascii_uppercase();
+                if allow.contains(&upper) {
+                    return true;
+                }
+                !upper.starts_with("GIT_")
+                    && !upper.starts_with("NEXUS_")
+                    && !upper.starts_with("GOOGLE_OAUTH_")
+                    && !Self::is_sensitive_env_key(k)
             })
             .collect()
     }
 
     pub fn apply_to_command(&self, cmd: &mut tokio::process::Command) {
-        let clean_env = Self::sanitized_env(std::env::vars());
+        self.apply_to_command_with_allowlist(cmd, &[]);
+    }
+
+    pub fn apply_to_command_with_allowlist(
+        &self,
+        cmd: &mut tokio::process::Command,
+        opt_in_allowlist: &[String],
+    ) {
+        let clean_env = Self::sanitized_env_with_allowlist(std::env::vars(), opt_in_allowlist);
         cmd.kill_on_drop(true);
         cmd.env_clear();
         cmd.envs(clean_env);
+        cmd.env("TERM", "dumb");
+        cmd.env("NO_COLOR", "1");
         cmd.env("NEXUS_WORKSPACE_ACCESS", self.access.as_str());
         cmd.env(
             "NEXUS_WORKSPACE_ROOT",

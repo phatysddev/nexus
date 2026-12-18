@@ -12,6 +12,7 @@ import {
   isTauriRuntime,
   listWorktrees,
   listTasks,
+  openRunLog,
   planAndDispatchGoal,
   revealArtifact,
   subscribe,
@@ -182,6 +183,15 @@ export function useTasks({
     }
   }
 
+  async function handleOpenRunLog(runId: string) {
+    if (!inTauri) return;
+    try {
+      await openRunLog(runId);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   const activeLiveLogs = activeTask
     ? liveLogs.filter((l) => l.taskId === activeTask.id)
     : [];
@@ -215,6 +225,7 @@ export function useTasks({
     handleCreateTodo,
     handleCancelRun,
     handleRevealArtifact,
+    handleOpenRunLog,
     onOpenApprovals,
   };
 }

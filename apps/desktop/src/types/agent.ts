@@ -7,23 +7,49 @@ export type ExternalAdapterKind = "codex" | "claude_code" | "antigravity";
 export type ExecutionRuntime = "local" | "cloud";
 export type SessionStrategy = "new_per_run" | "reuse_workspace";
 
+export type AdapterPreflightStatus =
+  | "ready"
+  | "missing_binary"
+  | "auth_required"
+  | "version_unsupported"
+  | "error";
+
+export interface ExternalAdapterConfig {
+  executablePath?: string | null;
+  extraArgs: string[];
+  argsTemplate: string[];
+  gracefulShutdownSecs: number;
+  envAllowlist: string[];
+  synthetic: boolean;
+}
+
 export interface AdapterDetectionResult {
   adapter: ExternalAdapterKind;
+  status: AdapterPreflightStatus;
   installed: boolean;
   executablePath: string | null;
+  binaryPath: string | null;
+  executableOk: boolean;
   version: string | null;
   authStatus: string;
   authDetail: string;
+  latencyMs: number;
+  remediationHint: string | null;
+  extraArgs: string[];
+  gracefulShutdownSecs: number;
   synthetic: boolean;
   message: string;
 }
 
 export interface AdapterConnectionTestResult {
   adapter: ExternalAdapterKind;
+  status: AdapterPreflightStatus;
   ok: boolean;
   latencyMs: number;
   executablePath: string | null;
+  version: string | null;
   authStatus: string;
+  remediationHint: string | null;
   synthetic: boolean;
   message: string;
 }

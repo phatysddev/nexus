@@ -42,6 +42,8 @@ export interface TaskRunRecord {
   completedAt: number | null;
   exitCode: number | null;
   logLines: string[];
+  logPath?: string | null;
+  parseWarning?: string | null;
 }
 
 export interface TaskLogEvent {

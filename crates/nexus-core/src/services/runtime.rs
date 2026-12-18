@@ -16,6 +16,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
+use tokio_util::sync::CancellationToken;
 
 /// The resolved config, raw-placeholder-aware manager, and live router are published together.
 pub(super) struct LiveConfig {
@@ -58,7 +59,7 @@ pub struct NexusRuntime {
     pub(super) google_auth: Arc<GoogleAuthManager>,
     live: RwLock<Arc<LiveConfig>>,
     scheduler: Mutex<Option<ProactiveScheduler>>,
-    pub(super) active_task_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    pub(super) active_task_cancels: Mutex<HashMap<String, (Arc<AtomicBool>, CancellationToken)>>,
     pub(super) stop_controller: Arc<EmergencyStopController>,
     pub(super) started_at: i64,
     pub(super) runtime_logs: Arc<Mutex<VecDeque<RuntimeLogEntry>>>,
@@ -84,7 +85,9 @@ impl NexusRuntime {
         AgentRegistry::seed_defaults_with_config(&config.paths.agents_dir(), &config.config)?;
 
         let db = Database::open(&config.paths.database_file())?;
+        let started_at = now_unix();
         db.interrupt_trees()?;
+        let (recovered_runs, recovered_tasks) = db.recover_orphaned_runs(started_at)?;
         for r in db.open_worktrees()? {
             if r.status == "awaiting_approval" && !r.manager.path.is_dir() {
                 db.tree_status(&r.run_id, "orphaned", false)?;
@@ -95,13 +98,22 @@ impl NexusRuntime {
         let google_auth = Arc::new(GoogleAuthManager::new(config.paths.auth_file()));
 
         let mut logs = VecDeque::with_capacity(64);
-        let started_at = now_unix();
         logs.push_back(RuntimeLogEntry {
             ts: started_at,
             level: "INFO".into(),
             target: "nexus_core::runtime".into(),
             message: "NEXUS runtime initialized".into(),
         });
+        if recovered_runs > 0 || recovered_tasks > 0 {
+            logs.push_back(RuntimeLogEntry {
+                ts: started_at,
+                level: "WARN".into(),
+                target: "nexus_core::runtime".into(),
+                message: format!(
+                    "Recovered {recovered_runs} interrupted run(s) and {recovered_tasks} stale task(s) from abrupt shutdown"
+                ),
+            });
+        }
 
         Ok(Self {
             live: RwLock::new(Arc::new(LiveConfig::new(
@@ -256,5 +268,90 @@ mod tests {
         assert!(overview["pendingApprovalItems"].is_array());
         assert!(overview["scheduledJobs"].is_array());
         assert!(overview["upcomingEvents"].is_array());
+    }
+
+    #[tokio::test]
+    async fn startup_recovers_stale_in_progress_runs_and_orphaned_worktrees() {
+        use crate::domain::agent::ExternalAdapterKind;
+        use crate::domain::task::{TaskPriority, TaskRecord, TaskRunRecord, TaskStatus};
+        use crate::orchestrator::worktree::WorktreeManager;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        let events = Arc::new(Events::default());
+
+        {
+            let rt = NexusRuntime::at(paths.clone(), events.clone()).unwrap();
+            let now = now_unix();
+            let db = rt.db.lock().unwrap();
+            db.upsert_task(&TaskRecord {
+                id: "goal-crash-1".into(),
+                title: "Interrupted Audit".into(),
+                project_id: None,
+                goal_prompt: "Audit".into(),
+                assigned_agent_id: Some("codex".into()),
+                participating_agents: vec!["codex".into()],
+                status: TaskStatus::InProgress,
+                priority: TaskPriority::High,
+                scheduled_at: None,
+                started_at: Some(now - 30),
+                completed_at: None,
+                output_artifact_path: None,
+                approval_id: None,
+                summary: None,
+                created_at: now - 30,
+                updated_at: now - 30,
+            })
+            .unwrap();
+            db.upsert_task_run(&TaskRunRecord {
+                id: "goal-crash-1-run-1".into(),
+                task_id: "goal-crash-1".into(),
+                agent_id: "codex".into(),
+                adapter: Some(ExternalAdapterKind::Codex),
+                status: TaskStatus::InProgress,
+                focus_area: "Auth".into(),
+                started_at: now - 30,
+                completed_at: None,
+                exit_code: None,
+                log_lines: vec!["running...".into()],
+                log_path: None,
+                parse_warning: None,
+            })
+            .unwrap();
+            db.track_tree(
+                "goal-crash-1-run-1",
+                "proj-1",
+                &WorktreeManager {
+                    repo: dir.path().join("repo"),
+                    path: dir.path().join("wt"),
+                    branch: "nexus/crash-branch".into(),
+                    base: "main".into(),
+                },
+            )
+            .unwrap();
+        }
+
+        let reopened = NexusRuntime::at(paths, events).unwrap();
+        let tasks = reopened.list_tasks().unwrap();
+        assert_eq!(tasks[0].status, TaskStatus::Failed);
+        assert_eq!(
+            tasks[0].summary.as_deref(),
+            Some("Interrupted by runtime restart")
+        );
+
+        let runs = reopened.get_task_logs("goal-crash-1".into()).unwrap();
+        assert_eq!(runs[0].status, TaskStatus::Failed);
+        assert!(runs[0]
+            .log_lines
+            .iter()
+            .any(|l| l == "Interrupted by runtime restart"));
+
+        let trees = reopened.list_worktrees().unwrap();
+        assert_eq!(trees[0].status, "orphaned");
+
+        let rt_logs = reopened.get_runtime_logs(Some("WARN".into())).unwrap();
+        assert!(rt_logs
+            .iter()
+            .any(|l| l.message.contains("Recovered 1 interrupted run(s)")));
     }
 }
