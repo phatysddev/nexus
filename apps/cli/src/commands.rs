@@ -18,8 +18,9 @@ use nexus_core::services::{
 use serde_json::{Value, json};
 
 use crate::cli::{
-    AgentsCommand, ApprovalsCommand, AuthCommand, BrainCommand, BrainScopeArg, ChatArgs, Command,
-    FidelityArg, GenerateArgs, SandboxCommand, ServeArgs, WorktreeStrategyArg,
+    AgentsCommand, ApprovalsCommand, AuditCommand, AuthCommand, BrainCommand, BrainScopeArg,
+    ChatArgs, Command, FidelityArg, GenerateArgs, SandboxCommand, ScopesCommand, ServeArgs,
+    TasksCommand, WorktreeStrategyArg,
 };
 use crate::output::{print_json, print_redacted};
 
@@ -53,6 +54,11 @@ pub async fn dispatch(
                 scoped,
             } => run_approvals_approve(runtime, id, strategy, scoped, as_json).await,
             ApprovalsCommand::Deny { id } => run_approvals_deny(runtime, id, as_json).await,
+            ApprovalsCommand::Scopes(scopes) => match scopes.command {
+                ScopesCommand::List { all } => run_scopes_list(runtime, all, as_json),
+                ScopesCommand::Revoke { id } => run_scopes_revoke(runtime, id, as_json),
+                ScopesCommand::RevokeAll => run_scopes_revoke_all(runtime, as_json),
+            },
         },
         Command::Auth(args) => match args.command {
             AuthCommand::Google {
@@ -70,6 +76,21 @@ pub async fn dispatch(
             SandboxCommand::Check => run_sandbox_check(runtime, as_json).await,
         },
         Command::Generate(args) => run_generate(runtime, args, as_json).await,
+        Command::Audit(args) => match args.command {
+            AuditCommand::List {
+                agent,
+                outcome,
+                limit,
+            } => run_audit_list(runtime, agent, outcome, limit, as_json),
+            AuditCommand::Export { format, out } => run_audit_export(runtime, format, out, as_json),
+        },
+        Command::Tasks(args) => match args.command {
+            TasksCommand::List {
+                project,
+                sprint,
+                status,
+            } => run_tasks_list(runtime, project, sprint, status, as_json),
+        },
     }
 }
 
@@ -872,6 +893,147 @@ async fn run_generate(
     ));
     for v in &out.variants {
         print_redacted(&format!("  [{}] {}", v.variant_index + 1, v.file_path));
+    }
+    Ok(())
+}
+
+fn run_scopes_list(runtime: &NexusRuntime, all: bool, as_json: bool) -> Result<(), String> {
+    let rules = runtime
+        .list_scoped_approvals(all)
+        .map_err(|e| e.to_string())?;
+    if as_json {
+        return print_json(&json!({ "scopes": rules }));
+    }
+    if rules.is_empty() {
+        print_redacted("No scoped approval rules found.");
+        return Ok(());
+    }
+    for r in &rules {
+        let uses = match r.max_uses {
+            Some(m) => format!("{}/{}", r.uses_count, m),
+            None => format!("{}/∞", r.uses_count),
+        };
+        let state = if r.active { "active" } else { "inactive" };
+        print_redacted(&format!(
+            "  {} [{}] agent=@{} tool={} dest={} uses={} expires={}",
+            r.id,
+            state,
+            r.agent_id,
+            r.tool_name,
+            r.destination_pattern,
+            uses,
+            r.expires_at.as_deref().unwrap_or("until-revoked")
+        ));
+    }
+    Ok(())
+}
+
+fn run_scopes_revoke(runtime: &NexusRuntime, id: String, as_json: bool) -> Result<(), String> {
+    let rule = runtime
+        .revoke_scoped_approval(id)
+        .map_err(|e| e.to_string())?;
+    if as_json {
+        return print_json(&json!({ "revoked": rule }));
+    }
+    print_redacted(&format!("Revoked scoped approval rule {}.", rule.id));
+    Ok(())
+}
+
+fn run_scopes_revoke_all(runtime: &NexusRuntime, as_json: bool) -> Result<(), String> {
+    let count = runtime
+        .revoke_all_scoped_approvals()
+        .map_err(|e| e.to_string())?;
+    if as_json {
+        return print_json(&json!({ "revokedCount": count }));
+    }
+    print_redacted(&format!("Revoked {count} active scoped approval rule(s)."));
+    Ok(())
+}
+
+fn run_audit_list(
+    runtime: &NexusRuntime,
+    agent: Option<String>,
+    outcome: Option<String>,
+    limit: usize,
+    as_json: bool,
+) -> Result<(), String> {
+    let page = runtime
+        .query_audit_log(nexus_core::domain::approval::AuditLogQuery {
+            actor: agent,
+            outcome,
+            limit: Some(limit),
+            ..Default::default()
+        })
+        .map_err(|e| e.to_string())?;
+    if as_json {
+        return print_json(&json!(page));
+    }
+    if page.entries.is_empty() {
+        print_redacted("No audit log entries matched.");
+        return Ok(());
+    }
+    for e in &page.entries {
+        print_redacted(&format!(
+            "  #{} [{} | {}] {} {} -> {} ({})",
+            e.id,
+            e.risk_level,
+            e.outcome,
+            e.actor,
+            e.action,
+            e.destination.as_deref().unwrap_or("-"),
+            e.timestamp
+        ));
+    }
+    Ok(())
+}
+
+fn run_audit_export(
+    runtime: &NexusRuntime,
+    format: String,
+    out: String,
+    as_json: bool,
+) -> Result<(), String> {
+    let payload = runtime
+        .export_audit_log(
+            nexus_core::domain::approval::AuditLogQuery::default(),
+            format.clone(),
+        )
+        .map_err(|e| e.to_string())?;
+    std::fs::write(&out, &payload).map_err(|e| format!("failed writing {out}: {e}"))?;
+    if as_json {
+        return print_json(&json!({ "ok": true, "format": format, "out": out, "bytes": payload.len() }));
+    }
+    print_redacted(&format!("Exported redacted audit log ({format}) to {out}"));
+    Ok(())
+}
+
+fn run_tasks_list(
+    runtime: &NexusRuntime,
+    project: Option<String>,
+    sprint: Option<String>,
+    status: Option<String>,
+    as_json: bool,
+) -> Result<(), String> {
+    let tasks = runtime
+        .list_tasks_filtered(project, sprint, status)
+        .map_err(|e| e.to_string())?;
+    if as_json {
+        return print_json(&json!({ "tasks": tasks }));
+    }
+    if tasks.is_empty() {
+        print_redacted("No tasks matched.");
+        return Ok(());
+    }
+    for t in &tasks {
+        print_redacted(&format!(
+            "  {} [{} | {}] {} (sprint={}, due={})",
+            t.id,
+            t.status.as_str(),
+            t.priority.as_str(),
+            t.title,
+            t.sprint_id.as_deref().unwrap_or("backlog"),
+            t.due_date.as_deref().unwrap_or("-")
+        ));
     }
     Ok(())
 }

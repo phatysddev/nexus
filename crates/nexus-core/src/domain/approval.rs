@@ -134,3 +134,77 @@ pub struct ApprovalResolutionResult {
     pub execution_outcome: String,
     pub tool_result: Option<McpToolCallResult>,
 }
+
+/// Persistent scoped approval rule stored in SQLite `scoped_approvals`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedApprovalRule {
+    pub id: String,
+    pub agent_id: String,
+    pub project_id: Option<String>,
+    pub tool_name: String,
+    pub action_kind: String,
+    pub destination_pattern: String,
+    pub max_uses: Option<i64>,
+    pub uses_count: i64,
+    pub expires_at: Option<String>,
+    pub active: bool,
+    pub created_at: String,
+    pub revoked_at: Option<String>,
+    pub created_from_approval_id: Option<i64>,
+}
+
+/// Optional scope configuration sent when resolving an approval as `approve_scoped`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedApprovalConfigInput {
+    pub agent_id: Option<String>,
+    pub project_id: Option<String>,
+    pub tool_name: Option<String>,
+    pub action_kind: Option<String>,
+    pub destination_pattern: Option<String>,
+    pub max_uses: Option<i64>,
+    /// ISO-8601 RFC3339 expiration timestamp, or `None` for until-revoked.
+    pub expires_at: Option<String>,
+}
+
+/// Structured audit log row stored in SQLite `audit_log`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditLogEntry {
+    pub id: i64,
+    pub timestamp: String,
+    pub actor: String,
+    pub action: String,
+    pub tool_name: Option<String>,
+    pub destination: Option<String>,
+    pub project_id: Option<String>,
+    pub run_id: Option<String>,
+    pub risk_level: String,
+    pub outcome: String,
+    pub details_json: String,
+}
+
+/// Filter/pagination parameters for querying `audit_log`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditLogQuery {
+    pub search: Option<String>,
+    pub actor: Option<String>,
+    pub risk_level: Option<String>,
+    pub outcome: Option<String>,
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+}
+
+/// Paginated response for `query_audit_log`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditLogPage {
+    pub entries: Vec<AuditLogEntry>,
+    pub total: usize,
+    pub limit: usize,
+    pub offset: usize,
+}

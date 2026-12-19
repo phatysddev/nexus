@@ -220,7 +220,7 @@ async fn story2_security_audit_parallel_readonly_deduplicates_and_queues_sheets_
     assert_eq!(result.plan.workspace_access, WorkspaceAccess::ReadOnly);
     assert_eq!(result.runs.len(), 3);
     assert!(result.findings.iter().any(|f| f.reported_by.len() >= 2));
-    assert_eq!(result.task.status, TaskStatus::AwaitingApproval);
+    assert_eq!(result.task.status, TaskStatus::Blocked);
 
     let approval = result.pending_approval.unwrap();
     assert_eq!(approval.risk_level, RiskLevel::High);

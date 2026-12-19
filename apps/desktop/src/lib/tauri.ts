@@ -12,7 +12,15 @@ import type {
   SandboxValidationResult,
   SaveAgentInput,
 } from "../types/agent";
-import type { ApprovalDecision, ApprovalRecord, ApprovalResolutionResult } from "../types/approval";
+import type {
+  ApprovalDecision,
+  ApprovalRecord,
+  ApprovalResolutionResult,
+  AuditLogPage,
+  AuditLogQuery,
+  ScopedApprovalConfigInput,
+  ScopedApprovalRule,
+} from "../types/approval";
 import type {
   BrainIndexStatus,
   BrainIndexSyncReport,
@@ -83,9 +91,12 @@ import type {
   CreateTaskInput,
   GoalDispatchResult,
   PlanAndDispatchInput,
+  SaveSprintInput,
+  SprintRecord,
   TaskLogEvent,
   TaskRecord,
   TaskRunRecord,
+  UpdateTaskInput,
 } from "../types/task";
 
 interface RuntimeEvents {
@@ -162,7 +173,20 @@ interface Commands {
   list_worktrees: Command<Worktree[]>;
   get_worktree_diff: Command<WorktreeDiff, { runId: string }>;
   cleanup_worktree: Command<void, { runId: string }>;
-  resolve_approval: Command<ApprovalResolutionResult, { id: number; decision: ApprovalDecision; strategy?: WorktreeStrategy }>;
+  resolve_approval: Command<
+    ApprovalResolutionResult,
+    {
+      id: number;
+      decision: ApprovalDecision;
+      strategy?: WorktreeStrategy;
+      scopedConfig?: ScopedApprovalConfigInput | null;
+    }
+  >;
+  list_scoped_approvals: Command<ScopedApprovalRule[], { includeInactive?: boolean }>;
+  revoke_scoped_approval: Command<ScopedApprovalRule, { id: string }>;
+  revoke_all_scoped_approvals: Command<number>;
+  query_audit_log: Command<AuditLogPage, { query: AuditLogQuery }>;
+  export_audit_log: Command<string, { query: AuditLogQuery; format: "json" | "csv" }>;
   get_notifications_config: Command<NotificationsConfig>;
   update_notifications_config: Command<NotificationsConfig, { input: NotificationsConfig }>;
   send_test_notification: Command<NotificationTestResult>;
@@ -192,6 +216,11 @@ interface Commands {
   >;
   list_tasks: Command<TaskRecord[]>;
   create_task: Command<TaskRecord, { input: CreateTaskInput }>;
+  update_task: Command<TaskRecord, { id: string; input: UpdateTaskInput }>;
+  move_task_status: Command<TaskRecord, { id: string; status: string; position?: number | null }>;
+  accept_task: Command<TaskRecord, { id: string }>;
+  list_sprints: Command<SprintRecord[], { projectId: string | null }>;
+  save_sprint: Command<SprintRecord, { input: SaveSprintInput }>;
   plan_and_dispatch_goal: Command<
     GoalDispatchResult,
     { input: PlanAndDispatchInput }
@@ -486,8 +515,38 @@ export async function resolveApproval(
   id: number,
   decision: ApprovalDecision,
   strategy?: WorktreeStrategy,
+  scopedConfig?: ScopedApprovalConfigInput | null,
 ): Promise<ApprovalResolutionResult> {
-  return invoke("resolve_approval", { id, decision, strategy });
+  return invoke("resolve_approval", { id, decision, strategy, scopedConfig });
+}
+
+export async function listScopedApprovals(
+  includeInactive = false,
+): Promise<ScopedApprovalRule[]> {
+  return invoke("list_scoped_approvals", { includeInactive });
+}
+
+export async function revokeScopedApproval(
+  id: string,
+): Promise<ScopedApprovalRule> {
+  return invoke("revoke_scoped_approval", { id });
+}
+
+export async function revokeAllScopedApprovals(): Promise<number> {
+  return invoke("revoke_all_scoped_approvals");
+}
+
+export async function queryAuditLog(
+  query: AuditLogQuery = {},
+): Promise<AuditLogPage> {
+  return invoke("query_audit_log", { query });
+}
+
+export async function exportAuditLog(
+  query: AuditLogQuery,
+  format: "json" | "csv",
+): Promise<string> {
+  return invoke("export_audit_log", { query, format });
 }
 
 export async function getNotificationsConfig(): Promise<NotificationsConfig> {
@@ -574,6 +633,35 @@ export async function listTasks(): Promise<TaskRecord[]> {
 
 export async function createTask(input: CreateTaskInput): Promise<TaskRecord> {
   return invoke("create_task", { input });
+}
+
+export async function updateTask(
+  id: string,
+  input: UpdateTaskInput,
+): Promise<TaskRecord> {
+  return invoke("update_task", { id, input });
+}
+
+export async function moveTaskStatus(
+  id: string,
+  status: string,
+  position?: number | null,
+): Promise<TaskRecord> {
+  return invoke("move_task_status", { id, status, position: position ?? null });
+}
+
+export async function acceptTask(id: string): Promise<TaskRecord> {
+  return invoke("accept_task", { id });
+}
+
+export async function listSprints(
+  projectId?: string | null,
+): Promise<SprintRecord[]> {
+  return invoke("list_sprints", { projectId: projectId ?? null });
+}
+
+export async function saveSprint(input: SaveSprintInput): Promise<SprintRecord> {
+  return invoke("save_sprint", { input });
 }
 
 export async function planAndDispatchGoal(

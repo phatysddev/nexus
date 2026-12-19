@@ -88,7 +88,7 @@ mod dispatch_tests {
             synthetic: Some(false),
         };
         let res = rt.plan_and_dispatch_goal(input()).await.unwrap();
-        assert_eq!(res.task.status, TaskStatus::AwaitingApproval);
+        assert_eq!(res.task.status, TaskStatus::Blocked);
         assert!(!repo.join("result").exists());
         let a = res.pending_approval.unwrap();
         assert!(a.payload_json.contains("reviewed"));

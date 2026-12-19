@@ -5,12 +5,38 @@ import type { WorkspaceAccess } from "./project";
 export type TaskStatus =
   | "todo"
   | "in_progress"
+  | "blocked"
+  | "in_review"
   | "awaiting_approval"
   | "done"
   | "failed"
   | "cancelled";
 
 export type TaskPriority = "high" | "medium" | "normal";
+export type SprintStatus = "planned" | "active" | "completed";
+export type AssigneeType = "owner" | "agent";
+export type AcceptanceStatus = "pending" | "accepted";
+
+export interface SprintRecord {
+  id: string;
+  projectId: string;
+  name: string;
+  goal: string;
+  startDate: string | null;
+  endDate: string | null;
+  status: SprintStatus;
+  createdAt: number;
+}
+
+export interface SaveSprintInput {
+  id?: string | null;
+  projectId: string;
+  name: string;
+  goal?: string | null;
+  startDate?: string | null;
+  endDate?: string | null;
+  status?: SprintStatus | null;
+}
 
 export interface TaskRecord {
   id: string;
@@ -29,6 +55,12 @@ export interface TaskRecord {
   summary: string | null;
   createdAt: number;
   updatedAt: number;
+  sprintId?: string | null;
+  dueDate?: string | null;
+  assigneeType?: AssigneeType;
+  assigneeId?: string | null;
+  acceptanceStatus?: AcceptanceStatus;
+  position?: number;
 }
 
 export interface TaskRunRecord {
@@ -62,6 +94,21 @@ export interface CreateTaskInput {
   assignedAgentId?: string | null;
   priority?: TaskPriority;
   scheduledAt?: number | null;
+  sprintId?: string | null;
+  dueDate?: string | null;
+  assigneeType?: AssigneeType;
+  assigneeId?: string | null;
+}
+
+export interface UpdateTaskInput {
+  title?: string;
+  goalPrompt?: string;
+  priority?: TaskPriority;
+  sprintId?: string | null;
+  dueDate?: string | null;
+  assigneeType?: AssigneeType;
+  assigneeId?: string | null;
+  position?: number;
 }
 
 export interface AuditFinding {

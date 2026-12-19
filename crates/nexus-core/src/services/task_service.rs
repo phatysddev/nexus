@@ -3,8 +3,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::NexusRuntime;
 use crate::domain::task::{
-    CreateTaskInput, GoalDispatchResult, PlanAndDispatchInput, TaskPriority, TaskRecord,
-    TaskRunRecord, TaskStatus,
+    AcceptanceStatus, AssigneeType, CreateTaskInput, GoalDispatchResult, PlanAndDispatchInput,
+    SaveSprintInput, SprintRecord, TaskPriority, TaskRecord, TaskRunRecord, TaskStatus,
+    UpdateTaskInput,
 };
 use crate::orchestrator::{
     PlanContext, build_execution_plan, deduplicate_and_sort_findings, default_adapter_factory,
@@ -28,6 +29,91 @@ impl NexusRuntime {
         db.list_tasks().map_err(Into::into)
     }
 
+    pub fn list_tasks_filtered(
+        &self,
+        project_id: Option<String>,
+        sprint_id: Option<String>,
+        status: Option<String>,
+    ) -> Result<Vec<TaskRecord>, crate::NexusError> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.list_tasks_filtered(
+            project_id.as_deref(),
+            sprint_id.as_deref(),
+            status.as_deref(),
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn update_task(
+        &self,
+        id: String,
+        input: UpdateTaskInput,
+    ) -> Result<TaskRecord, crate::NexusError> {
+        let updated = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.update_task_fields(id.trim(), &input)?
+                .ok_or_else(|| format!("task `{id}` not found"))?
+        };
+        self.events.emit(RuntimeEvent::TaskUpdated(&updated));
+        Ok(updated)
+    }
+
+    pub fn move_task_status(
+        &self,
+        id: String,
+        status: String,
+        position: Option<i64>,
+    ) -> Result<TaskRecord, crate::NexusError> {
+        let parsed = TaskStatus::parse(&status);
+        let updated = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.move_task_status(id.trim(), parsed, position)?
+                .ok_or_else(|| format!("task `{id}` not found"))?
+        };
+        self.events.emit(RuntimeEvent::TaskUpdated(&updated));
+        Ok(updated)
+    }
+
+    pub fn accept_task(&self, id: String) -> Result<TaskRecord, crate::NexusError> {
+        let updated = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let rec = db
+                .accept_task(id.trim())?
+                .ok_or_else(|| format!("task `{id}` not found"))?;
+            let _ = record_activity(
+                &db,
+                "task_accepted",
+                "owner",
+                &rec.title,
+                "Owner accepted task deliverable",
+                "done",
+            );
+            rec
+        };
+        self.events.emit(RuntimeEvent::TaskUpdated(&updated));
+        self.events.emit(RuntimeEvent::ActivityUpdated);
+        Ok(updated)
+    }
+
+    pub fn list_sprints(
+        &self,
+        project_id: Option<String>,
+    ) -> Result<Vec<SprintRecord>, crate::NexusError> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.list_sprints(project_id.as_deref()).map_err(Into::into)
+    }
+
+    pub fn save_sprint(&self, input: SaveSprintInput) -> Result<SprintRecord, crate::NexusError> {
+        if input.name.trim().is_empty() {
+            return Err("sprint name is required".into());
+        }
+        if input.project_id.trim().is_empty() {
+            return Err("project_id is required".into());
+        }
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.save_sprint(&input).map_err(Into::into)
+    }
+
     pub fn create_task(&self, input: CreateTaskInput) -> Result<TaskRecord, crate::NexusError> {
         let title = input.title.trim().to_string();
         if title.is_empty() {
@@ -46,12 +132,23 @@ impl NexusRuntime {
             .filter(|s| !s.trim().is_empty())
             .collect();
 
+        let assigned_clean = input.assigned_agent_id.filter(|s| !s.trim().is_empty());
+        let assignee_id = input
+            .assignee_id
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| assigned_clean.clone());
+        let assignee_type = input.assignee_type.unwrap_or(if assigned_clean.is_some() {
+            AssigneeType::Agent
+        } else {
+            AssigneeType::Owner
+        });
+
         let task = TaskRecord {
             id: new_task_id("task"),
             title,
             project_id: input.project_id.filter(|s| !s.trim().is_empty()),
             goal_prompt,
-            assigned_agent_id: input.assigned_agent_id.filter(|s| !s.trim().is_empty()),
+            assigned_agent_id: assigned_clean,
             participating_agents: participating,
             status: TaskStatus::Todo,
             priority: input.priority.unwrap_or(TaskPriority::Normal),
@@ -63,6 +160,12 @@ impl NexusRuntime {
             summary: None,
             created_at: now,
             updated_at: now,
+            sprint_id: input.sprint_id.filter(|s| !s.trim().is_empty()),
+            due_date: input.due_date.filter(|s| !s.trim().is_empty()),
+            assignee_type,
+            assignee_id,
+            acceptance_status: AcceptanceStatus::Pending,
+            position: 0,
         };
 
         let saved = {
@@ -247,6 +350,12 @@ impl NexusRuntime {
             summary: Some(format!("Dispatched {} sub-tasks", plan.sub_tasks.len())),
             created_at: now,
             updated_at: now,
+            sprint_id: None,
+            due_date: None,
+            assignee_type: AssigneeType::Agent,
+            assignee_id: participating.first().cloned(),
+            acceptance_status: AcceptanceStatus::Pending,
+            position: 0,
         };
 
         let running_task = {
@@ -401,9 +510,9 @@ impl NexusRuntime {
         let final_status = if all_failed {
             TaskStatus::Failed
         } else if pending_approval.is_some() {
-            TaskStatus::AwaitingApproval
+            TaskStatus::Blocked
         } else {
-            TaskStatus::Done
+            TaskStatus::InReview
         };
 
         let summary_text = if plan.workspace_access == WorkspaceAccess::Worktree {
@@ -451,6 +560,12 @@ impl NexusRuntime {
                 summary: Some(summary_text.clone()),
                 created_at: initial_task.created_at,
                 updated_at: now_unix(),
+                sprint_id: initial_task.sprint_id.clone(),
+                due_date: initial_task.due_date.clone(),
+                assignee_type: initial_task.assignee_type,
+                assignee_id: initial_task.assignee_id.clone(),
+                acceptance_status: AcceptanceStatus::Pending,
+                position: initial_task.position,
             })?;
             let _ = record_activity(
                 &db,
@@ -559,7 +674,7 @@ mod tests {
             "overlapping JWT finding should deduplicate"
         );
         assert_eq!(result.findings[0].severity, "Critical");
-        assert_eq!(result.task.status, TaskStatus::AwaitingApproval);
+        assert_eq!(result.task.status, TaskStatus::Blocked);
 
         let artifact = result.artifact_path.as_deref().unwrap();
         assert!(std::path::Path::new(artifact).is_file());

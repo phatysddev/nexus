@@ -265,6 +265,38 @@ CREATE INDEX IF NOT EXISTS idx_artifacts_agent_created ON artifacts(agent_id, cr
 CREATE INDEX IF NOT EXISTS idx_artifacts_run ON artifacts(run_id);
 "#;
 
+const ROUND3_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS scoped_approvals (
+    id                       TEXT    PRIMARY KEY,
+    agent_id                 TEXT    NOT NULL,
+    project_id               TEXT,
+    tool_name                TEXT    NOT NULL,
+    action_kind              TEXT    NOT NULL,
+    destination_pattern      TEXT    NOT NULL,
+    max_uses                 INTEGER,
+    uses_count               INTEGER NOT NULL DEFAULT 0,
+    expires_at               TEXT,
+    active                   INTEGER NOT NULL DEFAULT 1,
+    created_at               TEXT    NOT NULL,
+    revoked_at               TEXT,
+    created_from_approval_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_scoped_approvals_lookup
+    ON scoped_approvals(active, agent_id, tool_name);
+
+CREATE TABLE IF NOT EXISTS sprints (
+    id         TEXT    PRIMARY KEY,
+    project_id TEXT    NOT NULL,
+    name       TEXT    NOT NULL,
+    goal       TEXT    NOT NULL DEFAULT '',
+    start_date TEXT,
+    end_date   TEXT,
+    status     TEXT    NOT NULL DEFAULT 'planned' CHECK(status IN ('planned','active','completed')),
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sprints_project ON sprints(project_id, status);
+"#;
+
 pub fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -343,6 +375,11 @@ impl Database {
             tx.execute_batch(ARTIFACTS_SCHEMA)?;
             tx.pragma_update(None, "user_version", 8)?;
         }
+        if version < 9 {
+            tx.execute_batch(ROUND3_SCHEMA)?;
+            ensure_round3_audit_and_task_columns(&tx)?;
+            tx.pragma_update(None, "user_version", 9)?;
+        }
         tx.commit()?;
         Ok(Self {
             conn,
@@ -398,6 +435,68 @@ fn ensure_task_runs_columns(conn: &Connection) -> Result<()> {
     }
     if !has_parse_warning {
         conn.execute("ALTER TABLE task_runs ADD COLUMN parse_warning TEXT", [])?;
+    }
+    Ok(())
+}
+
+fn table_columns(conn: &Connection, table: &str) -> Result<std::collections::HashSet<String>> {
+    let sql = format!("PRAGMA table_info({table})");
+    let mut stmt = conn.prepare(&sql)?;
+    let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
+    let mut set = std::collections::HashSet::new();
+    for col in cols {
+        set.insert(col?);
+    }
+    Ok(set)
+}
+
+fn ensure_round3_audit_and_task_columns(conn: &Connection) -> Result<()> {
+    let mut audit_cols = table_columns(conn, "audit_log")?;
+    if audit_cols.is_empty() {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS audit_log (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts          INTEGER NOT NULL,
+                approval_id INTEGER,
+                agent_id    TEXT    NOT NULL,
+                action      TEXT    NOT NULL,
+                outcome     TEXT    NOT NULL,
+                detail      TEXT    NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON audit_log(ts DESC);",
+        )?;
+        audit_cols = table_columns(conn, "audit_log")?;
+    }
+    for (name, decl) in [
+        ("timestamp", "TEXT"),
+        ("actor", "TEXT"),
+        ("tool_name", "TEXT"),
+        ("destination", "TEXT"),
+        ("project_id", "TEXT"),
+        ("run_id", "TEXT"),
+        ("risk_level", "TEXT"),
+        ("details_json", "TEXT"),
+    ] {
+        if !audit_cols.contains(name) {
+            conn.execute(
+                &format!("ALTER TABLE audit_log ADD COLUMN {name} {decl}"),
+                [],
+            )?;
+        }
+    }
+
+    let task_cols = table_columns(conn, "tasks")?;
+    for (name, decl) in [
+        ("sprint_id", "TEXT"),
+        ("due_date", "TEXT"),
+        ("assignee_type", "TEXT NOT NULL DEFAULT 'owner'"),
+        ("assignee_id", "TEXT"),
+        ("acceptance_status", "TEXT NOT NULL DEFAULT 'pending'"),
+        ("position", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !task_cols.contains(name) {
+            conn.execute(&format!("ALTER TABLE tasks ADD COLUMN {name} {decl}"), [])?;
+        }
     }
     Ok(())
 }

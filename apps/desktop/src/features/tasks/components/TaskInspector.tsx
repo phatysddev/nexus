@@ -1,4 +1,4 @@
-import { AlertTriangle, ExternalLink, FileText, OctagonX, ShieldAlert, Terminal } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ExternalLink, FileText, OctagonX, ShieldAlert, Terminal } from "lucide-react";
 import { InspectorPanel, StatusPill } from "../../../components/ui";
 import { type TasksModel } from "../hooks/useTasks";
 import { STATUS_LABEL, statusTone } from "../tasks";
@@ -10,6 +10,7 @@ export function TaskInspector({ model }: { model: TasksModel }) {
     activeLiveLogs,
     cancelling,
     error,
+    handleAcceptTask,
     handleCancelRun,
     handleRevealArtifact,
     handleOpenRunLog,
@@ -31,6 +32,16 @@ export function TaskInspector({ model }: { model: TasksModel }) {
       footer={
         activeTask && (
           <div className="flex flex-wrap items-center gap-2">
+            {activeTask.status === "in_review" && (
+              <button
+                type="button"
+                onClick={() => void handleAcceptTask(activeTask.id)}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-mint px-3 py-2 text-xs font-semibold text-mint-text transition-opacity hover:opacity-90"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={2} />
+                <span>Accept</span>
+              </button>
+            )}
             {activeTask.status === "in_progress" && (
               <button
                 type="button"

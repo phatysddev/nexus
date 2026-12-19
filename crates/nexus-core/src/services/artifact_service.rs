@@ -428,30 +428,54 @@ impl NexusRuntime {
                 }
                 ToolPermission::Ask => {
                     let run_id = format!("var-{}", now_unix());
-                    let rec = self.create_image_transfer_approval(
-                        &run_id,
-                        &agent_name,
-                        &model_override,
-                        count,
-                        any_exif_stripped,
-                        &prepared,
-                        &input,
-                    )?;
-                    return Ok(GenerateVariantsOutput {
-                        run_id,
-                        agent: agent_name,
-                        model: model_override,
-                        prompt_used: prompt_trimmed,
-                        cost_usd: 0.0,
-                        fell_back: false,
-                        exif_stripped: any_exif_stripped,
-                        variants: Vec::new(),
-                        pending_approvals: vec![rec],
-                        status_message: Some(
-                            "Paused at Cloud Image Transfer Privacy Gate for user approval."
-                                .into(),
-                        ),
-                    });
+                    let scope_matched = {
+                        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                        matches!(
+                            crate::governance::scoped::evaluate_and_consume_scoped_approval(
+                                &db,
+                                &crate::governance::scoped::ScopedEvalRequest {
+                                    agent_id: &agent_name,
+                                    project_id: None,
+                                    server_id: "cloud_image_transfer",
+                                    tool_name: "transfer_reference_images",
+                                    action_label: "Cloud Image Transfer",
+                                    destination: &model_override,
+                                    risk_level: RiskLevel::Medium,
+                                    effective_policy: ToolPermission::Ask,
+                                    local_only: cfg.config.privacy.local_only_requests,
+                                    is_cloud_action: true,
+                                    run_id: Some(&run_id),
+                                },
+                            ),
+                            Ok(crate::governance::scoped::ScopedEvalOutcome::Matched(_))
+                        )
+                    };
+                    if !scope_matched {
+                        let rec = self.create_image_transfer_approval(
+                            &run_id,
+                            &agent_name,
+                            &model_override,
+                            count,
+                            any_exif_stripped,
+                            &prepared,
+                            &input,
+                        )?;
+                        return Ok(GenerateVariantsOutput {
+                            run_id,
+                            agent: agent_name,
+                            model: model_override,
+                            prompt_used: prompt_trimmed,
+                            cost_usd: 0.0,
+                            fell_back: false,
+                            exif_stripped: any_exif_stripped,
+                            variants: Vec::new(),
+                            pending_approvals: vec![rec],
+                            status_message: Some(
+                                "Paused at Cloud Image Transfer Privacy Gate for user approval."
+                                    .into(),
+                            ),
+                        });
+                    }
                 }
                 ToolPermission::Allow => {}
             }

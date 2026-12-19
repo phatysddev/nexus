@@ -6,6 +6,8 @@ export interface TasksViewProps {
   onRefreshApprovals: () => Promise<void>;
 }
 
+export type TasksViewMode = "board" | "list" | "backlog" | "sprint";
+
 export const BOARD_COLUMNS: Array<{
   id: TaskStatus;
   label: string;
@@ -13,14 +15,17 @@ export const BOARD_COLUMNS: Array<{
 }> = [
   { id: "todo", label: "To Do", tone: "neutral" },
   { id: "in_progress", label: "In Progress", tone: "mint" },
-  { id: "awaiting_approval", label: "Awaiting Approval", tone: "amber" },
+  { id: "blocked", label: "Blocked", tone: "amber" },
+  { id: "in_review", label: "In Review", tone: "mint" },
   { id: "done", label: "Done", tone: "mint" },
 ];
 
 export const STATUS_LABEL: Record<TaskStatus, string> = {
   todo: "To Do",
   in_progress: "In Progress",
-  awaiting_approval: "Awaiting Approval",
+  blocked: "Blocked",
+  in_review: "In Review",
+  awaiting_approval: "Waiting for approval",
   done: "Done",
   failed: "Failed",
   cancelled: "Cancelled",
@@ -31,8 +36,10 @@ export function statusTone(
 ): "neutral" | "mint" | "amber" | "danger" {
   switch (status) {
     case "in_progress":
+    case "in_review":
     case "done":
       return "mint";
+    case "blocked":
     case "awaiting_approval":
       return "amber";
     case "failed":

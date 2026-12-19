@@ -259,3 +259,25 @@ fn cli_sandbox_check_json_returns_engine_status() {
     assert!(payload.get("message").is_some());
     assert_eq!(payload["config"]["networkMode"], "none");
 }
+
+#[test]
+fn cli_approvals_scopes_and_audit_list_json_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    let (ok, stdout, stderr) = run_nexus(root, &["approvals", "scopes", "list", "--json"]);
+    assert!(ok, "stderr: {stderr}");
+    let scopes_json: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(scopes_json["scopes"].as_array().unwrap().is_empty());
+
+    let (ok_audit, stdout_audit, stderr_audit) = run_nexus(root, &["audit", "list", "--json"]);
+    assert!(ok_audit, "stderr: {stderr_audit}");
+    let audit_json: Value = serde_json::from_str(&stdout_audit).unwrap();
+    assert!(audit_json["entries"].as_array().is_some());
+    assert!(audit_json.get("total").is_some());
+
+    let (ok_tasks, stdout_tasks, stderr_tasks) = run_nexus(root, &["tasks", "list", "--json"]);
+    assert!(ok_tasks, "stderr: {stderr_tasks}");
+    let tasks_json: Value = serde_json::from_str(&stdout_tasks).unwrap();
+    assert!(tasks_json["tasks"].as_array().is_some());
+}

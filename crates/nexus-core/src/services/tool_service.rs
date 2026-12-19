@@ -246,48 +246,133 @@ impl NexusRuntime {
         id: i64,
         decision: String,
     ) -> Result<ApprovalResolutionResult, crate::NexusError> {
-        self.resolve_approval_with_strategy(id, decision, None)
+        self.resolve_approval_with_options(id, decision, None, None)
             .await
     }
+
     pub async fn resolve_approval_with_strategy(
         &self,
         id: i64,
         decision: String,
         strategy: Option<crate::orchestrator::worktree::Strategy>,
     ) -> Result<ApprovalResolutionResult, crate::NexusError> {
+        self.resolve_approval_with_options(id, decision, strategy, None)
+            .await
+    }
+
+    pub async fn resolve_approval_with_options(
+        &self,
+        id: i64,
+        decision: String,
+        strategy: Option<crate::orchestrator::worktree::Strategy>,
+        scoped_config: Option<crate::domain::approval::ScopedApprovalConfigInput>,
+    ) -> Result<ApprovalResolutionResult, crate::NexusError> {
         let parsed = ApprovalDecision::parse(&decision)?;
-        let (is_worktree, is_cloud_image_transfer) = {
+        let (approval_opt, is_worktree, is_cloud_image_transfer) = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
             let item = crate::approvals::get_approval(&db, id)?;
-            (
-                item.as_ref()
-                    .is_some_and(|a| a.server_id == "worktree" && a.tool_name == "git_diff"),
-                item.as_ref().is_some_and(|a| {
-                    a.server_id == "cloud_image_transfer"
-                        && a.tool_name == "transfer_reference_images"
-                }),
-            )
+            let wt = item
+                .as_ref()
+                .is_some_and(|a| a.server_id == "worktree" && a.tool_name == "git_diff");
+            let cit = item.as_ref().is_some_and(|a| {
+                a.server_id == "cloud_image_transfer"
+                    && a.tool_name == "transfer_reference_images"
+            });
+            (item, wt, cit)
         };
-        if is_worktree {
-            let _guard = self.tree_lock.lock().await;
-            return self.resolve_tree(id, parsed, strategy).await;
-        }
-        if is_cloud_image_transfer {
-            return self.resolve_cloud_image_transfer_approval(id, parsed).await;
-        }
-        let mcp = self.mcp();
-        let res = self.gate.resolve(&mcp, id, parsed).await?;
 
-        if parsed == ApprovalDecision::ApproveScoped {
+        let local_only = self.current_config().privacy.local_only_requests;
+        let created_scope_rule = if parsed == ApprovalDecision::ApproveScoped {
+            if let Some(ref approval) = approval_opt {
+                let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                let rule = crate::governance::scoped::create_scoped_rule_from_approval(
+                    &db,
+                    approval,
+                    scoped_config.as_ref(),
+                    local_only,
+                )?;
+                let _ = crate::storage::audit_repo::insert_structured_audit_log(
+                    &db,
+                    crate::storage::audit_repo::NewAuditLogEntry {
+                        approval_id: Some(approval.id),
+                        actor: "owner".into(),
+                        action: "create_scoped_approval".into(),
+                        tool_name: Some(rule.tool_name.clone()),
+                        destination: Some(rule.destination_pattern.clone()),
+                        project_id: rule.project_id.clone(),
+                        run_id: Some(approval.run_id.clone()),
+                        risk_level: approval.risk_level.as_str().into(),
+                        outcome: "approved_scoped".into(),
+                        details_json: serde_json::json!({
+                            "scopedApprovalId": rule.id,
+                            "maxUses": rule.max_uses,
+                            "expiresAt": rule.expires_at,
+                        })
+                        .to_string(),
+                    },
+                );
+                Some(rule)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let res = if is_worktree {
+            let _guard = self.tree_lock.lock().await;
+            self.resolve_tree(id, parsed, strategy).await?
+        } else if is_cloud_image_transfer {
+            self.resolve_cloud_image_transfer_approval(id, parsed).await?
+        } else {
+            let mcp = self.mcp();
+            self.gate.resolve(&mcp, id, parsed).await?
+        };
+
+        // Write structured audit entry for one-shot approvals and denials.
+        if parsed != ApprovalDecision::ApproveScoped {
+            let outcome = match parsed {
+                ApprovalDecision::ApproveOnce => "approved_once",
+                ApprovalDecision::Deny => "denied",
+                ApprovalDecision::ApproveScoped => "approved_scoped",
+            };
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = crate::storage::audit_repo::insert_structured_audit_log(
+                &db,
+                crate::storage::audit_repo::NewAuditLogEntry {
+                    approval_id: Some(res.approval.id),
+                    actor: "owner".into(),
+                    action: res.approval.action_label.clone(),
+                    tool_name: Some(format!("{}:{}", res.approval.server_id, res.approval.tool_name)),
+                    destination: Some(res.approval.destination.clone()),
+                    project_id: Some(res.approval.project_name.clone()),
+                    run_id: Some(res.approval.run_id.clone()),
+                    risk_level: res.approval.risk_level.as_str().into(),
+                    outcome: outcome.into(),
+                    details_json: serde_json::json!({
+                        "executed": res.executed,
+                        "executionOutcome": res.execution_outcome,
+                    })
+                    .to_string(),
+                },
+            );
+        }
+
+        // Preserve scoped config fallback for legacy MCP tool lookup when no scoped_config bounds were given.
+        if parsed == ApprovalDecision::ApproveScoped
+            && scoped_config.is_none()
+            && !is_worktree
+            && !is_cloud_image_transfer
+            && created_scope_rule.is_some()
+        {
             let config_path = self.config.paths.config_file();
-            let mut servers = load_raw_mcp_servers(&config_path)?;
-            if let Some(srv) = servers.get_mut(&res.approval.server_id) {
+            if let Ok(mut servers) = load_raw_mcp_servers(&config_path)
+                && let Some(srv) = servers.get_mut(&res.approval.server_id)
+            {
                 srv.permissions
                     .insert(res.approval.tool_name.clone(), ToolPermission::Allow);
-                let _ = update_mcp_server_in_file(&config_path, &res.approval.server_id, srv)?;
+                let _ = update_mcp_server_in_file(&config_path, &res.approval.server_id, srv);
             }
-
-            // Also update the requesting agent's scoped tool override if present.
             let agents_dir = self.config.paths.agents_dir();
             if let Ok((reg, _)) = AgentRegistry::load_dir(&agents_dir)
                 && let Ok(agent) = reg.get(&res.approval.agent_id)
@@ -302,8 +387,109 @@ impl NexusRuntime {
             }
         }
 
+        // Automatically transition linked task from Blocked -> InReview when an approval resolves.
+        let linked_task = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            if let Ok(Some(task)) = db.find_task_by_approval_id(id) {
+                if task.status == crate::domain::task::TaskStatus::Blocked
+                    || task.status == crate::domain::task::TaskStatus::AwaitingApproval
+                {
+                    let _ = db.move_task_status(
+                        &task.id,
+                        crate::domain::task::TaskStatus::InReview,
+                        None,
+                    );
+                    db.get_task(&task.id).ok().flatten()
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(ref task) = linked_task {
+            self.events.emit(RuntimeEvent::TaskUpdated(task));
+        }
+
         self.events
             .emit(RuntimeEvent::ApprovalResolved(&res.approval));
         Ok(res)
+    }
+
+    pub fn list_scoped_approvals(
+        &self,
+        include_inactive: bool,
+    ) -> Result<Vec<crate::domain::approval::ScopedApprovalRule>, crate::NexusError> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        crate::storage::scoped_approval_repo::list_scoped_approvals(&db, include_inactive)
+            .map_err(Into::into)
+    }
+
+    pub fn revoke_scoped_approval(
+        &self,
+        id: String,
+    ) -> Result<crate::domain::approval::ScopedApprovalRule, crate::NexusError> {
+        let trimmed = id.trim();
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let rule = crate::storage::scoped_approval_repo::revoke_scoped_approval_row(&db, trimmed)?
+            .ok_or_else(|| format!("scoped approval `{trimmed}` not found"))?;
+        let _ = crate::storage::audit_repo::insert_structured_audit_log(
+            &db,
+            crate::storage::audit_repo::NewAuditLogEntry {
+                approval_id: rule.created_from_approval_id,
+                actor: "owner".into(),
+                action: "revoke_scoped_approval".into(),
+                tool_name: Some(rule.tool_name.clone()),
+                destination: Some(rule.destination_pattern.clone()),
+                project_id: rule.project_id.clone(),
+                run_id: None,
+                risk_level: "medium".into(),
+                outcome: "revoked".into(),
+                details_json: serde_json::json!({
+                    "scopedApprovalId": rule.id,
+                    "usesCount": rule.uses_count,
+                })
+                .to_string(),
+            },
+        );
+        Ok(rule)
+    }
+
+    pub fn revoke_all_scoped_approvals(&self) -> Result<usize, crate::NexusError> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let count = crate::storage::scoped_approval_repo::revoke_all_scoped_approvals_rows(&db)?;
+        let _ = crate::storage::audit_repo::insert_structured_audit_log(
+            &db,
+            crate::storage::audit_repo::NewAuditLogEntry {
+                approval_id: None,
+                actor: "owner".into(),
+                action: "revoke_all_scoped_approvals".into(),
+                tool_name: None,
+                destination: Some("*".into()),
+                project_id: None,
+                run_id: None,
+                risk_level: "high".into(),
+                outcome: "revoked".into(),
+                details_json: serde_json::json!({ "revokedCount": count }).to_string(),
+            },
+        );
+        Ok(count)
+    }
+
+    pub fn query_audit_log(
+        &self,
+        query: crate::domain::approval::AuditLogQuery,
+    ) -> Result<crate::domain::approval::AuditLogPage, crate::NexusError> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        crate::storage::audit_repo::query_audit_log(&db, &query).map_err(Into::into)
+    }
+
+    pub fn export_audit_log(
+        &self,
+        query: crate::domain::approval::AuditLogQuery,
+        format: String,
+    ) -> Result<String, crate::NexusError> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        crate::storage::audit_repo::export_audit_log(&db, &query, &format).map_err(Into::into)
     }
 }

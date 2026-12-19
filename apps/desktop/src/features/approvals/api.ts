@@ -1,5 +1,7 @@
 export {
   isTauriRuntime,
   listApprovals,
-  resolveApproval
+  listScopedApprovals,
+  resolveApproval,
+  revokeScopedApproval,
 } from "../../lib/tauri";

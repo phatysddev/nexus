@@ -1,12 +1,17 @@
 export {
+  acceptTask,
   cancelTaskRun,
   createTask,
   getTaskLogs,
   isTauriRuntime,
-  listWorktrees,
+  listSprints,
   listTasks,
+  listWorktrees,
+  moveTaskStatus,
   openRunLog,
   planAndDispatchGoal,
   revealArtifact,
+  saveSprint,
   subscribe,
+  updateTask,
 } from "../../lib/tauri";

@@ -454,37 +454,106 @@ impl Router {
                                 &binding.tool_name,
                                 &args,
                             );
-                            let payload_json = build_approval_payload(
-                                &binding.server_id,
-                                &binding.tool_name,
-                                &args,
-                            );
-                            let approval = ApprovalGate::queue(
-                                &self.db(),
-                                NewApproval {
-                                    run_id: run_id.clone(),
-                                    agent_id: agent_id.clone(),
-                                    project_name: project_name.clone(),
+                            let matched_scope = {
+                                let db = self.db();
+                                crate::governance::scoped::evaluate_and_consume_scoped_approval(
+                                    &db,
+                                    &crate::governance::scoped::ScopedEvalRequest {
+                                        agent_id: &agent_id,
+                                        project_id: Some(&project_name),
+                                        server_id: &binding.server_id,
+                                        tool_name: &binding.tool_name,
+                                        action_label: &action_label,
+                                        destination: &destination,
+                                        risk_level,
+                                        effective_policy: ToolPermission::Ask,
+                                        local_only: req.local_only,
+                                        is_cloud_action: false,
+                                        run_id: Some(&run_id),
+                                    },
+                                )
+                                .ok()
+                                .and_then(|o| match o {
+                                    crate::governance::scoped::ScopedEvalOutcome::Matched(r) => {
+                                        Some(r)
+                                    }
+                                    _ => None,
+                                })
+                            };
+                            if let Some(scope_rule) = matched_scope {
+                                match mcp
+                                    .call_tool(&binding.server_id, &binding.tool_name, args, false)
+                                    .await
+                                {
+                                    Ok(res) => {
+                                        let count = res
+                                            .structured
+                                            .as_ref()
+                                            .and_then(|s| s.get("count"))
+                                            .and_then(Value::as_u64)
+                                            .map(|n| n as usize);
+                                        traces.push(ToolCallTrace {
+                                            server_id: binding.server_id.clone(),
+                                            tool_name: binding.tool_name.clone(),
+                                            status: if res.is_error {
+                                                "error".into()
+                                            } else {
+                                                "approved_scoped".into()
+                                            },
+                                            source_count: count,
+                                            summary: format!(
+                                                "Auto-approved by scoped rule {}",
+                                                scope_rule.id
+                                            ),
+                                        });
+                                        res.structured
+                                            .unwrap_or_else(|| json!({ "content": res.content }))
+                                    }
+                                    Err(err) => {
+                                        let msg = err_str(err);
+                                        traces.push(ToolCallTrace {
+                                            server_id: binding.server_id.clone(),
+                                            tool_name: binding.tool_name.clone(),
+                                            status: "error".into(),
+                                            source_count: None,
+                                            summary: msg.clone(),
+                                        });
+                                        json!({ "error": "tool_execution_failed", "message": msg })
+                                    }
+                                }
+                            } else {
+                                let payload_json = build_approval_payload(
+                                    &binding.server_id,
+                                    &binding.tool_name,
+                                    &args,
+                                );
+                                let approval = ApprovalGate::queue(
+                                    &self.db(),
+                                    NewApproval {
+                                        run_id: run_id.clone(),
+                                        agent_id: agent_id.clone(),
+                                        project_name: project_name.clone(),
+                                        server_id: binding.server_id.clone(),
+                                        tool_name: binding.tool_name.clone(),
+                                        action_label: action_label.clone(),
+                                        destination: destination.clone(),
+                                        risk_level,
+                                        payload_json,
+                                    },
+                                )?;
+                                traces.push(ToolCallTrace {
                                     server_id: binding.server_id.clone(),
                                     tool_name: binding.tool_name.clone(),
-                                    action_label: action_label.clone(),
-                                    destination: destination.clone(),
-                                    risk_level,
-                                    payload_json,
-                                },
-                            )?;
-                            traces.push(ToolCallTrace {
-                                server_id: binding.server_id.clone(),
-                                tool_name: binding.tool_name.clone(),
-                                status: "approval_required".into(),
-                                source_count: None,
-                                summary: format!("Paused — queued Approval #{}", approval.id),
-                            });
-                            pending_approvals_created.push(approval);
-                            json!({
-                                "error": "approval_required",
-                                "message": format!("Tool `{}` on `{}` requires user approval before execution.", binding.tool_name, binding.server_id)
-                            })
+                                    status: "approval_required".into(),
+                                    source_count: None,
+                                    summary: format!("Paused — queued Approval #{}", approval.id),
+                                });
+                                pending_approvals_created.push(approval);
+                                json!({
+                                    "error": "approval_required",
+                                    "message": format!("Tool `{}` on `{}` requires user approval before execution.", binding.tool_name, binding.server_id)
+                                })
+                            }
                         }
                         ToolPermission::Allow => {
                             match mcp

@@ -298,6 +298,25 @@ impl NexusRuntime {
                 &detail,
                 "cancelled",
             );
+            let _ = crate::storage::audit_repo::insert_structured_audit_log(
+                &db,
+                crate::storage::audit_repo::NewAuditLogEntry {
+                    approval_id: None,
+                    actor: "owner".into(),
+                    action: "emergency_stop_all".into(),
+                    tool_name: None,
+                    destination: None,
+                    project_id: None,
+                    run_id: None,
+                    risk_level: "high".into(),
+                    outcome: "emergency_stopped".into(),
+                    details_json: serde_json::json!({
+                        "cancelledTasks": cancelled_tasks,
+                        "killedProcesses": killed_processes,
+                    })
+                    .to_string(),
+                },
+            );
         }
 
         for t in &updated_tasks {
@@ -676,6 +695,12 @@ mod tests {
                 summary: None,
                 created_at: now_unix(),
                 updated_at: now_unix(),
+                sprint_id: None,
+                due_date: None,
+                assignee_type: crate::domain::task::AssigneeType::Owner,
+                assignee_id: None,
+                acceptance_status: crate::domain::task::AcceptanceStatus::Pending,
+                position: 0,
             })
             .unwrap();
         }

@@ -2,7 +2,10 @@ use rusqlite::{OptionalExtension, params};
 
 use super::sqlite::{Database, Result, now_unix};
 use crate::domain::agent::ExternalAdapterKind;
-use crate::domain::task::{TaskPriority, TaskRecord, TaskRunRecord, TaskStatus};
+use crate::domain::task::{
+    AcceptanceStatus, AssigneeType, SaveSprintInput, SprintRecord, SprintStatus, TaskPriority,
+    TaskRecord, TaskRunRecord, TaskStatus, UpdateTaskInput,
+};
 use crate::redact::redact;
 
 fn parse_adapter(raw: Option<String>) -> Option<ExternalAdapterKind> {
@@ -18,10 +21,18 @@ fn parse_string_vec(raw: &str) -> Vec<String> {
     serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
 }
 
+const TASK_COLUMNS: &str = "id, title, project_id, goal_prompt, assigned_agent_id, participating_agents,
+    status, priority, scheduled_at, started_at, completed_at,
+    output_artifact_path, approval_id, summary, created_at, updated_at,
+    sprint_id, due_date, assignee_type, assignee_id, acceptance_status, position";
+
 fn row_to_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRecord> {
     let participating_raw: String = row.get(5)?;
     let status_raw: String = row.get(6)?;
     let priority_raw: String = row.get(7)?;
+    let assignee_type_raw: Option<String> = row.get(18)?;
+    let acceptance_raw: Option<String> = row.get(20)?;
+    let position: Option<i64> = row.get(21)?;
     Ok(TaskRecord {
         id: row.get(0)?,
         title: row.get(1)?,
@@ -39,6 +50,32 @@ fn row_to_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRecord> {
         summary: row.get(13)?,
         created_at: row.get(14)?,
         updated_at: row.get(15)?,
+        sprint_id: row.get(16)?,
+        due_date: row.get(17)?,
+        assignee_type: assignee_type_raw
+            .as_deref()
+            .map(AssigneeType::parse)
+            .unwrap_or_default(),
+        assignee_id: row.get(19)?,
+        acceptance_status: acceptance_raw
+            .as_deref()
+            .map(AcceptanceStatus::parse)
+            .unwrap_or_default(),
+        position: position.unwrap_or(0),
+    })
+}
+
+fn row_to_sprint(row: &rusqlite::Row<'_>) -> rusqlite::Result<SprintRecord> {
+    let status_raw: String = row.get(6)?;
+    Ok(SprintRecord {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        name: row.get(2)?,
+        goal: row.get(3)?,
+        start_date: row.get(4)?,
+        end_date: row.get(5)?,
+        status: SprintStatus::parse(&status_raw),
+        created_at: row.get(7)?,
     })
 }
 
@@ -64,13 +101,10 @@ fn row_to_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRunRecord> {
 
 impl Database {
     pub fn list_tasks(&self) -> Result<Vec<TaskRecord>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, title, project_id, goal_prompt, assigned_agent_id, participating_agents,
-                    status, priority, scheduled_at, started_at, completed_at,
-                    output_artifact_path, approval_id, summary, created_at, updated_at
-             FROM tasks
-             ORDER BY updated_at DESC, created_at DESC",
-        )?;
+        let sql = format!(
+            "SELECT {TASK_COLUMNS} FROM tasks ORDER BY position ASC, updated_at DESC, created_at DESC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([], row_to_task)?;
         let mut out = Vec::new();
         for row in rows {
@@ -79,14 +113,33 @@ impl Database {
         Ok(out)
     }
 
+    pub fn list_tasks_filtered(
+        &self,
+        project_id: Option<&str>,
+        sprint_id: Option<&str>,
+        status: Option<&str>,
+    ) -> Result<Vec<TaskRecord>> {
+        let mut out = self.list_tasks()?;
+        if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+            out.retain(|t| t.project_id.as_deref() == Some(pid));
+        }
+        if let Some(sid) = sprint_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if sid.eq_ignore_ascii_case("backlog") || sid.eq_ignore_ascii_case("none") {
+                out.retain(|t| t.sprint_id.is_none());
+            } else {
+                out.retain(|t| t.sprint_id.as_deref() == Some(sid));
+            }
+        }
+        if let Some(st) = status.map(str::trim).filter(|s| !s.is_empty()) {
+            let want = TaskStatus::parse(st);
+            out.retain(|t| t.status == want);
+        }
+        Ok(out)
+    }
+
     pub fn get_task(&self, id: &str) -> Result<Option<TaskRecord>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, title, project_id, goal_prompt, assigned_agent_id, participating_agents,
-                    status, priority, scheduled_at, started_at, completed_at,
-                    output_artifact_path, approval_id, summary, created_at, updated_at
-             FROM tasks
-             WHERE id = ?1",
-        )?;
+        let sql = format!("SELECT {TASK_COLUMNS} FROM tasks WHERE id = ?1");
+        let mut stmt = self.conn.prepare(&sql)?;
         stmt.query_row([id], row_to_task)
             .optional()
             .map_err(Into::into)
@@ -113,13 +166,23 @@ impl Database {
         let clean_summary = task.summary.as_deref().map(|s| redact(s).into_owned());
         let participating_json =
             serde_json::to_string(&task.participating_agents).unwrap_or_else(|_| "[]".into());
+        let assignee_id = task
+            .assignee_id
+            .clone()
+            .or_else(|| task.assigned_agent_id.clone());
+        let assignee_type = if task.assignee_id.is_none() && task.assigned_agent_id.is_some() {
+            AssigneeType::Agent
+        } else {
+            task.assignee_type
+        };
 
         self.conn.execute(
             "INSERT INTO tasks (
                 id, title, project_id, goal_prompt, assigned_agent_id, participating_agents,
                 status, priority, scheduled_at, started_at, completed_at,
-                output_artifact_path, approval_id, summary, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                output_artifact_path, approval_id, summary, created_at, updated_at,
+                sprint_id, due_date, assignee_type, assignee_id, acceptance_status, position
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
              ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 project_id = excluded.project_id,
@@ -134,7 +197,13 @@ impl Database {
                 output_artifact_path = excluded.output_artifact_path,
                 approval_id = excluded.approval_id,
                 summary = excluded.summary,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at,
+                sprint_id = excluded.sprint_id,
+                due_date = excluded.due_date,
+                assignee_type = excluded.assignee_type,
+                assignee_id = excluded.assignee_id,
+                acceptance_status = excluded.acceptance_status,
+                position = excluded.position",
             params![
                 task.id,
                 clean_title,
@@ -152,11 +221,185 @@ impl Database {
                 clean_summary,
                 created_at,
                 updated_at,
+                task.sprint_id,
+                task.due_date,
+                assignee_type.as_str(),
+                assignee_id,
+                task.acceptance_status.as_str(),
+                task.position,
             ],
         )?;
 
         self.get_task(&task.id)?
             .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
+    }
+
+    pub fn update_task_fields(
+        &self,
+        id: &str,
+        input: &UpdateTaskInput,
+    ) -> Result<Option<TaskRecord>> {
+        let Some(mut task) = self.get_task(id)? else {
+            return Ok(None);
+        };
+        if let Some(ref title) = input.title {
+            task.title = redact(title).into_owned();
+        }
+        if let Some(ref goal) = input.goal_prompt {
+            task.goal_prompt = redact(goal).into_owned();
+        }
+        if let Some(priority) = input.priority {
+            task.priority = priority;
+        }
+        if let Some(ref sprint_opt) = input.sprint_id {
+            task.sprint_id = sprint_opt.clone();
+        }
+        if let Some(ref due_opt) = input.due_date {
+            task.due_date = due_opt.clone();
+        }
+        if let Some(atype) = input.assignee_type {
+            task.assignee_type = atype;
+        }
+        if let Some(ref aid_opt) = input.assignee_id {
+            task.assignee_id = aid_opt.clone();
+            if task.assignee_type == AssigneeType::Agent {
+                task.assigned_agent_id = aid_opt.clone();
+            } else {
+                task.assigned_agent_id = None;
+            }
+        }
+        if let Some(pos) = input.position {
+            task.position = pos;
+        }
+        self.upsert_task(&task).map(Some)
+    }
+
+    pub fn move_task_status(
+        &self,
+        id: &str,
+        status: TaskStatus,
+        position: Option<i64>,
+    ) -> Result<Option<TaskRecord>> {
+        let now = now_unix();
+        let completed_at = match status {
+            TaskStatus::Done | TaskStatus::Failed | TaskStatus::Cancelled => Some(now),
+            _ => None,
+        };
+        let affected = self.conn.execute(
+            "UPDATE tasks
+             SET status = ?2,
+                 position = COALESCE(?3, position),
+                 completed_at = COALESCE(?4, completed_at),
+                 acceptance_status = CASE WHEN ?2 = 'in_review' THEN 'pending' ELSE acceptance_status END,
+                 updated_at = ?5
+             WHERE id = ?1",
+            params![id, status.as_str(), position, completed_at, now],
+        )?;
+        if affected == 0 {
+            return Ok(None);
+        }
+        self.get_task(id)
+    }
+
+    pub fn accept_task(&self, id: &str) -> Result<Option<TaskRecord>> {
+        let now = now_unix();
+        let affected = self.conn.execute(
+            "UPDATE tasks
+             SET status = 'done',
+                 acceptance_status = 'accepted',
+                 completed_at = COALESCE(completed_at, ?2),
+                 updated_at = ?2
+             WHERE id = ?1",
+            params![id, now],
+        )?;
+        if affected == 0 {
+            return Ok(None);
+        }
+        self.get_task(id)
+    }
+
+    pub fn find_task_by_approval_id(&self, approval_id: i64) -> Result<Option<TaskRecord>> {
+        let sql = format!(
+            "SELECT {TASK_COLUMNS} FROM tasks WHERE approval_id = ?1 ORDER BY updated_at DESC LIMIT 1"
+        );
+        self.conn
+            .query_row(&sql, params![approval_id], row_to_task)
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn list_sprints(&self, project_id: Option<&str>) -> Result<Vec<SprintRecord>> {
+        let sql = if project_id.is_some() {
+            "SELECT id, project_id, name, goal, start_date, end_date, status, created_at
+             FROM sprints WHERE project_id = ?1
+             ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'planned' THEN 1 ELSE 2 END, created_at DESC"
+        } else {
+            "SELECT id, project_id, name, goal, start_date, end_date, status, created_at
+             FROM sprints
+             ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'planned' THEN 1 ELSE 2 END, created_at DESC"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let out = if let Some(pid) = project_id {
+            stmt.query_map(params![pid], row_to_sprint)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map([], row_to_sprint)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        Ok(out)
+    }
+
+    pub fn save_sprint(&self, input: &SaveSprintInput) -> Result<SprintRecord> {
+        let now = now_unix();
+        let id = input.id.clone().unwrap_or_else(|| {
+            let slug: String = input
+                .name
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() {
+                        c.to_ascii_lowercase()
+                    } else {
+                        '-'
+                    }
+                })
+                .collect();
+            let trimmed = slug.trim_matches('-');
+            let base = if trimmed.is_empty() { "sprint" } else { trimmed };
+            format!("{base}-{now}")
+        });
+        let status = input.status.unwrap_or(SprintStatus::Planned);
+        let goal = redact(input.goal.as_deref().unwrap_or("")).into_owned();
+        let name = redact(&input.name).into_owned();
+
+        self.conn.execute(
+            "INSERT INTO sprints (id, project_id, name, goal, start_date, end_date, status, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+                project_id = excluded.project_id,
+                name = excluded.name,
+                goal = excluded.goal,
+                start_date = excluded.start_date,
+                end_date = excluded.end_date,
+                status = excluded.status",
+            params![
+                id,
+                input.project_id,
+                name,
+                goal,
+                input.start_date,
+                input.end_date,
+                status.as_str(),
+                now,
+            ],
+        )?;
+        self.conn
+            .query_row(
+                "SELECT id, project_id, name, goal, start_date, end_date, status, created_at
+                 FROM sprints WHERE id = ?1",
+                params![id],
+                row_to_sprint,
+            )
+            .map_err(Into::into)
     }
 
     pub fn update_task_status(
@@ -330,6 +573,12 @@ mod tests {
             summary: None,
             created_at: now,
             updated_at: now,
+            sprint_id: None,
+            due_date: None,
+            assignee_type: AssigneeType::Agent,
+            assignee_id: Some("sec-audit-codex".into()),
+            acceptance_status: AcceptanceStatus::Pending,
+            position: 0,
         };
         let saved = db.upsert_task(&task).unwrap();
         assert!(!saved.goal_prompt.contains("sk-secret"));
@@ -420,6 +669,12 @@ mod tests {
             summary: None,
             created_at: now - 60,
             updated_at: now - 60,
+            sprint_id: None,
+            due_date: None,
+            assignee_type: AssigneeType::Agent,
+            assignee_id: Some("codex".into()),
+            acceptance_status: AcceptanceStatus::Pending,
+            position: 0,
         })
         .unwrap();
         db.upsert_task_run(&TaskRunRecord {
@@ -452,5 +707,74 @@ mod tests {
             .log_lines
             .iter()
             .any(|l| l == "Interrupted by runtime restart"));
+    }
+
+    #[test]
+    fn round3_sprint_lifecycle_and_acceptance_transitions() {
+        let db = Database::open_in_memory().unwrap();
+        let now = now_unix();
+        let sprint = db
+            .save_sprint(&SaveSprintInput {
+                id: Some("sprint-04".into()),
+                project_id: "proovexa".into(),
+                name: "Sprint 04".into(),
+                goal: Some("Hardening & Audit".into()),
+                start_date: Some("2026-12-01".into()),
+                end_date: Some("2026-12-14".into()),
+                status: Some(SprintStatus::Active),
+            })
+            .unwrap();
+        assert_eq!(db.list_sprints(Some("proovexa")).unwrap().len(), 1);
+
+        let task = db
+            .upsert_task(&TaskRecord {
+                id: "t-r3".into(),
+                title: "Security Audit".into(),
+                project_id: Some("proovexa".into()),
+                goal_prompt: "Audit repo".into(),
+                assigned_agent_id: Some("codex".into()),
+                participating_agents: vec!["codex".into()],
+                status: TaskStatus::InProgress,
+                priority: TaskPriority::High,
+                scheduled_at: None,
+                started_at: Some(now),
+                completed_at: None,
+                output_artifact_path: None,
+                approval_id: Some(77),
+                summary: None,
+                created_at: now,
+                updated_at: now,
+                sprint_id: Some(sprint.id.clone()),
+                due_date: Some("2026-12-12".into()),
+                assignee_type: AssigneeType::Agent,
+                assignee_id: Some("codex".into()),
+                acceptance_status: AcceptanceStatus::Pending,
+                position: 0,
+            })
+            .unwrap();
+        assert_eq!(task.sprint_id.as_deref(), Some("sprint-04"));
+        assert_eq!(db.find_task_by_approval_id(77).unwrap().unwrap().id, "t-r3");
+
+        let blocked = db
+            .move_task_status("t-r3", TaskStatus::Blocked, Some(1))
+            .unwrap()
+            .unwrap();
+        assert_eq!(blocked.status, TaskStatus::Blocked);
+
+        let in_review = db
+            .move_task_status("t-r3", TaskStatus::InReview, Some(2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(in_review.status, TaskStatus::InReview);
+        assert_eq!(in_review.acceptance_status, AcceptanceStatus::Pending);
+
+        let accepted = db.accept_task("t-r3").unwrap().unwrap();
+        assert_eq!(accepted.status, TaskStatus::Done);
+        assert_eq!(accepted.acceptance_status, AcceptanceStatus::Accepted);
+
+        let sprint_tasks = db
+            .list_tasks_filtered(Some("proovexa"), Some("sprint-04"), Some("done"))
+            .unwrap();
+        assert_eq!(sprint_tasks.len(), 1);
     }
 }

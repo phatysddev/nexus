@@ -1,23 +1,35 @@
 import { useCallback, useEffect, useState } from "react";
 import type {
+  SprintRecord,
   TaskLogEvent,
   TaskPriority,
   TaskRecord,
   TaskRunRecord,
+  TaskStatus,
 } from "../../../types";
 import {
+  acceptTask,
   cancelTaskRun,
   createTask,
   getTaskLogs,
   isTauriRuntime,
-  listWorktrees,
+  listSprints,
   listTasks,
+  listWorktrees,
+  moveTaskStatus,
   openRunLog,
   planAndDispatchGoal,
   revealArtifact,
+  saveSprint,
   subscribe,
+  updateTask,
 } from "../api";
-import { STORY2_GOAL_SAMPLE, type TasksViewProps } from "../tasks";
+import {
+  STORY2_GOAL_SAMPLE,
+  type TasksViewMode,
+  type TasksViewProps,
+} from "../tasks";
+import { useTasksFilters } from "./useTasksFilters";
 
 export function useTasks({
   projects,
@@ -26,21 +38,14 @@ export function useTasks({
 }: TasksViewProps) {
   const inTauri = isTauriRuntime();
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
+  const [sprints, setSprints] = useState<SprintRecord[]>([]);
   const [branches, setBranches] = useState<Record<string, string>>({});
-  useEffect(() => {
-    if (!inTauri) return;
-    let live = true;
-    void listWorktrees().then(rows => {
-      if (live) setBranches(Object.fromEntries(rows
-        .filter(row => ["active", "awaiting_approval"].includes(row.status))
-        .map(row => [row.runId.replace(/-run-1$/, ""), row.branchName])));
-    }).catch(e => { if (live) setError(String(e)); });
-    return () => { live = false; };
-  }, [tasks, inTauri]);
+  const filters = useTasksFilters(tasks, sprints);
+
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [runs, setRuns] = useState<TaskRunRecord[]>([]);
   const [liveLogs, setLiveLogs] = useState<TaskLogEvent[]>([]);
-  const [viewMode, setViewMode] = useState<"board" | "list">("board");
+  const [viewMode, setViewMode] = useState<TasksViewMode>("board");
   const [loading, setLoading] = useState(inTauri);
   const [modalOpen, setModalOpen] = useState(false);
   const [dispatching, setDispatching] = useState(false);
@@ -52,8 +57,33 @@ export function useTasks({
   const [priority, setPriority] = useState<TaskPriority>("high");
   const [synthetic, setSynthetic] = useState(true);
 
-  const activeTask =
-    tasks.find((t) => t.id === selectedId) ?? tasks[0] ?? null;
+  useEffect(() => {
+    if (!inTauri) return;
+    let live = true;
+    void listWorktrees()
+      .then((rows) => {
+        if (live) {
+          setBranches(
+            Object.fromEntries(
+              rows
+                .filter((row) =>
+                  ["active", "awaiting_approval"].includes(row.status),
+                )
+                .map((row) => [
+                  row.runId.replace(/-run-1$/, ""),
+                  row.branchName,
+                ]),
+            ),
+          );
+        }
+      })
+      .catch((e) => {
+        if (live) setError(String(e));
+      });
+    return () => {
+      live = false;
+    };
+  }, [tasks, inTauri]);
 
   const refreshTasks = useCallback(async () => {
     if (!inTauri) {
@@ -61,15 +91,23 @@ export function useTasks({
       return;
     }
     try {
-      const list = await listTasks();
-      setTasks(list);
-      setSelectedId((prev) => prev ?? list[0]?.id ?? null);
+      const [taskList, sprintList] = await Promise.all([
+        listTasks(),
+        listSprints(
+          filters.activeProjectFilter === "all"
+            ? null
+            : filters.activeProjectFilter,
+        ),
+      ]);
+      setTasks(taskList);
+      setSprints(sprintList);
+      setSelectedId((prev) => prev ?? taskList[0]?.id ?? null);
     } catch (e) {
       setError(String(e));
     } finally {
       setLoading(false);
     }
-  }, [inTauri]);
+  }, [inTauri, filters.activeProjectFilter]);
 
   const loadRuns = useCallback(
     async (taskId: string) => {
@@ -88,22 +126,13 @@ export function useTasks({
   }, [refreshTasks]);
 
   useEffect(() => {
-    if (!activeTask?.id) {
-      setRuns([]);
-      return;
-    }
-    void loadRuns(activeTask.id);
-  }, [activeTask?.id, activeTask?.updatedAt, loadRuns]);
-
-  useEffect(() => {
     if (!inTauri) return;
     const offTask = subscribe("task:updated", (updated) => {
-      setTasks((prev) => {
-        const exists = prev.some((t) => t.id === updated.id);
-        return exists
+      setTasks((prev) =>
+        prev.some((t) => t.id === updated.id)
           ? prev.map((t) => (t.id === updated.id ? updated : t))
-          : [updated, ...prev];
-      });
+          : [updated, ...prev],
+      );
     });
     const offLog = subscribe("task:log", (ev) => {
       setLiveLogs((prev) => [...prev.slice(-199), ev]);
@@ -114,13 +143,35 @@ export function useTasks({
     };
   }, [inTauri]);
 
+  const activeTask =
+    filters.filteredTasks.find((t) => t.id === selectedId) ??
+    filters.filteredTasks[0] ??
+    null;
+
+  useEffect(() => {
+    if (!activeTask?.id) {
+      setRuns([]);
+      return;
+    }
+    void loadRuns(activeTask.id);
+  }, [activeTask?.id, activeTask?.updatedAt, loadRuns]);
+
+  async function runAction(fn: () => Promise<void>) {
+    if (!inTauri) return;
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   async function handleDispatchGoal() {
     if (!inTauri || !goalPrompt.trim()) return;
     setDispatching(true);
-    setError(null);
     setLiveLogs([]);
     setModalOpen(false);
-    try {
+    await runAction(async () => {
       const result = await planAndDispatchGoal({
         goalPrompt: goalPrompt.trim(),
         projectId: projectId.trim() || null,
@@ -131,102 +182,79 @@ export function useTasks({
       setRuns(result.runs);
       await refreshTasks();
       await onRefreshApprovals();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setDispatching(false);
-    }
+    });
+    setDispatching(false);
   }
 
   async function handleCreateTodo() {
     if (!inTauri || !goalPrompt.trim()) return;
     setDispatching(true);
-    setError(null);
-    try {
+    await runAction(async () => {
       const created = await createTask({
         title: goalPrompt.trim().slice(0, 72),
         goalPrompt: goalPrompt.trim(),
         projectId: projectId.trim() || null,
         priority,
+        sprintId: filters.activeSprint?.id ?? null,
       });
       setSelectedId(created.id);
       setModalOpen(false);
       await refreshTasks();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setDispatching(false);
-    }
+    });
+    setDispatching(false);
   }
 
-  async function handleCancelRun(taskId: string) {
-    if (!inTauri) return;
+  const handleMoveStatus = (id: string, status: TaskStatus) =>
+    runAction(async () => {
+      await moveTaskStatus(id, status);
+      await refreshTasks();
+    });
+  const handleAcceptTask = (id: string) =>
+    runAction(async () => {
+      await acceptTask(id);
+      await refreshTasks();
+    });
+  const handleAssignSprint = (id: string, sprintId: string | null) =>
+    runAction(async () => {
+      await updateTask(id, { sprintId });
+      await refreshTasks();
+    });
+  const handleCreateSprint = (pid: string, name: string, goal: string) =>
+    runAction(async () => {
+      await saveSprint({ projectId: pid, name, goal, status: "active" });
+      await refreshTasks();
+    });
+  const handleCancelRun = async (taskId: string) => {
     setCancelling(true);
-    setError(null);
-    try {
+    await runAction(async () => {
       await cancelTaskRun(taskId);
       await refreshTasks();
       await loadRuns(taskId);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setCancelling(false);
-    }
-  }
-
-  async function handleRevealArtifact(path: string) {
-    if (!inTauri) return;
-    try {
-      await revealArtifact(path);
-    } catch (e) {
-      setError(String(e));
-    }
-  }
-
-  async function handleOpenRunLog(runId: string) {
-    if (!inTauri) return;
-    try {
+    });
+    setCancelling(false);
+  };
+  const handleRevealArtifact = (path: string) =>
+    runAction(() => revealArtifact(path));
+  const handleOpenRunLog = (runId: string) =>
+    runAction(async () => {
       await openRunLog(runId);
-    } catch (e) {
-      setError(String(e));
-    }
-  }
+    });
 
   const activeLiveLogs = activeTask
     ? liveLogs.filter((l) => l.taskId === activeTask.id)
     : [];
 
   return {
-    branches,
-    projects,
-    tasks,
-    activeTask,
-    runs,
-    activeLiveLogs,
-    viewMode,
-    setViewMode,
-    loading,
-    modalOpen,
-    setModalOpen,
-    dispatching,
-    cancelling,
-    error,
-    setSelectedId,
-    goalPrompt,
-    setGoalPrompt,
-    projectId,
-    setProjectId,
-    priority,
-    setPriority,
-    synthetic,
-    setSynthetic,
-    refreshTasks,
-    handleDispatchGoal,
-    handleCreateTodo,
-    handleCancelRun,
-    handleRevealArtifact,
-    handleOpenRunLog,
-    onOpenApprovals,
+    ...filters,
+    branches, projects, tasks, sprints,
+    activeTask, runs, activeLiveLogs,
+    viewMode, setViewMode, loading, modalOpen, setModalOpen,
+    dispatching, cancelling, error, setSelectedId,
+    goalPrompt, setGoalPrompt, projectId, setProjectId,
+    priority, setPriority, synthetic, setSynthetic,
+    refreshTasks, handleDispatchGoal, handleCreateTodo,
+    handleMoveStatus, handleAcceptTask, handleAssignSprint, handleCreateSprint,
+    handleCancelRun, handleRevealArtifact, handleOpenRunLog, onOpenApprovals,
   };
 }
 

@@ -301,6 +301,12 @@ mod tests {
                 summary: None,
                 created_at: now - 30,
                 updated_at: now - 30,
+                sprint_id: None,
+                due_date: None,
+                assignee_type: crate::domain::task::AssigneeType::Agent,
+                assignee_id: Some("codex".into()),
+                acceptance_status: crate::domain::task::AcceptanceStatus::Pending,
+                position: 0,
             })
             .unwrap();
             db.upsert_task_run(&TaskRunRecord {

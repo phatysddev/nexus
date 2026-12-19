@@ -1,111 +1,81 @@
-import { CheckSquare, Columns3, List, Plus, Sparkles } from "lucide-react";
-import { Button, StatusPill } from "../../../components/ui";
+import { CheckCircle2, CheckSquare, Clock, Sparkles } from "lucide-react";
+import { StatusPill } from "../../../components/ui";
 import { type TasksModel } from "../hooks/useTasks";
 import { BOARD_COLUMNS, priorityTone, STATUS_LABEL, statusTone } from "../tasks";
+import type { TaskRecord, TaskStatus } from "../../../types";
+import { BacklogSprintView } from "./BacklogSprintView";
+import { TasksHeader } from "./TasksHeader";
+
+function TaskCardBadge({ task }: { task: TaskRecord }) {
+  if (task.status === "blocked" || task.status === "awaiting_approval") {
+    return <StatusPill tone="amber" label="Waiting for approval" />;
+  }
+  if (task.status === "in_progress") {
+    return <StatusPill tone="mint" label="Running" />;
+  }
+  if (task.status === "in_review") {
+    return <StatusPill tone="mint" label="Agent work completed" dot={false} />;
+  }
+  if (task.acceptanceStatus === "accepted") {
+    return <StatusPill tone="mint" label="Accepted" dot={false} />;
+  }
+  return null;
+}
 
 export function TaskBoard({ model }: { model: TasksModel }) {
   const {
-    tasks,
+    filteredTasks,
     activeTask,
     viewMode,
-    setViewMode,
     setSelectedId,
-    setModalOpen,
-    dispatching,
+    handleMoveStatus,
+    handleAcceptTask,
   } = model;
 
-  const extraTasks = tasks.filter(
+  const extraTasks = filteredTasks.filter(
     (t) => t.status === "failed" || t.status === "cancelled",
   );
 
   return (
     <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-      <div className="border-b border-border-subtle px-6 py-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight text-primary">
-              Tasks
-            </h1>
-            <p className="mt-0.5 text-[13px] text-secondary">
-              Goal decomposition, parallel external agent runs, and approval gates.
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <div className="inline-flex rounded-lg border border-border-subtle bg-surface p-0.5">
-              <button
-                type="button"
-                onClick={() => setViewMode("board")}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs ${
-                  viewMode === "board"
-                    ? "bg-surface-elevated text-primary"
-                    : "text-muted hover:text-primary"
-                }`}
-              >
-                <Columns3 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span>Board</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode("list")}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs ${
-                  viewMode === "list"
-                    ? "bg-surface-elevated text-primary"
-                    : "text-muted hover:text-primary"
-                }`}
-              >
-                <List className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span>List</span>
-              </button>
-            </div>
-
-            <Button
-              variant="primary"
-              disabled={dispatching}
-              onClick={() => setModalOpen(true)}
-            >
-              <Plus className="h-4 w-4" strokeWidth={2} />
-              <span>{dispatching ? "Dispatching…" : "New Goal / Task"}</span>
-            </Button>
-          </div>
-        </div>
-      </div>
+      <TasksHeader model={model} />
 
       <div className="flex-1 overflow-auto p-5">
-        {viewMode === "board" ? (
+        {viewMode === "backlog" || viewMode === "sprint" ? (
+          <BacklogSprintView model={model} />
+        ) : viewMode === "board" ? (
           <div className="space-y-4">
-            <div className="grid grid-cols-1 gap-3 xl:grid-cols-4">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-5">
               {BOARD_COLUMNS.map((col) => {
-                const items = tasks.filter((t) => t.status === col.id);
+                const items = filteredTasks.filter((t) =>
+                  col.id === "blocked"
+                    ? t.status === "blocked" || t.status === "awaiting_approval"
+                    : t.status === col.id,
+                );
                 return (
                   <div
                     key={col.id}
-                    className="flex min-h-[260px] flex-col rounded-xl border border-border-subtle bg-surface p-3"
+                    className="flex min-h-[280px] flex-col rounded-xl border border-border-subtle bg-surface p-3"
                   >
                     <div className="flex items-center justify-between border-b border-border-subtle pb-2">
                       <span className="flex items-center gap-1.5 text-xs font-medium text-primary">
                         <CheckSquare className="h-3.5 w-3.5 text-muted" strokeWidth={1.75} />
                         {col.label}
                       </span>
-                      <span className="font-mono text-[11px] text-muted">
-                        {items.length}
-                      </span>
+                      <span className="font-mono text-[11px] text-muted">{items.length}</span>
                     </div>
 
                     <div className="mt-2.5 space-y-2">
                       {items.length === 0 ? (
-                        <div className="py-8 text-center text-xs text-muted">
-                          Empty
-                        </div>
+                        <div className="py-8 text-center text-xs text-muted">Empty</div>
                       ) : (
                         items.map((task) => {
                           const selected = activeTask?.id === task.id;
                           return (
-                            <button
+                            <div
                               key={task.id}
-                              type="button"
                               onClick={() => setSelectedId(task.id)}
-                              className={`relative w-full rounded-lg border p-3 text-left transition-colors ${
+                              className={`relative cursor-pointer rounded-lg border p-3 transition-colors ${
                                 selected
                                   ? "border-mint/50 bg-surface-elevated"
                                   : "border-border-subtle bg-canvas hover:border-border-strong"
@@ -115,8 +85,8 @@ export function TaskBoard({ model }: { model: TasksModel }) {
                                 <span className="absolute inset-y-2 left-0 w-0.5 rounded-r bg-mint" />
                               )}
                               <div className="flex items-start justify-between gap-2">
-                                <span className="text-xs font-medium text-primary">
-                                  {task.title} {model.branches[task.id] && <StatusPill tone="mint" label={model.branches[task.id]} />}
+                                <span className="text-xs font-medium leading-snug text-primary">
+                                  {task.title}
                                 </span>
                                 <StatusPill
                                   tone={priorityTone(task.priority)}
@@ -124,24 +94,64 @@ export function TaskBoard({ model }: { model: TasksModel }) {
                                   dot={false}
                                 />
                               </div>
-                              {task.summary && (
-                                <p className="mt-1 line-clamp-2 text-[11px] text-secondary">
-                                  {task.summary}
-                                </p>
-                              )}
-                              {task.participatingAgents.length > 0 && (
-                                <div className="mt-2 flex flex-wrap gap-1">
-                                  {task.participatingAgents.map((ag) => (
-                                    <span
-                                      key={ag}
-                                      className="rounded-full border border-border-subtle bg-surface px-2 py-0.5 font-mono text-[10px] text-mint"
-                                    >
-                                      @{ag}
-                                    </span>
+
+                              <div className="mt-2 flex flex-wrap items-center gap-1">
+                                <TaskCardBadge task={task} />
+                                {model.branches[task.id] && (
+                                  <StatusPill tone="mint" label={model.branches[task.id]} dot={false} />
+                                )}
+                              </div>
+
+                              <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[10px] text-muted">
+                                <span className="font-mono text-mint">
+                                  {task.assigneeId
+                                    ? `@${task.assigneeId}`
+                                    : task.assignedAgentId
+                                      ? `@${task.assignedAgentId}`
+                                      : "Owner"}
+                                </span>
+                                {task.dueDate && (
+                                  <span className="inline-flex items-center gap-1 font-mono">
+                                    <Clock className="h-3 w-3" strokeWidth={1.75} />
+                                    {task.dueDate}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div
+                                className="mt-2 flex items-center justify-between gap-1 border-t border-border-subtle pt-2"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <select
+                                  aria-label={`Move ${task.title}`}
+                                  value={
+                                    task.status === "awaiting_approval"
+                                      ? "blocked"
+                                      : task.status
+                                  }
+                                  onChange={(e) =>
+                                    void handleMoveStatus(task.id, e.target.value as TaskStatus)
+                                  }
+                                  className="rounded border border-border-subtle bg-surface px-1.5 py-0.5 text-[10px] text-secondary focus:outline-none"
+                                >
+                                  {BOARD_COLUMNS.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                      {c.label}
+                                    </option>
                                   ))}
-                                </div>
-                              )}
-                            </button>
+                                </select>
+                                {task.status === "in_review" && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleAcceptTask(task.id)}
+                                    className="inline-flex items-center gap-1 rounded bg-mint px-2 py-0.5 text-[10px] font-semibold text-mint-text hover:opacity-90"
+                                  >
+                                    <CheckCircle2 className="h-3 w-3" strokeWidth={2} />
+                                    <span>Accept</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
                           );
                         })
                       )}
@@ -164,9 +174,7 @@ export function TaskBoard({ model }: { model: TasksModel }) {
                       onClick={() => setSelectedId(task.id)}
                       className="flex items-center justify-between rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-left text-xs hover:border-border-strong"
                     >
-                      <span className="truncate font-medium text-primary">
-                        {task.title} {model.branches[task.id] && <StatusPill tone="mint" label={model.branches[task.id]} />}
-                      </span>
+                      <span className="truncate font-medium text-primary">{task.title}</span>
                       <StatusPill
                         tone={statusTone(task.status)}
                         label={STATUS_LABEL[task.status]}
@@ -177,19 +185,17 @@ export function TaskBoard({ model }: { model: TasksModel }) {
               </div>
             )}
           </div>
-        ) : tasks.length === 0 ? (
+        ) : filteredTasks.length === 0 ? (
           <div className="rounded-xl border border-border-subtle bg-surface p-6 text-center">
             <Sparkles className="mx-auto h-6 w-6 text-muted" strokeWidth={1.75} />
-            <p className="mt-3 text-sm font-medium text-primary">
-              No tasks dispatched yet
-            </p>
+            <p className="mt-3 text-sm font-medium text-primary">No tasks matched</p>
             <p className="mt-1 text-xs text-secondary">
-              Launch a Security Audit goal or create a task to track parallel runs.
+              Adjust filters or create a task to track parallel runs.
             </p>
           </div>
         ) : (
           <div className="space-y-2">
-            {tasks.map((task) => {
+            {filteredTasks.map((task) => {
               const selected = activeTask?.id === task.id;
               return (
                 <button
@@ -203,23 +209,15 @@ export function TaskBoard({ model }: { model: TasksModel }) {
                   }`}
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="text-sm font-medium text-primary">
-                      {task.title} {model.branches[task.id] && <StatusPill tone="mint" label={model.branches[task.id]} />}
-                    </div>
+                    <div className="text-sm font-medium text-primary">{task.title}</div>
                     <div className="mt-0.5 truncate text-xs text-secondary">
                       {task.goalPrompt}
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
-                    <StatusPill
-                      tone={priorityTone(task.priority)}
-                      label={task.priority}
-                      dot={false}
-                    />
-                    <StatusPill
-                      tone={statusTone(task.status)}
-                      label={STATUS_LABEL[task.status]}
-                    />
+                    <TaskCardBadge task={task} />
+                    <StatusPill tone={priorityTone(task.priority)} label={task.priority} dot={false} />
+                    <StatusPill tone={statusTone(task.status)} label={STATUS_LABEL[task.status]} />
                   </div>
                 </button>
               );

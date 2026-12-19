@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { type ApprovalDecision, type ApprovalRecord, type ApprovalResolutionResult, type RiskLevel } from "../../../types";
+import {
+  type ApprovalDecision,
+  type ApprovalRecord,
+  type ApprovalResolutionResult,
+  type RiskLevel,
+  type ScopedApprovalConfigInput,
+} from "../../../types";
 import { isTauriRuntime, listApprovals, resolveApproval } from "../api";
 import { type ApprovalsViewProps, parsePayload } from "../approvals";
 
@@ -12,6 +18,7 @@ export function useApprovals({ onResolved }: ApprovalsViewProps) {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(inTauri);
   const [resolving, setResolving] = useState(false);
+  const [scopedModalOpen, setScopedModalOpen] = useState(false);
   const [feedback, setFeedback] = useState<ApprovalResolutionResult | null>(
     null,
   );
@@ -71,13 +78,23 @@ export function useApprovals({ onResolved }: ApprovalsViewProps) {
     [activeItem],
   );
 
-  async function handleDecision(decision: ApprovalDecision, strategy?: import("../../../types").WorktreeStrategy) {
+  async function handleDecision(
+    decision: ApprovalDecision,
+    strategy?: import("../../../types").WorktreeStrategy,
+    scopedConfig?: ScopedApprovalConfigInput | null,
+  ) {
     if (!activeItem || !inTauri) return;
     setResolving(true);
     setError(null);
     setFeedback(null);
     try {
-      const res = await resolveApproval(activeItem.id, decision, strategy);
+      const res = await resolveApproval(
+        activeItem.id,
+        decision,
+        strategy,
+        scopedConfig ?? null,
+      );
+      setScopedModalOpen(false);
       setFeedback(res);
       await loadList();
       await onResolved();
@@ -91,7 +108,8 @@ export function useApprovals({ onResolved }: ApprovalsViewProps) {
   return {
     tab, setTab, riskFilter, setRiskFilter,
     search, setSearch, setSelectedId, loading,
-    resolving, setFeedback, feedback, error,
+    resolving, scopedModalOpen, setScopedModalOpen,
+    setFeedback, feedback, error,
     loadList, pendingCount, historyCount, filteredItems,
     activeItem, parsedPayload, handleDecision,
   };

@@ -41,6 +41,63 @@ pub enum Command {
     Sandbox(SandboxArgs),
     /// Generate images or Asset Variants headlessly using a Generative Agent
     Generate(GenerateArgs),
+    /// Query or export the redacted governance audit log
+    Audit(AuditArgs),
+    /// List tasks filtered by project, sprint, or status
+    Tasks(TasksArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct AuditArgs {
+    #[command(subcommand)]
+    pub command: AuditCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AuditCommand {
+    /// List recent structured audit log entries
+    List {
+        /// Filter by agent ID or actor
+        #[arg(long)]
+        agent: Option<String>,
+        /// Filter by outcome (e.g. allowed, approved_once, approved_scoped, denied, revoked)
+        #[arg(long)]
+        outcome: Option<String>,
+        /// Maximum entries to return
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Export redacted audit log entries to JSON or CSV
+    Export {
+        /// Output format (`json` or `csv`)
+        #[arg(long, default_value = "json")]
+        format: String,
+        /// Destination file path
+        #[arg(long)]
+        out: String,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct TasksArgs {
+    #[command(subcommand)]
+    pub command: TasksCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TasksCommand {
+    /// List tasks with optional project, sprint, and status filters
+    List {
+        /// Filter by project ID
+        #[arg(long)]
+        project: Option<String>,
+        /// Filter by sprint ID (or `backlog` for unassigned tasks)
+        #[arg(long)]
+        sprint: Option<String>,
+        /// Filter by status (todo, in_progress, blocked, in_review, done)
+        #[arg(long)]
+        status: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -202,6 +259,31 @@ pub enum ApprovalsCommand {
         /// Approval ID
         id: i64,
     },
+    /// Manage scoped approval rules
+    Scopes(ScopesArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ScopesArgs {
+    #[command(subcommand)]
+    pub command: ScopesCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ScopesCommand {
+    /// List active (or all) scoped approval rules
+    List {
+        /// Include revoked and exhausted rules
+        #[arg(long)]
+        all: bool,
+    },
+    /// Revoke a specific scoped approval rule by ID
+    Revoke {
+        /// Scoped approval rule ID
+        id: String,
+    },
+    /// Revoke all active scoped approval rules
+    RevokeAll,
 }
 
 #[derive(Debug, Args)]
