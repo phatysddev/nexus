@@ -8,9 +8,11 @@ use crate::bridge::{
     start_bridge_server_with_stop, write_bridge_info,
 };
 use crate::config::{
-    AuthStore, BudgetConfig, GovernanceConfig, RemoteRuntimeConfig, RuntimeConfig, SandboxConfig,
-    update_privacy_settings_in_file, update_remote_servers_in_file,
-    update_runtime_settings_in_file, update_sandbox_settings_in_file, validate_remote_token_ref,
+    AuthStore, BackupConfig, BudgetConfig, GovernanceConfig, PreferencesConfig,
+    RemoteRuntimeConfig, RuntimeConfig, SandboxConfig, normalize_ui_scale,
+    update_backup_settings_in_file, update_preferences_in_file, update_privacy_settings_in_file,
+    update_remote_servers_in_file, update_runtime_settings_in_file,
+    update_sandbox_settings_in_file, validate_remote_token_ref,
 };
 use crate::domain::approval::ApprovalRecord;
 use crate::domain::task::TaskStatus;
@@ -18,9 +20,19 @@ use crate::governance::limits::EmergencyStopReport;
 use crate::orchestrator::sandbox::{ContainerEngineStatus, detect_container_engine};
 use crate::redact::mask_key_prefix;
 use crate::scheduler::{RuntimeEvent, record_activity};
+use crate::storage::backup::{
+    BackupInfo, BackupInspection, ExportPersonalDataResult, RestoreResult,
+    create_verified_backup, export_personal_data as run_export_personal_data,
+    inspect_backup as run_inspect_backup, list_backups as run_list_backups, prune_old_backups,
+    resolve_backups_dir, restore_backup as run_restore_backup,
+};
+use crate::storage::cleanup::{
+    DELETE_ALL_CONFIRM_PHRASE, DeleteLocalDataResult,
+    delete_all_local_data as run_delete_all_local_data,
+};
 use crate::storage::maintenance::{
     BackupResult, CacheClearResult, StorageBreakdown, clear_temporary_cache,
-    compute_storage_breakdown, create_backup_zip,
+    compute_storage_breakdown,
 };
 use crate::storage::sqlite::now_unix;
 
@@ -395,16 +407,226 @@ impl NexusRuntime {
         Ok(compute_storage_breakdown(&self.config.paths))
     }
 
-    pub fn create_backup(&self) -> Result<BackupResult, crate::NexusError> {
-        let res = create_backup_zip(&self.config.paths)?;
+    pub fn get_backup_settings(&self) -> BackupConfig {
+        self.reload().config.backup
+    }
+
+    pub fn update_backup_settings(
+        &self,
+        input: BackupConfig,
+    ) -> Result<BackupConfig, crate::NexusError> {
+        let mut normalized = input;
+        normalized.retention_count = normalized.retention_count.clamp(1, 30);
+        normalized.directory = normalized
+            .directory
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty());
+        let cfg = update_backup_settings_in_file(&self.config.paths.config_file(), &normalized)?;
+        let _ = self.refresh();
         self.push_runtime_log(
             "INFO",
             "nexus_core::storage",
             &format!(
-                "Created local backup {} ({} files; auth.json excluded)",
+                "Updated backup settings (auto={}, frequency={}, retention={})",
+                cfg.backup.auto_enabled,
+                cfg.backup.frequency.as_str(),
+                cfg.backup.retention_count
+            ),
+        );
+        Ok(cfg.backup)
+    }
+
+    pub fn get_preferences(&self) -> PreferencesConfig {
+        self.reload().config.preferences
+    }
+
+    pub fn update_preferences(
+        &self,
+        input: PreferencesConfig,
+    ) -> Result<PreferencesConfig, crate::NexusError> {
+        let mut normalized = input;
+        normalized.scale = normalize_ui_scale(normalized.scale);
+        let trimmed_shortcut = normalized.quick_bar_shortcut.trim().to_string();
+        normalized.quick_bar_shortcut = if trimmed_shortcut.is_empty() {
+            "CommandOrControl+Shift+Space".into()
+        } else {
+            trimmed_shortcut
+        };
+        let cfg = update_preferences_in_file(&self.config.paths.config_file(), &normalized)?;
+        let _ = self.refresh();
+        Ok(cfg.preferences)
+    }
+
+    pub fn list_backups(&self) -> Result<Vec<BackupInfo>, crate::NexusError> {
+        let backup_cfg = self.reload().config.backup;
+        run_list_backups(&self.config.paths, &backup_cfg).map_err(Into::into)
+    }
+
+    pub fn create_backup(&self) -> Result<BackupResult, crate::NexusError> {
+        self.create_backup_at(None)
+    }
+
+    pub fn create_backup_at(
+        &self,
+        dest: Option<std::path::PathBuf>,
+    ) -> Result<BackupResult, crate::NexusError> {
+        let backup_cfg = self.reload().config.backup;
+        let res = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            create_verified_backup(&self.config.paths, &db, dest.as_deref(), &backup_cfg)?
+        };
+        if dest.is_none() {
+            let backups_dir = resolve_backups_dir(&self.config.paths, &backup_cfg);
+            let _ = prune_old_backups(&backups_dir, backup_cfg.retention_count);
+        }
+        self.push_runtime_log(
+            "INFO",
+            "nexus_core::storage",
+            &format!(
+                "Created verified backup {} ({} files; auth.json excluded)",
                 res.archive_path, res.files_included
             ),
         );
+        Ok(res)
+    }
+
+    pub fn create_scheduled_backup(&self) -> Result<(BackupResult, usize), crate::NexusError> {
+        let backup_cfg = self.reload().config.backup;
+        let res = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let backup = create_verified_backup(&self.config.paths, &db, None, &backup_cfg)?;
+            let _ = crate::storage::audit_repo::insert_structured_audit_log(
+                &db,
+                crate::storage::audit_repo::NewAuditLogEntry {
+                    approval_id: None,
+                    actor: "scheduler".into(),
+                    action: "scheduled_backup".into(),
+                    tool_name: None,
+                    destination: Some(backup.archive_path.clone()),
+                    project_id: None,
+                    run_id: None,
+                    risk_level: "low".into(),
+                    outcome: "allowed".into(),
+                    details_json: serde_json::json!({
+                        "filesIncluded": backup.files_included,
+                        "bytes": backup.bytes,
+                        "excludedAuthJson": true,
+                    })
+                    .to_string(),
+                },
+            );
+            backup
+        };
+        let backups_dir = resolve_backups_dir(&self.config.paths, &backup_cfg);
+        let pruned = prune_old_backups(&backups_dir, backup_cfg.retention_count)?;
+        self.push_runtime_log(
+            "INFO",
+            "nexus_core::storage",
+            &format!(
+                "Scheduled backup complete: {} (pruned {pruned} old archive(s))",
+                res.archive_path
+            ),
+        );
+        Ok((res, pruned))
+    }
+
+    pub fn inspect_backup(
+        &self,
+        archive_path: String,
+    ) -> Result<BackupInspection, crate::NexusError> {
+        run_inspect_backup(std::path::Path::new(archive_path.trim())).map_err(Into::into)
+    }
+
+    pub async fn restore_backup(
+        &self,
+        archive_path: String,
+    ) -> Result<RestoreResult, crate::NexusError> {
+        let backup_cfg = self.reload().config.backup;
+        let mut res = {
+            let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            run_restore_backup(
+                &self.config.paths,
+                &mut db,
+                &backup_cfg,
+                std::path::Path::new(archive_path.trim()),
+            )?
+        };
+        let _ = self.refresh();
+        if let Ok(report) = self.reindex_brain().await {
+            res.reindexed_chunks = report.chunks_indexed;
+        }
+        {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = crate::storage::audit_repo::insert_structured_audit_log(
+                &db,
+                crate::storage::audit_repo::NewAuditLogEntry {
+                    approval_id: None,
+                    actor: "owner".into(),
+                    action: "restore_backup".into(),
+                    tool_name: None,
+                    destination: Some(res.archive_path.clone()),
+                    project_id: None,
+                    run_id: None,
+                    risk_level: "high".into(),
+                    outcome: "allowed".into(),
+                    details_json: serde_json::json!({
+                        "filesRestored": res.files_restored,
+                        "safetySnapshot": res.safety_snapshot_path,
+                        "preservedAuthJson": res.preserved_auth_json,
+                        "reindexedChunks": res.reindexed_chunks,
+                    })
+                    .to_string(),
+                },
+            );
+            let _ = record_activity(
+                &db,
+                "backup_restored",
+                "owner",
+                "Restored local backup",
+                &format!(
+                    "Restored {} item(s); auth.json preserved",
+                    res.files_restored
+                ),
+                "done",
+            );
+        }
+        self.events.emit(RuntimeEvent::ActivityUpdated);
+        Ok(res)
+    }
+
+    pub fn export_personal_data(
+        &self,
+        dest_path: Option<String>,
+    ) -> Result<ExportPersonalDataResult, crate::NexusError> {
+        let backup_cfg = self.reload().config.backup;
+        let target = match dest_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(p) => std::path::PathBuf::from(p),
+            None => {
+                let dir = resolve_backups_dir(&self.config.paths, &backup_cfg);
+                dir.join(format!("nexus-export-{}.zip", now_unix()))
+            }
+        };
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        run_export_personal_data(&self.config.paths, &db, &target).map_err(Into::into)
+    }
+
+    pub fn delete_all_local_data(
+        &self,
+        confirm_phrase: String,
+    ) -> Result<DeleteLocalDataResult, crate::NexusError> {
+        if confirm_phrase != DELETE_ALL_CONFIRM_PHRASE {
+            return Err(format!(
+                "confirmation phrase mismatch; type `{DELETE_ALL_CONFIRM_PHRASE}` exactly to proceed"
+            )
+            .into());
+        }
+        let _ = self.emergency_stop_all();
+        let res = {
+            let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            run_delete_all_local_data(&self.config.paths, &mut db, &confirm_phrase)?
+        };
+        let _ = self.refresh();
+        self.events.emit(RuntimeEvent::ActivityUpdated);
         Ok(res)
     }
 

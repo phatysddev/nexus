@@ -42,8 +42,19 @@ This creates:
    ```
 3. Create and push the release tag:
    ```bash
-   git tag v0.4.1
-   git push origin v0.4.1
+   git tag v0.5.0
+   git push origin v0.5.0
    ```
 4. The Release workflow builds signed desktop bundles (`.dmg`, `.deb`, `.AppImage`, `.msi`/`.exe`), `.sig` signature files, the `latest.json` updater manifest, and `nexus-cli` archives into a **draft** GitHub Release.
 5. Review the draft release notes and assets on GitHub, then click **Publish release**.
+
+---
+
+## v0.5.0 Release Highlights
+
+- **Docker / Podman Container Sandbox & Remote Runtime (`nexus serve`):** Hardened container isolation (`--cap-drop=ALL`, `--network=none`, `--read-only`, `:ro`/`:rw` worktree mounts), authenticated HTTP/SSE remote worker protocol (`nxr_*` token redaction, `localOnlyRequests` enforcement), and `nexus sandbox check`.
+- **Generative `Asset Variants` & Cloud Image Transfer Privacy Gate:** Multi-variant image generation with reference image management, pure-Rust PNG/JPEG/WebP validation and EXIF stripping, SQLite `artifacts` lineage tracking, and Approval Gate previews for private reference transfers.
+- **Scoped Approvals Engine & Filterable Audit Log:** Bounded approval rules (`max_uses`, expiration, destination patterns) with hard security guardrails (never overriding `deny`, `delete_file`, `send_email`, `delete_email`, `git push`, or `localOnlyRequests`), plus paginated/searchable redacted JSON & CSV audit log export.
+- **Tasks Board / List / Backlog / Sprint Management:** 5-column Kanban workflow (`To Do`, `In Progress`, `Blocked`, `In Review`, `Done`), sprint progress tracking, Backlog-to-Sprint assignment, automatic approval blocking/review sync, and owner `Accept` transitions.
+- **Scheduled Verified Backups, Safe Restore & Data Export:** Online SQLite WAL backup snapshots with `manifest.json` SHA-256 verification (excluding `auth.json`, `worktrees/`, and `cache/`), Zip Slip–safe restore with pre-restore safety snapshot and Brain re-indexing, automatic retention pruning, portable personal data export (`nexus export`), and guarded Danger Zone reset.
+- **Full Appearance & Chat Preferences:** Dark Calm Obsidian default + low-glare Light and System themes, Comfortable/Compact density, 90%/100%/110% UI scale, Reduce Motion, Chat Composer defaults, and live-rebindable Global Quick Bar shortcut with automatic rollback.

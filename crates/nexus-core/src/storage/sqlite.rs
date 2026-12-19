@@ -398,6 +398,44 @@ impl Database {
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
     }
+
+    /// Creates a consistent online backup of the current database (including WAL frames)
+    /// into `dest` using SQLite's online backup API.
+    pub fn backup_to_path(&self, dest: &Path) -> Result<()> {
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| DbError::Io {
+                path: parent.into(),
+                source,
+            })?;
+        }
+        let mut dst_conn = Connection::open(dest)?;
+        let backup = rusqlite::backup::Backup::new(&self.conn, &mut dst_conn)?;
+        backup.step(-1)?;
+        Ok(())
+    }
+
+    /// Releases the underlying file handle by swapping to a transient in-memory connection.
+    /// Must be followed by [`Self::reopen_at`] after filesystem restore/reset completes.
+    pub fn close_for_swap(&mut self) -> Result<()> {
+        let placeholder = Connection::open_in_memory()?;
+        let old = std::mem::replace(&mut self.conn, placeholder);
+        let _ = old.close();
+        Ok(())
+    }
+
+    /// Reopens the SQLite database at `path` and ensures migrations are applied.
+    pub fn reopen_at(&mut self, path: &Path) -> Result<()> {
+        ensure_sqlite_vec_registered();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| DbError::Io {
+                path: parent.into(),
+                source,
+            })?;
+        }
+        let reopened = Self::init(Connection::open(path)?)?;
+        self.conn = reopened.conn;
+        Ok(())
+    }
 }
 fn ensure_cached_tokens_column(conn: &Connection) -> Result<()> {
     let mut stmt = conn.prepare("PRAGMA table_info(api_usage)")?;

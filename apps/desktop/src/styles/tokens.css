@@ -1,4 +1,5 @@
-:root {
+:root,
+[data-theme="dark"] {
   color-scheme: dark;
 
   --bg-canvas: #0B0E11;
@@ -25,6 +26,58 @@
 
   --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-code: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --density-pad: 1rem;
+  --density-gap: 0.75rem;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-canvas: #F8FAFC;
+  --bg-sidebar: #F1F5F9;
+  --bg-surface: #FFFFFF;
+  --bg-surface-elevated: #F1F5F9;
+
+  --border-subtle: #E2E8F0;
+  --border-strong: #CBD5E1;
+
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --text-muted: #64748B;
+
+  --accent-mint: #059669;
+  --accent-mint-text: #FFFFFF;
+  --accent-mint-bg: rgba(5, 150, 105, 0.10);
+
+  --status-amber: #D97706;
+  --status-amber-bg: rgba(217, 119, 6, 0.12);
+
+  --status-danger: #DC2626;
+  --status-danger-bg: rgba(220, 38, 38, 0.10);
+}
+
+[data-density="compact"] {
+  --density-pad: 0.65rem;
+  --density-gap: 0.5rem;
+}
+
+[data-density="compact"] main .p-5,
+[data-density="compact"] main .p-4 {
+  padding: var(--density-pad);
+}
+
+[data-density="compact"] main .space-y-6 > :not(:first-child) {
+  margin-top: 1rem;
+}
+
+[data-reduce-motion="true"] *,
+[data-reduce-motion="true"] *::before,
+[data-reduce-motion="true"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
 }
 
 @theme inline {

@@ -93,3 +93,13 @@ Read `docs/DESIGN.md` before changing desktop UI. Under `apps/desktop/src/`, kee
 - For Milestone 3, extend `features/tasks/` and `features/projects/`, add the external wizard in `features/agents/wizards/`, and compose Privacy and Runtime under `features/settings/`. Keep execution, grants, isolation and emergency-stop enforcement in core.
 
 Verify frontend changes with `pnpm --dir apps/desktop exec tsc --noEmit`, `pnpm --dir apps/desktop build` and `cargo check --workspace`. Check affected IPC flows and compare the rendered states when extracting shared controls.
+
+## 7. v0.5.0 Capabilities & Module Map
+
+- **Container Sandbox (`crates/nexus-core/src/orchestrator/sandbox.rs`):** Hardened Docker/Podman runner (`--cap-drop=ALL`, `--network=none`, `--read-only`, `:ro`/`:rw` worktree mounts) integrated with `ContainerRegistry`, `emergency_stop_all`, and `services/doctor.rs`.
+- **Remote Runtime (`crates/nexus-core/src/bridge/remote.rs`):** Authenticated HTTP/SSE client and `nexus serve` Axum worker enforcing `localOnlyRequests` and `nxr_*` token redaction.
+- **Asset Variants & Privacy Gate (`services/image_sanitizer.rs`, `services/artifact_service.rs`, `storage/artifact_repo.rs`):** Pure-Rust PNG/JPEG/WebP validation, EXIF stripping, multi-variant generation, `artifacts` lineage table, and Cloud Image Transfer Approval Gate.
+- **Scoped Approvals & Audit Log (`governance/scoped.rs`, `storage/scoped_approval_repo.rs`, `storage/audit_repo.rs`):** Bounded repeat-approval rules with hard guardrails (`deny`, `delete_file`, `send_email`, `delete_email`, `git push`, `localOnlyRequests`) and redacted paginated/exportable SQLite `audit_log`.
+- **Sprint/Backlog Tasks (`storage/task_repo.rs`, `services/task_service.rs`):** `sprints` table, 5-column Kanban lifecycle (`todo` → `in_progress` → `blocked` on approval → `in_review` → `done`/`accepted`).
+- **Backups, Safe Restore & Export (`storage/backup.rs`, `storage/cleanup.rs`):** Online SQLite WAL snapshots with `manifest.json` SHA-256 verification (excluding `auth.json`, `worktrees/`, `cache/`), Zip Slip–safe restore with pre-restore snapshot and Brain re-index, scheduled pruning via `scheduler/cron.rs`, portable export, and phrase-guarded Danger Zone wipe (`DELETE NEXUS DATA`).
+- **Appearance & Preferences (`styles/tokens.css`, `lib/preferences.ts`, `features/settings/components/PreferencesView.tsx`):** `Dark` / `Light` / `System` themes, density, UI scale (`0.9` / `1.0` / `1.1`), `reduceMotion`, chat composer defaults, and rollback-safe Quick Bar shortcut rebinding.

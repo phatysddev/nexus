@@ -1,4 +1,4 @@
-# NEXUS (v0.4.0)
+# NEXUS (v0.5.0)
 
 **NEXUS** is an open-source, local-first **Personal AI Operating System & Universal Agent Control Plane** built with **Tauri 2 (100% Rust Backend + Tokio + Local Axum Bridge + React/TypeScript UI)** and a headless terminal client (`nexus-cli`) for macOS, Ubuntu (Linux), and Windows.
 
@@ -17,7 +17,8 @@ Designed for local data sovereignty and governed autonomy, NEXUS stores your mem
 4. **Proactive AI, Calendar Sync & Global Quick Bar:** Always-on System Tray daemon with Cron schedules, Google Calendar `Up next` sync, Quiet Hours (`23:00–07:00`) notifications, `CommandOrControl+Shift+Space` Global Quick Bar, and `Cmd/Ctrl + K` in-app Command Palette.
 5. **Local-Only Privacy & Governed Autonomy (`Settings / Privacy & Runtime`):** Dedicated **Ollama** local-only inference mode (blocks outbound cloud calls), `Manual` / `Adaptive` / `Autonomous` modes, `Allowed` / `Ask` / `Denied` action matrix, monthly USD budget caps (`$40` OpenAI / `$10` Gemini), a localhost-only (`127.0.0.1`) bearer-authenticated Axum bridge, and a global **Emergency Stop** button.
 6. **Headless Terminal Client (`apps/cli` — `nexus`):** Scriptable `--json` CLI sharing `NexusRuntime`, `config.jsonc`, `auth.json`, SQLite, Personal Brain, and the Approval Gate with zero `tauri` dependency.
-7. **Data Sovereignty (`Settings / Storage & Backup`):** Plaintext XDG config (`config.jsonc`, `auth.json` with `0600` Unix permissions), `schema.json` autocomplete, segmented disk usage diagnostics, and ZIP backups that **explicitly exclude `auth.json`**.
+7. **Data Sovereignty (`Settings / Storage & Backup`):** Plaintext XDG config (`config.jsonc`, `auth.json` with `0600` Unix permissions), `schema.json` autocomplete, segmented disk usage diagnostics, scheduled SHA-256 verified backups with safe restore (explicitly excluding `auth.json`, `worktrees/`, and `cache/`), portable personal data export, and guarded Danger Zone reset.
+8. **v0.5.0 Control Plane Upgrades:** Hardened Docker/Podman container sandboxing, headless remote worker mode (`nexus serve`), Generative `Asset Variants` with EXIF stripping & Cloud Image Transfer Privacy Gate, Scoped Approvals with hard guardrails, filterable redacted Audit Log (JSON/CSV), 5-column Sprint/Backlog Tasks board, and full Appearance/Density/Scale/Motion preferences (`Dark` / `Light` / `System`).
 
 ---
 
@@ -25,7 +26,7 @@ Designed for local data sovereignty and governed autonomy, NEXUS stores your mem
 
 ```text
 nexus/
-├── Cargo.toml                  # Rust Workspace Root (v0.4.0)
+├── Cargo.toml                  # Rust Workspace Root (v0.5.0)
 ├── schema.json                 # Auto-generated JSON Schema for config.jsonc
 ├── .github/workflows/          # Cross-platform CI & Draft Release workflows
 ├── docs/
@@ -92,6 +93,19 @@ nexus approvals deny 1
 
 # Trigger Global Emergency Stop (notifies active local bridge if running)
 nexus stop
+
+# v0.5.0: Sandbox, Remote Worker, Asset Variants, Scopes, Audit, Tasks & Backups
+nexus sandbox check --json
+nexus serve --host 127.0.0.1 --port 7420
+nexus generate "Isometric pixel campfire" --agent pixel-gen-style --variants 4 --json
+nexus approvals scopes list --json
+nexus audit list --limit 50 --json
+nexus audit export --format csv --out audit.csv
+nexus tasks list --status blocked --json
+nexus backup create --json
+nexus backup list --json
+nexus backup restore ./backups/nexus-backup.zip --yes
+nexus export --out ./nexus-export.zip
 ```
 
 ---

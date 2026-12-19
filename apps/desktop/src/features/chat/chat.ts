@@ -61,6 +61,9 @@ export interface ChatViewProps {
   routing?: RoutingConfig | null;
   privacy?: PrivacyConfig | null;
   temporaryChat: boolean;
+  enterToSend?: boolean;
+  expandSummaryByDefault?: boolean;
+  newChatNonce?: number;
   initialDraft?: string | null;
   onConsumeInitialDraft?: () => void;
   onAfterSend: () => Promise<void>;

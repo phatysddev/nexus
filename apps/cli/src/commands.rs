@@ -18,9 +18,9 @@ use nexus_core::services::{
 use serde_json::{Value, json};
 
 use crate::cli::{
-    AgentsCommand, ApprovalsCommand, AuditCommand, AuthCommand, BrainCommand, BrainScopeArg,
-    ChatArgs, Command, FidelityArg, GenerateArgs, SandboxCommand, ScopesCommand, ServeArgs,
-    TasksCommand, WorktreeStrategyArg,
+    AgentsCommand, ApprovalsCommand, AuditCommand, AuthCommand, BackupCommand, BrainCommand,
+    BrainScopeArg, ChatArgs, Command, ExportArgs, FidelityArg, GenerateArgs, SandboxCommand,
+    ScopesCommand, ServeArgs, TasksCommand, WorktreeStrategyArg,
 };
 use crate::output::{print_json, print_redacted};
 
@@ -91,6 +91,14 @@ pub async fn dispatch(
                 status,
             } => run_tasks_list(runtime, project, sprint, status, as_json),
         },
+        Command::Backup(args) => match args.command {
+            BackupCommand::Create { out } => run_backup_create(runtime, out, as_json),
+            BackupCommand::List => run_backup_list(runtime, as_json),
+            BackupCommand::Restore { archive_path, yes } => {
+                run_backup_restore(runtime, archive_path, yes, as_json).await
+            }
+        },
+        Command::Export(args) => run_export(runtime, args, as_json),
     }
 }
 
@@ -1035,6 +1043,91 @@ fn run_tasks_list(
             t.due_date.as_deref().unwrap_or("-")
         ));
     }
+    Ok(())
+}
+
+fn run_backup_create(
+    runtime: &NexusRuntime,
+    out: Option<String>,
+    as_json: bool,
+) -> Result<(), String> {
+    let dest = out
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    let res = runtime.create_backup_at(dest).map_err(|e| e.to_string())?;
+    if as_json {
+        return print_json(&json!(res));
+    }
+    print_redacted(&format!(
+        "Created verified backup {} ({} files, {} bytes; auth.json excluded).",
+        res.archive_path, res.files_included, res.bytes
+    ));
+    Ok(())
+}
+
+fn run_backup_list(runtime: &NexusRuntime, as_json: bool) -> Result<(), String> {
+    let backups = runtime.list_backups().map_err(|e| e.to_string())?;
+    if as_json {
+        return print_json(&json!({ "backups": backups }));
+    }
+    if backups.is_empty() {
+        print_redacted("No backups found.");
+        return Ok(());
+    }
+    for b in &backups {
+        print_redacted(&format!(
+            "  {} [v{}] {} files, {} bytes ({})",
+            b.filename,
+            b.nexus_version.as_deref().unwrap_or("?"),
+            b.files_included,
+            b.bytes,
+            b.created_at
+        ));
+    }
+    Ok(())
+}
+
+async fn run_backup_restore(
+    runtime: &NexusRuntime,
+    archive_path: String,
+    yes: bool,
+    as_json: bool,
+) -> Result<(), String> {
+    if !yes {
+        return Err(
+            "refusing to restore without --yes (restore overwrites local config.jsonc, brain/, agents/, and nexus.db while preserving auth.json)".into(),
+        );
+    }
+    let res = runtime
+        .restore_backup(archive_path)
+        .await
+        .map_err(|e| e.to_string())?;
+    if as_json {
+        return print_json(&json!(res));
+    }
+    print_redacted(&format!(
+        "Restored {} item(s) from {}. Safety snapshot saved to {}. auth.json preserved={}.",
+        res.files_restored,
+        res.archive_path,
+        res.safety_snapshot_path,
+        res.preserved_auth_json
+    ));
+    Ok(())
+}
+
+fn run_export(runtime: &NexusRuntime, args: ExportArgs, as_json: bool) -> Result<(), String> {
+    let res = runtime
+        .export_personal_data(Some(args.out))
+        .map_err(|e| e.to_string())?;
+    if as_json {
+        return print_json(&json!(res));
+    }
+    print_redacted(&format!(
+        "Exported {} portable item(s) ({} bytes) to {}. Zero credentials included.",
+        res.files_included, res.bytes, res.archive_path
+    ));
     Ok(())
 }
 

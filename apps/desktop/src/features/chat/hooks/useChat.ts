@@ -26,6 +26,9 @@ export function useChat({
   routing,
   privacy,
   temporaryChat,
+  enterToSend = true,
+  expandSummaryByDefault = false,
+  newChatNonce = 0,
   initialDraft,
   onConsumeInitialDraft,
   onAfterSend,
@@ -429,7 +432,12 @@ export function useChat({
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (enterToSend) {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        void submitPrompt(draft);
+      }
+    } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       void submitPrompt(draft);
     }
@@ -441,8 +449,17 @@ export function useChat({
     setError(null);
   }
 
+  const lastNonceRef = useRef(newChatNonce);
+  useEffect(() => {
+    if (newChatNonce !== lastNonceRef.current) {
+      lastNonceRef.current = newChatNonce;
+      handleNewChat();
+    }
+  }, [newChatNonce]);
+
   return {
     selectedAgent, onSelectAgent, models, routing, localOnlyActive, temporaryChat,
+    expandSummaryByDefault, enterToSend,
     onOpenApprovals, onOpenTasks, messages, setDraft, draft,
     attachedImages, handleAttachFiles, handleRemoveAttachment,
     handleUseVariantAsReference, handleGenerateMoreVariants, handleExportArtifact,

@@ -12,6 +12,15 @@
       ],
       "default": "./schema.json"
     },
+    "backup": {
+      "description": "Scheduled local backup & retention policy configuration.",
+      "$ref": "#/$defs/BackupConfig",
+      "default": {
+        "autoEnabled": false,
+        "frequency": "weekly",
+        "retentionCount": 5
+      }
+    },
     "budget": {
       "description": "Monthly budget caps and thresholds.",
       "$ref": "#/$defs/BudgetConfig",
@@ -186,7 +195,14 @@
       "description": "Desktop UI & Global Quick Bar preferences.",
       "$ref": "#/$defs/PreferencesConfig",
       "default": {
-        "quickBarShortcut": "CommandOrControl+Shift+Space"
+        "chatEnterToSend": true,
+        "chatExpandSummaryByDefault": false,
+        "defaultTemporaryChat": false,
+        "density": "comfortable",
+        "quickBarShortcut": "CommandOrControl+Shift+Space",
+        "reduceMotion": false,
+        "scale": 1.0,
+        "theme": "dark"
       }
     },
     "privacy": {
@@ -291,6 +307,46 @@
         "autonomous"
       ]
     },
+    "BackupConfig": {
+      "description": "Scheduled local backup & retention configuration (`backup` in `config.jsonc`).",
+      "type": "object",
+      "properties": {
+        "autoEnabled": {
+          "description": "Enable automatic scheduled local backups via ProactiveScheduler.",
+          "type": "boolean",
+          "default": false
+        },
+        "directory": {
+          "description": "Optional custom backup directory (defaults to `<xdg_config_dir>/backups`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "frequency": {
+          "description": "Backup cadence (`daily` or `weekly`).",
+          "$ref": "#/$defs/BackupFrequency",
+          "default": "weekly"
+        },
+        "retentionCount": {
+          "description": "Number of newest archives to keep (clamped `1..=30`).",
+          "type": "integer",
+          "format": "uint8",
+          "default": 5,
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "BackupFrequency": {
+      "description": "Automatic scheduled backup cadence.",
+      "type": "string",
+      "enum": [
+        "daily",
+        "weekly"
+      ]
+    },
     "BudgetConfig": {
       "type": "object",
       "properties": {
@@ -327,6 +383,14 @@
       "enum": [
         "docker",
         "podman"
+      ]
+    },
+    "DensityPreference": {
+      "description": "Interface spacing density preference for desktop UI.",
+      "type": "string",
+      "enum": [
+        "comfortable",
+        "compact"
       ]
     },
     "EmbeddingProvider": {
@@ -705,12 +769,42 @@
       "additionalProperties": false
     },
     "PreferencesConfig": {
-      "description": "Desktop preferences including configurable Global Quick Bar shortcut.",
+      "description": "Desktop preferences including appearance, chat UX, and Global Quick Bar shortcut.",
       "type": "object",
       "properties": {
+        "chatEnterToSend": {
+          "type": "boolean",
+          "default": true
+        },
+        "chatExpandSummaryByDefault": {
+          "type": "boolean",
+          "default": false
+        },
+        "defaultTemporaryChat": {
+          "type": "boolean",
+          "default": false
+        },
+        "density": {
+          "$ref": "#/$defs/DensityPreference",
+          "default": "comfortable"
+        },
         "quickBarShortcut": {
           "type": "string",
           "default": "CommandOrControl+Shift+Space"
+        },
+        "reduceMotion": {
+          "type": "boolean",
+          "default": false
+        },
+        "scale": {
+          "description": "Root UI font scale (`0.9`, `1.0`, or `1.1`).",
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "theme": {
+          "$ref": "#/$defs/ThemePreference",
+          "default": "dark"
         }
       },
       "additionalProperties": false
@@ -1021,6 +1115,15 @@
         }
       },
       "additionalProperties": false
+    },
+    "ThemePreference": {
+      "description": "Appearance theme preference for desktop UI.",
+      "type": "string",
+      "enum": [
+        "dark",
+        "light",
+        "system"
+      ]
     },
     "ToolPermission": {
       "description": "Per-tool execution permission policy for an MCP server.",

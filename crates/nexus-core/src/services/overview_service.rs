@@ -41,7 +41,20 @@ impl NexusRuntime {
         let summary: String;
         let mut pending_created: Vec<ApprovalRecord> = Vec::new();
 
-        if let Some(ref ag) = agent {
+        if job.id == "nexus-auto-backup" {
+            match self.create_scheduled_backup() {
+                Ok((backup, pruned)) => {
+                    summary = format!(
+                        "Scheduled backup saved ({} files, {} bytes; pruned {} old archive(s))",
+                        backup.files_included, backup.bytes, pruned
+                    );
+                }
+                Err(err) => {
+                    status = "failed".into();
+                    summary = err_str(err);
+                }
+            }
+        } else if let Some(ref ag) = agent {
             let provider = ag
                 .meta
                 .provider

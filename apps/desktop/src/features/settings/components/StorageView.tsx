@@ -1,9 +1,34 @@
 import { useCallback, useEffect, useState } from "react";
-import { Archive, FolderOpen, Trash2 } from "lucide-react";
+import { FolderOpen } from "lucide-react";
 import { Button, Card } from "../../../components/ui";
-import type { StorageBreakdown } from "../../../types";
-import { clearCache, createBackup, getStorageBreakdown } from "../api";
+import type {
+  BackupConfig,
+  BackupInfo,
+  BackupInspection,
+  StorageBreakdown,
+} from "../../../types";
+import {
+  clearCache,
+  createBackup,
+  deleteAllLocalData,
+  exportPersonalData,
+  getBackupSettings,
+  getStorageBreakdown,
+  inspectBackup,
+  listBackups,
+  restoreBackup,
+  updateBackupSettings,
+} from "../api";
 import { type SettingsModel } from "../hooks/useSettings";
+import { BackupCard } from "./BackupCard";
+import { DangerZoneCard } from "./DangerZoneCard";
+import { RestoreModal } from "./RestoreModal";
+
+const DEFAULT_BACKUP_CFG: BackupConfig = {
+  autoEnabled: false,
+  frequency: "weekly",
+  retentionCount: 5,
+};
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -14,6 +39,9 @@ function formatBytes(bytes: number): string {
 export function StorageView({ model }: { model: SettingsModel }) {
   const { providersStatus, inTauri, handleOpenConfigFolder } = model;
   const [breakdown, setBreakdown] = useState<StorageBreakdown | null>(null);
+  const [backupCfg, setBackupCfg] = useState<BackupConfig>(DEFAULT_BACKUP_CFG);
+  const [backups, setBackups] = useState<BackupInfo[]>([]);
+  const [inspection, setInspection] = useState<BackupInspection | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -21,7 +49,14 @@ export function StorageView({ model }: { model: SettingsModel }) {
   const refresh = useCallback(async () => {
     if (!inTauri) return;
     try {
-      setBreakdown(await getStorageBreakdown());
+      const [bd, cfg, list] = await Promise.all([
+        getStorageBreakdown(),
+        getBackupSettings(),
+        listBackups(),
+      ]);
+      setBreakdown(bd);
+      setBackupCfg(cfg);
+      setBackups(list);
     } catch (e) {
       setError(String(e));
     }
@@ -31,17 +66,13 @@ export function StorageView({ model }: { model: SettingsModel }) {
     void refresh();
   }, [refresh]);
 
-  async function handleBackup() {
+  async function runTask(fn: () => Promise<void>) {
     if (!inTauri) return;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const res = await createBackup();
-      setNotice(
-        `Backup created (${res.filesIncluded} files, ${formatBytes(res.bytes)}): ${res.archivePath} — auth.json excluded.`,
-      );
-      await refresh();
+      await fn();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -49,23 +80,65 @@ export function StorageView({ model }: { model: SettingsModel }) {
     }
   }
 
-  async function handleClearCache() {
-    if (!inTauri) return;
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
+  const handleConfigChange = (patch: Partial<BackupConfig>) =>
+    void runTask(async () => {
+      const next = await updateBackupSettings({ ...backupCfg, ...patch });
+      setBackupCfg(next);
+      setNotice("Backup schedule updated.");
+    });
+
+  const handleCreateBackup = () =>
+    void runTask(async () => {
+      const res = await createBackup();
+      setNotice(
+        `Verified backup created (${res.filesIncluded} files, ${formatBytes(res.bytes)}): ${res.archivePath}`,
+      );
+      await refresh();
+    });
+
+  const handleInspectForRestore = (archivePath: string) =>
+    void runTask(async () => {
+      setInspection(await inspectBackup(archivePath));
+    });
+
+  const handleConfirmRestore = () => {
+    if (!inspection) return;
+    void runTask(async () => {
+      const res = await restoreBackup(inspection.archivePath);
+      setInspection(null);
+      setNotice(
+        `Restored ${res.filesRestored} item(s). Safety snapshot saved; auth.json preserved; ${res.reindexedChunks} Brain chunk(s) indexed.`,
+      );
+      await refresh();
+    });
+  };
+
+  const handleExport = () =>
+    void runTask(async () => {
+      const res = await exportPersonalData();
+      setNotice(
+        `Exported ${res.filesIncluded} item(s) (${formatBytes(res.bytes)}) to ${res.archivePath} — zero credentials.`,
+      );
+    });
+
+  const handleClearCache = () =>
+    void runTask(async () => {
       const res = await clearCache();
       setNotice(
         `Cleared ${res.removedFiles} cache file(s) (${formatBytes(res.freedBytes)} freed).`,
       );
       await refresh();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
+    });
+
+  const handleDeleteAll = async (phrase: string) => {
+    await runTask(async () => {
+      const res = await deleteAllLocalData(phrase);
+      setNotice(
+        `Reset complete: removed ${res.removedEntries} item(s) inside ${res.configDir}.`,
+      );
+      await refresh();
+    });
+  };
 
   const total = Math.max(breakdown?.totalBytes ?? 0, 1);
   const segments = [
@@ -105,7 +178,6 @@ export function StorageView({ model }: { model: SettingsModel }) {
               </span>
             </p>
           </div>
-
           <Button
             variant="outlinedAction"
             disabled={!inTauri}
@@ -134,51 +206,38 @@ export function StorageView({ model }: { model: SettingsModel }) {
                 <span className={`h-2 w-2 rounded-full ${seg.color}`} />
                 <span className="truncate">{seg.label}</span>
               </div>
-              <div className="mt-1 font-mono text-primary">
-                {formatBytes(seg.bytes)}
-              </div>
+              <div className="mt-1 font-mono text-primary">{formatBytes(seg.bytes)}</div>
             </div>
           ))}
         </div>
       </Card>
 
-      <Card>
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="text-sm font-medium text-primary">
-              Backup &amp; Cache Maintenance
-            </h2>
-            <p className="mt-1 text-xs text-secondary">
-              Zips <code className="font-mono text-primary">config.jsonc</code>,{" "}
-              <code className="font-mono text-primary">brain/</code>,{" "}
-              <code className="font-mono text-primary">agents/</code>, and{" "}
-              <code className="font-mono text-primary">nexus.db</code>.{" "}
-              <span className="text-mint">Explicitly excludes auth.json.</span>
-            </p>
-          </div>
+      <BackupCard
+        inTauri={inTauri}
+        busy={busy}
+        config={backupCfg}
+        backups={backups}
+        onConfigChange={handleConfigChange}
+        onCreateBackup={handleCreateBackup}
+        onInspectForRestore={handleInspectForRestore}
+        onExportData={handleExport}
+      />
 
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="secondary"
-              disabled={!inTauri || busy}
-              onClick={() => void handleClearCache()}
-            >
-              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span>Clear temporary cache</span>
-            </Button>
-            <Button
-              variant="primarySmall"
-              disabled={!inTauri || busy}
-              onClick={() => void handleBackup()}
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <Archive className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span>Create backup now</span>
-              </span>
-            </Button>
-          </div>
-        </div>
-      </Card>
+      <DangerZoneCard
+        inTauri={inTauri}
+        busy={busy}
+        onClearCache={handleClearCache}
+        onDeleteAll={handleDeleteAll}
+      />
+
+      {inspection && (
+        <RestoreModal
+          inspection={inspection}
+          restoring={busy}
+          onCancel={() => setInspection(null)}
+          onConfirm={handleConfirmRestore}
+        />
+      )}
     </div>
   );
 }

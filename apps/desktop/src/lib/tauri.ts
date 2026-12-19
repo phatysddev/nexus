@@ -59,21 +59,28 @@ import type {
 import type { JobRunRecord, OverviewSummary } from "../types/overview";
 import type { Project, SaveProjectInput, WorkspaceAccess } from "../types/project";
 import type {
+  BackupConfig,
+  BackupInfo,
+  BackupInspection,
   BackupResult,
   BudgetStatus,
   CacheClearResult,
   ConfigureProviderInput,
+  DeleteLocalDataResult,
   DoctorReport,
   EmergencyStopReport,
+  ExportPersonalDataResult,
   NotificationsConfig,
   NotificationTestResult,
   OllamaModelsResult,
+  PreferencesConfig,
   PrivacySettings,
   ProvidersStatus,
   ProviderTestResult,
   QuickBarHandoff,
   RemoteRuntimeSummary,
   RemoteRuntimeTestResult,
+  RestoreResult,
   RuntimeConfig,
   RuntimeLogEntry,
   RuntimeStatus,
@@ -260,7 +267,17 @@ interface Commands {
     { route: string; prompt: string | null; agent: string | null }
   >;
   get_storage_breakdown: Command<StorageBreakdown>;
-  create_backup: Command<BackupResult>;
+  create_backup: Command<BackupResult, { destPath?: string | null }>;
+  list_backups: Command<BackupInfo[]>;
+  inspect_backup: Command<BackupInspection, { archivePath: string }>;
+  restore_backup: Command<RestoreResult, { archivePath: string }>;
+  export_personal_data: Command<ExportPersonalDataResult, { destPath?: string | null }>;
+  get_backup_settings: Command<BackupConfig>;
+  update_backup_settings: Command<BackupConfig, { input: BackupConfig }>;
+  get_preferences: Command<PreferencesConfig>;
+  update_preferences: Command<PreferencesConfig, { input: PreferencesConfig }>;
+  update_quickbar_shortcut: Command<PreferencesConfig, { shortcut: string }>;
+  delete_all_local_data: Command<DeleteLocalDataResult, { confirmPhrase: string }>;
   clear_cache: Command<CacheClearResult>;
   get_system_info: Command<SystemInfo>;
   get_update_settings: Command<UpdateConfig>;
@@ -792,8 +809,58 @@ export async function getStorageBreakdown(): Promise<StorageBreakdown> {
   return invoke("get_storage_breakdown");
 }
 
-export async function createBackup(): Promise<BackupResult> {
-  return invoke("create_backup");
+export async function createBackup(destPath?: string | null): Promise<BackupResult> {
+  return invoke("create_backup", { destPath: destPath ?? null });
+}
+
+export async function listBackups(): Promise<BackupInfo[]> {
+  return invoke("list_backups");
+}
+
+export async function inspectBackup(archivePath: string): Promise<BackupInspection> {
+  return invoke("inspect_backup", { archivePath });
+}
+
+export async function restoreBackup(archivePath: string): Promise<RestoreResult> {
+  return invoke("restore_backup", { archivePath });
+}
+
+export async function exportPersonalData(
+  destPath?: string | null,
+): Promise<ExportPersonalDataResult> {
+  return invoke("export_personal_data", { destPath: destPath ?? null });
+}
+
+export async function getBackupSettings(): Promise<BackupConfig> {
+  return invoke("get_backup_settings");
+}
+
+export async function updateBackupSettings(
+  input: BackupConfig,
+): Promise<BackupConfig> {
+  return invoke("update_backup_settings", { input });
+}
+
+export async function getPreferences(): Promise<PreferencesConfig> {
+  return invoke("get_preferences");
+}
+
+export async function updatePreferences(
+  input: PreferencesConfig,
+): Promise<PreferencesConfig> {
+  return invoke("update_preferences", { input });
+}
+
+export async function updateQuickbarShortcut(
+  shortcut: string,
+): Promise<PreferencesConfig> {
+  return invoke("update_quickbar_shortcut", { shortcut });
+}
+
+export async function deleteAllLocalData(
+  confirmPhrase: string,
+): Promise<DeleteLocalDataResult> {
+  return invoke("delete_all_local_data", { confirmPhrase });
 }
 
 export async function clearCache(): Promise<CacheClearResult> {

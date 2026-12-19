@@ -10,7 +10,13 @@ const MATCH_MODE_LABEL: Record<BrainMatchMode, string> = {
   keyword: "Keyword",
 };
 
-export function ExecutionSummary({ msg }: { msg: UiMessage }) {
+export function ExecutionSummary({
+  msg,
+  defaultOpen = false,
+}: {
+  msg: UiMessage;
+  defaultOpen?: boolean;
+}) {
   const [expandedCitationIdx, setExpandedCitationIdx] = useState<number | null>(
     null,
   );
@@ -18,7 +24,10 @@ export function ExecutionSummary({ msg }: { msg: UiMessage }) {
     ? `${msg.model ?? "-"} → ${msg.imageModel}`
     : (msg.model ?? "-");
   return (
-    <details className="group mt-3 border-t border-border-subtle pt-2.5 text-[11px] text-secondary">
+    <details
+      open={defaultOpen}
+      className="group mt-3 border-t border-border-subtle pt-2.5 text-[11px] text-secondary"
+    >
       <summary className="flex cursor-pointer list-none items-center gap-1.5 select-none text-muted hover:text-secondary">
         <ChevronRight
           className="h-3.5 w-3.5 transition-transform group-open:rotate-90"

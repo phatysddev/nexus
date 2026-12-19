@@ -213,6 +213,20 @@ pub fn collect_scheduled_jobs(config: &NexusConfig, agents: &[Agent]) -> Vec<Sch
             });
         }
     }
+    if config.backup.auto_enabled && !jobs.iter().any(|j| j.id == "nexus-auto-backup") {
+        let cron = match config.backup.frequency {
+            crate::config::BackupFrequency::Daily => "0 3 * * *",
+            crate::config::BackupFrequency::Weekly => "0 3 * * 0",
+        };
+        jobs.push(ScheduledJobConfig {
+            id: "nexus-auto-backup".into(),
+            label: "Automatic Local Backup".into(),
+            agent_id: "nexus-system".into(),
+            cron: cron.into(),
+            prompt: "Run scheduled verified local backup and prune old archives.".into(),
+            enabled: true,
+        });
+    }
     jobs
 }
 

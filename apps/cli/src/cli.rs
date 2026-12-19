@@ -45,6 +45,43 @@ pub enum Command {
     Audit(AuditArgs),
     /// List tasks filtered by project, sprint, or status
     Tasks(TasksArgs),
+    /// Create, list, or restore verified local NEXUS backups
+    Backup(BackupArgs),
+    /// Export portable, human-readable personal data (zero credentials)
+    Export(ExportArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct BackupArgs {
+    #[command(subcommand)]
+    pub command: BackupCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BackupCommand {
+    /// Create a verified local backup archive (excludes auth.json)
+    Create {
+        /// Optional output archive path
+        #[arg(long)]
+        out: Option<String>,
+    },
+    /// List available local backup archives
+    List,
+    /// Safely inspect, snapshot, and restore a backup archive (preserves auth.json)
+    Restore {
+        /// Path to backup .zip archive
+        archive_path: String,
+        /// Required explicit confirmation flag to overwrite local Brain/Agents/DB
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct ExportArgs {
+    /// Output zip path for portable personal data export
+    #[arg(long)]
+    pub out: String,
 }
 
 #[derive(Debug, Args)]

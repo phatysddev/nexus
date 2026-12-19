@@ -10,7 +10,7 @@ import { MarkdownMessage } from "./MarkdownMessage";
 
 export function MessageStream({ model }: { model: ChatModel }) {
   const {
-    temporaryChat, messages, sending, endRef,
+    temporaryChat, expandSummaryByDefault, messages, sending, endRef,
     activeAgent, headerImageModel, starterPrompt, submitPrompt,
   } = model;
   return (
@@ -128,7 +128,7 @@ export function MessageStream({ model }: { model: ChatModel }) {
                   <ImageArtifactCard model={model} msg={msg} />
 
                   {/* Collapsible Agent execution summary */}
-                  <ExecutionSummary msg={msg} />
+                  <ExecutionSummary msg={msg} defaultOpen={expandSummaryByDefault} />
                 </div>
               </div>
             );

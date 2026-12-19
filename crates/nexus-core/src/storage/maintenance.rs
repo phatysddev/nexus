@@ -30,12 +30,7 @@ pub struct BackupResult {
     pub excluded_auth_json: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CacheClearResult {
-    pub removed_files: usize,
-    pub freed_bytes: u64,
-}
+pub use super::cleanup::{CacheClearResult, clear_temporary_cache};
 
 fn dir_size(path: &Path) -> u64 {
     if path.is_file() {
@@ -155,36 +150,7 @@ pub fn create_backup_zip(paths: &NexusPaths) -> std::io::Result<BackupResult> {
     })
 }
 
-/// Removes temporary files under `<root>/cache` and `<root>/logs` without deleting user data.
-pub fn clear_temporary_cache(paths: &NexusPaths) -> std::io::Result<CacheClearResult> {
-    let cache_dir = paths.root().join("cache");
-    if !cache_dir.is_dir() {
-        return Ok(CacheClearResult {
-            removed_files: 0,
-            freed_bytes: 0,
-        });
-    }
-    let mut removed_files = 0usize;
-    let mut freed_bytes = 0u64;
-    let mut stack = vec![cache_dir.clone()];
-    while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(&dir)? {
-            let p = entry?.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.is_file() {
-                let size = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-                fs::remove_file(&p)?;
-                removed_files += 1;
-                freed_bytes = freed_bytes.saturating_add(size);
-            }
-        }
-    }
-    Ok(CacheClearResult {
-        removed_files,
-        freed_bytes,
-    })
-}
+// `clear_temporary_cache` is re-exported from `super::cleanup`.
 
 #[cfg(test)]
 mod tests {

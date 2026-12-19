@@ -4,6 +4,7 @@ import {
   getBudgetStatus,
   getCoreVersion,
   getPendingApprovalCount,
+  getPreferences,
   getProvidersStatus,
   isTauriRuntime,
   listAgents,
@@ -11,7 +12,19 @@ import {
   listProjects,
   subscribe,
 } from "../lib/tauri";
-import type { AgentSummary, BudgetStatus, MemoryEntry, Project, ProvidersStatus } from "../types";
+import {
+  applyPreferencesToDocument,
+  DEFAULT_PREFERENCES,
+  watchSystemTheme,
+} from "../lib/preferences";
+import type {
+  AgentSummary,
+  BudgetStatus,
+  MemoryEntry,
+  PreferencesConfig,
+  Project,
+  ProvidersStatus,
+} from "../types";
 import { CommandPalette } from "./CommandPalette";
 import { MainRouter } from "./MainRouter";
 import type { RouteId, SettingsSection } from "./routes";
@@ -24,6 +37,8 @@ function AppShell() {
     useState<SettingsSection>("models");
   const [subBreadcrumb, setSubBreadcrumb] = useState<string | null>(null);
   const [temporaryChat, setTemporaryChat] = useState(false);
+  const [preferences, setPreferences] = useState<PreferencesConfig>(DEFAULT_PREFERENCES);
+  const [newChatNonce, setNewChatNonce] = useState(0);
   const [quickAskDraft, setQuickAskDraft] = useState<string | null>(null);
 
   const [coreVersion, setCoreVersion] = useState<string | null>(null);
@@ -105,8 +120,21 @@ function AppShell() {
   }, [inTauri]);
 
   useEffect(() => {
+    applyPreferencesToDocument(preferences);
+    if (preferences.theme !== "system") return;
+    return watchSystemTheme(() => applyPreferencesToDocument(preferences));
+  }, [preferences]);
+
+  useEffect(() => {
     if (!inTauri) return;
     void getCoreVersion().then(setCoreVersion).catch(() => {});
+    void getPreferences()
+      .then((prefs) => {
+        setPreferences(prefs);
+        setTemporaryChat(prefs.defaultTemporaryChat);
+        applyPreferencesToDocument(prefs);
+      })
+      .catch(() => {});
     void refreshAgents();
     void refreshMemories();
     void refreshProjects();
@@ -141,9 +169,20 @@ function AppShell() {
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === "k") {
         e.preventDefault();
         setPaletteOpen((prev) => !prev);
+      } else if (key === "n") {
+        e.preventDefault();
+        setSubBreadcrumb(null);
+        setNewChatNonce((n) => n + 1);
+        setActiveRoute("chat");
+      } else if (key === ",") {
+        e.preventDefault();
+        setSubBreadcrumb(null);
+        setActiveRoute("settings");
       }
     }
     window.addEventListener("keydown", onKeyDown);
@@ -197,6 +236,12 @@ function AppShell() {
           route={activeRoute}
           settingsSection={settingsSection}
           temporaryChat={temporaryChat}
+          preferences={preferences}
+          newChatNonce={newChatNonce}
+          onPreferencesUpdated={(next) => {
+            setPreferences(next);
+            applyPreferencesToDocument(next);
+          }}
           coreVersion={coreVersion}
           agents={agents}
           selectedAgent={selectedAgent}

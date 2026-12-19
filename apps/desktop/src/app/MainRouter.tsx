@@ -6,6 +6,7 @@ import type {
   AgentSummary,
   BudgetStatus,
   MemoryEntry,
+  PreferencesConfig,
   Project,
   ProvidersStatus,
 } from "../types";
@@ -21,6 +22,9 @@ interface MainRouterProps {
   route: RouteId;
   settingsSection: SettingsSection;
   temporaryChat: boolean;
+  preferences?: PreferencesConfig;
+  newChatNonce?: number;
+  onPreferencesUpdated?: (next: PreferencesConfig) => void;
   coreVersion?: string | null;
   agents: AgentSummary[];
   selectedAgent: string | null;
@@ -48,6 +52,9 @@ export function MainRouter({
   route,
   settingsSection,
   temporaryChat,
+  preferences,
+  newChatNonce,
+  onPreferencesUpdated,
   coreVersion,
   agents,
   selectedAgent,
@@ -94,6 +101,9 @@ export function MainRouter({
           routing={providersStatus?.routing ?? null}
           privacy={providersStatus?.privacy ?? null}
           temporaryChat={temporaryChat}
+          enterToSend={preferences?.chatEnterToSend ?? true}
+          expandSummaryByDefault={preferences?.chatExpandSummaryByDefault ?? false}
+          newChatNonce={newChatNonce ?? 0}
           initialDraft={quickAskDraft}
           onConsumeInitialDraft={onClearQuickAskDraft}
           onAfterSend={onRefreshTelemetry}
@@ -151,6 +161,8 @@ export function MainRouter({
           budget={budget}
           providersStatus={providersStatus}
           onRefreshTelemetry={onRefreshTelemetry}
+          preferences={preferences}
+          onPreferencesUpdated={onPreferencesUpdated}
         />
       )}
       </Suspense>

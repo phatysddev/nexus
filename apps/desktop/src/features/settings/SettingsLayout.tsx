@@ -118,7 +118,12 @@ export function SettingsLayout(props: SettingsLayoutProps) {
           )}
 
           {activeSection === "profile" && <ProfileView />}
-          {activeSection === "preferences" && <PreferencesView />}
+          {activeSection === "preferences" && (
+            <PreferencesView
+              preferences={props.preferences}
+              onPreferencesUpdated={props.onPreferencesUpdated}
+            />
+          )}
           {activeSection === "runtime" && <RuntimeView />}
         </div>
       </div>

@@ -281,3 +281,30 @@ fn cli_approvals_scopes_and_audit_list_json_work() {
     let tasks_json: Value = serde_json::from_str(&stdout_tasks).unwrap();
     assert!(tasks_json["tasks"].as_array().is_some());
 }
+
+#[test]
+fn cli_backup_create_list_and_export_json_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    let (ok, stdout, stderr) = run_nexus(root, &["backup", "create", "--json"]);
+    assert!(ok, "stderr: {stderr}");
+    let created: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(created["excludedAuthJson"], true);
+    assert!(std::path::Path::new(created["archivePath"].as_str().unwrap()).is_file());
+
+    let (ok_list, stdout_list, stderr_list) = run_nexus(root, &["backup", "list", "--json"]);
+    assert!(ok_list, "stderr: {stderr_list}");
+    let listed: Value = serde_json::from_str(&stdout_list).unwrap();
+    assert_eq!(listed["backups"].as_array().unwrap().len(), 1);
+
+    let export_out = dir.path().join("portable-export.zip");
+    let (ok_exp, stdout_exp, stderr_exp) = run_nexus(
+        root,
+        &["export", "--out", export_out.to_str().unwrap(), "--json"],
+    );
+    assert!(ok_exp, "stderr: {stderr_exp}");
+    let exp_json: Value = serde_json::from_str(&stdout_exp).unwrap();
+    assert!(exp_json["filesIncluded"].as_u64().unwrap() >= 5);
+    assert!(export_out.is_file());
+}

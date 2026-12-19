@@ -111,6 +111,9 @@ pub struct NexusConfig {
     /// Generative image & Asset Variants configuration.
     #[serde(default)]
     pub generative: GenerativeConfig,
+    /// Scheduled local backup & retention policy configuration.
+    #[serde(default)]
+    pub backup: BackupConfig,
 }
 
 impl Default for NexusConfig {
@@ -170,6 +173,7 @@ impl Default for NexusConfig {
             memory: MemoryConfig::default(),
             updates: UpdateConfig::default(),
             generative: GenerativeConfig::default(),
+            backup: BackupConfig::default(),
         }
     }
 }
@@ -212,6 +216,8 @@ impl NexusConfig {
             .entry("transferPrivateReferenceImages".into())
             .or_insert(ToolPermission::Ask);
         self.generative.default_variant_count = self.generative.default_variant_count.clamp(1, 6);
+        self.backup.retention_count = self.backup.retention_count.clamp(1, 30);
+        self.preferences.scale = normalize_ui_scale(self.preferences.scale);
     }
 
     /// Resolves the trimmed base URL for `provider`, falling back to built-in defaults.
@@ -632,10 +638,130 @@ fn default_quick_bar_shortcut() -> String {
     "CommandOrControl+Shift+Space".into()
 }
 
-/// Desktop preferences including configurable Global Quick Bar shortcut.
+fn default_ui_scale() -> f32 {
+    1.0
+}
+
+fn default_backup_retention_count() -> u8 {
+    5
+}
+
+pub fn normalize_ui_scale(raw: f32) -> f32 {
+    if !raw.is_finite() {
+        1.0
+    } else if raw <= 0.95 {
+        0.9
+    } else if raw >= 1.05 {
+        1.1
+    } else {
+        1.0
+    }
+}
+
+/// Appearance theme preference for desktop UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePreference {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+impl ThemePreference {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+            Self::System => "system",
+        }
+    }
+}
+
+/// Interface spacing density preference for desktop UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum DensityPreference {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+impl DensityPreference {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Comfortable => "comfortable",
+            Self::Compact => "compact",
+        }
+    }
+}
+
+/// Automatic scheduled backup cadence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum BackupFrequency {
+    Daily,
+    #[default]
+    Weekly,
+}
+
+impl BackupFrequency {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Daily => "daily",
+            Self::Weekly => "weekly",
+        }
+    }
+}
+
+/// Scheduled local backup & retention configuration (`backup` in `config.jsonc`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct BackupConfig {
+    /// Enable automatic scheduled local backups via ProactiveScheduler.
+    #[serde(default)]
+    pub auto_enabled: bool,
+    /// Backup cadence (`daily` or `weekly`).
+    #[serde(default)]
+    pub frequency: BackupFrequency,
+    /// Number of newest archives to keep (clamped `1..=30`).
+    #[serde(default = "default_backup_retention_count")]
+    pub retention_count: u8,
+    /// Optional custom backup directory (defaults to `<xdg_config_dir>/backups`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
+}
+
+impl Default for BackupConfig {
+    fn default() -> Self {
+        Self {
+            auto_enabled: false,
+            frequency: BackupFrequency::Weekly,
+            retention_count: default_backup_retention_count(),
+            directory: None,
+        }
+    }
+}
+
+/// Desktop preferences including appearance, chat UX, and Global Quick Bar shortcut.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct PreferencesConfig {
+    #[serde(default)]
+    pub theme: ThemePreference,
+    #[serde(default)]
+    pub density: DensityPreference,
+    /// Root UI font scale (`0.9`, `1.0`, or `1.1`).
+    #[serde(default = "default_ui_scale")]
+    pub scale: f32,
+    #[serde(default)]
+    pub reduce_motion: bool,
+    #[serde(default = "default_true")]
+    pub chat_enter_to_send: bool,
+    #[serde(default)]
+    pub chat_expand_summary_by_default: bool,
+    #[serde(default)]
+    pub default_temporary_chat: bool,
     #[serde(default = "default_quick_bar_shortcut")]
     pub quick_bar_shortcut: String,
 }
@@ -643,6 +769,13 @@ pub struct PreferencesConfig {
 impl Default for PreferencesConfig {
     fn default() -> Self {
         Self {
+            theme: ThemePreference::Dark,
+            density: DensityPreference::Comfortable,
+            scale: default_ui_scale(),
+            reduce_motion: false,
+            chat_enter_to_send: true,
+            chat_expand_summary_by_default: false,
+            default_temporary_chat: false,
             quick_bar_shortcut: default_quick_bar_shortcut(),
         }
     }

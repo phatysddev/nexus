@@ -35,7 +35,7 @@ export function AboutView({ model }: { model: SettingsModel }) {
     void getSystemInfo().then(setInfo).catch(() => {});
   }, []);
 
-  const version = info?.appVersion ?? coreVersion ?? "0.4.1";
+  const version = info?.appVersion ?? coreVersion ?? "0.5.0";
 
   async function handleOpenResource(url: string) {
     if (!isTauriRuntime()) return;

@@ -290,6 +290,74 @@ export interface BackupResult {
   excludedAuthJson: boolean;
 }
 
+export type BackupFrequency = "daily" | "weekly";
+
+export interface BackupConfig {
+  autoEnabled: boolean;
+  frequency: BackupFrequency;
+  retentionCount: number;
+  directory?: string | null;
+}
+
+export interface BackupManifestFile {
+  path: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+export interface BackupInfo {
+  archivePath: string;
+  filename: string;
+  createdAt: string;
+  nexusVersion: string | null;
+  bytes: number;
+  filesIncluded: number;
+}
+
+export interface BackupInspection {
+  archivePath: string;
+  nexusVersion: string;
+  createdAt: string;
+  totalBytes: number;
+  files: BackupManifestFile[];
+  validChecksums: boolean;
+  excludesAuthJson: boolean;
+}
+
+export interface RestoreResult {
+  archivePath: string;
+  filesRestored: number;
+  safetySnapshotPath: string;
+  preservedAuthJson: boolean;
+  reindexedChunks: number;
+}
+
+export interface ExportPersonalDataResult {
+  archivePath: string;
+  bytes: number;
+  filesIncluded: number;
+}
+
+export interface DeleteLocalDataResult {
+  removedEntries: number;
+  configDir: string;
+  resetComplete: boolean;
+}
+
+export type ThemePreference = "dark" | "light" | "system";
+export type DensityPreference = "comfortable" | "compact";
+
+export interface PreferencesConfig {
+  theme: ThemePreference;
+  density: DensityPreference;
+  scale: number;
+  reduceMotion: boolean;
+  chatEnterToSend: boolean;
+  chatExpandSummaryByDefault: boolean;
+  defaultTemporaryChat: boolean;
+  quickBarShortcut: string;
+}
+
 export interface CacheClearResult {
   removedFiles: number;
   freedBytes: number;

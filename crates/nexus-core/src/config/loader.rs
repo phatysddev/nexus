@@ -836,6 +836,30 @@ pub fn update_update_settings_in_file(
     update_config_sections_with_env(path, &[("updates", upd_val)], &|k| std::env::var(k).ok())
 }
 
+/// Updates `backup` in `config.jsonc` while preserving `{env:...}` placeholders.
+pub fn update_backup_settings_in_file(
+    path: &Path,
+    backup: &BackupConfig,
+) -> Result<NexusConfig> {
+    let val = serde_json::to_value(backup).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    update_config_sections_with_env(path, &[("backup", val)], &|k| std::env::var(k).ok())
+}
+
+/// Updates `preferences` in `config.jsonc` while preserving `{env:...}` placeholders.
+pub fn update_preferences_in_file(
+    path: &Path,
+    preferences: &PreferencesConfig,
+) -> Result<NexusConfig> {
+    let val = serde_json::to_value(preferences).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    update_config_sections_with_env(path, &[("preferences", val)], &|k| std::env::var(k).ok())
+}
+
 /// Updates `orchestrator.adapters.<adapter_id>` in `config.jsonc` while preserving `{env:...}` placeholders.
 pub fn update_external_adapter_config_in_file(
     path: &Path,

@@ -1,7 +1,11 @@
 use super::*;
 use crate::state::PendingUpdate;
-use nexus_core::config::{UpdateChannel, UpdateConfig};
+use nexus_core::config::{BackupConfig, PreferencesConfig, UpdateChannel, UpdateConfig};
 use nexus_core::services::doctor::{DiagnosticCheck, DiagnosticStatus, DoctorReport};
+use nexus_core::storage::backup::{
+    BackupInfo, BackupInspection, ExportPersonalDataResult, RestoreResult,
+};
+use nexus_core::storage::cleanup::DeleteLocalDataResult;
 use nexus_core::storage::maintenance::{BackupResult, CacheClearResult, StorageBreakdown};
 use serde::Serialize;
 use tauri::{Emitter, Manager};
@@ -133,8 +137,113 @@ pub fn get_storage_breakdown(state: State<'_, AppState>) -> Result<StorageBreakd
 }
 
 #[tauri::command]
-pub fn create_backup(state: State<'_, AppState>) -> Result<BackupResult, String> {
-    state.0.create_backup().map_err(ipc_error)
+pub fn create_backup(
+    state: State<'_, AppState>,
+    dest_path: Option<String>,
+) -> Result<BackupResult, String> {
+    let dest = dest_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    state.0.create_backup_at(dest).map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn list_backups(state: State<'_, AppState>) -> Result<Vec<BackupInfo>, String> {
+    state.0.list_backups().map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn inspect_backup(
+    state: State<'_, AppState>,
+    archive_path: String,
+) -> Result<BackupInspection, String> {
+    state.0.inspect_backup(archive_path).map_err(ipc_error)
+}
+
+#[tauri::command]
+pub async fn restore_backup(
+    state: State<'_, AppState>,
+    archive_path: String,
+) -> Result<RestoreResult, String> {
+    state.0.restore_backup(archive_path).await.map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn export_personal_data(
+    state: State<'_, AppState>,
+    dest_path: Option<String>,
+) -> Result<ExportPersonalDataResult, String> {
+    state.0.export_personal_data(dest_path).map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn get_backup_settings(state: State<'_, AppState>) -> BackupConfig {
+    state.0.get_backup_settings()
+}
+
+#[tauri::command]
+pub fn update_backup_settings(
+    state: State<'_, AppState>,
+    input: BackupConfig,
+) -> Result<BackupConfig, String> {
+    state.0.update_backup_settings(input).map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn get_preferences(state: State<'_, AppState>) -> PreferencesConfig {
+    state.0.get_preferences()
+}
+
+#[tauri::command]
+pub fn update_preferences(
+    state: State<'_, AppState>,
+    input: PreferencesConfig,
+) -> Result<PreferencesConfig, String> {
+    state.0.update_preferences(input).map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn update_quickbar_shortcut(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    shortcut: String,
+) -> Result<PreferencesConfig, String> {
+    let trimmed = shortcut.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("shortcut cannot be empty".into());
+    }
+    let mut prefs = state.0.get_preferences();
+    let old = prefs.quick_bar_shortcut.clone();
+
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    {
+        if old != trimmed {
+            let _ = app.global_shortcut().unregister(old.as_str());
+            if let Err(reg_err) = app.global_shortcut().register(trimmed.as_str()) {
+                // Roll back to previous shortcut so Global Quick Bar keeps working.
+                let _ = app.global_shortcut().register(old.as_str());
+                return Err(format!(
+                    "could not register shortcut `{trimmed}` (may conflict with another app): {reg_err}"
+                ));
+            }
+        }
+    }
+
+    prefs.quick_bar_shortcut = trimmed;
+    state.0.update_preferences(prefs).map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn delete_all_local_data(
+    state: State<'_, AppState>,
+    confirm_phrase: String,
+) -> Result<DeleteLocalDataResult, String> {
+    state
+        .0
+        .delete_all_local_data(confirm_phrase)
+        .map_err(ipc_error)
 }
 
 #[tauri::command]
