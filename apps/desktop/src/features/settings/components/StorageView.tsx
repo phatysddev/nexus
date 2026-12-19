@@ -143,10 +143,10 @@ export function StorageView({ model }: { model: SettingsModel }) {
   const total = Math.max(breakdown?.totalBytes ?? 0, 1);
   const segments = [
     { label: "SQLite & Conversations", bytes: breakdown?.databaseBytes ?? 0, color: "bg-mint" },
-    { label: "Knowledge & Agents", bytes: breakdown?.knowledgeBytes ?? 0, color: "bg-emerald-400/70" },
+    { label: "Knowledge & Agents", bytes: breakdown?.knowledgeBytes ?? 0, color: "bg-mint/70" },
     { label: "Artifacts", bytes: breakdown?.artifactsBytes ?? 0, color: "bg-amber" },
     { label: "Logs", bytes: breakdown?.logsBytes ?? 0, color: "bg-sky-400/70" },
-    { label: "Cache", bytes: breakdown?.cacheBytes ?? 0, color: "bg-slate-500" },
+    { label: "Cache", bytes: breakdown?.cacheBytes ?? 0, color: "bg-muted" },
   ];
 
   return (

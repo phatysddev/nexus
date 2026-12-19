@@ -45,7 +45,7 @@ export function ApprovalNotice({ model, msg }: { model: ChatModel; msg: UiMessag
                   <button
                     type="button"
                     onClick={onOpenApprovals}
-                    className="shrink-0 rounded-lg bg-amber px-2.5 py-1 text-[11px] font-semibold text-canvas hover:opacity-90"
+                    className="shrink-0 rounded-lg bg-amber px-2.5 py-1 text-[11px] font-semibold text-amber-text hover:opacity-90"
                   >
                     Review in Approvals
                   </button>

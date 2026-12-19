@@ -136,7 +136,7 @@ export function AdapterCheckCard({
           </p>
           <p className="text-[11px] text-muted">{detection.authDetail}</p>
           {detection.remediationHint && (
-            <div className="rounded border border-amber/25 bg-amber-bg/40 px-2.5 py-1.5 text-[11px] text-amber">
+            <div className="rounded-lg border border-amber/25 bg-amber-bg/40 px-2.5 py-1.5 text-[11px] text-amber">
               {detection.remediationHint}
             </div>
           )}

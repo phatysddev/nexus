@@ -35,4 +35,26 @@
   *::-webkit-scrollbar-thumb:hover {
     background-color: var(--border-strong);
   }
+
+  :focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+@layer utilities {
+  .skeleton {
+    background-color: var(--bg-surface-elevated);
+    animation: nexus-pulse 1.6s ease-in-out infinite;
+  }
+}
+
+@keyframes nexus-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
 }

@@ -1,5 +1,5 @@
 import { Activity, SlidersHorizontal } from "lucide-react";
-import { Card, StatusPill } from "../../../components/ui";
+import { Card, EmptyState, StatusPill } from "../../../components/ui";
 import { formatUsd } from "../../../lib/format";
 import { type ProviderStatus } from "../../../types";
 import { type SettingsModel } from "../hooks/useSettings";
@@ -92,6 +92,17 @@ export function ProviderList({ model }: { model: SettingsModel }) {
         Configured Providers
       </div>
 
+      {providers.length === 0 ? (
+        <EmptyState
+          icon={Activity}
+          title="No providers configured"
+          description="Configure OpenAI, Gemini, Anthropic, or local Ollama to start routing requests."
+          action={{
+            label: "Configure provider",
+            onClick: () => setConfiguringProvider(FALLBACK_PROVIDERS[0]),
+          }}
+        />
+      ) : (
       <div className="divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-canvas">
         {providers.map((p) => {
           const testResult = testResults[p.id];
@@ -214,6 +225,7 @@ export function ProviderList({ model }: { model: SettingsModel }) {
           );
         })}
       </div>
+      )}
     </Card>
   );
 }

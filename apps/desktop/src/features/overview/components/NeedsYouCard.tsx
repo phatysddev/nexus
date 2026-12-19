@@ -59,9 +59,9 @@ export function NeedsYouCard({ model }: { model: OverviewModel }) {
                     onClick={() =>
                       void handleQuickApproval(item.id, "approve_once")
                     }
-                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-amber px-2.5 py-1.5 text-[11px] font-semibold text-canvas hover:opacity-90 disabled:opacity-50"
+                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-amber px-2.5 py-1.5 text-[11px] font-semibold text-amber-text hover:opacity-90 disabled:opacity-50"
                   >
-                    <Check className="h-3 w-3" strokeWidth={2} />
+                    <Check className="h-3 w-3" strokeWidth={1.75} />
                     <span>Review &amp; Approve</span>
                   </button>
                   <button

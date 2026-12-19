@@ -144,7 +144,7 @@ export function CloudConnections({ model }: { model: PluginsConnectionsModel }) 
                           setGoogleModalOpen(true);
                         }
                       }}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber px-2.5 py-1.5 text-xs font-semibold text-mint-text transition-opacity hover:opacity-90"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber px-2.5 py-1.5 text-xs font-semibold text-amber-text transition-opacity hover:opacity-90"
                     >
                       <KeyRound className="h-3.5 w-3.5" strokeWidth={1.75} />
                       <span>Re-authenticate</span>

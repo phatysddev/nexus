@@ -114,7 +114,7 @@ export function GoalModal({ model }: { model: TasksModel }) {
             onClick={() => void handleDispatchGoal()}
           >
             <span className="inline-flex items-center gap-1.5">
-              <Play className="h-3.5 w-3.5" strokeWidth={2} />
+              <Play className="h-3.5 w-3.5" strokeWidth={1.75} />
               Plan &amp; Dispatch
             </span>
           </Button>

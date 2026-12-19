@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useToast } from "../../../app/ToastProvider";
 import { type OverviewSummary } from "../../../types";
 import { getOverviewSummary, isTauriRuntime, resolveApproval, runScheduledJobNow, subscribe } from "../api";
 import { type OverviewViewProps } from "../overview";
@@ -11,6 +12,7 @@ export function useOverview({
   onOpenAgents,
   onRefreshApprovals,
 }: OverviewViewProps) {
+  const toast = useToast();
   const inTauri = isTauriRuntime();
   const [quickPrompt, setQuickPrompt] = useState("");
   const quickInputRef = useRef<HTMLInputElement | null>(null);
@@ -93,10 +95,13 @@ export function useOverview({
     try {
       const res = await resolveApproval(id, decision);
       setBanner(res.executionOutcome);
+      toast.success(decision === "deny" ? "Action denied" : "Action approved");
       await refresh();
       await onRefreshApprovals();
     } catch (e) {
-      setError(String(e));
+      const message = String(e);
+      setError(message);
+      toast.error(message);
     } finally {
       setResolvingId(null);
     }

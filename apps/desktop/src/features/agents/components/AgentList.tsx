@@ -1,5 +1,5 @@
 import { Bot, ImageIcon, Plus, RefreshCw, Search, Terminal } from "lucide-react";
-import { Button, StatusPill, Tabs } from "../../../components/ui";
+import { Button, EmptyState, StatusPill, Tabs } from "../../../components/ui";
 import { type AgentArchetype } from "../../../types";
 import { TABS } from "../agents";
 import { type AgentsModel } from "../hooks/useAgents";
@@ -91,15 +91,13 @@ export function AgentList({ model }: { model: AgentsModel }) {
           </p>
         </div>
       ) : filteredAgents.length === 0 ? (
-        <div className="mt-5 rounded-xl border border-border-subtle bg-surface p-6 text-center">
-          <Bot className="mx-auto h-6 w-6 text-muted" strokeWidth={1.75} />
-          <p className="mt-3 text-sm font-medium text-primary">
-            No matching agents
-          </p>
-          <p className="mt-1 text-[13px] text-secondary">
-            Create a Generative Agent with the 4-step wizard or reload your
-            agents directory.
-          </p>
+        <div className="mt-5">
+          <EmptyState
+            icon={Bot}
+            title="No matching agents"
+            description="Create a Native, Generative, or External agent with the wizard, or reload your agents directory."
+            action={{ label: "Create agent", onClick: openCreateWizard }}
+          />
         </div>
       ) : (
         <div className="mt-4 divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-surface">

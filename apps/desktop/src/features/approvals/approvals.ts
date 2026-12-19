@@ -2,6 +2,7 @@ import { type ApprovalRecord } from "../../types";
 
 export interface ApprovalsViewProps {
   onResolved: () => Promise<void>;
+  onOpenOverview?: () => void;
 }
 
 export interface ParsedPayload {

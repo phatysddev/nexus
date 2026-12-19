@@ -97,7 +97,7 @@ export function QuickBarWindow() {
             disabled={!prompt.trim()}
             className="inline-flex items-center gap-1 rounded-lg bg-mint px-3 py-1.5 text-xs font-semibold text-mint-text transition-opacity hover:opacity-90 disabled:opacity-40"
           >
-            <Send className="h-3.5 w-3.5" strokeWidth={2} />
+            <Send className="h-3.5 w-3.5" strokeWidth={1.75} />
             <span>Run</span>
           </button>
         </form>
@@ -122,7 +122,7 @@ export function QuickBarWindow() {
               <button
                 type="button"
                 onClick={() => void handoffToMain({ route: "approvals" })}
-                className="inline-flex items-center gap-1 rounded-md bg-amber-bg px-2 py-0.5 font-medium text-amber"
+                className="inline-flex items-center gap-1 rounded-full bg-amber-bg px-2 py-0.5 font-medium text-amber"
               >
                 <ShieldAlert className="h-3 w-3" strokeWidth={1.75} />
                 <span>Approvals ({pendingApprovals})</span>

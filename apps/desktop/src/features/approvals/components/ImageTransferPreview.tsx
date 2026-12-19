@@ -60,9 +60,9 @@ export function ImageTransferPreview({
               type="button"
               disabled={resolving}
               onClick={() => void handleDecision("approve_once")}
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber px-3.5 py-2 text-xs font-semibold text-canvas transition-opacity hover:opacity-90 disabled:opacity-50"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber px-3.5 py-2 text-xs font-semibold text-amber-text transition-opacity hover:opacity-90 disabled:opacity-50"
             >
-              <Check className="h-3.5 w-3.5" strokeWidth={2} />
+              <Check className="h-3.5 w-3.5" strokeWidth={1.75} />
               <span>{resolving ? "Generating…" : "Approve once"}</span>
             </button>
 

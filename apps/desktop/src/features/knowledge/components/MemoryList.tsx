@@ -1,5 +1,5 @@
 import { BookOpen, FileText, Plus, RefreshCw, Search } from "lucide-react";
-import { Button, Tabs } from "../../../components/ui";
+import { Button, EmptyState, Tabs } from "../../../components/ui";
 import { type KnowledgeModel } from "../hooks/useKnowledge";
 import { TABS } from "../knowledge";
 import { BrainIndexStatusBar } from "./BrainIndexStatusBar";
@@ -91,18 +91,13 @@ export function MemoryList({ model }: { model: KnowledgeModel }) {
         {usingHybridSearch ? (
           <BrainSearchResults model={model} />
         ) : filtered.length === 0 ? (
-          <div className="mt-5 rounded-xl border border-border-subtle bg-surface p-6 text-center">
-            <BookOpen
-              className="mx-auto h-6 w-6 text-muted"
-              strokeWidth={1.75}
+          <div className="mt-5">
+            <EmptyState
+              icon={BookOpen}
+              title="No memories in this scope"
+              description="Create a Markdown memory file under brain/ to give agents persistent, local-first context."
+              action={{ label: "Add memory", onClick: handleToggleCreate }}
             />
-            <p className="mt-3 text-sm font-medium text-primary">
-              No memories in this scope
-            </p>
-            <p className="mt-1 text-[13px] text-secondary">
-              Click &ldquo;Add memory&rdquo; to create a Markdown file under{" "}
-              <code className="font-mono text-primary">brain/</code>.
-            </p>
           </div>
         ) : (
           <div className="mt-4 divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-surface">

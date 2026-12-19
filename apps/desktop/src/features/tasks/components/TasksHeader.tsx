@@ -56,7 +56,7 @@ export function TasksHeader({ model }: { model: TasksModel }) {
         </div>
 
         <Button variant="primary" disabled={dispatching} onClick={() => setModalOpen(true)}>
-          <Plus className="h-4 w-4" strokeWidth={2} />
+          <Plus className="h-4 w-4" strokeWidth={1.75} />
           <span>{dispatching ? "Dispatching…" : "New task"}</span>
         </Button>
       </div>

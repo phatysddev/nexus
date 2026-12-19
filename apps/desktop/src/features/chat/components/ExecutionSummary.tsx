@@ -50,7 +50,7 @@ export function ExecutionSummary({
         {/* Model Pipeline, Tier, Tokens & Cost */}
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
           <div>
-            <div className="text-[10px] uppercase tracking-wider text-muted">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
               Model Pipeline
             </div>
             <div className="mt-0.5 break-all font-mono text-primary">
@@ -58,7 +58,7 @@ export function ExecutionSummary({
             </div>
           </div>
           <div>
-            <div className="text-[10px] uppercase tracking-wider text-muted">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
               Tier
             </div>
             <div className="mt-0.5 font-mono text-primary">
@@ -66,7 +66,7 @@ export function ExecutionSummary({
             </div>
           </div>
           <div>
-            <div className="text-[10px] uppercase tracking-wider text-muted">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
               Tokens (In / Cached / Out)
             </div>
             <div className="mt-0.5 font-mono text-primary tabular-nums">
@@ -75,7 +75,7 @@ export function ExecutionSummary({
             </div>
           </div>
           <div>
-            <div className="text-[10px] uppercase tracking-wider text-muted">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
               Est. Cost (USD)
             </div>
             <div className="mt-0.5 font-mono text-mint tabular-nums">
@@ -86,7 +86,7 @@ export function ExecutionSummary({
 
         {/* Referenced Personal Brain Citation Chips */}
         <div className="border-t border-border-subtle pt-2.5">
-          <div className="mb-1.5 text-[10px] uppercase tracking-wider text-muted">
+          <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
             Referenced Personal Brain
           </div>
           {msg.brainCitations && msg.brainCitations.length > 0 ? (
@@ -176,7 +176,7 @@ export function ExecutionSummary({
         {/* Executed MCP Tool Calls */}
         {msg.toolCalls && msg.toolCalls.length > 0 && (
           <div className="border-t border-border-subtle pt-2.5">
-            <div className="mb-1.5 text-[10px] uppercase tracking-wider text-muted">
+            <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
               MCP Tool Calls
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -204,7 +204,7 @@ export function ExecutionSummary({
         {/* Enhanced Image Prompt */}
         {msg.enhancedPrompt && (
           <div className="border-t border-border-subtle pt-2.5">
-            <div className="mb-1 text-[10px] uppercase tracking-wider text-muted">
+            <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-muted">
               Enhanced Image Prompt
             </div>
             <p className="leading-relaxed text-secondary">

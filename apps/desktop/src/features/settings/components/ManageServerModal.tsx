@@ -114,7 +114,7 @@ export function ManageServerModal({ model }: { model: PluginsConnectionsModel })
                 onClick={() => setGoogleModalOpen(true)}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold ${
                   googleAuth.reauthRequired
-                    ? "bg-amber text-mint-text"
+                    ? "bg-amber text-amber-text"
                     : "border border-border-strong bg-surface-elevated text-primary hover:border-mint/40 hover:text-mint"
                 }`}
               >

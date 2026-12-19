@@ -1,5 +1,5 @@
 import { RefreshCw, Search, ShieldAlert } from "lucide-react";
-import { Button, PolicyBadge, StatusPill, Tabs } from "../../../components/ui";
+import { Button, EmptyState, PolicyBadge, SkeletonRows, StatusPill, Tabs } from "../../../components/ui";
 import { type RiskLevel } from "../../../types";
 import { statusPillProps } from "../approvals";
 import { type ApprovalsModel } from "../hooks/useApprovals";
@@ -9,7 +9,7 @@ export function ApprovalList({ model }: { model: ApprovalsModel }) {
     tab, setTab, riskFilter, setRiskFilter,
     search, setSearch, setSelectedId, loading,
     setFeedback, feedback, error, loadList,
-    pendingCount, historyCount, filteredItems, activeItem,
+    pendingCount, historyCount, filteredItems, activeItem, onOpenOverview,
   } = model;
   return (
     <div className="flex min-w-0 flex-1 flex-col overflow-y-auto px-6 py-6">
@@ -111,21 +111,26 @@ export function ApprovalList({ model }: { model: ApprovalsModel }) {
         </div>
       )}
 
-      {filteredItems.length === 0 ? (
-        <div className="mt-5 rounded-xl border border-border-subtle bg-surface p-8 text-center">
-          <ShieldAlert
-            className="mx-auto h-6 w-6 text-muted"
-            strokeWidth={1.75}
+      {loading && filteredItems.length === 0 ? (
+        <div className="mt-5">
+          <SkeletonRows rows={4} />
+        </div>
+      ) : filteredItems.length === 0 ? (
+        <div className="mt-5">
+          <EmptyState
+            icon={ShieldAlert}
+            title={
+              tab === "pending"
+                ? "All clear — no approvals pending"
+                : "No approval history yet"
+            }
+            description="External writes and high-impact actions pause here with a Data Preview before proceeding."
+            action={
+              onOpenOverview
+                ? { label: "Back to Overview", onClick: onOpenOverview }
+                : undefined
+            }
           />
-          <p className="mt-3 text-sm font-medium text-primary">
-            {tab === "pending"
-              ? "No approvals pending"
-              : "No approval history yet"}
-          </p>
-          <p className="mt-1 text-[13px] text-secondary">
-            External writes (such as Google Sheets exports) pause here with a
-            Data Preview before proceeding.
-          </p>
         </div>
       ) : (
         <div className="mt-4 divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-surface">

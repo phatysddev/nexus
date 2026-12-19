@@ -129,7 +129,7 @@ export function ToolsStep({ model }: { model: GenerativeAgentWizardModel }) {
                     type="checkbox"
                     checked={checked}
                     onChange={() => toggleBrainDoc(docPath)}
-                    className="h-4 w-4 accent-[#6EE7B7]"
+                    className="h-4 w-4 accent-mint"
                   />
                 </label>
               );

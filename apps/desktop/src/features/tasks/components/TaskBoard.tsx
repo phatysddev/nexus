@@ -1,5 +1,5 @@
 import { CheckCircle2, CheckSquare, Clock, Sparkles } from "lucide-react";
-import { StatusPill } from "../../../components/ui";
+import { EmptyState, SkeletonRows, StatusPill } from "../../../components/ui";
 import { type TasksModel } from "../hooks/useTasks";
 import { BOARD_COLUMNS, priorityTone, STATUS_LABEL, statusTone } from "../tasks";
 import type { TaskRecord, TaskStatus } from "../../../types";
@@ -27,6 +27,8 @@ export function TaskBoard({ model }: { model: TasksModel }) {
     filteredTasks,
     activeTask,
     viewMode,
+    loading,
+    setModalOpen,
     setSelectedId,
     handleMoveStatus,
     handleAcceptTask,
@@ -41,8 +43,17 @@ export function TaskBoard({ model }: { model: TasksModel }) {
       <TasksHeader model={model} />
 
       <div className="flex-1 overflow-auto p-5">
-        {viewMode === "backlog" || viewMode === "sprint" ? (
+        {loading && filteredTasks.length === 0 ? (
+          <SkeletonRows rows={4} />
+        ) : viewMode === "backlog" || viewMode === "sprint" ? (
           <BacklogSprintView model={model} />
+        ) : filteredTasks.length === 0 ? (
+          <EmptyState
+            icon={CheckSquare}
+            title="No tasks yet"
+            description="Create a goal or task to coordinate agents across the Kanban board and sprints."
+            action={{ label: "New goal", onClick: () => setModalOpen(true) }}
+          />
         ) : viewMode === "board" ? (
           <div className="space-y-4">
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-5">
@@ -146,7 +157,7 @@ export function TaskBoard({ model }: { model: TasksModel }) {
                                     onClick={() => void handleAcceptTask(task.id)}
                                     className="inline-flex items-center gap-1 rounded bg-mint px-2 py-0.5 text-[10px] font-semibold text-mint-text hover:opacity-90"
                                   >
-                                    <CheckCircle2 className="h-3 w-3" strokeWidth={2} />
+                                    <CheckCircle2 className="h-3 w-3" strokeWidth={1.75} />
                                     <span>Accept</span>
                                   </button>
                                 )}

@@ -24,7 +24,7 @@ export function Tabs<T extends string>({
           key={item}
           type="button"
           onClick={() => onChange(item)}
-          className={`${layout[variant]}rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors ${
+          className={`${layout[variant]}rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-mint focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${
             value === item
               ? "bg-mint-bg text-primary"
               : "text-secondary hover:bg-surface-elevated hover:text-primary"

@@ -1,7 +1,9 @@
 import { useState } from "react";
+import { useToast } from "../../../app/ToastProvider";
 import { revealArtifact } from "../api";
 
 export function useArtifacts(setError: (message: string) => void) {
+  const toast = useToast();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [previewImage, setPreviewImage] = useState<{
     url: string;
@@ -20,11 +22,14 @@ export function useArtifacts(setError: (message: string) => void) {
     try {
       await navigator.clipboard.writeText(path);
       setCopiedId(msgId);
+      toast.success("Copied path to clipboard");
       window.setTimeout(() => {
         setCopiedId((cur) => (cur === msgId ? null : cur));
       }, 2000);
     } catch (e) {
-      setError(String(e));
+      const message = String(e);
+      setError(message);
+      toast.error(message);
     }
   }
 

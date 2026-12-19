@@ -62,7 +62,7 @@ export function DangerZoneCard({
             type="button"
             disabled={!inTauri || busy}
             onClick={() => setModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-danger px-3 py-1.5 text-xs font-semibold text-canvas transition-opacity hover:opacity-90 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-danger px-3 py-1.5 text-xs font-semibold text-danger-text transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
             <span>Delete all local data</span>
@@ -114,7 +114,7 @@ export function DangerZoneCard({
                     type="button"
                     disabled={deleting || phrase !== CONFIRM_PHRASE}
                     onClick={() => void confirmWipe()}
-                    className="rounded-lg bg-danger px-3 py-1.5 text-xs font-semibold text-canvas hover:opacity-90 disabled:opacity-40"
+                    className="rounded-lg bg-danger px-3 py-1.5 text-xs font-semibold text-danger-text hover:opacity-90 disabled:opacity-40"
                   >
                     {deleting ? "Deleting…" : "Wipe local data"}
                   </button>

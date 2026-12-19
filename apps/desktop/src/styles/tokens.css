@@ -7,7 +7,7 @@
   --bg-surface: #12161B;
   --bg-surface-elevated: #171C22;
 
-  --border-subtle: #1F262E;
+  --border-subtle: #222A33;
   --border-strong: #2D3640;
 
   --text-primary: #F1F5F9;
@@ -19,10 +19,15 @@
   --accent-mint-bg: rgba(110, 231, 183, 0.12);
 
   --status-amber: #F59E0B;
+  --status-amber-text: #1A1205;
   --status-amber-bg: rgba(245, 158, 11, 0.14);
 
   --status-danger: #EF4444;
+  --status-danger-text: #FFFFFF;
   --status-danger-bg: rgba(239, 68, 68, 0.12);
+
+  --overlay-scrim: rgba(0, 0, 0, 0.65);
+  --focus-ring: var(--accent-mint);
 
   --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-code: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -44,17 +49,22 @@
 
   --text-primary: #0F172A;
   --text-secondary: #475569;
-  --text-muted: #64748B;
+  --text-muted: #5B6B80;
 
   --accent-mint: #059669;
   --accent-mint-text: #FFFFFF;
   --accent-mint-bg: rgba(5, 150, 105, 0.10);
 
   --status-amber: #D97706;
+  --status-amber-text: #FFFFFF;
   --status-amber-bg: rgba(217, 119, 6, 0.12);
 
   --status-danger: #DC2626;
+  --status-danger-text: #FFFFFF;
   --status-danger-bg: rgba(220, 38, 38, 0.10);
+
+  --overlay-scrim: rgba(15, 23, 42, 0.45);
+  --focus-ring: var(--accent-mint);
 }
 
 [data-density="compact"] {
@@ -98,10 +108,14 @@
   --color-mint-bg: var(--accent-mint-bg);
 
   --color-amber: var(--status-amber);
+  --color-amber-text: var(--status-amber-text);
   --color-amber-bg: var(--status-amber-bg);
 
   --color-danger: var(--status-danger);
+  --color-danger-text: var(--status-danger-text);
   --color-danger-bg: var(--status-danger-bg);
+
+  --color-scrim: var(--overlay-scrim);
 
   --font-sans: var(--font-ui);
   --font-mono: var(--font-code);

@@ -194,7 +194,7 @@ export function GoogleOAuthModal({ model }: { model: PluginsConnectionsModel }) 
               onClick={() => void handleStartGoogleOAuth(clientId, clientSecret)}
               className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold transition-opacity disabled:opacity-50 ${
                 isReauth
-                  ? "bg-amber text-mint-text hover:opacity-90"
+                  ? "bg-amber text-amber-text hover:opacity-90"
                   : "bg-mint text-mint-text hover:opacity-90"
               }`}
             >

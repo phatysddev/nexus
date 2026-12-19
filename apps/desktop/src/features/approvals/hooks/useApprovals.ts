@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useToast } from "../../../app/ToastProvider";
 import {
   type ApprovalDecision,
   type ApprovalRecord,
@@ -9,7 +10,8 @@ import {
 import { isTauriRuntime, listApprovals, resolveApproval } from "../api";
 import { type ApprovalsViewProps, parsePayload } from "../approvals";
 
-export function useApprovals({ onResolved }: ApprovalsViewProps) {
+export function useApprovals({ onResolved, onOpenOverview }: ApprovalsViewProps) {
+  const toast = useToast();
   const inTauri = isTauriRuntime();
   const [tab, setTab] = useState<"pending" | "history">("pending");
   const [riskFilter, setRiskFilter] = useState<"all" | RiskLevel>("all");
@@ -96,10 +98,15 @@ export function useApprovals({ onResolved }: ApprovalsViewProps) {
       );
       setScopedModalOpen(false);
       setFeedback(res);
+      toast.success(
+        decision === "deny" ? "Action denied" : "Action approved",
+      );
       await loadList();
       await onResolved();
     } catch (e) {
-      setError(String(e));
+      const message = String(e);
+      setError(message);
+      toast.error(message);
     } finally {
       setResolving(false);
     }
@@ -111,7 +118,7 @@ export function useApprovals({ onResolved }: ApprovalsViewProps) {
     resolving, scopedModalOpen, setScopedModalOpen,
     setFeedback, feedback, error,
     loadList, pendingCount, historyCount, filteredItems,
-    activeItem, parsedPayload, handleDecision,
+    activeItem, parsedPayload, handleDecision, onOpenOverview,
   };
 }
 

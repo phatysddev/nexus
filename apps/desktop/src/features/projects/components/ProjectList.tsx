@@ -1,5 +1,5 @@
 import { FolderGit2, FolderKanban, Plus, Search, Shield } from "lucide-react";
-import { Button, StatusPill } from "../../../components/ui";
+import { Button, EmptyState, StatusPill } from "../../../components/ui";
 import { type ProjectsModel } from "../hooks/useProjects";
 import { ACCESS_META } from "../projects";
 
@@ -26,7 +26,7 @@ export function ProjectList({ model }: { model: ProjectsModel }) {
             </p>
           </div>
           <Button variant="primary" onClick={openCreateModal}>
-            <Plus className="h-4 w-4" strokeWidth={2} />
+            <Plus className="h-4 w-4" strokeWidth={1.75} />
             <span>Register project</span>
           </Button>
         </div>
@@ -48,19 +48,12 @@ export function ProjectList({ model }: { model: ProjectsModel }) {
 
       <div className="flex-1 overflow-y-auto px-6 py-4">
         {filteredProjects.length === 0 ? (
-          <div className="rounded-xl border border-border-subtle bg-surface p-6 text-center">
-            <FolderKanban
-              className="mx-auto h-6 w-6 text-muted"
-              strokeWidth={1.75}
-            />
-            <p className="mt-3 text-sm font-medium text-primary">
-              {search ? "No matching projects" : "No projects linked yet"}
-            </p>
-            <p className="mt-1 text-[13px] text-secondary">
-              Register a local repository (e.g. Proovexa) to enforce read-only
-              audit boundaries and link Personal Brain docs.
-            </p>
-          </div>
+          <EmptyState
+            icon={FolderKanban}
+            title={search ? "No matching projects" : "No projects linked yet"}
+            description="Register a local repository to enforce read-only audit boundaries and link Personal Brain docs."
+            action={{ label: "Register project", onClick: openCreateModal }}
+          />
         ) : (
           <div className="space-y-2">
             {filteredProjects.map((project) => {

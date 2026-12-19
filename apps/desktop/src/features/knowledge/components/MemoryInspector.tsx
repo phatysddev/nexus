@@ -34,7 +34,7 @@ export function MemoryInspector({ model }: { model: KnowledgeModel }) {
                     type="button"
                     onClick={() => void handleDelete()}
                     disabled={busy}
-                    className="rounded bg-danger px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                    className="rounded-lg bg-danger px-2.5 py-1 text-[11px] font-semibold text-danger-text hover:opacity-90 disabled:opacity-50"
                   >
                     {busy ? "Deleting…" : "Confirm delete"}
                   </button>

@@ -1,3 +1,4 @@
+import { SkeletonCards, SkeletonRows } from "../../components/ui";
 import { AgentStatusCard } from "./components/AgentStatusCard";
 import { KpiCards } from "./components/KpiCards";
 import { NeedsYouCard } from "./components/NeedsYouCard";
@@ -29,29 +30,43 @@ export function OverviewView(props: OverviewViewProps) {
           </div>
         )}
 
-        {/* KPI Cards */}
-        <KpiCards model={model} />
-
-        {/* Asymmetric 2-column Dashboard */}
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-          {/* Left Column: Up next + Recent activity */}
-          <div className="space-y-4 lg:col-span-2">
-            {/* Up next */}
-            <UpNextList model={model} />
-
-            {/* Recent activity */}
-            <RecentActivityFeed model={model} />
-          </div>
-
-          {/* Right Column: Needs you + Agent status */}
+        {model.loading && !model.summary ? (
           <div className="space-y-4">
-            {/* Needs you approval card */}
-            <NeedsYouCard model={model} />
-
-            {/* Agent status card */}
-            <AgentStatusCard model={model} />
+            <SkeletonCards count={4} />
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+              <div className="lg:col-span-2">
+                <SkeletonRows rows={3} />
+              </div>
+              <SkeletonRows rows={2} />
+            </div>
           </div>
-        </div>
+        ) : (
+          <>
+            {/* KPI Cards */}
+            <KpiCards model={model} />
+
+            {/* Asymmetric 2-column Dashboard */}
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+              {/* Left Column: Up next + Recent activity */}
+              <div className="space-y-4 lg:col-span-2">
+                {/* Up next */}
+                <UpNextList model={model} />
+
+                {/* Recent activity */}
+                <RecentActivityFeed model={model} />
+              </div>
+
+              {/* Right Column: Needs you + Agent status */}
+              <div className="space-y-4">
+                {/* Needs you approval card */}
+                <NeedsYouCard model={model} />
+
+                {/* Agent status card */}
+                <AgentStatusCard model={model} />
+              </div>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

@@ -60,7 +60,7 @@ export function BacklogSprintView({ model }: { model: TasksModel }) {
                 className="rounded-lg border border-border-subtle bg-canvas px-3 py-1.5 text-xs text-primary focus:border-border-strong focus:outline-none"
               />
               <Button variant="primarySmall" onClick={() => void submitSprint()}>
-                <Plus className="h-3.5 w-3.5" strokeWidth={2} />
+                <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
                 <span>Create sprint</span>
               </Button>
             </div>
@@ -177,7 +177,7 @@ export function BacklogSprintView({ model }: { model: TasksModel }) {
                     onClick={() => void handleAcceptTask(task.id)}
                     className="inline-flex items-center gap-1 rounded-lg bg-mint px-2.5 py-1 text-[11px] font-semibold text-mint-text hover:opacity-90"
                   >
-                    <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={2} />
+                    <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.75} />
                     <span>Accept</span>
                   </button>
                 )}

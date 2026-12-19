@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useToast } from "../../../app/ToastProvider";
 import type {
   AdapterDetectionResult,
   DoctorReport,
@@ -31,6 +32,7 @@ import {
 } from "../api";
 
 export function useRuntimeDiagnostics() {
+  const toast = useToast();
   const inTauri = isTauriRuntime();
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
   const [logs, setLogs] = useState<RuntimeLogEntry[]>([]);
@@ -254,6 +256,7 @@ export function useRuntimeDiagnostics() {
     if (!status?.bridgeToken) return;
     await navigator.clipboard?.writeText(status.bridgeToken);
     setCopiedToken(true);
+    toast.success("Copied bridge token to clipboard");
     window.setTimeout(() => setCopiedToken(false), 1800);
   }
 
@@ -263,6 +266,7 @@ export function useRuntimeDiagnostics() {
       .join("\n");
     await navigator.clipboard?.writeText(text);
     setCopiedLogs(true);
+    toast.success("Copied redacted logs to clipboard");
     window.setTimeout(() => setCopiedLogs(false), 1800);
   }
 

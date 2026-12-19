@@ -1,4 +1,5 @@
 import { lazy, Suspense } from "react";
+import { SkeletonCards, SkeletonRows } from "../components/ui";
 import { ChatView } from "../features/chat/ChatView";
 import { KnowledgeView } from "../features/knowledge/KnowledgeView";
 import { OverviewView } from "../features/overview/OverviewView";
@@ -79,7 +80,14 @@ export function MainRouter({
 }: MainRouterProps) {
   return (
     <main className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-canvas">
-      <Suspense fallback={<p className="p-6 text-sm text-secondary">Loading…</p>}>
+      <Suspense
+        fallback={
+          <div className="flex-1 space-y-4 overflow-y-auto p-6">
+            <SkeletonCards count={4} />
+            <SkeletonRows rows={4} />
+          </div>
+        }
+      >
       {route === "overview" && (
         <OverviewView
           agents={agents}
@@ -132,7 +140,10 @@ export function MainRouter({
         />
       )}
       {route === "approvals" && (
-        <ApprovalsView onResolved={onRefreshApprovals} />
+        <ApprovalsView
+          onResolved={onRefreshApprovals}
+          onOpenOverview={() => onNavigate("overview")}
+        />
       )}
       {route === "projects" && (
         <ProjectsView

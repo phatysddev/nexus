@@ -130,7 +130,7 @@ export function AdapterHealthCard({
                 {isEditing && (
                   <div className="grid grid-cols-1 gap-2 rounded-lg border border-border-subtle bg-surface p-3 sm:grid-cols-2">
                     <div>
-                      <label className="block text-[10px] uppercase tracking-wider text-muted">
+                      <label className="block text-[11px] font-semibold uppercase tracking-wider text-muted">
                         Custom binary path
                       </label>
                       <input
@@ -142,7 +142,7 @@ export function AdapterHealthCard({
                       />
                     </div>
                     <div>
-                      <label className="block text-[10px] uppercase tracking-wider text-muted">
+                      <label className="block text-[11px] font-semibold uppercase tracking-wider text-muted">
                         Extra CLI flags
                       </label>
                       <div className="mt-1 flex gap-2">

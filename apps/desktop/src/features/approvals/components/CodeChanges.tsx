@@ -25,7 +25,7 @@ export function CodeChanges({ item, model }: { item: ApprovalRecord; model: Appr
             <option value="apply_patch">Apply patch to working tree</option>
           </select>
         </label>
-        <button disabled={model.resolving || blocked} className="w-full rounded-lg bg-amber p-2 font-semibold text-canvas disabled:opacity-50"
+        <button disabled={model.resolving || blocked} className="w-full rounded-lg bg-amber p-2 font-semibold text-amber-text disabled:opacity-50"
           onClick={() => void model.handleDecision("approve_once", strategy)}>Approve once</button>
         <button disabled={model.resolving} className="w-full rounded-lg border border-danger/30 bg-danger-bg p-2 text-danger"
           onClick={() => void model.handleDecision("deny")}>Deny &amp; discard worktree</button>

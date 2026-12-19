@@ -96,7 +96,7 @@ export function GoogleWorkspaceCard({ model }: { model: PluginsConnectionsModel 
                   setGoogleModalOpen(true);
                 }
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber px-3 py-1.5 text-xs font-semibold text-mint-text transition-opacity hover:opacity-90 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber px-3 py-1.5 text-xs font-semibold text-amber-text transition-opacity hover:opacity-90 disabled:opacity-50"
             >
               <KeyRound className="h-3.5 w-3.5" strokeWidth={1.75} />
               <span>{oauthPending ? "Waiting…" : "Re-authenticate"}</span>

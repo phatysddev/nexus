@@ -169,7 +169,7 @@ export function AuditLogPanel() {
 
           <div className="overflow-x-auto rounded-xl border border-border-subtle bg-canvas">
             <table className="w-full text-left text-[11px]">
-              <thead className="border-b border-border-subtle text-[10px] uppercase tracking-wider text-muted">
+              <thead className="border-b border-border-subtle text-[11px] font-semibold uppercase tracking-wider text-muted">
                 <tr>
                   <th className="px-3 py-2">Time</th>
                   <th className="px-3 py-2">Actor</th>

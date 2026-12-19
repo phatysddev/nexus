@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useToast } from "../../../app/ToastProvider";
 import { findSettingsItem } from "../../../app/routes";
 import {
   type ConfigureProviderInput,
@@ -28,6 +29,7 @@ export function useSettings({
   onRefreshTelemetry,
 }: SettingsLayoutProps) {
   const currentItem = findSettingsItem(activeSection);
+  const toast = useToast();
   const inTauri = isTauriRuntime();
   const [testingProvider, setTestingProvider] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<
@@ -127,8 +129,11 @@ export function useSettings({
     try {
       await updatePrivacyRoutingFlags(input);
       await onRefreshTelemetry();
+      toast.success("Privacy & routing preferences saved");
     } catch (err) {
-      setRoutingError(String(err));
+      const message = String(err);
+      setRoutingError(message);
+      toast.error(message);
     } finally {
       setSavingRouting(false);
     }
@@ -145,8 +150,11 @@ export function useSettings({
         await refreshOllamaModels();
       }
       setConfiguringProvider(null);
+      toast.success(`Saved ${input.provider} configuration`);
     } catch (err) {
-      setProviderSaveError(String(err));
+      const message = String(err);
+      setProviderSaveError(message);
+      toast.error(message);
     } finally {
       setSavingProvider(false);
     }
@@ -161,8 +169,11 @@ export function useSettings({
     try {
       await updateMemorySearchSettings(input);
       await onRefreshTelemetry();
+      toast.success("Memory search settings saved");
     } catch (err) {
-      setMemorySearchError(String(err));
+      const message = String(err);
+      setMemorySearchError(message);
+      toast.error(message);
     } finally {
       setSavingMemorySearch(false);
     }

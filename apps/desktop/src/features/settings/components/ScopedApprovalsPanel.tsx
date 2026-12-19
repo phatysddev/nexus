@@ -113,7 +113,7 @@ export function ScopedApprovalsPanel() {
               type="button"
               disabled={busyId === "__all__"}
               onClick={() => void handleRevokeAll()}
-              className="rounded-lg bg-danger px-3 py-1.5 text-xs font-semibold text-canvas hover:opacity-90 disabled:opacity-50"
+              className="rounded-lg bg-danger px-3 py-1.5 text-xs font-semibold text-danger-text hover:opacity-90 disabled:opacity-50"
             >
               {busyId === "__all__" ? "Revoking…" : "Confirm revoke all"}
             </button>
