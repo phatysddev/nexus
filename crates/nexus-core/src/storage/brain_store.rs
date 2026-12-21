@@ -4,8 +4,7 @@
 //! `profile.md` or `projects/game-art-bible.md`. Paths escaping the brain
 //! directory are rejected.
 
-use std::fs;
-use std::io::Write;
+use super::safe_fs;
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
@@ -58,7 +57,10 @@ impl Brain {
     pub fn resolve(&self, rel: &str) -> Result<PathBuf> {
         let invalid = || BrainError::InvalidPath(rel.to_string());
         let p = Path::new(rel);
-        if rel.is_empty() || p.extension().and_then(|e| e.to_str()) != Some("md") {
+        if rel.contains(['\\', ':'])
+            || rel.is_empty()
+            || p.extension().and_then(|e| e.to_str()) != Some("md")
+        {
             return Err(invalid());
         }
         let mut out = self.root.clone();
@@ -68,27 +70,31 @@ impl Brain {
                 _ => return Err(invalid()), // `..`, `/`, `C:\`, `.`
             }
         }
+        safe_fs::check(&self.root, &out).map_err(io_err(&out))?;
         Ok(out)
     }
 
     /// Creates the brain dir, scope directories (`personal/`, `agents/`, `projects/`),
     /// and default `profile.md` and game art bible (never overwrites).
     pub fn ensure_defaults(&self) -> Result<()> {
-        fs::create_dir_all(&self.root).map_err(io_err(&self.root))?;
+        safe_fs::mkdir(&self.root).map_err(io_err(&self.root))?;
         for scope in [
             BrainScope::Personal,
             BrainScope::Agents,
             BrainScope::Projects,
         ] {
             let dir = self.root.join(scope.dir_name());
-            fs::create_dir_all(&dir).map_err(io_err(&dir))?;
+            safe_fs::mkdir(&dir).map_err(io_err(&dir))?;
         }
         for (rel, body) in [
             (PROFILE_DOC, DEFAULT_PROFILE),
             (GAME_ART_BIBLE_DOC, DEFAULT_ART_BIBLE),
         ] {
             let path = self.resolve(rel)?;
-            if !path.exists() {
+            if safe_fs::check(&self.root, &path)
+                .map_err(io_err(&path))?
+                .is_none()
+            {
                 self.write(rel, body)?;
             }
         }
@@ -126,7 +132,7 @@ impl Brain {
 
     pub fn delete(&self, rel: &str) -> Result<()> {
         let path = self.resolve(rel)?;
-        match fs::remove_file(&path) {
+        match safe_fs::remove(&self.root, &path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 Err(BrainError::NotFound(rel.into()))
@@ -136,12 +142,13 @@ impl Brain {
     }
 
     pub fn exists(&self, rel: &str) -> bool {
-        self.resolve(rel).map(|p| p.is_file()).unwrap_or(false)
+        self.resolve(rel)
+            .is_ok_and(|p| safe_fs::open(&self.root, &p).is_ok())
     }
 
     pub fn read(&self, rel: &str) -> Result<String> {
         let path = self.resolve(rel)?;
-        match fs::read_to_string(&path) {
+        match safe_fs::text(&self.root, &path) {
             Ok(s) => Ok(s),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 Err(BrainError::NotFound(rel.into()))
@@ -152,39 +159,29 @@ impl Brain {
 
     pub fn write(&self, rel: &str, content: &str) -> Result<()> {
         let path = self.resolve(rel)?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(io_err(parent))?;
-        }
-        fs::write(&path, content).map_err(io_err(&path))
+        safe_fs::write(&self.root, &path, content).map_err(io_err(&path))
     }
 
     /// Appends a block (separated by a blank line), creating the doc if needed.
     pub fn append(&self, rel: &str, block: &str) -> Result<()> {
         let path = self.resolve(rel)?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(io_err(parent))?;
-        }
-        let needs_sep = fs::read_to_string(&path)
-            .map(|s| !s.is_empty() && !s.ends_with("\n\n"))
-            .unwrap_or(false);
-        let mut f = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(io_err(&path))?;
-        let mut text = String::new();
-        if needs_sep {
-            text.push('\n');
+        let mut text = match self.read(rel) {
+            Ok(s) => s,
+            Err(BrainError::NotFound(_)) => String::new(),
+            Err(e) => return Err(e),
+        };
+        if !text.is_empty() && !text.ends_with("\n\n") {
+            text.push('\n')
         }
         text.push_str(block.trim_end());
         text.push('\n');
-        f.write_all(text.as_bytes()).map_err(io_err(&path))
+        safe_fs::write(&self.root, &path, text).map_err(io_err(&path))
     }
 
     /// Lists all Markdown docs recursively, sorted by path.
     pub fn list(&self) -> Result<Vec<BrainDoc>> {
         let mut docs = Vec::new();
-        if self.root.is_dir() {
+        {
             self.walk(&self.root, &mut docs)?;
         }
         docs.sort_by(|a, b| a.path.cmp(&b.path));
@@ -192,9 +189,11 @@ impl Brain {
     }
 
     fn walk(&self, dir: &Path, out: &mut Vec<BrainDoc>) -> Result<()> {
-        for entry in fs::read_dir(dir).map_err(io_err(dir))? {
-            let path = entry.map_err(io_err(dir))?.path();
-            if path.is_dir() {
+        for path in safe_fs::entries(&self.root, dir).map_err(io_err(dir))? {
+            if safe_fs::check(&self.root, &path)
+                .map_err(io_err(&path))?
+                .is_some_and(|m| m.is_dir())
+            {
                 self.walk(&path, out)?;
             } else if path.extension().and_then(|e| e.to_str()) == Some("md") {
                 let Ok(rel) = path.strip_prefix(&self.root) else {
@@ -205,7 +204,7 @@ impl Brain {
                     .filter_map(|c| c.as_os_str().to_str())
                     .collect::<Vec<_>>()
                     .join("/");
-                let content = fs::read_to_string(&path).map_err(io_err(&path))?;
+                let content = safe_fs::text(&self.root, &path).map_err(io_err(&path))?;
                 let stem = path
                     .file_stem()
                     .and_then(|s| s.to_str())

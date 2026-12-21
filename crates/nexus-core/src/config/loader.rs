@@ -9,10 +9,10 @@
 //! - Generate `schema.json` from the Rust types via `schemars`.
 //! - Resolve API keys with precedence: Environment > `auth.json` > `config.jsonc`.
 
+use crate::storage::safe_fs;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -90,6 +90,8 @@ impl NexusPaths {
     /// Resolution with an injectable environment lookup (for tests).
     pub fn resolve_with(env: impl Fn(&str) -> Option<PathBuf>) -> Result<Self> {
         if let Some(dir) = env(CONFIG_DIR_ENV).filter(|p| !p.as_os_str().is_empty()) {
+            super::ownership::validate(&dir, env("HOME").or_else(|| env("USERPROFILE")).as_deref())
+                .map_err(|e| ConfigError::io(&dir, e))?;
             return Ok(Self::from_root(dir));
         }
         let base = platform_config_base(&env)?;
@@ -168,7 +170,7 @@ impl NexusPaths {
             self.agents_dir(),
             self.artifacts_dir(),
         ] {
-            fs::create_dir_all(&dir).map_err(|e| ConfigError::io(&dir, e))?;
+            safe_fs::mkdir(&dir).map_err(|e| ConfigError::io(&dir, e))?;
         }
         Ok(())
     }
@@ -202,7 +204,7 @@ impl AuthStore {
     /// Loads `auth.json`; a missing file yields an empty store. On Unix, loose
     /// permissions are tightened to `0600`.
     pub fn load(path: &Path) -> Result<Self> {
-        let text = match fs::read_to_string(path) {
+        let text = match safe_fs::text(path, path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(ConfigError::io(path, e)),
@@ -214,7 +216,7 @@ impl AuthStore {
         serde_json::from_str(&text).map_err(|e| ConfigError::parse(path, e))
     }
 
-    /// Writes `auth.json` atomically-ish with `0600` permissions on Unix.
+    /// Writes `auth.json` atomically with `0600` permissions on Unix.
     pub fn save(&self, path: &Path) -> Result<()> {
         let json = serde_json::to_string_pretty(self).map_err(|e| ConfigError::Serialize {
             what: AUTH_FILE,
@@ -253,54 +255,22 @@ impl AuthStore {
 }
 
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|e| ConfigError::io(parent, e))?;
-    }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("auth.json");
-    let tmp_path = path.with_file_name(format!(".{file_name}.{}.{nanos}.tmp", std::process::id()));
-
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let write_res = (|| -> std::io::Result<()> {
-        let mut file = opts.open(&tmp_path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(ConfigError::io(path, err));
-    }
-    if let Err(err) = enforce_private_permissions(&tmp_path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(ConfigError::io(path, err));
-    }
-    enforce_private_permissions(path)
+    safe_fs::write(
+        safe_fs::parent(path).map_err(|e| ConfigError::io(path, e))?,
+        path,
+        bytes,
+    )
+    .map_err(|e| ConfigError::io(path, e))
 }
 
 #[cfg(unix)]
 fn enforce_private_permissions(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let meta = fs::metadata(path).map_err(|e| ConfigError::io(path, e))?;
+    let file = safe_fs::open(path, path).map_err(|e| ConfigError::io(path, e))?;
+    let meta = file.metadata().map_err(|e| ConfigError::io(path, e))?;
     if meta.permissions().mode() & 0o077 != 0 {
         tracing::warn!(path = %crate::redact::redact(&path.display().to_string()), "tightening auth file permissions to 0600");
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+        file.set_permissions(fs::Permissions::from_mode(0o600))
             .map_err(|e| ConfigError::io(path, e))?;
     }
     Ok(())
@@ -563,7 +533,7 @@ fn default_config_jsonc() -> String {
 /// Loads `mcpServers` from `config.jsonc` without interpolating `{env:...}` placeholders,
 /// so UI views can inspect raw placeholder names safely (with literal secrets redacted).
 pub fn load_raw_mcp_servers(path: &Path) -> Result<BTreeMap<String, McpServerConfig>> {
-    let text = match fs::read_to_string(path) {
+    let text = match safe_fs::text(path, path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(default_mcp_servers()),
         Err(e) => return Err(ConfigError::io(path, e)),
@@ -612,7 +582,7 @@ pub fn update_mcp_server_in_file_with_env(
     server: &McpServerConfig,
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<NexusConfig> {
-    let text = match fs::read_to_string(path) {
+    let text = match safe_fs::text(path, path) {
         Ok(t) if !t.trim().is_empty() => t,
         Ok(_) => default_config_jsonc(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => default_config_jsonc(),
@@ -650,14 +620,19 @@ pub fn update_mcp_server_in_file_with_env(
     servers_obj.insert(server_id.to_string(), server_val);
 
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|e| ConfigError::io(parent, e))?;
+        safe_fs::mkdir(parent).map_err(|e| ConfigError::io(parent, e))?;
     }
     let mut json = serde_json::to_string_pretty(&value).map_err(|e| ConfigError::Serialize {
         what: CONFIG_FILE,
         message: e.to_string(),
     })?;
     json.push('\n');
-    fs::write(path, &json).map_err(|e| ConfigError::io(path, e))?;
+    safe_fs::write(
+        safe_fs::parent(path).map_err(|e| ConfigError::io(path, e))?,
+        path,
+        &json,
+    )
+    .map_err(|e| ConfigError::io(path, e))?;
 
     parse_config(&json, path, env)
 }
@@ -669,7 +644,7 @@ fn update_config_sections_with_env(
     updates: &[(&str, serde_json::Value)],
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<NexusConfig> {
-    let text = match fs::read_to_string(path) {
+    let text = match safe_fs::text(path, path) {
         Ok(t) if !t.trim().is_empty() => t,
         Ok(_) => default_config_jsonc(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => default_config_jsonc(),
@@ -689,14 +664,19 @@ fn update_config_sections_with_env(
     }
 
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|e| ConfigError::io(parent, e))?;
+        safe_fs::mkdir(parent).map_err(|e| ConfigError::io(parent, e))?;
     }
     let mut json = serde_json::to_string_pretty(&value).map_err(|e| ConfigError::Serialize {
         what: CONFIG_FILE,
         message: e.to_string(),
     })?;
     json.push('\n');
-    fs::write(path, &json).map_err(|e| ConfigError::io(path, e))?;
+    safe_fs::write(
+        safe_fs::parent(path).map_err(|e| ConfigError::io(path, e))?,
+        path,
+        &json,
+    )
+    .map_err(|e| ConfigError::io(path, e))?;
 
     parse_config(&json, path, env)
 }
@@ -766,7 +746,7 @@ fn update_runtime_subkey_in_file(
     subval: serde_json::Value,
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<NexusConfig> {
-    let text = match fs::read_to_string(path) {
+    let text = match safe_fs::text(path, path) {
         Ok(t) if !t.trim().is_empty() => t,
         Ok(_) => default_config_jsonc(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => default_config_jsonc(),
@@ -789,14 +769,19 @@ fn update_runtime_subkey_in_file(
     }
 
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|e| ConfigError::io(parent, e))?;
+        safe_fs::mkdir(parent).map_err(|e| ConfigError::io(parent, e))?;
     }
     let mut json = serde_json::to_string_pretty(&value).map_err(|e| ConfigError::Serialize {
         what: CONFIG_FILE,
         message: e.to_string(),
     })?;
     json.push('\n');
-    fs::write(path, &json).map_err(|e| ConfigError::io(path, e))?;
+    safe_fs::write(
+        safe_fs::parent(path).map_err(|e| ConfigError::io(path, e))?,
+        path,
+        &json,
+    )
+    .map_err(|e| ConfigError::io(path, e))?;
 
     parse_config(&json, path, env)
 }
@@ -884,7 +869,7 @@ pub fn update_external_adapter_config_in_file_with_env(
     cfg: &ExternalAdapterConfig,
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<NexusConfig> {
-    let text = match fs::read_to_string(path) {
+    let text = match safe_fs::text(path, path) {
         Ok(t) if !t.trim().is_empty() => t,
         Ok(_) => default_config_jsonc(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => default_config_jsonc(),
@@ -958,13 +943,9 @@ pub fn update_privacy_routing_in_file(
     models: &ModelTiers,
     routing: &RoutingConfig,
 ) -> Result<NexusConfig> {
-    update_privacy_routing_in_file_with_env(
-        path,
-        privacy,
-        models,
-        routing,
-        &|k| std::env::var(k).ok(),
-    )
+    update_privacy_routing_in_file_with_env(path, privacy, models, routing, &|k| {
+        std::env::var(k).ok()
+    })
 }
 
 pub fn update_privacy_routing_in_file_with_env(
@@ -1024,7 +1005,7 @@ pub fn update_provider_in_file_with_env(
     enabled: Option<bool>,
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<NexusConfig> {
-    let text = match fs::read_to_string(path) {
+    let text = match safe_fs::text(path, path) {
         Ok(t) if !t.trim().is_empty() => t,
         Ok(_) => default_config_jsonc(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => default_config_jsonc(),
@@ -1091,14 +1072,19 @@ pub fn update_provider_in_file_with_env(
     }
 
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|e| ConfigError::io(parent, e))?;
+        safe_fs::mkdir(parent).map_err(|e| ConfigError::io(parent, e))?;
     }
     let mut json = serde_json::to_string_pretty(&value).map_err(|e| ConfigError::Serialize {
         what: CONFIG_FILE,
         message: e.to_string(),
     })?;
     json.push('\n');
-    fs::write(path, &json).map_err(|e| ConfigError::io(path, e))?;
+    safe_fs::write(
+        safe_fs::parent(path).map_err(|e| ConfigError::io(path, e))?,
+        path,
+        &json,
+    )
+    .map_err(|e| ConfigError::io(path, e))?;
 
     parse_config(&json, path, env)
 }
@@ -1165,22 +1151,44 @@ impl Config {
 
     /// Ensures directories, `config.jsonc`, `auth.json` and `schema.json` exist, then loads.
     pub fn init(paths: NexusPaths) -> Result<Self> {
+        let root = paths.root();
+        let mark = super::ownership::eligible(root).map_err(|e| ConfigError::io(root, e))?;
         paths.ensure_dirs()?;
+        for file in [
+            paths.config_file(),
+            paths.auth_file(),
+            paths.database_file(),
+            paths.schema_file(),
+        ] {
+            safe_fs::check(root, &file).map_err(|e| ConfigError::io(&file, e))?;
+        }
         let cfg = paths.config_file();
-        if !cfg.exists() {
-            fs::write(&cfg, default_config_jsonc()).map_err(|e| ConfigError::io(&cfg, e))?;
+        if safe_fs::check(root, &cfg)
+            .map_err(|e| ConfigError::io(&cfg, e))?
+            .is_none()
+        {
+            safe_fs::write(root, &cfg, default_config_jsonc())
+                .map_err(|e| ConfigError::io(&cfg, e))?;
         }
         let auth = paths.auth_file();
-        if !auth.exists() {
+        if safe_fs::check(root, &auth)
+            .map_err(|e| ConfigError::io(&auth, e))?
+            .is_none()
+        {
             AuthStore::default().save(&auth)?;
         }
         write_schema(&paths)?;
-        Self::load(paths)
+        let loaded = Self::load(paths)?;
+        if mark {
+            let root = loaded.paths.root();
+            super::ownership::mark(root).map_err(|e| ConfigError::io(root, e))?;
+        }
+        Ok(loaded)
     }
 
     pub fn load_with_env(paths: NexusPaths, env: &impl Fn(&str) -> Option<String>) -> Result<Self> {
         let cfg_path = paths.config_file();
-        let config = match fs::read_to_string(&cfg_path) {
+        let config = match safe_fs::text(&cfg_path, &cfg_path) {
             Ok(text) => parse_config(&text, &cfg_path, env)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => NexusConfig::default(),
             Err(e) => return Err(ConfigError::io(&cfg_path, e)),
@@ -1264,9 +1272,14 @@ impl Config {
 /// Writes `schema.json` to an explicit path, creating parent directories if needed.
 pub fn write_schema_to(path: &Path) -> Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|e| ConfigError::io(parent, e))?;
+        safe_fs::mkdir(parent).map_err(|e| ConfigError::io(parent, e))?;
     }
-    fs::write(path, config_schema_json()?).map_err(|e| ConfigError::io(path, e))?;
+    safe_fs::write(
+        safe_fs::parent(path).map_err(|e| ConfigError::io(path, e))?,
+        path,
+        config_schema_json()?,
+    )
+    .map_err(|e| ConfigError::io(path, e))?;
     Ok(())
 }
 
@@ -1994,10 +2007,25 @@ mod tests {
 
     #[test]
     fn config_dir_env_override_wins() {
+        let dir = TempDir::new().unwrap();
+        let expected = dir.path().join("nx");
         let p =
-            NexusPaths::resolve_with(|k| (k == CONFIG_DIR_ENV).then(|| PathBuf::from("/tmp/nx")))
-                .unwrap();
-        assert_eq!(p.root(), Path::new("/tmp/nx"));
+            NexusPaths::resolve_with(|k| (k == CONFIG_DIR_ENV).then(|| expected.clone())).unwrap();
+        assert_eq!(p.root(), expected);
+        for candidate in [
+            dir.path(),
+            dir.path().ancestors().last().unwrap(),
+            Path::new("../relative"),
+        ] {
+            assert!(
+                NexusPaths::resolve_with(|k| match k {
+                    CONFIG_DIR_ENV => Some(candidate.to_owned()),
+                    "HOME" => Some(dir.path().to_owned()),
+                    _ => None,
+                })
+                .is_err()
+            );
+        }
     }
 
     #[cfg(not(windows))]

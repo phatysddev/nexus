@@ -620,6 +620,7 @@ impl NexusRuntime {
             )
             .into());
         }
+        crate::config::ownership::verify(self.paths().root())?;
         let _ = self.emergency_stop_all();
         let res = {
             let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());

@@ -2635,6 +2635,8 @@ dependencies = [
  "regex",
  "reqwest",
  "rusqlite",
+ "rustix",
+ "same-file",
  "schemars 1.2.3",
  "serde",
  "serde_json",

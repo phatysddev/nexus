@@ -1,6 +1,9 @@
+use super::safe_fs as safe;
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
+mod archive;
+mod restore;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -96,90 +99,91 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-fn is_excluded_rel_path(rel: &str) -> bool {
-    let lower = rel.to_ascii_lowercase();
-    lower == "auth.json"
-        || lower.ends_with("/auth.json")
-        || lower.starts_with("worktrees/")
-        || lower == "worktrees"
-        || lower.starts_with("cache/")
-        || lower == "cache"
-        || lower.starts_with("logs/")
-        || lower == "logs"
-        || lower.starts_with("backups/")
-        || lower == "backups"
-}
-
-fn validate_archive_entry_path(raw: &str) -> Result<PathBuf, String> {
-    if raw.is_empty() || raw.contains('\0') {
-        return Err("archive contains an empty or NUL path".into());
-    }
-    if raw.starts_with('/') || raw.starts_with('\\') || raw.contains('\\') {
-        return Err(format!("unsafe path in archive rejected: `{raw}`"));
-    }
-    let path = Path::new(raw);
-    if path.is_absolute() {
-        return Err(format!("absolute path in archive rejected: `{raw}`"));
-    }
-    let mut clean = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Normal(part) => clean.push(part),
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(format!("path traversal in archive rejected: `{raw}`"));
-            }
-        }
-    }
-    if clean.as_os_str().is_empty() {
-        return Err(format!("invalid path in archive: `{raw}`"));
-    }
-    Ok(clean)
-}
-
-fn is_zip_symlink(unix_mode: Option<u32>) -> bool {
-    unix_mode.is_some_and(|m| (m & 0o170000) == 0o120000)
-}
-
 fn write_dir_entries(
     base: &Path,
     current: &Path,
-    zip: &mut zip::ZipWriter<File>,
+    zip: &mut zip::ZipWriter<&mut File>,
     options: SimpleFileOptions,
     manifest_files: &mut Vec<BackupManifestFile>,
 ) -> std::io::Result<()> {
-    if current.is_file() {
-        let Ok(rel) = current.strip_prefix(base) else {
-            return Ok(());
-        };
-        let rel_str = rel
-            .components()
-            .filter_map(|c| c.as_os_str().to_str())
-            .collect::<Vec<_>>()
-            .join("/");
-        if rel_str.is_empty() || is_excluded_rel_path(&rel_str) {
-            return Ok(());
-        }
-        let bytes = fs::read(current)?;
-        zip.start_file(rel_str.clone(), options)
-            .map_err(std::io::Error::other)?;
-        zip.write_all(&bytes)?;
-        manifest_files.push(BackupManifestFile {
-            path: rel_str,
-            size_bytes: bytes.len() as u64,
-            sha256: sha256_hex(&bytes),
-        });
+    let Some(meta) = safe::check(base, current)? else {
+        return Ok(());
+    };
+    let rel = current
+        .strip_prefix(base)
+        .map_err(|_| safe::denied(current))?;
+    let name = rel
+        .to_str()
+        .ok_or_else(|| safe::denied(current))?
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    if archive::excluded(&name) {
         return Ok(());
     }
-    if current.is_dir() {
-        let mut entries = fs::read_dir(current)?
-            .collect::<std::io::Result<Vec<_>>>()?;
-        entries.sort_by_key(|e| e.path());
-        for entry in entries {
-            write_dir_entries(base, &entry.path(), zip, options, manifest_files)?;
+    if meta.is_dir() {
+        for path in safe::entries(base, current)? {
+            write_dir_entries(base, &path, zip, options, manifest_files)?
+        }
+        return Ok(());
+    }
+    for secret in ["auth.json", "bridge.json"] {
+        if safe::same_file(current, &base.join(secret))? {
+            return Err(safe::denied(current));
         }
     }
+    let bytes = bounded_file(base, current)?;
+    zip.start_file(&name, options)
+        .map_err(std::io::Error::other)?;
+    zip.write_all(&bytes)?;
+    manifest_files.push(BackupManifestFile {
+        path: name,
+        size_bytes: bytes.len() as u64,
+        sha256: sha256_hex(&bytes),
+    });
     Ok(())
+}
+fn bounded_file(root: &Path, path: &Path) -> std::io::Result<Vec<u8>> {
+    let f = safe::open(root, path)?;
+    if f.metadata()?.len() > archive::MAX_ENTRY {
+        return Err(safe::denied(path));
+    }
+    let mut bytes = Vec::new();
+    f.take(archive::MAX_ENTRY + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > archive::MAX_ENTRY {
+        return Err(safe::denied(path));
+    }
+    Ok(bytes)
+}
+fn output(paths: &NexusPaths, target: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    let parent = safe::parent(target)?;
+    // A snapshot must survive replacement of either tree and cannot include itself.
+    safe::mkdir(parent)?;
+    let destination = parent.canonicalize()?;
+    for tree in [paths.brain_dir(), paths.agents_dir()] {
+        if safe::check(paths.root(), &tree)?.is_some()
+            && destination.starts_with(tree.canonicalize()?)
+        {
+            return Err(safe::denied(target));
+        }
+    }
+    for name in [
+        "auth.json",
+        "bridge.json",
+        "config.jsonc",
+        "nexus.db",
+        "nexus.db-wal",
+        "nexus.db-shm",
+        "nexus.db-journal",
+        "schema.json",
+        ".nexus-root",
+    ] {
+        let sensitive = paths.root().join(name);
+        if std::path::absolute(target)? == std::path::absolute(&sensitive)?
+            || safe::same_file(target, &sensitive)?
+        {
+            return Err(safe::denied(target));
+        }
+    }
+    safe::temp(parent, target)
 }
 
 fn build_backup_archive(
@@ -187,35 +191,27 @@ fn build_backup_archive(
     db: &Database,
     archive_path: &Path,
 ) -> std::io::Result<BackupResult> {
-    if let Some(parent) = archive_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    let tmp_archive = archive_path.with_extension("zip.tmp");
-    let tmp_db = archive_path.with_extension("db.snapshot.tmp");
-
-    let file = File::create(&tmp_archive)?;
-    let mut zip = zip::ZipWriter::new(file);
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let mut file = output(paths, archive_path)?;
+    let mut zip = zip::ZipWriter::new(file.as_file_mut());
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let mut manifest_files: Vec<BackupManifestFile> = Vec::new();
 
     // 1. config.jsonc, brain/, agents/
     for target in [paths.config_file(), paths.brain_dir(), paths.agents_dir()] {
-        if target.exists() {
-            write_dir_entries(paths.root(), &target, &mut zip, options, &mut manifest_files)?;
-        }
+        write_dir_entries(
+            paths.root(),
+            &target,
+            &mut zip,
+            options,
+            &mut manifest_files,
+        )?;
     }
 
     // 2. Consistent SQLite online backup snapshot (captures WAL cleanly)
-    if let Err(error) = db.backup_to_path(&tmp_db) {
-        let _ = fs::remove_file(&tmp_db);
-        drop(zip);
-        let _ = fs::remove_file(&tmp_archive);
-        return Err(std::io::Error::other(error));
-    }
-    let db_bytes = fs::read(&tmp_db);
-    let _ = fs::remove_file(&tmp_db);
-    let db_bytes = db_bytes?;
+    let private = safe::private_dir(paths.root())?;
+    let tmp_db = private.path().join("nexus.db");
+    db.backup_to_path(&tmp_db).map_err(std::io::Error::other)?;
+    let db_bytes = bounded_file(private.path(), &tmp_db)?;
     zip.start_file("nexus.db", options)
         .map_err(std::io::Error::other)?;
     zip.write_all(&db_bytes)?;
@@ -225,6 +221,7 @@ fn build_backup_archive(
         sha256: sha256_hex(&db_bytes),
     });
 
+    drop(db_bytes);
     // 3. Manifest with SHA-256 checksums
     let manifest = BackupManifest {
         nexus_version: crate::VERSION.to_string(),
@@ -238,7 +235,8 @@ fn build_backup_archive(
     zip.write_all(&manifest_json)?;
     zip.finish().map_err(std::io::Error::other)?;
 
-    fs::rename(&tmp_archive, archive_path)?;
+    archive::verify(file.path(), None)?;
+    safe::publish(safe::parent(archive_path)?, archive_path, file)?;
     let bytes = fs::metadata(archive_path).map(|m| m.len()).unwrap_or(0);
 
     Ok(BackupResult {
@@ -258,7 +256,7 @@ pub fn create_verified_backup(
     backup_cfg: &BackupConfig,
 ) -> std::io::Result<BackupResult> {
     let backups_dir = resolve_backups_dir(paths, backup_cfg);
-    fs::create_dir_all(&backups_dir)?;
+    safe::mkdir(&backups_dir)?;
 
     let archive_path = match dest_override {
         Some(p) => p.to_path_buf(),
@@ -267,7 +265,7 @@ pub fn create_verified_backup(
             let unix = now_unix();
             let mut candidate = backups_dir.join(format!("nexus-backup-{stamp}-{unix}.zip"));
             let mut idx = 1usize;
-            while candidate.exists() {
+            while safe::check(&backups_dir, &candidate)?.is_some() {
                 candidate = backups_dir.join(format!("nexus-backup-{stamp}-{unix}-{idx}.zip"));
                 idx += 1;
             }
@@ -280,7 +278,7 @@ pub fn create_verified_backup(
 
 /// Removes oldest `nexus-backup-*.zip` archives beyond `retention_count`.
 pub fn prune_old_backups(backups_dir: &Path, retention_count: u8) -> std::io::Result<usize> {
-    if !backups_dir.is_dir() {
+    if safe::check(backups_dir, backups_dir)?.is_none() {
         return Ok(0);
     }
     let keep = retention_count.clamp(1, 30) as usize;
@@ -289,7 +287,10 @@ pub fn prune_old_backups(backups_dir: &Path, retention_count: u8) -> std::io::Re
         let entry = entry?;
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if path.is_file() && name.starts_with("nexus-backup-") && name.ends_with(".zip") {
+        if safe::check(backups_dir, &path)?.is_some_and(|m| m.is_file())
+            && name.starts_with("nexus-backup-")
+            && name.ends_with(".zip")
+        {
             let mtime = entry
                 .metadata()
                 .and_then(|m| m.modified())
@@ -300,24 +301,26 @@ pub fn prune_old_backups(backups_dir: &Path, retention_count: u8) -> std::io::Re
     archives.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
     let mut removed = 0usize;
     for (_, _, path) in archives.into_iter().skip(keep) {
-        if fs::remove_file(path).is_ok() {
-            removed += 1;
-        }
+        safe::remove(backups_dir, &path)?;
+        removed += 1;
     }
     Ok(removed)
 }
 
 /// Lists available `.zip` backup archives inside the configured backups directory.
-pub fn list_backups(paths: &NexusPaths, backup_cfg: &BackupConfig) -> std::io::Result<Vec<BackupInfo>> {
+pub fn list_backups(
+    paths: &NexusPaths,
+    backup_cfg: &BackupConfig,
+) -> std::io::Result<Vec<BackupInfo>> {
     let backups_dir = resolve_backups_dir(paths, backup_cfg);
-    if !backups_dir.is_dir() {
+    if safe::check(&backups_dir, &backups_dir)?.is_none() {
         return Ok(Vec::new());
     }
     let mut items = Vec::new();
     for entry in fs::read_dir(&backups_dir)? {
         let entry = entry?;
         let path = entry.path();
-        if !path.is_file() {
+        if !safe::check(&backups_dir, &path)?.is_some_and(|m| m.is_file()) {
             continue;
         }
         let filename = entry.file_name().to_string_lossy().into_owned();
@@ -329,21 +332,10 @@ pub fn list_backups(paths: &NexusPaths, backup_cfg: &BackupConfig) -> std::io::R
         let mut nexus_version = None;
         let mut files_included = 0usize;
 
-        if let Ok(file) = File::open(&path)
-            && let Ok(mut zip) = ZipArchive::new(file)
-        {
-            if let Ok(mut mf) = zip.by_name(MANIFEST_NAME) {
-                let mut raw = String::new();
-                if mf.read_to_string(&mut raw).is_ok()
-                    && let Ok(manifest) = serde_json::from_str::<BackupManifest>(&raw)
-                {
-                    created_at = manifest.created_at;
-                    nexus_version = Some(manifest.nexus_version);
-                    files_included = manifest.files.len();
-                }
-            } else {
-                files_included = zip.len();
-            }
+        if let Ok(info) = inspect_backup(&path) {
+            created_at = info.created_at;
+            nexus_version = Some(info.nexus_version);
+            files_included = info.files.len();
         }
         if created_at.is_empty() {
             let secs = entry
@@ -377,243 +369,10 @@ pub fn list_backups(paths: &NexusPaths, backup_cfg: &BackupConfig) -> std::io::R
 /// Validates archive safety (no Zip Slip, no symlinks, no `auth.json`) and verifies
 /// `manifest.json` SHA-256 checksums for every file before restoring.
 pub fn inspect_backup(archive_path: &Path) -> Result<BackupInspection, String> {
-    let file = File::open(archive_path)
-        .map_err(|e| format!("failed opening backup `{}`: {e}", archive_path.display()))?;
-    let mut zip = ZipArchive::new(file).map_err(|e| format!("invalid backup zip: {e}"))?;
-
-    let mut manifest: Option<BackupManifest> = None;
-    let mut total_bytes = 0u64;
-    let mut seen_hashes = std::collections::BTreeMap::<String, (u64, String)>::new();
-
-    for i in 0..zip.len() {
-        let mut entry = zip
-            .by_index(i)
-            .map_err(|e| format!("failed reading archive entry {i}: {e}"))?;
-        if is_zip_symlink(entry.unix_mode()) {
-            return Err(format!("symlink entry rejected in archive: `{}`", entry.name()));
-        }
-        let raw_name = entry.name().to_string();
-        if entry.is_dir() {
-            let _ = validate_archive_entry_path(&raw_name)?;
-            continue;
-        }
-        let clean = validate_archive_entry_path(&raw_name)?;
-        let clean_str = clean
-            .components()
-            .filter_map(|c| c.as_os_str().to_str())
-            .collect::<Vec<_>>()
-            .join("/");
-        if clean_str == "auth.json" || clean_str.ends_with("/auth.json") {
-            return Err("backup archive unexpectedly contains auth.json — rejected for security".into());
-        }
-
-        let mut buf = Vec::new();
-        entry
-            .read_to_end(&mut buf)
-            .map_err(|e| format!("failed reading `{clean_str}` from archive: {e}"))?;
-
-        if clean_str == MANIFEST_NAME {
-            let parsed: BackupManifest = serde_json::from_slice(&buf)
-                .map_err(|e| format!("invalid manifest.json in backup: {e}"))?;
-            manifest = Some(parsed);
-        } else {
-            total_bytes = total_bytes.saturating_add(buf.len() as u64);
-            seen_hashes.insert(clean_str, (buf.len() as u64, sha256_hex(&buf)));
-        }
-    }
-
-    let manifest = manifest.ok_or_else(|| "backup archive is missing manifest.json".to_string())?;
-    for f in &manifest.files {
-        let clean = validate_archive_entry_path(&f.path)?;
-        let key = clean
-            .components()
-            .filter_map(|c| c.as_os_str().to_str())
-            .collect::<Vec<_>>()
-            .join("/");
-        let Some((actual_size, actual_hash)) = seen_hashes.get(&key) else {
-            return Err(format!("manifest file missing from archive: `{}`", f.path));
-        };
-        if *actual_size != f.size_bytes || !actual_hash.eq_ignore_ascii_case(&f.sha256) {
-            return Err(format!("SHA-256 checksum mismatch for `{}`", f.path));
-        }
-    }
-
-    Ok(BackupInspection {
-        archive_path: archive_path.display().to_string(),
-        nexus_version: manifest.nexus_version,
-        created_at: manifest.created_at,
-        total_bytes,
-        files: manifest.files,
-        valid_checksums: true,
-        excludes_auth_json: true,
-    })
+    archive::verify(archive_path, None).map_err(|e| e.to_string())
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let p = entry.path();
-        let target = dst.join(entry.file_name());
-        if p.is_dir() {
-            copy_dir_recursive(&p, &target)?;
-        } else if p.is_file() {
-            fs::copy(&p, &target)?;
-        }
-    }
-    Ok(())
-}
-
-fn apply_staged_restore(staging: &Path, root: &Path) -> Result<usize, String> {
-    let mut restored = 0usize;
-    let staged_cfg = staging.join("config.jsonc");
-    if staged_cfg.is_file() {
-        fs::copy(&staged_cfg, root.join("config.jsonc"))
-            .map_err(|e| format!("failed restoring config.jsonc: {e}"))?;
-        restored += 1;
-    }
-
-    for dir_name in ["brain", "agents"] {
-        let staged_dir = staging.join(dir_name);
-        if staged_dir.is_dir() {
-            let live_dir = root.join(dir_name);
-            if live_dir.exists() {
-                fs::remove_dir_all(&live_dir)
-                    .map_err(|e| format!("failed replacing {dir_name}/: {e}"))?;
-            }
-            copy_dir_recursive(&staged_dir, &live_dir)
-                .map_err(|e| format!("failed restoring {dir_name}/: {e}"))?;
-            restored += 1;
-        }
-    }
-
-    let staged_db = staging.join("nexus.db");
-    if staged_db.is_file() {
-        for suffix in ["-wal", "-shm"] {
-            let sidecar = root.join(format!("nexus.db{suffix}"));
-            if sidecar.exists() {
-                let _ = fs::remove_file(sidecar);
-            }
-        }
-        fs::copy(&staged_db, root.join("nexus.db"))
-            .map_err(|e| format!("failed restoring nexus.db: {e}"))?;
-        restored += 1;
-    }
-
-    Ok(restored)
-}
-
-fn extract_verified_to_staging(archive_path: &Path, staging: &Path) -> Result<usize, String> {
-    fs::create_dir_all(staging)
-        .map_err(|e| format!("failed creating restore staging dir: {e}"))?;
-    let canon_staging = staging
-        .canonicalize()
-        .map_err(|e| format!("failed resolving staging dir: {e}"))?;
-    let file = File::open(archive_path)
-        .map_err(|e| format!("failed opening archive: {e}"))?;
-    let mut zip = ZipArchive::new(file).map_err(|e| format!("invalid archive: {e}"))?;
-
-    let mut count = 0usize;
-    for i in 0..zip.len() {
-        let mut entry = zip
-            .by_index(i)
-            .map_err(|e| format!("failed reading entry {i}: {e}"))?;
-        if entry.is_dir() {
-            continue;
-        }
-        if is_zip_symlink(entry.unix_mode()) {
-            return Err(format!("symlink entry rejected: `{}`", entry.name()));
-        }
-        let rel = validate_archive_entry_path(entry.name())?;
-        let rel_str = rel
-            .components()
-            .filter_map(|c| c.as_os_str().to_str())
-            .collect::<Vec<_>>()
-            .join("/");
-        if rel_str == MANIFEST_NAME || rel_str == "auth.json" || rel_str.ends_with("/auth.json") {
-            continue;
-        }
-        let out_path = canon_staging.join(&rel);
-        if !out_path.starts_with(&canon_staging) {
-            return Err(format!("path escape rejected: `{}`", entry.name()));
-        }
-        if let Some(parent) = out_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("failed creating dir: {e}"))?;
-        }
-        let mut out_file = File::create(&out_path)
-            .map_err(|e| format!("failed writing staged file: {e}"))?;
-        std::io::copy(&mut entry, &mut out_file)
-            .map_err(|e| format!("failed extracting `{rel_str}`: {e}"))?;
-        count += 1;
-    }
-    Ok(count)
-}
-
-#[cfg(unix)]
-fn enforce_0600_if_exists(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    if path.is_file() {
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
-}
-
-#[cfg(not(unix))]
-fn enforce_0600_if_exists(_path: &Path) {}
-
-/// Safely restores a verified backup archive while keeping existing `auth.json` untouched
-/// and saving a pre-restore safety snapshot for rollback on failure.
-pub fn restore_backup(
-    paths: &NexusPaths,
-    db: &mut Database,
-    backup_cfg: &BackupConfig,
-    archive_path: &Path,
-) -> Result<RestoreResult, String> {
-    let _inspection = inspect_backup(archive_path)?;
-
-    let backups_dir = resolve_backups_dir(paths, backup_cfg);
-    fs::create_dir_all(&backups_dir)
-        .map_err(|e| format!("failed creating backups directory: {e}"))?;
-    let safety_path = backups_dir.join(format!("nexus-pre-restore-{}.zip", now_unix()));
-    let safety = build_backup_archive(paths, db, &safety_path)
-        .map_err(|e| format!("failed creating pre-restore safety snapshot: {e}"))?;
-
-    let staging = paths.root().join(format!(".restore-staging-{}", now_unix()));
-    let files_restored = match extract_verified_to_staging(archive_path, &staging) {
-        Ok(n) => n,
-        Err(e) => {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(e);
-        }
-    };
-
-    let preserved_auth_json = paths.auth_file().is_file();
-    let _ = db.close_for_swap();
-
-    if let Err(err) = apply_staged_restore(&staging, paths.root()) {
-        // Attempt rollback from safety snapshot.
-        let rollback_staging = paths.root().join(format!(".restore-rollback-{}", now_unix()));
-        if extract_verified_to_staging(Path::new(&safety.archive_path), &rollback_staging).is_ok() {
-            let _ = apply_staged_restore(&rollback_staging, paths.root());
-        }
-        let _ = fs::remove_dir_all(&rollback_staging);
-        let _ = fs::remove_dir_all(&staging);
-        let _ = db.reopen_at(&paths.database_file());
-        return Err(format!("restore failed and rolled back from safety snapshot: {err}"));
-    }
-
-    let _ = fs::remove_dir_all(&staging);
-    enforce_0600_if_exists(&paths.auth_file());
-    db.reopen_at(&paths.database_file())
-        .map_err(|e| format!("failed reopening restored database: {e}"))?;
-
-    Ok(RestoreResult {
-        archive_path: archive_path.display().to_string(),
-        files_restored,
-        safety_snapshot_path: safety.archive_path,
-        preserved_auth_json,
-        reindexed_chunks: 0,
-    })
-}
+pub use restore::{RestoreError, Rollback, restore_backup};
 
 /// Exports portable, human-readable user data (Markdown Brain, Agents, Projects,
 /// Tasks, Sprints, and redacted Audit Log) with zero credentials.
@@ -622,12 +381,8 @@ pub fn export_personal_data(
     db: &Database,
     dest_path: &Path,
 ) -> Result<ExportPersonalDataResult, String> {
-    if let Some(parent) = dest_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|e| format!("failed creating export directory: {e}"))?;
-    }
-    let tmp_path = dest_path.with_extension("zip.tmp");
-    let file = File::create(&tmp_path).map_err(|e| format!("failed creating export archive: {e}"))?;
-    let mut zip = zip::ZipWriter::new(file);
+    let mut file = output(paths, dest_path).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipWriter::new(file.as_file_mut());
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let mut dummy_manifest = Vec::new();
     let mut files_included = 0usize;
@@ -639,14 +394,19 @@ pub fn export_personal_data(
     );
     zip.start_file("README.txt", options)
         .map_err(|e| e.to_string())?;
-    zip.write_all(readme.as_bytes()).map_err(|e| e.to_string())?;
+    zip.write_all(readme.as_bytes())
+        .map_err(|e| e.to_string())?;
     files_included += 1;
 
     for target in [paths.brain_dir(), paths.agents_dir()] {
-        if target.exists() {
-            write_dir_entries(paths.root(), &target, &mut zip, options, &mut dummy_manifest)
-                .map_err(|e| e.to_string())?;
-        }
+        write_dir_entries(
+            paths.root(),
+            &target,
+            &mut zip,
+            options,
+            &mut dummy_manifest,
+        )
+        .map_err(|e| e.to_string())?;
     }
     files_included += dummy_manifest.len();
 
@@ -680,7 +440,12 @@ pub fn export_personal_data(
     }
 
     zip.finish().map_err(|e| e.to_string())?;
-    fs::rename(&tmp_path, dest_path).map_err(|e| e.to_string())?;
+    safe::publish(
+        safe::parent(dest_path).map_err(|e| e.to_string())?,
+        dest_path,
+        file,
+    )
+    .map_err(|e| e.to_string())?;
     let bytes = fs::metadata(dest_path).map(|m| m.len()).unwrap_or(0);
 
     Ok(ExportPersonalDataResult {
@@ -693,16 +458,19 @@ pub fn export_personal_data(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::task::{AcceptanceStatus, AssigneeType, TaskPriority, TaskRecord, TaskStatus};
+    use crate::domain::task::{
+        AcceptanceStatus, AssigneeType, TaskPriority, TaskRecord, TaskStatus,
+    };
     use tempfile::TempDir;
 
-    fn seed_fixture(paths: &NexusPaths) -> Database {
+    pub(super) fn seed_fixture(paths: &NexusPaths) -> Database {
         fs::create_dir_all(paths.brain_dir()).unwrap();
         fs::create_dir_all(paths.agents_dir()).unwrap();
         fs::create_dir_all(paths.root().join("cache")).unwrap();
         fs::create_dir_all(paths.root().join("worktrees/wt-1")).unwrap();
         fs::write(paths.config_file(), r#"{"preferences":{"theme":"dark"}}"#).unwrap();
         fs::write(paths.auth_file(), r#"{"openai":{"key":"sk-live-keep-me"}}"#).unwrap();
+        fs::write(paths.root().join("bridge.json"), "bridge-private").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -758,18 +526,31 @@ mod tests {
         assert!(file_paths.contains(&"brain/profile.md"));
         assert!(file_paths.contains(&"agents/helper.md"));
         assert!(file_paths.contains(&"nexus.db"));
-        assert!(!file_paths.iter().any(|p| p.contains("auth.json")));
+        assert!(
+            !file_paths
+                .iter()
+                .any(|p| p.contains("auth.json") || p.contains("bridge.json"))
+        );
         assert!(!file_paths.iter().any(|p| p.starts_with("cache/")));
         assert!(!file_paths.iter().any(|p| p.starts_with("worktrees/")));
 
         // Mutate live data + update auth.json (must stay untouched after restore).
         fs::write(paths.brain_dir().join("profile.md"), "# Mutated Profile").unwrap();
         fs::write(paths.agents_dir().join("helper.md"), "mutated").unwrap();
-        fs::write(paths.auth_file(), r#"{"openai":{"key":"sk-newer-key-stay"}}"#).unwrap();
-        db.move_task_status("task-backup-1", TaskStatus::Done, None).unwrap();
+        fs::write(
+            paths.auth_file(),
+            r#"{"openai":{"key":"sk-newer-key-stay"}}"#,
+        )
+        .unwrap();
+        db.move_task_status("task-backup-1", TaskStatus::Done, None)
+            .unwrap();
 
         let restored = restore_backup(&paths, &mut db, &cfg, Path::new(&res.archive_path)).unwrap();
         assert!(restored.preserved_auth_json);
+        assert_eq!(
+            fs::read_to_string(paths.root().join("bridge.json")).unwrap(),
+            "bridge-private"
+        );
         assert!(Path::new(&restored.safety_snapshot_path).is_file());
         assert_eq!(
             fs::read_to_string(paths.brain_dir().join("profile.md")).unwrap(),
@@ -800,6 +581,7 @@ mod tests {
         assert!(names.contains(&"tasks.json"));
         assert!(names.contains(&"audit_log.json"));
         assert!(!names.contains(&"auth.json"));
+        assert!(!names.contains(&"bridge.json"));
     }
 
     #[test]
@@ -818,7 +600,9 @@ mod tests {
             zip.write_all(b"pwn").unwrap();
             zip.finish().unwrap();
 
-            let err = restore_backup(&paths, &mut db, &cfg, &bad_zip).unwrap_err();
+            let err = restore_backup(&paths, &mut db, &cfg, &bad_zip)
+                .unwrap_err()
+                .to_string();
             assert!(
                 err.contains("rejected") || err.contains("traversal") || err.contains("absolute"),
                 "unexpected error for {bad_name}: {err}"

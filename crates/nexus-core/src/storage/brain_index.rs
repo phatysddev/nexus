@@ -459,7 +459,8 @@ fn collect_disk_brain_files(brain: &Brain) -> Result<Vec<DiskBrainFile>, NexusEr
     for doc in docs {
         let content = brain.read(&doc.path)?;
         let full = brain.resolve(&doc.path)?;
-        let mtime = std::fs::metadata(&full)
+        let mtime = super::safe_fs::open(brain.root(), &full)?
+            .metadata()
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -507,9 +508,11 @@ fn load_sync_snapshot(db: &Arc<Mutex<Database>>) -> Result<SyncDbSnapshot, DbErr
     let meta_dim = read_meta(conn, "embedding_dim")?.and_then(|v| v.parse::<usize>().ok());
     let vec_exists = table_exists(conn, "brain_chunks_vec")?;
     let vec_count = if vec_exists {
-        conn.query_row("SELECT COUNT(*) FROM brain_chunks_vec", [], |r| r.get::<_, i64>(0))
-            .unwrap_or(0)
-            .max(0) as usize
+        conn.query_row("SELECT COUNT(*) FROM brain_chunks_vec", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap_or(0)
+        .max(0) as usize
     } else {
         0
     };
@@ -1223,21 +1226,20 @@ pub async fn search_brain_with_contents(
 }
 
 pub fn brain_root_has_markdown(root: &Path) -> bool {
-    fn walk(dir: &Path) -> bool {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return false;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                if walk(&path) {
-                    return true;
-                }
-            } else if path.extension().and_then(|e| e.to_str()) == Some("md") {
-                return true;
-            }
-        }
-        false
+    fn walk(root: &Path, dir: &Path) -> bool {
+        super::safe_fs::entries(root, dir).is_ok_and(|entries| {
+            entries.into_iter().any(|p| {
+                super::safe_fs::check(root, &p).is_ok_and(|m| {
+                    m.is_some_and(|m| {
+                        if m.is_dir() {
+                            walk(root, &p)
+                        } else {
+                            p.extension().is_some_and(|ext| ext == "md")
+                        }
+                    })
+                })
+            })
+        })
     }
-    root.is_dir() && walk(root)
+    walk(root, root)
 }

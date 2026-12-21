@@ -10,6 +10,7 @@ pub mod brain_watcher;
 pub mod cleanup;
 pub mod maintenance;
 pub mod project_repo;
+pub(crate) mod safe_fs;
 pub mod scoped_approval_repo;
 pub mod sqlite;
 pub mod task_repo;

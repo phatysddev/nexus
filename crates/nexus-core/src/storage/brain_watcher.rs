@@ -85,23 +85,34 @@ impl BrainWatcherHandle {
         F: FnMut() -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        if !root.exists() {
-            std::fs::create_dir_all(&root)?;
-        }
+        super::safe_fs::mkdir(&root)?;
 
         let (tx, mut rx) = mpsc::unbounded_channel::<()>();
-        let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
-            if let Ok(event) = res
-                && event_relevant(&event)
-            {
-                let _ = tx.send(());
-            }
-        })
-        .map_err(|e| NexusError::Message(format!("failed to start brain watcher: {}", redact(&e.to_string()))))?;
+        let mut watcher = RecommendedWatcher::new(
+            move |res: notify::Result<Event>| {
+                if let Ok(event) = res
+                    && event_relevant(&event)
+                {
+                    let _ = tx.send(());
+                }
+            },
+            notify::Config::default().with_follow_symlinks(false),
+        )
+        .map_err(|e| {
+            NexusError::Message(format!(
+                "failed to start brain watcher: {}",
+                redact(&e.to_string())
+            ))
+        })?;
 
         watcher
             .watch(&root, RecursiveMode::Recursive)
-            .map_err(|e| NexusError::Message(format!("failed to watch brain dir: {}", redact(&e.to_string()))))?;
+            .map_err(|e| {
+                NexusError::Message(format!(
+                    "failed to watch brain dir: {}",
+                    redact(&e.to_string())
+                ))
+            })?;
 
         let cancel = CancellationToken::new();
         let cancel_task = cancel.clone();

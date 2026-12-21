@@ -1,3 +1,4 @@
+#[cfg(test)]
 use std::fs;
 
 use serde::{Deserialize, Serialize};
@@ -26,29 +27,9 @@ pub struct DeleteLocalDataResult {
 
 /// Removes temporary files under `<root>/cache` without touching user data.
 pub fn clear_temporary_cache(paths: &NexusPaths) -> std::io::Result<CacheClearResult> {
+    crate::config::ownership::validate(paths.root(), None)?;
     let cache_dir = paths.root().join("cache");
-    if !cache_dir.is_dir() {
-        return Ok(CacheClearResult {
-            removed_files: 0,
-            freed_bytes: 0,
-        });
-    }
-    let mut removed_files = 0usize;
-    let mut freed_bytes = 0u64;
-    let mut stack = vec![cache_dir];
-    while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(&dir)? {
-            let p = entry?.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.is_file() {
-                let size = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-                fs::remove_file(&p)?;
-                removed_files += 1;
-                freed_bytes = freed_bytes.saturating_add(size);
-            }
-        }
-    }
+    let (_, removed_files, freed_bytes) = super::safe_fs::clear(&cache_dir, None)?;
     Ok(CacheClearResult {
         removed_files,
         freed_bytes,
@@ -69,58 +50,26 @@ pub fn delete_all_local_data(
     }
 
     let root = paths.root();
-    if !root.exists() {
-        return Ok(DeleteLocalDataResult {
-            removed_entries: 0,
-            config_dir: root.display().to_string(),
-            reset_complete: true,
-        });
-    }
-    let canon_root = root
-        .canonicalize()
-        .map_err(|e| format!("failed resolving NEXUS config directory: {e}"))?;
-
+    crate::config::ownership::verify(root)
+        .map_err(|e| format!("NEXUS ownership check failed: {e}"))?;
+    let canon_root = root.canonicalize().map_err(|e| e.to_string())?;
     db.close_for_swap()
         .map_err(|e| format!("failed releasing SQLite handle: {e}"))?;
 
-    let mut removed_entries = 0usize;
-    let entries = fs::read_dir(&canon_root)
-        .map_err(|e| format!("failed reading NEXUS config directory: {e}"))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("failed reading directory entry: {e}"))?;
-        let path = entry.path();
-        let meta = fs::symlink_metadata(&path)
-            .map_err(|e| format!("failed reading metadata for `{}`: {e}", path.display()))?;
-        if meta.file_type().is_symlink() {
-            // Remove only the symlink itself — never follow into external project repos!
-            fs::remove_file(&path)
-                .map_err(|e| format!("failed removing symlink `{}`: {e}", path.display()))?;
-            removed_entries += 1;
-            continue;
+    let cleared = super::safe_fs::clear(&canon_root, Some(crate::config::ownership::MARKER));
+    let (removed_entries, _, _) = match cleared {
+        Ok(v) => v,
+        Err(e) => {
+            db.reopen_at(&paths.database_file())
+                .map_err(|reopen| format!("Cleanup failed: {e}. Reopen failed: {reopen}"))?;
+            return Err(e.to_string());
         }
-        let canon_child = path
-            .canonicalize()
-            .map_err(|e| format!("failed resolving `{}`: {e}", path.display()))?;
-        if !canon_child.starts_with(&canon_root) || canon_child == canon_root {
-            return Err(format!(
-                "refusing to delete path outside NEXUS config directory: `{}`",
-                path.display()
-            ));
-        }
-        if meta.is_dir() {
-            fs::remove_dir_all(&canon_child)
-                .map_err(|e| format!("failed removing `{}`: {e}", canon_child.display()))?;
-        } else {
-            fs::remove_file(&canon_child)
-                .map_err(|e| format!("failed removing `{}`: {e}", canon_child.display()))?;
-        }
-        removed_entries += 1;
-    }
-
-    // Re-initialize clean default state.
-    let _ = Config::load(paths.clone());
-    let _ = Brain::new(paths.brain_dir()).ensure_defaults();
-    let _ = AgentRegistry::seed_defaults(&paths.agents_dir());
+    };
+    Config::load(paths.clone()).map_err(|e| e.to_string())?;
+    Brain::new(paths.brain_dir())
+        .ensure_defaults()
+        .map_err(|e| e.to_string())?;
+    AgentRegistry::seed_defaults(&paths.agents_dir()).map_err(|e| e.to_string())?;
     db.reopen_at(&paths.database_file())
         .map_err(|e| format!("failed re-initializing database: {e}"))?;
 
@@ -146,6 +95,7 @@ mod tests {
         fs::write(external_repo.join("keep.rs"), "fn main() {}").unwrap();
 
         let paths = NexusPaths::from_root(&xdg);
+        Config::init(paths.clone()).unwrap();
         let mut db = Database::open(&paths.database_file()).unwrap();
         fs::write(paths.config_file(), "{}").unwrap();
         fs::write(paths.auth_file(), r#"{"openai":{"key":"sk-wipe-test"}}"#).unwrap();
@@ -164,6 +114,52 @@ mod tests {
         assert!(res.reset_complete);
         assert!(res.removed_entries >= 2);
         assert!(!paths.auth_file().exists());
-        assert!(external_repo.join("keep.rs").is_file(), "external repo must never be deleted");
+        assert!(
+            external_repo.join("keep.rs").is_file(),
+            "external repo must never be deleted"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cache_never_follows_links() {
+        let dir = TempDir::new().unwrap();
+        let paths = NexusPaths::from_root(dir.path().join("root"));
+        let cache = paths.root().join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        let out = dir.path().join("external");
+        fs::create_dir(&out).unwrap();
+        fs::write(out.join("keep"), "ok").unwrap();
+        std::os::unix::fs::symlink(&out, cache.join("link")).unwrap();
+        clear_temporary_cache(&paths).unwrap();
+        assert!(!cache.join("link").exists());
+        assert_eq!(fs::read_to_string(out.join("keep")).unwrap(), "ok");
+    }
+    #[test]
+    fn wipe_requires_real_owned_root() {
+        let dir = TempDir::new().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        let mut db = Database::open_in_memory().unwrap();
+        let keep = dir.path().join("keep");
+        fs::write(&keep, "safe").unwrap();
+        let home = directories::BaseDirs::new().unwrap().home_dir().to_owned();
+        for root in [
+            dir.path(),
+            home.as_path(),
+            dir.path().ancestors().last().unwrap(),
+        ] {
+            assert!(
+                delete_all_local_data(
+                    &NexusPaths::from_root(root),
+                    &mut db,
+                    DELETE_ALL_CONFIRM_PHRASE
+                )
+                .is_err()
+            );
+        }
+        Config::init(paths.clone()).unwrap();
+        assert!(!paths.root().join(".nexus-root").exists());
+        assert!(delete_all_local_data(&paths, &mut db, DELETE_ALL_CONFIRM_PHRASE).is_err());
+        assert_eq!(fs::read_to_string(keep).unwrap(), "safe");
     }
 }

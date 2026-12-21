@@ -24,6 +24,10 @@ pub(crate) fn ensure_sqlite_vec_registered() {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
+    #[error("SQLite backup did not complete within the retry budget")]
+    BackupIncomplete,
+    #[error("SQLite integrity check failed")]
+    Integrity,
     #[error("approval #{0} is already resolved or executing")]
     ApprovalConflict(i64),
     #[error("invalid approval execution arguments")]
@@ -331,7 +335,7 @@ impl Database {
     pub fn open(path: &Path) -> Result<Self> {
         ensure_sqlite_vec_registered();
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| DbError::Io {
+            super::safe_fs::mkdir(parent).map_err(|source| DbError::Io {
                 path: parent.into(),
                 source,
             })?;
@@ -426,16 +430,37 @@ impl Database {
     /// Creates a consistent online backup of the current database (including WAL frames)
     /// into `dest` using SQLite's online backup API.
     pub fn backup_to_path(&self, dest: &Path) -> Result<()> {
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| DbError::Io {
-                path: parent.into(),
-                source,
-            })?;
+        use super::safe_fs as safe;
+        use rusqlite::backup::StepResult;
+        let io_error = |source| DbError::Io {
+            path: dest.into(),
+            source,
+        };
+        let parent = safe::parent(dest).map_err(io_error)?;
+        if safe::check(parent, dest).map_err(io_error)?.is_some() {
+            return Err(io_error(safe::denied(dest)));
         }
-        let mut dst_conn = open_private_database(dest)?;
+        let private = safe::private_dir(parent).map_err(io_error)?;
+        let staging = private.path().join("snapshot.db");
+        let mut dst_conn = open_private_database(&staging)?;
         {
             let backup = rusqlite::backup::Backup::new(&self.conn, &mut dst_conn)?;
-            backup.step(-1)?;
+            let mut retries = 0;
+            let start = std::time::Instant::now();
+            loop {
+                if start.elapsed() > std::time::Duration::from_secs(60) {
+                    return Err(DbError::BackupIncomplete);
+                }
+                match backup.step(256)? {
+                    StepResult::Done => break,
+                    StepResult::More => continue,
+                    StepResult::Busy | StepResult::Locked if retries < 50 => {
+                        retries += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    _ => return Err(DbError::BackupIncomplete),
+                }
+            }
         }
         dst_conn.pragma_update(None, "journal_mode", "DELETE")?;
         dst_conn.execute_batch(
@@ -445,6 +470,10 @@ impl Database {
              WHERE execution_args_json IS NOT NULL OR status = 'executing';
              VACUUM;",
         )?;
+        dst_conn.close().map_err(|(_, e)| DbError::Sqlite(e))?;
+        verify_snapshot(&staging)?;
+        safe::check(parent, dest).map_err(io_error)?;
+        safe::rename(&staging, dest).map_err(io_error)?;
         Ok(())
     }
 
@@ -453,7 +482,10 @@ impl Database {
     pub fn close_for_swap(&mut self) -> Result<()> {
         let placeholder = Connection::open_in_memory()?;
         let old = std::mem::replace(&mut self.conn, placeholder);
-        let _ = old.close();
+        if let Err((original, err)) = old.close() {
+            self.conn = original;
+            return Err(err.into());
+        }
         Ok(())
     }
 
@@ -461,7 +493,7 @@ impl Database {
     pub fn reopen_at(&mut self, path: &Path) -> Result<()> {
         ensure_sqlite_vec_registered();
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| DbError::Io {
+            super::safe_fs::mkdir(parent).map_err(|source| DbError::Io {
                 path: parent.into(),
                 source,
             })?;
@@ -471,7 +503,50 @@ impl Database {
         Ok(())
     }
 }
+// Resolve the validated parent so macOS /var and /tmp aliases never
+// require weakening SQLite's NOFOLLOW protection on the database.
+fn database_path(path: &Path) -> Result<PathBuf> {
+    let io_error = |source| DbError::Io {
+        path: path.into(),
+        source,
+    };
+    let parent = super::safe_fs::parent(path).map_err(io_error)?;
+    super::safe_fs::check(parent, path).map_err(io_error)?;
+    Ok(parent.canonicalize().map_err(io_error)?.join(
+        path.file_name()
+            .ok_or_else(|| io_error(super::safe_fs::denied(path)))?,
+    ))
+}
+pub(crate) fn verify_snapshot(path: &Path) -> Result<()> {
+    ensure_sqlite_vec_registered();
+    let db = Connection::open_with_flags(
+        database_path(path)?,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    db.pragma_update(None, "trusted_schema", "OFF")?;
+    let result: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+    if result != "ok"
+        || !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='approvals')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Err(DbError::Integrity);
+    }
+    Ok(())
+}
+
 fn open_private_database(path: &Path) -> Result<Connection> {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut raw = path.as_os_str().to_os_string();
+        raw.push(suffix);
+        let p = Path::new(&raw);
+        super::safe_fs::check(p, p).map_err(|source| DbError::Io {
+            path: p.into(),
+            source,
+        })?;
+    }
     #[cfg(unix)]
     {
         use std::fs::{OpenOptions, Permissions};
@@ -484,6 +559,7 @@ fn open_private_database(path: &Path) -> Result<Connection> {
         let file = OpenOptions::new()
             .write(true)
             .create(true)
+            .custom_flags(libc::O_NOFOLLOW)
             .truncate(false)
             .mode(0o600)
             .open(path)
@@ -503,7 +579,10 @@ fn open_private_database(path: &Path) -> Result<Connection> {
             }
         }
     }
-    Ok(Connection::open(path)?)
+    Ok(Connection::open_with_flags(
+        database_path(path)?,
+        rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?)
 }
 
 fn ensure_cached_tokens_column(conn: &Connection) -> Result<()> {
@@ -885,5 +964,36 @@ mod tests {
         assert_eq!(conv[0].agent.as_deref(), Some("pixel-gen-style"));
         assert_eq!(conv[1].model.as_deref(), Some("openai/gpt-6.1-terra"));
         assert_eq!(db.message_count().unwrap(), 3);
+    }
+
+    #[test]
+    fn wal_snapshot_includes_committed_rows_and_busy_is_bounded() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("live.db");
+        let db = Database::open(&path).unwrap();
+        db.conn().execute_batch("PRAGMA wal_autocheckpoint=0; CREATE TABLE probe(v TEXT); PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO probe VALUES('committed');").unwrap();
+        assert!(
+            std::fs::metadata(dir.path().join("live.db-wal"))
+                .unwrap()
+                .len()
+                > 0
+        );
+        let dest = dir.path().join("snapshot.db");
+        db.backup_to_path(&dest).unwrap();
+        let copy = Connection::open(dest).unwrap();
+        assert_eq!(
+            copy.query_row("SELECT v FROM probe", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "committed"
+        );
+        db.conn()
+            .execute_batch("BEGIN IMMEDIATE; INSERT INTO probe VALUES('pending');")
+            .unwrap();
+        let blocked = dir.path().join("blocked.db");
+        assert!(matches!(
+            db.backup_to_path(&blocked),
+            Err(DbError::BackupIncomplete)
+        ));
+        assert!(!blocked.exists());
     }
 }

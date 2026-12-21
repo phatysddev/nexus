@@ -1,6 +1,8 @@
 use crate::redact::redact;
 #[derive(thiserror::Error)]
 pub enum NexusError {
+    #[error("{}", redact(&.0.to_string()))]
+    Restore(#[from] crate::storage::backup::RestoreError),
     #[error("Execution unavailable: {}",redact(.0))]
     Unavailable(String),
     #[error(

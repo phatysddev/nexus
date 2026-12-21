@@ -402,7 +402,7 @@ impl NexusRuntime {
         };
 
         let saved_path = AgentRegistry::save_agent(&self.config.paths.agents_dir(), &agent)?;
-        let raw = std::fs::read_to_string(&saved_path)?;
+        let raw = crate::storage::safe_fs::text(&self.config.paths.agents_dir(), &saved_path)?;
         let reloaded = crate::agents::parse_agent(&raw, &saved_path)?;
         Ok(AgentSummary::from_agent(&reloaded, &self.config.config))
     }

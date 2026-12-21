@@ -3,7 +3,9 @@
 //! Each file has YAML frontmatter (metadata, model selection) followed by a
 //! Markdown body which becomes the agent's system prompt.
 
+use super::safe_fs;
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -216,22 +218,34 @@ impl AgentRegistry {
 
     /// Writes default agent templates that do not yet exist using models from `config`.
     pub fn seed_defaults_with_config(dir: &Path, config: &NexusConfig) -> Result<()> {
-        fs::create_dir_all(dir).map_err(|source| AgentError::Io {
+        safe_fs::mkdir(dir).map_err(|source| AgentError::Io {
             path: dir.into(),
             source,
         })?;
         let path = dir.join(format!("{PIXEL_GEN_STYLE}.md"));
-        if !path.exists() {
+        if safe_fs::check(dir, &path)
+            .map_err(|source| AgentError::Io {
+                path: path.clone(),
+                source,
+            })?
+            .is_none()
+        {
             let content = pixel_gen_style_template_for_config(config);
-            fs::write(&path, content).map_err(|source| AgentError::Io {
+            safe_fs::write(dir, &path, content).map_err(|source| AgentError::Io {
                 path: path.clone(),
                 source,
             })?;
         }
         let sub_path = dir.join(format!("{MY_SUBSCRIPTION}.md"));
-        if !sub_path.exists() {
+        if safe_fs::check(dir, &sub_path)
+            .map_err(|source| AgentError::Io {
+                path: sub_path.clone(),
+                source,
+            })?
+            .is_none()
+        {
             let content = my_subscription_template_for_config(config);
-            fs::write(&sub_path, content).map_err(|source| AgentError::Io {
+            safe_fs::write(dir, &sub_path, content).map_err(|source| AgentError::Io {
                 path: sub_path.clone(),
                 source,
             })?;
@@ -244,20 +258,15 @@ impl AgentRegistry {
     pub fn load_dir(dir: &Path) -> Result<(Self, Vec<AgentError>)> {
         let mut reg = Self::default();
         let mut errors = Vec::new();
-        if !dir.is_dir() {
-            return Ok((reg, errors));
-        }
-        let entries = fs::read_dir(dir).map_err(|source| AgentError::Io {
+        let paths = safe_fs::entries(dir, dir).map_err(|source| AgentError::Io {
             path: dir.into(),
             source,
         })?;
-        let mut paths: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("md"))
-            .collect();
-        paths.sort();
         for path in paths {
-            let parsed = fs::read_to_string(&path)
+            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            let parsed = safe_fs::text(dir, &path)
                 .map_err(|source| AgentError::Io {
                     path: path.clone(),
                     source,
@@ -285,7 +294,7 @@ impl AgentRegistry {
         if !valid_name(&agent.name) {
             return Err(AgentError::InvalidName(agent.name.clone()));
         }
-        fs::create_dir_all(dir).map_err(|source| AgentError::Io {
+        safe_fs::mkdir(dir).map_err(|source| AgentError::Io {
             path: dir.into(),
             source,
         })?;
@@ -305,7 +314,7 @@ impl AgentRegistry {
         } else {
             format!("---\n{yaml}\n---\n{body}\n")
         };
-        fs::write(&path, content).map_err(|source| AgentError::Io {
+        safe_fs::write(dir, &path, content).map_err(|source| AgentError::Io {
             path: path.clone(),
             source,
         })?;

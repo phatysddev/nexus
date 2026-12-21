@@ -31,9 +31,14 @@ tokio-util = "0.7"
 tracing = "0.1.45"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
-[dev-dependencies]
 tempfile = "3.27.0"
+
+[dev-dependencies]
 wiremock = "0.6.5"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+same-file = "1"

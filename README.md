@@ -47,10 +47,11 @@ nexus/
 
 - **macOS / Ubuntu:** `~/.config/nexus/`
 - **Windows:** `%APPDATA%\nexus\`
-- **Override:** Set `NEXUS_CONFIG_DIR` environment variable.
+- **Override:** Set `NEXUS_CONFIG_DIR` to an absolute path dedicated to NEXUS. Home directories, filesystem roots, system locations and linked paths are rejected.
 
 ```text
 ~/.config/nexus/
+├── .nexus-root                 # Directory ownership marker required for a Danger Zone reset
 ├── config.jsonc                # Non-secret config (routing, budgets, governance, runtime, schedules)
 ├── auth.json                   # API keys (0600 permissions on Unix, excluded from backups & git)
 ├── brain/                      # Personal Brain Markdown files
@@ -109,6 +110,16 @@ nexus export --out ./nexus-export.zip
 ```
 
 ---
+
+## Backup and recovery
+
+NEXUS creates a directory-bound ownership marker when initializing a new root or recognizing a dedicated legacy installation. A reset requires this marker and the exact phrase `DELETE NEXUS DATA`. Resetting never creates a missing marker. Keep unrelated files outside this directory.
+
+Backups contain `config.jsonc`, Brain documents, agent definitions and an online SQLite snapshot. Pending executable approval arguments are removed. The backup and portable export both exclude `auth.json`, `bridge.json`, caches, logs, worktrees and backup directories. Keep credentials out of Markdown and inline configuration. These archives are unencrypted.
+
+Restore accepts single-disk, comment-free NEXUS ZIP32 archives up to 512 MiB with at most 8,192 entries. Limits are 256 MiB per entry, 4 MiB for the manifest, 1 GiB total uncompressed data and a 200-fold maximum expansion ratio per entry. Restore checks every file against the SHA-256 manifest and runs SQLite integrity checks in private staging. Only restore archives from trusted sources because the manifest is unsigned.
+
+If a swap fails, the error identifies the safety snapshot and rollback outcome. If manual recovery is required, retain the reported recovery directory and snapshot until the data has been recovered.
 
 ## Remote worker access
 
