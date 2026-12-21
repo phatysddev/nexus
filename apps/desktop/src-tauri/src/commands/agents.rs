@@ -74,8 +74,27 @@ pub async fn validate_external_sandbox(
 #[tauri::command]
 pub fn upload_agent_reference_image(
     state: State<'_, AppState>,
-    input: UploadReferenceImageInput,
+    auth: State<'_, crate::fs_auth::AuthorizedPaths>,
+    mut input: UploadReferenceImageInput,
+    selection_token: Option<String>,
 ) -> Result<ReferenceImageEntry, String> {
+    if let Some(raw_src) = input
+        .source_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let allowed = [state.0.assets_dir()];
+        let verified = crate::fs_auth::authorize_path(
+            &state.0,
+            &auth,
+            raw_src,
+            &allowed,
+            selection_token.as_deref(),
+            crate::fs_auth::SelectionKind::Image,
+        )?;
+        input.source_path = Some(verified.display().to_string());
+    }
     state
         .0
         .upload_agent_reference_image(input)

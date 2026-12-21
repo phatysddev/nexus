@@ -4,6 +4,7 @@ pub mod brain;
 pub mod chat;
 pub mod mcp;
 pub mod project;
+pub mod prompt_boundary;
 pub mod schedule;
 pub mod task;
 pub mod usage;

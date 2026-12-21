@@ -234,12 +234,40 @@ pub fn query_audit_log(db: &Database, query: &AuditLogQuery) -> Result<AuditLogP
     })
 }
 
-fn csv_escape(field: &str) -> String {
-    if field.contains(',') || field.contains('"') || field.contains('\n') || field.contains('\r') {
-        format!("\"{}\"", field.replace('"', "\"\""))
-    } else {
-        field.to_string()
+fn needs_formula_prefix(field: &str) -> bool {
+    let mut chars = field.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if matches!(first, '=' | '+' | '-' | '@' | '\t' | '\r') {
+        return true;
     }
+    if (first.is_whitespace() || first.is_control())
+        && let Some(next) = chars.find(|c| !c.is_whitespace() && !c.is_control())
+    {
+        return matches!(next, '=' | '+' | '-' | '@');
+    }
+    false
+}
+
+/// Neutralizes spreadsheet formula triggers and applies RFC 4180 CSV quoting.
+pub fn sanitize_csv_cell(field: &str) -> String {
+    let neutralized;
+    let value = if needs_formula_prefix(field) {
+        neutralized = format!("'{field}");
+        neutralized.as_str()
+    } else {
+        field
+    };
+    if value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r') {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+fn csv_escape(field: &str) -> String {
+    sanitize_csv_cell(field)
 }
 
 /// Exports filtered audit log entries as JSON or CSV, re-redacting the entire payload
@@ -358,5 +386,55 @@ mod tests {
         assert!(csv_out.contains("approved_scoped"));
         assert!(csv_out.contains("revoked"));
         assert!(!csv_out.contains("ya29.a0AfH6SMBxSecret"));
+    }
+
+    #[test]
+    fn csv_export_neutralizes_formula_injection_and_preserves_json() {
+        assert_eq!(sanitize_csv_cell("=cmd|'/C calc'!A0"), "'=cmd|'/C calc'!A0");
+        assert_eq!(sanitize_csv_cell("+SUM(A1:A2)"), "'+SUM(A1:A2)");
+        assert_eq!(sanitize_csv_cell("-1+1"), "'-1+1");
+        assert_eq!(sanitize_csv_cell("@SUM(A1:A2)"), "'@SUM(A1:A2)");
+        assert_eq!(sanitize_csv_cell("  =1+1"), "'  =1+1");
+        assert_eq!(sanitize_csv_cell("\t=1+1"), "'\t=1+1");
+        assert_eq!(sanitize_csv_cell("\r=1+1"), "\"'\r=1+1\"");
+        assert_eq!(sanitize_csv_cell("safe,value"), "\"safe,value\"");
+        assert_eq!(sanitize_csv_cell("plain text"), "plain text");
+
+        let db = Database::open_in_memory().unwrap();
+        for (actor, dest) in [
+            ("=cmd|'/C calc'!A0", "+SUM(A1:A2)"),
+            ("-1+1", "@SUM(1,2)"),
+            ("  =1+1", "safe"),
+        ] {
+            insert_structured_audit_log(
+                &db,
+                NewAuditLogEntry {
+                    approval_id: None,
+                    actor: actor.into(),
+                    action: "audit_test".into(),
+                    tool_name: None,
+                    destination: Some(dest.into()),
+                    project_id: None,
+                    run_id: None,
+                    risk_level: "low".into(),
+                    outcome: "allowed".into(),
+                    details_json: "{}".into(),
+                },
+            )
+            .unwrap();
+        }
+
+        let csv = export_audit_log(&db, &AuditLogQuery::default(), "csv").unwrap();
+        assert!(csv.contains("'=cmd|'/C calc'!A0"));
+        assert!(csv.contains("'+SUM(A1:A2)"));
+        assert!(csv.contains("'-1+1"));
+        assert!(csv.contains("\"'@SUM(1,2)\""));
+        assert!(csv.contains("'  =1+1"));
+
+        let json_out = export_audit_log(&db, &AuditLogQuery::default(), "json").unwrap();
+        let parsed: Vec<serde_json::Value> = serde_json::from_str(&json_out).unwrap();
+        assert!(parsed.iter().any(|e| e["actor"] == "=cmd|'/C calc'!A0"));
+        assert!(parsed.iter().any(|e| e["destination"] == "+SUM(A1:A2)"));
+        assert!(parsed.iter().any(|e| e["actor"] == "  =1+1"));
     }
 }

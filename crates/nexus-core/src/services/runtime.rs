@@ -160,6 +160,37 @@ impl NexusRuntime {
         }
         Ok(target)
     }
+    pub fn backups_dir(&self) -> std::path::PathBuf {
+        let cfg = self.current_config();
+        crate::storage::backup::resolve_backups_dir(&self.config.paths, &cfg.backup)
+    }
+    pub fn exports_dir(&self) -> std::path::PathBuf {
+        self.config.paths.root().join("exports")
+    }
+    pub fn assets_dir(&self) -> std::path::PathBuf {
+        self.config.paths.assets_dir()
+    }
+    pub fn artifacts_dir(&self) -> std::path::PathBuf {
+        self.config.paths.artifacts_dir()
+    }
+    /// Returns `true` only if `candidate` is safely contained within `root` without
+    /// traversing `..`, symlinks, or reparse points.
+    pub fn is_safe_contained_path(&self, root: &Path, candidate: &Path) -> bool {
+        crate::storage::safe_fs::is_contained_no_follow(root, candidate)
+    }
+    /// Generates a cryptographically random opaque handle for one-shot host path selections.
+    pub fn new_selection_token() -> String {
+        use rand::Rng;
+        let mut bytes = [0u8; 24];
+        rand::rng().fill_bytes(&mut bytes);
+        let mut out = String::with_capacity(4 + bytes.len() * 2);
+        out.push_str("sel_");
+        for b in bytes {
+            use std::fmt::Write;
+            let _ = write!(out, "{b:02x}");
+        }
+        out
+    }
     // Keep startup routing stable. Settings and tool calls read fresh snapshots.
     pub(super) fn refresh(&self) -> Arc<LiveConfig> {
         let cfg = Config::load(self.config.paths.clone()).unwrap_or_else(|_| self.config.clone());

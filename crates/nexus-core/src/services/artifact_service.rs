@@ -25,7 +25,10 @@ use crate::redact::redact;
 use crate::scheduler::{RuntimeEvent, record_activity};
 use crate::storage::agent_store::AgentRegistry;
 use crate::storage::artifact_repo::{ArtifactRecord, NewArtifact};
+use crate::storage::safe_fs;
 use crate::storage::sqlite::now_unix;
+
+const MAX_ARTIFACT_EXPORT_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -230,23 +233,22 @@ impl NexusRuntime {
         input: UploadReferenceImageInput,
     ) -> Result<ReferenceImageEntry, crate::NexusError> {
         let cfg = self.reload();
+        let max_bytes = cfg.config.generative.max_reference_image_bytes;
         let agent_slug = sanitize_slug(&input.agent_id);
         let raw_bytes = if let Some(ref b64) = input.data_base64 {
             decode_base64_payload(b64)?
         } else if let Some(ref src) = input.source_path {
-            std::fs::read(src.trim())?
+            let src_path = Path::new(src.trim());
+            safe_fs::read_bounded(src_path, src_path, max_bytes)?
         } else {
             return Err("Either dataBase64 or sourcePath is required.".into());
         };
 
         let sanitized = validate_and_sanitize_image(
             &raw_bytes,
-            cfg.config.generative.max_reference_image_bytes,
+            max_bytes,
             cfg.config.generative.strip_exif_on_upload,
         )?;
-
-        let ref_dir = cfg.paths.agent_references_dir(&agent_slug);
-        std::fs::create_dir_all(&ref_dir)?;
 
         let id = format!(
             "ref-{}-{}",
@@ -256,8 +258,11 @@ impl NexusRuntime {
         let safe_name = sanitize_filename(&input.filename, sanitized.extension);
         let disk_name = format!("{id}-{safe_name}");
         let relative_path = format!("references/{agent_slug}/{disk_name}");
-        let target_path = resolve_safe_asset_path(&cfg.paths.assets_dir(), &relative_path)?;
-        std::fs::write(&target_path, &sanitized.bytes)?;
+        let assets_dir = cfg.paths.assets_dir();
+        safe_fs::mkdir(&assets_dir)?;
+        let target_path = resolve_safe_asset_path(&assets_dir, &relative_path)?;
+        let assets_root = assets_dir.canonicalize()?;
+        safe_fs::write(&assets_root, &target_path, &sanitized.bytes)?;
 
         let entry = ReferenceImageEntry {
             id,
@@ -305,10 +310,12 @@ impl NexusRuntime {
             })?;
 
         let removed = agent.meta.reference_images.remove(idx);
-        if let Ok(path) = resolve_safe_asset_path(&cfg.paths.assets_dir(), &removed.relative_path)
-            && path.is_file()
+        let assets_dir = cfg.paths.assets_dir();
+        if let Ok(path) = resolve_safe_asset_path(&assets_dir, &removed.relative_path)
+            && let Ok(assets_root) = assets_dir.canonicalize()
+            && safe_fs::check(&assets_root, &path).ok().flatten().is_some_and(|m| m.is_file())
         {
-            let _ = std::fs::remove_file(path);
+            let _ = safe_fs::remove(&assets_root, &path);
         }
         AgentRegistry::save_agent(&agents_dir, &agent)?;
         Ok(())
@@ -365,10 +372,10 @@ impl NexusRuntime {
         if dst.as_os_str().is_empty() {
             return Err("Destination path is required.".into());
         }
-        if let Some(parent) = dst.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::copy(&src, dst)?;
+        let artifacts_root = self.config.paths.artifacts_dir().canonicalize()?;
+        let bytes = safe_fs::read_bounded(&artifacts_root, &src, MAX_ARTIFACT_EXPORT_BYTES)?;
+        let dst_parent = safe_fs::parent(dst)?;
+        safe_fs::write(dst_parent, dst, &bytes)?;
         Ok(dst.display().to_string())
     }
 
@@ -745,6 +752,9 @@ impl NexusRuntime {
         let max_bytes = cfg.config.generative.max_reference_image_bytes;
         let strip_exif = cfg.config.generative.strip_exif_on_upload;
 
+        let assets_dir = cfg.paths.assets_dir();
+        safe_fs::mkdir(&assets_dir)?;
+        let assets_root = assets_dir.canonicalize()?;
         if let Some(a) = agent {
             for entry in &a.meta.reference_images {
                 if let Some(ref filter) = input.reference_ids
@@ -752,8 +762,8 @@ impl NexusRuntime {
                 {
                     continue;
                 }
-                let path = resolve_safe_asset_path(&cfg.paths.assets_dir(), &entry.relative_path)?;
-                let raw = std::fs::read(&path)?;
+                let path = resolve_safe_asset_path(&assets_dir, &entry.relative_path)?;
+                let raw = safe_fs::read_bounded(&assets_root, &path, max_bytes)?;
                 let sanitized = validate_and_sanitize_image(&raw, max_bytes, strip_exif)?;
                 out.push(PreparedReference {
                     id: entry.id.clone(),
@@ -770,7 +780,7 @@ impl NexusRuntime {
         }
 
         let adhoc_dir = cfg.paths.agent_references_dir("_adhoc");
-        std::fs::create_dir_all(&adhoc_dir)?;
+        safe_fs::mkdir(&adhoc_dir)?;
 
         for (idx, path_str) in input.reference_paths.iter().enumerate() {
             let trimmed = path_str.trim();
@@ -778,7 +788,7 @@ impl NexusRuntime {
                 continue;
             }
             let src_path = Path::new(trimmed);
-            let raw = std::fs::read(src_path)?;
+            let raw = safe_fs::read_bounded(src_path, src_path, max_bytes)?;
             let sanitized = validate_and_sanitize_image(&raw, max_bytes, strip_exif)?;
             let filename = sanitize_filename(
                 src_path.file_name().and_then(|s| s.to_str()).unwrap_or("ref"),
@@ -786,8 +796,8 @@ impl NexusRuntime {
             );
             let id = format!("adhoc-{run_id}-{idx}");
             let rel = format!("references/_adhoc/{id}-{filename}");
-            let preview_path = resolve_safe_asset_path(&cfg.paths.assets_dir(), &rel)?;
-            std::fs::write(&preview_path, &sanitized.bytes)?;
+            let preview_path = resolve_safe_asset_path(&assets_dir, &rel)?;
+            safe_fs::write(&assets_root, &preview_path, &sanitized.bytes)?;
             out.push(PreparedReference {
                 id,
                 filename,
@@ -807,8 +817,8 @@ impl NexusRuntime {
             let filename = sanitize_filename(&up.filename, sanitized.extension);
             let id = format!("upload-{run_id}-{idx}");
             let rel = format!("references/_adhoc/{id}-{filename}");
-            let preview_path = resolve_safe_asset_path(&cfg.paths.assets_dir(), &rel)?;
-            std::fs::write(&preview_path, &sanitized.bytes)?;
+            let preview_path = resolve_safe_asset_path(&assets_dir, &rel)?;
+            safe_fs::write(&assets_root, &preview_path, &sanitized.bytes)?;
             out.push(PreparedReference {
                 id,
                 filename,
@@ -1257,6 +1267,66 @@ mod tests {
         assert!(!rules[0].active);
         assert_eq!(std::fs::read(path).unwrap(), config_before);
         assert_eq!(std::fs::read(agent_path).unwrap(), agent_before);
+    }
+
+    #[test]
+    fn reference_upload_and_artifact_export_reject_oversized_and_symlinked_paths() {
+        let dir = TempDir::new().unwrap();
+        let rt = setup_runtime(&dir, "http://127.0.0.1:9", false);
+        let max_bytes = rt.current_config().generative.max_reference_image_bytes;
+
+        // Oversized input file is rejected pre-read via file metadata.
+        let oversized = dir.path().join("huge.png");
+        let f = std::fs::File::create(&oversized).unwrap();
+        f.set_len(max_bytes.saturating_add(1024)).unwrap();
+        drop(f);
+        let err = rt
+            .upload_agent_reference_image(UploadReferenceImageInput {
+                agent_id: "pixel-gen-style".into(),
+                filename: "huge.png".into(),
+                data_base64: None,
+                source_path: Some(oversized.display().to_string()),
+                privacy_tier: None,
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("exceeds maximum allowed"), "{err}");
+
+        // Symlinked input file is rejected.
+        #[cfg(unix)]
+        {
+            let real_img = dir.path().join("real.png");
+            std::fs::write(&real_img, minimal_png(24, 24, false)).unwrap();
+            let linked_in = dir.path().join("link.png");
+            std::os::unix::fs::symlink(&real_img, &linked_in).unwrap();
+            let err = rt
+                .upload_agent_reference_image(UploadReferenceImageInput {
+                    agent_id: "pixel-gen-style".into(),
+                    filename: "link.png".into(),
+                    data_base64: None,
+                    source_path: Some(linked_in.display().to_string()),
+                    privacy_tier: None,
+                })
+                .unwrap_err();
+            assert!(err.to_string().contains("unsafe or aliased path"), "{err}");
+
+            // Symlinked export destination is rejected without overwriting the target.
+            let artifact_dir = rt.artifacts_dir().join("pixel-gen-style");
+            std::fs::create_dir_all(&artifact_dir).unwrap();
+            let artifact_file = artifact_dir.join("out.png");
+            std::fs::write(&artifact_file, minimal_png(16, 16, false)).unwrap();
+            let victim = dir.path().join("victim.png");
+            std::fs::write(&victim, b"do-not-overwrite").unwrap();
+            let linked_out = dir.path().join("out-link.png");
+            std::os::unix::fs::symlink(&victim, &linked_out).unwrap();
+            let err = rt
+                .save_artifact_as(
+                    artifact_file.display().to_string(),
+                    linked_out.display().to_string(),
+                )
+                .unwrap_err();
+            assert!(err.to_string().contains("unsafe or aliased path"), "{err}");
+            assert_eq!(std::fs::read(&victim).unwrap(), b"do-not-overwrite");
+        }
     }
 
     #[tokio::test]

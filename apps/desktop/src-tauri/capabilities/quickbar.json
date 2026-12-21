@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "quickbar",
+  "description": "Minimal capability for the Quick Bar overlay window. Explicitly excludes updater, process, opener, dialog, notification, and global-shortcut plugin permissions.",
+  "windows": ["quickbar"],
+  "permissions": [
+    "core:event:default",
+    "core:window:allow-hide",
+    "core:window:allow-set-focus"
+  ]
+}

@@ -191,6 +191,39 @@ pub(crate) fn text(root: &Path, p: &Path) -> io::Result<String> {
     open(root, p)?.read_to_string(&mut s)?;
     Ok(s)
 }
+/// Opens a regular file without following symlinks/reparse points, validates its
+/// size metadata *before* allocating the read buffer, and caps bytes read at `max_bytes`.
+pub(crate) fn read_bounded(root: &Path, p: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+    let file = open(root, p)?;
+    let size = file.metadata()?.len();
+    if size > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "file size ({size} bytes) exceeds maximum allowed ({max_bytes} bytes): {}",
+                p.display()
+            ),
+        ));
+    }
+    let mut bytes = Vec::with_capacity(size.min(1024 * 1024) as usize);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "file exceeded maximum allowed size ({max_bytes} bytes) while reading: {}",
+                p.display()
+            ),
+        ));
+    }
+    Ok(bytes)
+}
+/// Public safe containment check for host IPC boundaries (rejects `..`, symlinks,
+/// reparse points, and paths escaping `root`).
+pub fn is_contained_no_follow(root: &Path, target: &Path) -> bool {
+    check(root, target).is_ok()
+}
 pub(crate) fn parent(p: &Path) -> io::Result<&Path> {
     p.parent()
         .map(|d| {

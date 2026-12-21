@@ -3,13 +3,22 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "v[0-9]*.[0-9]*.[0-9]*"
+  workflow_dispatch:
+    inputs:
+      allow_unsigned_draft:
+        description: "Allow unsigned draft build when TAURI_SIGNING_PRIVATE_KEY is unset (manual runs only)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   publish-tauri:
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -22,13 +31,31 @@ jobs:
             args: ""
     runs-on: ${{ matrix.platform }}
     steps:
+      # TODO(S-30): Pin all third-party actions to verified 40-char commit SHAs.
       - uses: actions/checkout@v4
 
+      - name: Validate release tag
+        id: validate_tag
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid semver release tag: $RELEASE_TAG"
+              exit 1
+            fi
+          fi
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
       - name: Install Rust toolchain
+        # TODO(S-30): Pin to verified 40-char commit SHA.
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
+      # TODO(S-30): Pin to verified 40-char commit SHA.
       - uses: Swatinem/rust-cache@v2
 
       - name: Install Linux Tauri dependencies
@@ -46,10 +73,12 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev
 
+      # TODO(S-30): Pin to verified 40-char commit SHA.
       - uses: pnpm/action-setup@v4
         with:
           version: 10
 
+      # TODO(S-30): Pin to verified 40-char commit SHA.
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -59,18 +88,26 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm --dir apps/desktop install --frozen-lockfile
 
-      - name: Check Tauri updater signing key configuration
+      - name: Enforce Tauri updater signing key configuration
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          EVENT_NAME: ${{ github.event_name }}
+          ALLOW_UNSIGNED_DRAFT: ${{ inputs.allow_unsigned_draft }}
         run: |
           if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set; building unsigned draft artifacts (updater .sig and latest.json signing skipped)."
+            if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$ALLOW_UNSIGNED_DRAFT" = "true" ]; then
+              echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set; proceeding with manual unsigned draft build."
+            else
+              echo "::error::TAURI_SIGNING_PRIVATE_KEY is required for release builds (fail closed)."
+              exit 1
+            fi
           else
             echo "Tauri updater signing key detected; signed bundles, .sig files, and latest.json will be generated."
           fi
 
       - name: Build & bundle Tauri desktop installers
+        # TODO(S-30): Pin to verified 40-char commit SHA.
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -78,9 +115,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: apps/desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: "NEXUS ${{ github.ref_name }}"
-          releaseBody: "Cross-platform desktop installers for NEXUS (${{ github.ref_name }})."
+          tagName: ${{ steps.validate_tag.outputs.tag }}
+          releaseName: "NEXUS ${{ steps.validate_tag.outputs.tag }}"
+          releaseBody: "Cross-platform desktop installers for NEXUS (${{ steps.validate_tag.outputs.tag }})."
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
@@ -88,6 +125,8 @@ jobs:
 
   publish-cli:
     needs: publish-tauri
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -100,34 +139,106 @@ jobs:
             archive: nexus-cli-windows-x86_64.zip
     runs-on: ${{ matrix.platform }}
     steps:
+      # TODO(S-30): Pin to verified 40-char commit SHA.
       - uses: actions/checkout@v4
 
+      - name: Validate release tag
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid semver release tag: $RELEASE_TAG"
+              exit 1
+            fi
+          fi
+
       - name: Install Rust toolchain
+        # TODO(S-30): Pin to verified 40-char commit SHA.
         uses: dtolnay/rust-toolchain@stable
 
+      # TODO(S-30): Pin to verified 40-char commit SHA.
       - uses: Swatinem/rust-cache@v2
 
       - name: Build nexus-cli release binary
         run: cargo build --release -p nexus-cli
 
-      - name: Package nexus-cli archive (Unix)
+      - name: Package nexus-cli archive and checksum (Unix)
         if: matrix.platform != 'windows-latest'
+        shell: bash
+        env:
+          ARCHIVE_NAME: ${{ matrix.archive }}
         run: |
           mkdir -p dist-cli
           cp target/release/nexus dist-cli/nexus
           cp README.md LICENSE dist-cli/
-          tar -czf "${{ matrix.archive }}" -C dist-cli .
+          tar -czf "$ARCHIVE_NAME" -C dist-cli .
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$ARCHIVE_NAME" > "${ARCHIVE_NAME}.sha256"
+          else
+            shasum -a 256 "$ARCHIVE_NAME" > "${ARCHIVE_NAME}.sha256"
+          fi
 
-      - name: Package nexus-cli archive (Windows)
+      - name: Package nexus-cli archive and checksum (Windows)
         if: matrix.platform == 'windows-latest'
         shell: pwsh
+        env:
+          ARCHIVE_NAME: ${{ matrix.archive }}
         run: |
           New-Item -ItemType Directory -Force -Path dist-cli | Out-Null
           Copy-Item target/release/nexus.exe dist-cli/nexus.exe
           Copy-Item README.md, LICENSE dist-cli/
-          Compress-Archive -Path dist-cli/* -DestinationPath "${{ matrix.archive }}" -Force
+          Compress-Archive -Path dist-cli/* -DestinationPath "$env:ARCHIVE_NAME" -Force
+          $hash = (Get-FileHash -Path "$env:ARCHIVE_NAME" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $env:ARCHIVE_NAME" | Set-Content -Path "$($env:ARCHIVE_NAME).sha256"
 
-      - name: Upload nexus-cli archive to draft release
+      - name: Stage CLI checksum artifact
+        # TODO(S-30): Pin to verified 40-char commit SHA.
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-sha256-${{ matrix.platform }}
+          path: "${{ matrix.archive }}.sha256"
+
+      - name: Upload nexus-cli archive and checksum to draft release
+        if: github.event_name == 'push'
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ github.ref_name }}" "${{ matrix.archive }}" --clobber
+          RELEASE_TAG: ${{ github.ref_name }}
+          ARCHIVE_NAME: ${{ matrix.archive }}
+        run: |
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid semver release tag: $RELEASE_TAG"
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" "$ARCHIVE_NAME" "${ARCHIVE_NAME}.sha256" --clobber
+
+  publish-cli-checksums:
+    needs: publish-cli
+    if: github.event_name == 'push'
+    permissions:
+      contents: write
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download per-platform checksums
+        # TODO(S-30): Pin to verified 40-char commit SHA.
+        uses: actions/download-artifact@v4
+        with:
+          pattern: cli-sha256-*
+          merge-multiple: true
+          path: checksums
+
+      - name: Combine and upload SHA256SUMS.txt
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid semver release tag: $RELEASE_TAG"
+            exit 1
+          fi
+          LC_ALL=C find checksums -name '*.sha256' -type f | sort | xargs cat | tr -d '\r' > SHA256SUMS.txt
+          gh release upload "$RELEASE_TAG" SHA256SUMS.txt --clobber

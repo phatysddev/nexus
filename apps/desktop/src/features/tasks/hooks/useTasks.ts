@@ -25,7 +25,7 @@ import {
   updateTask,
 } from "../api";
 import {
-  STORY2_GOAL_SAMPLE,
+  defaultGoalSuggestion,
   type TasksViewMode,
   type TasksViewProps,
 } from "../tasks";
@@ -52,7 +52,9 @@ export function useTasks({
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [goalPrompt, setGoalPrompt] = useState(STORY2_GOAL_SAMPLE);
+  const [goalPrompt, setGoalPrompt] = useState(() =>
+    defaultGoalSuggestion(projects[0]),
+  );
   const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
   const [priority, setPriority] = useState<TaskPriority>("high");
   const [synthetic, setSynthetic] = useState(false);

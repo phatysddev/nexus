@@ -64,7 +64,7 @@ export function ProjectModal({ model }: { model: ProjectsModel }) {
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Proovexa"
+              placeholder="my-project"
               className="mt-1.5 w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-[13px] text-primary placeholder:text-muted focus:border-border-strong focus:outline-none"
             />
           </div>
@@ -78,7 +78,7 @@ export function ProjectModal({ model }: { model: ProjectsModel }) {
                 type="text"
                 value={rootPath}
                 onChange={(e) => setRootPath(e.target.value)}
-                placeholder="/Users/you/Workspace/proovexa"
+                placeholder="~/workspace/my-project"
                 className="min-w-0 flex-1 rounded-lg border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-primary placeholder:text-muted focus:border-border-strong focus:outline-none"
               />
               <Button variant="secondary" onClick={() => void handleBrowseDirectory()}>
@@ -133,7 +133,7 @@ export function ProjectModal({ model }: { model: ProjectsModel }) {
               list="project-brain-docs"
               value={brainDoc}
               onChange={(e) => setBrainDoc(e.target.value)}
-              placeholder="projects/proovexa.md"
+              placeholder="projects/my-project.md"
               className="mt-1.5 w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-primary placeholder:text-muted focus:border-border-strong focus:outline-none"
             />
             <datalist id="project-brain-docs">

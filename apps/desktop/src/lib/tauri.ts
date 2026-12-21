@@ -129,6 +129,11 @@ function ipcError(reason: unknown): string {
   return String(reason);
 }
 
+export interface PathSelection {
+  path: string;
+  token: string;
+}
+
 type Command<Result, Args = undefined> = {
   result: Result;
   args: Args extends undefined ? [] : [Args];
@@ -141,7 +146,10 @@ interface Commands {
   reveal_artifact: Command<void, { path: string }>;
   list_agents: Command<AgentSummary[]>;
   save_agent: Command<AgentSummary, { input: SaveAgentInput }>;
-  upload_agent_reference_image: Command<ReferenceImageEntry, { input: UploadReferenceImageInput }>;
+  upload_agent_reference_image: Command<
+    ReferenceImageEntry,
+    { input: UploadReferenceImageInput; selectionToken?: string | null }
+  >;
   delete_agent_reference_image: Command<void, { agentId: string; refId: string }>;
   update_reference_privacy_tier: Command<
     ReferenceImageEntry,
@@ -164,8 +172,14 @@ interface Commands {
   run_agent: Command<AgentRunOutput, { input: RunAgentInput }>;
   run_generative_agent: Command<AgentRunOutput, { input: RunGenerativeAgentInput }>;
   list_artifacts: Command<ArtifactRecord[], { agentId: string | null; limit: number | null }>;
-  generate_asset_variants: Command<GenerateVariantsOutput, { input: GenerateVariantsInput }>;
-  save_artifact_as: Command<string, { artifactPath: string; destinationPath: string }>;
+  generate_asset_variants: Command<
+    GenerateVariantsOutput,
+    { input: GenerateVariantsInput; selectionTokens?: string[] | null }
+  >;
+  save_artifact_as: Command<
+    string,
+    { artifactPath: string; destinationPath: string; selectionToken?: string | null }
+  >;
   test_native_agent: Command<NativeSyntheticTestResult, { input: NativeSyntheticTestRequest }>;
   list_mcp_servers: Command<McpServerSummary[]>;
   test_mcp_connection: Command<McpConnectionTestResult, { serverId: string }>;
@@ -267,11 +281,16 @@ interface Commands {
     { route: string; prompt: string | null; agent: string | null }
   >;
   get_storage_breakdown: Command<StorageBreakdown>;
-  create_backup: Command<BackupResult, { destPath?: string | null }>;
+  pick_open_file: Command<PathSelection | null, { kind: "image" | "backup" }>;
+  pick_save_path: Command<PathSelection | null, { defaultName?: string | null }>;
+  create_backup: Command<BackupResult, { destPath?: string | null; selectionToken?: string | null }>;
   list_backups: Command<BackupInfo[]>;
-  inspect_backup: Command<BackupInspection, { archivePath: string }>;
-  restore_backup: Command<RestoreResult, { archivePath: string }>;
-  export_personal_data: Command<ExportPersonalDataResult, { destPath?: string | null }>;
+  inspect_backup: Command<BackupInspection, { archivePath: string; selectionToken?: string | null }>;
+  restore_backup: Command<RestoreResult, { archivePath: string; selectionToken?: string | null }>;
+  export_personal_data: Command<
+    ExportPersonalDataResult,
+    { destPath?: string | null; selectionToken?: string | null }
+  >;
   get_backup_settings: Command<BackupConfig>;
   update_backup_settings: Command<BackupConfig, { input: BackupConfig }>;
   get_preferences: Command<PreferencesConfig>;
@@ -349,8 +368,12 @@ export async function saveAgent(input: SaveAgentInput): Promise<AgentSummary> {
 
 export async function uploadAgentReferenceImage(
   input: UploadReferenceImageInput,
+  selectionToken?: string | null,
 ): Promise<ReferenceImageEntry> {
-  return invoke("upload_agent_reference_image", { input });
+  return invoke("upload_agent_reference_image", {
+    input,
+    selectionToken: selectionToken ?? null,
+  });
 }
 
 export async function deleteAgentReferenceImage(
@@ -465,8 +488,13 @@ export async function generateAssetVariants(
 export async function saveArtifactAs(
   artifactPath: string,
   destinationPath: string,
+  selectionToken?: string | null,
 ): Promise<string> {
-  return invoke("save_artifact_as", { artifactPath, destinationPath });
+  return invoke("save_artifact_as", {
+    artifactPath,
+    destinationPath,
+    selectionToken: selectionToken ?? null,
+  });
 }
 
 export async function testNativeAgent(
@@ -811,26 +839,60 @@ export async function getStorageBreakdown(): Promise<StorageBreakdown> {
   return invoke("get_storage_breakdown");
 }
 
-export async function createBackup(destPath?: string | null): Promise<BackupResult> {
-  return invoke("create_backup", { destPath: destPath ?? null });
+export async function pickOpenFile(
+  kind: "image" | "backup",
+): Promise<PathSelection | null> {
+  return invoke("pick_open_file", { kind });
+}
+
+export async function pickSavePath(
+  defaultName?: string | null,
+): Promise<PathSelection | null> {
+  return invoke("pick_save_path", { defaultName: defaultName ?? null });
+}
+
+export async function createBackup(
+  destPath?: string | null,
+  selectionToken?: string | null,
+): Promise<BackupResult> {
+  return invoke("create_backup", {
+    destPath: destPath ?? null,
+    selectionToken: selectionToken ?? null,
+  });
 }
 
 export async function listBackups(): Promise<BackupInfo[]> {
   return invoke("list_backups");
 }
 
-export async function inspectBackup(archivePath: string): Promise<BackupInspection> {
-  return invoke("inspect_backup", { archivePath });
+export async function inspectBackup(
+  archivePath: string,
+  selectionToken?: string | null,
+): Promise<BackupInspection> {
+  return invoke("inspect_backup", {
+    archivePath,
+    selectionToken: selectionToken ?? null,
+  });
 }
 
-export async function restoreBackup(archivePath: string): Promise<RestoreResult> {
-  return invoke("restore_backup", { archivePath });
+export async function restoreBackup(
+  archivePath: string,
+  selectionToken?: string | null,
+): Promise<RestoreResult> {
+  return invoke("restore_backup", {
+    archivePath,
+    selectionToken: selectionToken ?? null,
+  });
 }
 
 export async function exportPersonalData(
   destPath?: string | null,
+  selectionToken?: string | null,
 ): Promise<ExportPersonalDataResult> {
-  return invoke("export_personal_data", { destPath: destPath ?? null });
+  return invoke("export_personal_data", {
+    destPath: destPath ?? null,
+    selectionToken: selectionToken ?? null,
+  });
 }
 
 export async function getBackupSettings(): Promise<BackupConfig> {

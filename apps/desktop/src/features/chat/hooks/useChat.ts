@@ -4,6 +4,7 @@ import {
   generateAssetVariants,
   isTauriRuntime,
   listOllamaModels,
+  pickSavePath,
   planAndDispatchGoal,
   runAgent,
   runGenerativeAgent,
@@ -165,11 +166,12 @@ export function useChat({
 
   async function handleExportArtifact(filePath: string) {
     if (!inTauri) return;
-    const defaultDst = filePath.replace(/(\.[^.]+)$/, "-export$1");
-    const dst = window.prompt("Export image file to:", defaultDst);
-    if (!dst || !dst.trim()) return;
+    const baseName = filePath.split(/[/\\]/).pop() ?? "artifact.png";
+    const defaultName = baseName.replace(/(\.[^.]+)$/, "-export$1");
     try {
-      const saved = await saveArtifactAs(filePath, dst.trim());
+      const selected = await pickSavePath(defaultName);
+      if (!selected) return;
+      const saved = await saveArtifactAs(filePath, selected.path, selected.token);
       await handleReveal(saved);
     } catch (e) {
       setError(String(e));
@@ -257,12 +259,11 @@ export function useChat({
         lowerPrompt.includes(p.name.toLowerCase()) ||
         lowerPrompt.includes(p.id.toLowerCase()),
     );
-    const isSecurityGoal = lowerPrompt.startsWith("/fix ") ||
+    const isSecurityGoal =
+      lowerPrompt.startsWith("/fix ") ||
       activeAgent?.archetype === "external" ||
       ((lowerPrompt.includes("security audit") || lowerPrompt.includes("audit")) &&
-        (Boolean(matchedProject) ||
-          lowerPrompt.includes("google sheets") ||
-          lowerPrompt.includes("proovexa")));
+        (Boolean(matchedProject) || lowerPrompt.includes("google sheets")));
 
     try {
       if (isSecurityGoal) {

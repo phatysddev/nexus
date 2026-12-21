@@ -63,5 +63,9 @@ export function priorityTone(
   }
 }
 
-export const STORY2_GOAL_SAMPLE =
-  "ช่วยทำ Security Audit ของ Proovexa แล้วส่งออกเป็น Google Sheets";
+export function defaultGoalSuggestion(project?: Project | null): string {
+  if (project?.name?.trim()) {
+    return `Run a read-only security audit on ${project.name.trim()} and prepare a summary report.`;
+  }
+  return "Run a read-only security audit on the selected project and prepare a summary report.";
+}

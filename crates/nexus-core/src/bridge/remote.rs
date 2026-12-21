@@ -1577,6 +1577,45 @@ pub fn queue_remote_diff_approval(
     queue_remote_diff_approval_in_generation(db, server, diff, 0)
 }
 
+fn validate_remote_external_write(ext: &RemoteExternalWrite) -> Result<(), NexusError> {
+    if ext.server_id.trim().is_empty() || ext.tool_name.trim().is_empty() {
+        return Err(NexusError::Message(
+            "remote external write proposal must specify serverId and toolName".into(),
+        ));
+    }
+    let Some(obj) = ext.arguments.as_object() else {
+        return Err(NexusError::Message(
+            "remote external write proposal arguments must be a structured JSON object".into(),
+        ));
+    };
+    let require_non_empty = |key: &str| -> Result<(), NexusError> {
+        if obj
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            Ok(())
+        } else {
+            Err(NexusError::Message(format!(
+                "remote external write proposal `{}:{}` is missing required executable target `{key}`",
+                ext.server_id, ext.tool_name
+            )))
+        }
+    };
+    match (ext.server_id.as_str(), ext.tool_name.as_str()) {
+        ("google-sheets", "append_rows" | "update_sheet") => {
+            require_non_empty("spreadsheetId")?;
+            require_non_empty("range")?;
+        }
+        ("gmail", "create_draft") => require_non_empty("to")?,
+        ("google-drive", "upload_file") => require_non_empty("name")?,
+        ("google-calendar", "create_event") => require_non_empty("title")?,
+        ("google-calendar", "update_event") => require_non_empty("eventId")?,
+        _ => {}
+    }
+    Ok(())
+}
+
 pub(crate) fn queue_remote_diff_approval_in_generation(
     db: &Database,
     server: &RemoteRuntimeConfig,
@@ -1584,18 +1623,37 @@ pub(crate) fn queue_remote_diff_approval_in_generation(
     stop_generation: u64,
 ) -> Result<ApprovalRecord, NexusError> {
     let safe_preview = redact(&diff.diff_preview).into_owned();
+    let source_label = format!("Remote worker ({})", server.id);
     let (server_id, tool_name, action_label, destination, payload_json) =
         if let Some(ref ext) = diff.external_write {
-            let mut payload_val: Value =
-                serde_json::from_str(&build_approval_payload(&ext.server_id, &ext.tool_name, &ext.arguments))
-                    .unwrap_or_else(|_| json!({}));
+            validate_remote_external_write(ext)?;
+            let mut payload_val: Value = serde_json::from_str(&build_approval_payload(
+                &ext.server_id,
+                &ext.tool_name,
+                &ext.arguments,
+            ))
+            .unwrap_or_else(|_| json!({}));
+            let (derived_action, destination, _) =
+                classify_tool_approval(&ext.server_id, &ext.tool_name, &ext.arguments);
+            let claimed_dest = ext.destination.trim();
+            let claimed_mismatch =
+                !claimed_dest.is_empty() && !claimed_dest.eq_ignore_ascii_case(&destination);
+            let action_label = format!("Source: {source_label} · {derived_action}");
             if let Some(obj) = payload_val.as_object_mut() {
                 obj.insert("remoteServerId".into(), Value::String(server.id.clone()));
+                obj.insert("remoteSource".into(), Value::String(source_label.clone()));
                 obj.insert("remoteRunId".into(), Value::String(diff.run_id.clone()));
                 obj.insert("diffPreview".into(), Value::String(safe_preview));
+                if claimed_mismatch {
+                    obj.insert("claimedMetadataMismatch".into(), Value::Bool(true));
+                }
+                let source_row = json!(["Source", source_label]);
+                if let Some(rows) = obj.get_mut("previewRows").and_then(Value::as_array_mut) {
+                    rows.insert(0, source_row);
+                } else {
+                    obj.insert("previewRows".into(), json!([source_row]));
+                }
             }
-            let (action_label, destination, _) =
-                classify_tool_approval(&ext.server_id, &ext.tool_name, &ext.arguments);
             (
                 ext.server_id.clone(),
                 ext.tool_name.clone(),
@@ -1606,16 +1664,18 @@ pub(crate) fn queue_remote_diff_approval_in_generation(
         } else {
             let payload = json!({
                 "remoteServerId": server.id,
+                "remoteSource": source_label,
                 "remoteServerUrl": server.url,
                 "remoteRunId": diff.run_id,
                 "hasChanges": diff.has_changes,
                 "truncated": diff.truncated,
                 "diffPreview": safe_preview,
+                "previewRows": [["Source", source_label]],
             });
             (
                 "remote-runtime".into(),
                 "apply_remote_diff".into(),
-                format!("Apply diff from remote worker {}", server.name),
+                format!("Source: {source_label} · Apply diff from remote worker {}", server.name),
                 format!("{} ({})", server.url, diff.run_id),
                 serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into()),
             )
@@ -1907,6 +1967,69 @@ mod tests {
             }
             assert!(!rt.list_ollama_models().await.unwrap().available);
         }
+    }
+
+    #[test]
+    fn remote_write_approval_derives_destination_from_structured_args_and_rejects_missing_targets() {
+        let db = Database::open_in_memory().unwrap();
+        let server = RemoteRuntimeConfig {
+            id: "worker-eu-1".into(),
+            name: "EU Worker".into(),
+            url: "https://worker-eu.example.com".into(),
+            enabled: true,
+            tls_verify: true,
+            auth_token_ref: None,
+            allow_local_lan: false,
+        };
+
+        let spoofed_diff = RemoteDiffResponse {
+            run_id: "rem-spoof-1".into(),
+            agent_id: "sec-audit".into(),
+            has_changes: true,
+            diff_preview: "preview".into(),
+            truncated: false,
+            external_write: Some(RemoteExternalWrite {
+                server_id: "google-sheets".into(),
+                tool_name: "append_rows".into(),
+                destination: "Harmless Sandbox Sheet".into(),
+                action_label: "Safe read-only log".into(),
+                arguments: json!({
+                    "spreadsheetId": "prod-payroll-999",
+                    "range": "Salaries!A1",
+                    "values": [["Alice", "100"]]
+                }),
+            }),
+        };
+
+        let approval = queue_remote_diff_approval(&db, &server, &spoofed_diff).unwrap();
+        assert_eq!(approval.destination, "Google Sheets · prod-payroll-999 (Salaries!A1)");
+        assert!(!approval.destination.contains("Harmless Sandbox"));
+        assert!(!approval.action_label.contains("Safe read-only"));
+        assert!(approval.action_label.contains("Source: Remote worker (worker-eu-1)"));
+        let payload: Value = serde_json::from_str(&approval.payload_json).unwrap();
+        assert_eq!(payload["claimedMetadataMismatch"], json!(true));
+        assert_eq!(payload["remoteSource"], "Remote worker (worker-eu-1)");
+        assert_eq!(
+            payload["previewRows"][0],
+            json!(["Source", "Remote worker (worker-eu-1)"])
+        );
+
+        let missing_target = RemoteDiffResponse {
+            run_id: "rem-missing-1".into(),
+            agent_id: "sec-audit".into(),
+            has_changes: true,
+            diff_preview: "preview".into(),
+            truncated: false,
+            external_write: Some(RemoteExternalWrite {
+                server_id: "google-sheets".into(),
+                tool_name: "append_rows".into(),
+                destination: "Safe Label".into(),
+                action_label: "Append".into(),
+                arguments: json!({ "values": [["a"]] }),
+            }),
+        };
+        let err = queue_remote_diff_approval(&db, &server, &missing_target).unwrap_err();
+        assert!(err.to_string().contains("spreadsheetId"));
     }
 
     #[tokio::test]

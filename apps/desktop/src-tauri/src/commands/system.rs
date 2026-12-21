@@ -139,13 +139,24 @@ pub fn get_storage_breakdown(state: State<'_, AppState>) -> Result<StorageBreakd
 #[tauri::command]
 pub fn create_backup(
     state: State<'_, AppState>,
+    auth: State<'_, crate::fs_auth::AuthorizedPaths>,
     dest_path: Option<String>,
+    selection_token: Option<String>,
 ) -> Result<BackupResult, String> {
-    let dest = dest_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from);
+    let dest = match dest_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let allowed = [state.0.backups_dir(), state.0.exports_dir()];
+            Some(crate::fs_auth::authorize_path(
+                &state.0,
+                &auth,
+                raw,
+                &allowed,
+                selection_token.as_deref(),
+                crate::fs_auth::SelectionKind::Save,
+            )?)
+        }
+        None => None,
+    };
     state.0.create_backup_at(dest).map_err(ipc_error)
 }
 
@@ -157,25 +168,114 @@ pub fn list_backups(state: State<'_, AppState>) -> Result<Vec<BackupInfo>, Strin
 #[tauri::command]
 pub fn inspect_backup(
     state: State<'_, AppState>,
+    auth: State<'_, crate::fs_auth::AuthorizedPaths>,
     archive_path: String,
+    selection_token: Option<String>,
 ) -> Result<BackupInspection, String> {
-    state.0.inspect_backup(archive_path).map_err(ipc_error)
+    let allowed = [state.0.backups_dir()];
+    let verified = crate::fs_auth::authorize_path(
+        &state.0,
+        &auth,
+        &archive_path,
+        &allowed,
+        selection_token.as_deref(),
+        crate::fs_auth::SelectionKind::Backup,
+    )?;
+    state
+        .0
+        .inspect_backup(verified.display().to_string())
+        .map_err(ipc_error)
 }
 
 #[tauri::command]
 pub async fn restore_backup(
     state: State<'_, AppState>,
+    auth: State<'_, crate::fs_auth::AuthorizedPaths>,
     archive_path: String,
+    selection_token: Option<String>,
 ) -> Result<RestoreResult, String> {
-    state.0.restore_backup(archive_path).await.map_err(ipc_error)
+    let allowed = [state.0.backups_dir()];
+    let verified = crate::fs_auth::authorize_path(
+        &state.0,
+        &auth,
+        &archive_path,
+        &allowed,
+        selection_token.as_deref(),
+        crate::fs_auth::SelectionKind::Backup,
+    )?;
+    state
+        .0
+        .restore_backup(verified.display().to_string())
+        .await
+        .map_err(ipc_error)
 }
 
 #[tauri::command]
 pub fn export_personal_data(
     state: State<'_, AppState>,
+    auth: State<'_, crate::fs_auth::AuthorizedPaths>,
     dest_path: Option<String>,
+    selection_token: Option<String>,
 ) -> Result<ExportPersonalDataResult, String> {
-    state.0.export_personal_data(dest_path).map_err(ipc_error)
+    let verified_dest = match dest_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let allowed = [state.0.backups_dir(), state.0.exports_dir()];
+            Some(
+                crate::fs_auth::authorize_path(
+                    &state.0,
+                    &auth,
+                    raw,
+                    &allowed,
+                    selection_token.as_deref(),
+                    crate::fs_auth::SelectionKind::Save,
+                )?
+                .display()
+                .to_string(),
+            )
+        }
+        None => None,
+    };
+    state
+        .0
+        .export_personal_data(verified_dest)
+        .map_err(ipc_error)
+}
+
+#[tauri::command]
+pub async fn pick_open_file(
+    auth: State<'_, crate::fs_auth::AuthorizedPaths>,
+    kind: crate::fs_auth::SelectionKind,
+) -> Result<Option<crate::fs_auth::PathSelection>, String> {
+    if kind == crate::fs_auth::SelectionKind::Save {
+        return Err("invalid file selection kind for open dialog".into());
+    }
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        crate::fs_auth::pick_open_file_blocking(kind)
+    })
+    .await
+    .map_err(err_str)??;
+    match picked {
+        Some(path) => auth.issue(path, kind).map(Some),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+pub async fn pick_save_path(
+    auth: State<'_, crate::fs_auth::AuthorizedPaths>,
+    default_name: Option<String>,
+) -> Result<Option<crate::fs_auth::PathSelection>, String> {
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        crate::fs_auth::pick_save_path_blocking(default_name.as_deref())
+    })
+    .await
+    .map_err(err_str)??;
+    match picked {
+        Some(path) => auth
+            .issue(path, crate::fs_auth::SelectionKind::Save)
+            .map(Some),
+        None => Ok(None),
+    }
 }
 
 #[tauri::command]

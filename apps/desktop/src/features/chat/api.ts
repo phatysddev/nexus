@@ -3,6 +3,7 @@ export {
   isTauriRuntime,
   listArtifacts,
   listOllamaModels,
+  pickSavePath,
   planAndDispatchGoal,
   revealArtifact,
   runAgent,

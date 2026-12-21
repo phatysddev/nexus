@@ -3,6 +3,7 @@
 mod commands;
 mod error;
 mod events;
+mod fs_auth;
 mod state;
 mod tray;
 use std::sync::Arc;
@@ -52,6 +53,7 @@ pub fn run() {
             }
             app.manage(state::AppState(runtime.clone()));
             app.manage(state::PendingUpdate(std::sync::Mutex::new(None)));
+            app.manage(fs_auth::AuthorizedPaths::default());
             tray::install(app, runtime.paths().root().to_path_buf())?;
             tauri::async_runtime::spawn(async move {
                 if let Err(err) = runtime.start_brain_watcher().await {
@@ -123,6 +125,8 @@ commands::list_worktrees,commands::get_worktree_diff,commands::cleanup_worktree,
             commands::save_project,
             commands::delete_project,
             commands::pick_directory,
+            commands::pick_open_file,
+            commands::pick_save_path,
             commands::detect_external_adapter,
             commands::test_external_adapter,
             commands::validate_external_sandbox,
