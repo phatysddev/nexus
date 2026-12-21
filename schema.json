@@ -33,6 +33,18 @@
         "pauseThreshold": 0.9
       }
     },
+    "chat": {
+      "$ref": "#/$defs/ChatConfig",
+      "default": {
+        "autoRouting": {
+          "enabled": true,
+          "highConfidenceThreshold": 0.6200000047683716,
+          "lowConfidenceThreshold": 0.25,
+          "minMargin": 0.15000000596046448,
+          "useTriageModel": true
+        }
+      }
+    },
     "externalAdapters": {
       "description": "Per-adapter overrides for external CLI agents (`codex`, `claude_code`, `antigravity`).",
       "type": "object",
@@ -298,6 +310,35 @@
   },
   "additionalProperties": false,
   "$defs": {
+    "AutoRoutingConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "highConfidenceThreshold": {
+          "type": "number",
+          "format": "float",
+          "default": 0.6200000047683716
+        },
+        "lowConfidenceThreshold": {
+          "type": "number",
+          "format": "float",
+          "default": 0.25
+        },
+        "minMargin": {
+          "type": "number",
+          "format": "float",
+          "default": 0.15000000596046448
+        },
+        "useTriageModel": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
     "AutonomyLevel": {
       "description": "Autonomy level defined in SRS §2.5.",
       "type": "string",
@@ -373,6 +414,22 @@
           "type": "number",
           "format": "double",
           "default": 0.9
+        }
+      },
+      "additionalProperties": false
+    },
+    "ChatConfig": {
+      "type": "object",
+      "properties": {
+        "autoRouting": {
+          "$ref": "#/$defs/AutoRoutingConfig",
+          "default": {
+            "enabled": true,
+            "highConfidenceThreshold": 0.6200000047683716,
+            "lowConfidenceThreshold": 0.25,
+            "minMargin": 0.15000000596046448,
+            "useTriageModel": true
+          }
         }
       },
       "additionalProperties": false
