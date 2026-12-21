@@ -23,9 +23,9 @@ const DEFAULT_PRIVACY: PrivacySettings = {
     maxDurationMins: 30,
   },
   budget: {
-    monthlyUsd: { openai: 40, gemini: 10 },
-    downgradeThreshold: 0.75,
-    pauseThreshold: 0.9,
+    monthlyUsd: {},
+    downgradeThreshold: 0,
+    pauseThreshold: 0,
   },
 };
 
@@ -33,6 +33,7 @@ export function usePrivacySettings() {
   const inTauri = isTauriRuntime();
   const [settings, setSettings] = useState<PrivacySettings>(DEFAULT_PRIVACY);
   const [loading, setLoading] = useState(inTauri);
+  const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -49,6 +50,7 @@ export function usePrivacySettings() {
     }
     try {
       setSettings(await getPrivacySettings());
+      setLoaded(true);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -68,6 +70,7 @@ export function usePrivacySettings() {
   }, [inTauri]);
 
   async function save(next: PrivacySettings) {
+    if (inTauri && !loaded) { setError("Privacy settings are not loaded."); return; }
     setSettings(next);
     if (!inTauri) return;
     setSaving(true);
@@ -108,16 +111,6 @@ export function usePrivacySettings() {
     }));
   }
 
-  function updateBudgetCap(provider: string, usd: number) {
-    setSettings((prev) => ({
-      ...prev,
-      budget: {
-        ...prev.budget,
-        monthlyUsd: { ...prev.budget.monthlyUsd, [provider]: usd },
-      },
-    }));
-  }
-
   async function handleEmergencyStop() {
     if (!inTauri) return;
     setStopping(true);
@@ -146,7 +139,6 @@ export function usePrivacySettings() {
     setAutonomyLevel,
     setActionPolicy,
     updateLimits,
-    updateBudgetCap,
     saveCurrent: () => void save(settings),
     handleEmergencyStop,
   };

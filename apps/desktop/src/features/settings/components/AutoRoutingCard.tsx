@@ -1,5 +1,6 @@
 import { Button, Card, Select, ToggleSwitch } from "../../../components/ui";
 import type { AutoRoutingSettings } from "../../../types/chat";
+import { type SettingsModel } from "../hooks/useSettings";
 import { useAutoRoutingSettings } from "../hooks/useAutoRoutingSettings";
 
 const field = "mt-1 w-full rounded-lg border border-border-subtle bg-canvas px-2.5 py-2 text-xs text-primary";
@@ -10,8 +11,10 @@ const numericFields = [
   { key: "timeoutMs", label: "Timeout (ms)", min: 500, max: 30000, step: 1 },
 ] as const;
 
-export function AutoRoutingCard() {
+export function AutoRoutingCard({ model }: { model: SettingsModel }) {
   const { settings, busy, status, error, update, save, reindex } = useAutoRoutingSettings();
+  const catalog = (model.providersStatus?.providers ?? []).filter((provider) => provider.enabled && (!settings?.decisionProvider || provider.id === settings.decisionProvider)).flatMap((provider) => provider.models.map((id) => id.startsWith(`${provider.id}/`) ? id : `${provider.id}/${id}`));
+  const decisionModels = Array.from(new Set(["", settings?.decisionModel ?? "", ...catalog]));
   return (
     <Card as="section" variant="form">
       <h2 className="text-sm font-medium text-primary">Auto-Routing Decision Model</h2>
@@ -36,11 +39,10 @@ export function AutoRoutingCard() {
                 ]}
               />
             </div>
-            <label className="text-xs text-secondary">
-              Decision model
-              <input className={field} placeholder="Configured model ID" value={settings.decisionModel ?? ""}
-                onChange={(event) => update({ decisionModel: event.target.value })} />
-            </label>
+            <div className="space-y-1 text-xs text-secondary">
+              <label>Decision model</label>
+              <Select ariaLabel="Decision model" value={settings.decisionModel ?? ""} onChange={(value) => update({ decisionModel: value || null })} options={decisionModels.map((id) => ({ value: id, label: id || "Triage tier", mono: Boolean(id) }))} />
+            </div>
             {numericFields.map(({ key, label, min, max, step }) => (
               <label key={key} className="text-xs text-secondary">
                 {label}

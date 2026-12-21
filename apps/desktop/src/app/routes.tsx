@@ -100,7 +100,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
       {
         id: "models",
         label: "Models & Providers",
-        description: "Provider endpoints, routing tiers, and monthly budget caps.",
+        description: "Connect AI providers, manage model catalogs, and choose default models.",
         icon: Cpu,
       },
       {

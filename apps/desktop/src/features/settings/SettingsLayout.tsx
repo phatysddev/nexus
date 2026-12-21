@@ -1,4 +1,4 @@
-import { FolderOpen, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { SETTINGS_GROUPS } from "../../app/routes";
 import { MasterDetailLayout } from "../../components/ui";
 import { AboutView } from "./components/AboutView";
@@ -17,7 +17,7 @@ export function SettingsLayout(props: SettingsLayoutProps) {
   const model = useSettings(props);
   const {
     activeSection, onSelectSection, onRefreshTelemetry, currentItem,
-    inTauri, handleOpenConfigFolder,
+    providersStatus,
   } = model;
 
   return (
@@ -78,6 +78,7 @@ export function SettingsLayout(props: SettingsLayoutProps) {
 
             {activeSection === "models" && (
               <div className="flex items-center gap-2">
+                <button type="button" onClick={() => onSelectSection("privacy")} className="rounded-full border border-border-subtle px-3 py-1 text-xs text-secondary hover:text-primary">{providersStatus?.privacy.localOnlyRequests || providersStatus?.privacy.cloudModelUsage === false ? "Local-only" : "Cloud + Local"}</button>
                 <button
                   type="button"
                   onClick={() => void onRefreshTelemetry()}
@@ -86,15 +87,7 @@ export function SettingsLayout(props: SettingsLayoutProps) {
                   <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} />
                   Refresh
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void handleOpenConfigFolder()}
-                  disabled={!inTauri}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-border-strong bg-surface px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-surface-elevated disabled:opacity-50"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  Open config dir
-                </button>
+
               </div>
             )}
           </div>
@@ -111,7 +104,7 @@ export function SettingsLayout(props: SettingsLayoutProps) {
             <StorageView model={model} />
           )}
 
-          {activeSection === "privacy" && <PrivacyPermissionsView />}
+          {activeSection === "privacy" && <PrivacyPermissionsView model={model} />}
 
           {activeSection === "about" && (
             <AboutView model={model} />

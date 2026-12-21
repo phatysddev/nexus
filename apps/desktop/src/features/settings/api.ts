@@ -31,6 +31,8 @@ export {
   listMcpServers,
   listMcpTools,
   listOllamaModels,
+  listProviderModels,
+  clearProviderApiKey,
   listRemoteRuntimes,
   listScopedApprovals,
   openConfigDir,

@@ -390,15 +390,12 @@ pub fn is_valid_secret_reference(value: &str) -> bool {
         return true;
     }
     if let Some(auth_key) = trimmed.strip_prefix("auth:") {
-        return !auth_key.trim().is_empty()
-            && !auth_key.chars().any(char::is_whitespace);
+        return !auth_key.trim().is_empty() && !auth_key.chars().any(char::is_whitespace);
     }
     if trimmed.starts_with("{env:") && trimmed.ends_with('}') {
         let inner = &trimmed[5..trimmed.len() - 1];
         return !inner.is_empty()
-            && inner
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             && inner
                 .chars()
                 .next()
@@ -421,10 +418,7 @@ pub fn mcp_env_value_is_literal_secret(key: &str, value: &str) -> bool {
 }
 
 /// Rejects raw literal secrets in `mcpServers.<server_id>.env` before persisting to `config.jsonc`.
-pub fn validate_mcp_server_env(
-    server_id: &str,
-    env: &BTreeMap<String, String>,
-) -> Result<()> {
+pub fn validate_mcp_server_env(server_id: &str, env: &BTreeMap<String, String>) -> Result<()> {
     for (key, value) in env {
         if mcp_env_value_is_literal_secret(key, value) {
             return Err(ConfigError::parse(
@@ -496,8 +490,14 @@ pub fn parse_config(
             .map_err(|e| ConfigError::parse(source, e))?;
     interpolate_value(&mut value, env);
     // The old flag allowed arbitrary hosts. Never inherit it as LAN consent.
-    if let Some(servers) = value.pointer_mut("/runtime/remoteServers").and_then(serde_json::Value::as_array_mut) {
-        for server in servers.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+    if let Some(servers) = value
+        .pointer_mut("/runtime/remoteServers")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for server in servers
+            .iter_mut()
+            .filter_map(serde_json::Value::as_object_mut)
+        {
             server.remove("allowInLocalOnly");
         }
     }
@@ -505,8 +505,7 @@ pub fn parse_config(
         serde_json::from_value(value).map_err(|e| ConfigError::parse(source, e))?;
     for server in &cfg.runtime.remote_servers {
         if let Some(ref token_ref) = server.auth_token_ref {
-            validate_remote_token_ref(token_ref)
-                .map_err(|e| ConfigError::parse(source, e))?;
+            validate_remote_token_ref(token_ref).map_err(|e| ConfigError::parse(source, e))?;
         }
     }
     cfg.apply_defaults();
@@ -836,7 +835,10 @@ pub fn update_mcp_server_mode_in_file(
         .get_mut(server_id)
         .and_then(|v| v.as_object_mut())
         .ok_or_else(|| {
-            ConfigError::parse(path, format!("MCP server `{server_id}` not found in config.jsonc"))
+            ConfigError::parse(
+                path,
+                format!("MCP server `{server_id}` not found in config.jsonc"),
+            )
         })?;
     let mode_val = serde_json::to_value(mode).map_err(|e| ConfigError::Serialize {
         what: CONFIG_FILE,
@@ -1045,10 +1047,7 @@ pub fn update_remote_servers_in_file(
 }
 
 /// Updates `updates` in `config.jsonc` while preserving `{env:...}` placeholders.
-pub fn update_update_settings_in_file(
-    path: &Path,
-    updates: &UpdateConfig,
-) -> Result<NexusConfig> {
+pub fn update_update_settings_in_file(path: &Path, updates: &UpdateConfig) -> Result<NexusConfig> {
     let upd_val = serde_json::to_value(updates).map_err(|e| ConfigError::Serialize {
         what: CONFIG_FILE,
         message: e.to_string(),
@@ -1057,10 +1056,7 @@ pub fn update_update_settings_in_file(
 }
 
 /// Updates `backup` in `config.jsonc` while preserving `{env:...}` placeholders.
-pub fn update_backup_settings_in_file(
-    path: &Path,
-    backup: &BackupConfig,
-) -> Result<NexusConfig> {
+pub fn update_backup_settings_in_file(path: &Path, backup: &BackupConfig) -> Result<NexusConfig> {
     let val = serde_json::to_value(backup).map_err(|e| ConfigError::Serialize {
         what: CONFIG_FILE,
         message: e.to_string(),
@@ -1133,13 +1129,18 @@ pub fn update_external_adapter_config_in_file_with_env(
     if let Some(map) = adapters.as_object_mut() {
         map.insert(adapter_id.to_string(), cfg_val.clone());
     }
-    if let Some(legacy) = root.get_mut("externalAdapters").and_then(|v| v.as_object_mut())
+    if let Some(legacy) = root
+        .get_mut("externalAdapters")
+        .and_then(|v| v.as_object_mut())
         && legacy.contains_key(adapter_id)
     {
         legacy.insert(adapter_id.to_string(), cfg_val);
     }
 
-    let orch_val = root.get("orchestrator").cloned().unwrap_or_else(|| serde_json::json!({}));
+    let orch_val = root
+        .get("orchestrator")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
     let mut updates = vec![("orchestrator", orch_val)];
     if let Some(legacy_val) = root.get("externalAdapters").cloned() {
         updates.push(("externalAdapters", legacy_val));
@@ -1148,9 +1149,17 @@ pub fn update_external_adapter_config_in_file_with_env(
 }
 
 /// Updates the auto-routing settings in `config.jsonc`.
-pub fn update_auto_routing_in_file(path: &Path, settings: &AutoRoutingConfig) -> Result<NexusConfig> {
-    let chat = serde_json::to_value(ChatConfig { auto_routing: settings.clone() })
-        .map_err(|e| ConfigError::Serialize { what: CONFIG_FILE, message: e.to_string() })?;
+pub fn update_auto_routing_in_file(
+    path: &Path,
+    settings: &AutoRoutingConfig,
+) -> Result<NexusConfig> {
+    let chat = serde_json::to_value(ChatConfig {
+        auto_routing: settings.clone(),
+    })
+    .map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
     update_config_sections_with_env(path, &[("chat", chat)], &|k| std::env::var(k).ok())
 }
 
@@ -1214,6 +1223,15 @@ pub fn update_privacy_routing_in_file_with_env(
     )
 }
 
+/// Updates budget thresholds while preserving other raw config sections.
+pub fn update_budget_in_file(path: &Path, budget: &BudgetConfig) -> Result<NexusConfig> {
+    let value = serde_json::to_value(budget).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    update_config_sections_with_env(path, &[("budget", value)], &|k| std::env::var(k).ok())
+}
+
 /// Updates `providers.<provider_id>` (and `budget.monthlyUsd.<provider_id>` if provided) in `config.jsonc`
 /// without overwriting any existing `{env:...}` `apiKey` placeholder.
 pub fn update_provider_in_file(
@@ -1222,6 +1240,7 @@ pub fn update_provider_in_file(
     base_url: Option<&str>,
     monthly_budget_usd: Option<f64>,
     enabled: Option<bool>,
+    models: Option<&[String]>,
 ) -> Result<NexusConfig> {
     update_provider_in_file_with_env(
         path,
@@ -1229,6 +1248,7 @@ pub fn update_provider_in_file(
         base_url,
         monthly_budget_usd,
         enabled,
+        models,
         &|k| std::env::var(k).ok(),
     )
 }
@@ -1239,6 +1259,7 @@ pub fn update_provider_in_file_with_env(
     base_url: Option<&str>,
     monthly_budget_usd: Option<f64>,
     enabled: Option<bool>,
+    models: Option<&[String]>,
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<NexusConfig> {
     let text = match safe_fs::text(path, path) {
@@ -1290,6 +1311,9 @@ pub fn update_provider_in_file_with_env(
     }
     if let Some(en) = enabled {
         provider_obj.insert("enabled".to_string(), serde_json::Value::Bool(en));
+    }
+    if let Some(models) = models {
+        provider_obj.insert("models".to_string(), serde_json::json!(models));
     }
     // Never retain or echo raw literal provider credentials back into config.jsonc on save;
     // keep only indirect `{env:...}` references (credentials belong in auth.json 0600 or env vars).
@@ -1933,7 +1957,10 @@ mod tests {
         );
         let cfg = Config::load_with_env(paths, &env_from(&[])).unwrap();
         let env_hit = cfg
-            .resolve_api_key_with_env("anthropic", &env_from(&[("ANTHROPIC_API_KEY", "sk-ant-env-123")]))
+            .resolve_api_key_with_env(
+                "anthropic",
+                &env_from(&[("ANTHROPIC_API_KEY", "sk-ant-env-123")]),
+            )
             .unwrap();
         assert_eq!(env_hit.source, KeySource::Env);
         assert_eq!(env_hit.value, "sk-ant-env-123");
@@ -2239,7 +2266,10 @@ mod tests {
         let (_d, paths) = setup(Some(&default_config_jsonc()), None);
         let cfg = Config::load_with_env(paths.clone(), &env_from(&[])).unwrap();
         assert!(cfg.config.memory.semantic_search_enabled);
-        assert_eq!(cfg.config.memory.embedding_provider, EmbeddingProvider::Auto);
+        assert_eq!(
+            cfg.config.memory.embedding_provider,
+            EmbeddingProvider::Auto
+        );
         assert_eq!(cfg.config.memory.embedding_model, None);
         assert_eq!(cfg.config.memory.chunk_size_chars, 1200);
         assert_eq!(cfg.config.memory.chunk_overlap_chars, 200);
@@ -2255,9 +2285,13 @@ mod tests {
             ..Default::default()
         };
         let env = env_from(&[("OPENAI_API_KEY", "sk-live-openai-1234567890")]);
-        let updated = update_memory_config_in_file_with_env(&paths.config_file(), &next, &env).unwrap();
+        let updated =
+            update_memory_config_in_file_with_env(&paths.config_file(), &next, &env).unwrap();
         assert_eq!(updated.memory.embedding_provider, EmbeddingProvider::Ollama);
-        assert_eq!(updated.memory.embedding_model.as_deref(), Some("nomic-embed-text"));
+        assert_eq!(
+            updated.memory.embedding_model.as_deref(),
+            Some("nomic-embed-text")
+        );
         assert_eq!(updated.memory.top_k, 8);
 
         let on_disk = fs::read_to_string(paths.config_file()).unwrap();
@@ -2377,23 +2411,32 @@ mod tests {
             None,
         );
         let cfg = Config::load_with_env(paths, &env_from(&[])).unwrap();
-        assert_eq!(cfg.config.mcp_servers["gmail"].effective_mode(), McpServerMode::Mock);
-        assert_eq!(cfg.config.mcp_servers["custom"].effective_mode(), McpServerMode::Stdio);
-        assert_eq!(cfg.config.mcp_servers["live"].effective_mode(), McpServerMode::LiveNative);
+        assert_eq!(
+            cfg.config.mcp_servers["gmail"].effective_mode(),
+            McpServerMode::Mock
+        );
+        assert_eq!(
+            cfg.config.mcp_servers["custom"].effective_mode(),
+            McpServerMode::Stdio
+        );
+        assert_eq!(
+            cfg.config.mcp_servers["live"].effective_mode(),
+            McpServerMode::LiveNative
+        );
     }
 
     #[test]
     fn runtime_sandbox_and_remote_servers_are_backward_compatible() {
-        let (_d, paths) = setup(
-            Some(r#"{ "runtime": { "maxConcurrentRuns": 4 } }"#),
-            None,
-        );
+        let (_d, paths) = setup(Some(r#"{ "runtime": { "maxConcurrentRuns": 4 } }"#), None);
         let cfg = Config::load_with_env(paths, &env_from(&[])).unwrap();
         assert_eq!(cfg.config.runtime.max_concurrent_runs, 4);
         assert!(!cfg.config.runtime.sandbox.enabled);
         assert_eq!(cfg.config.runtime.sandbox.engine, ContainerEngine::Docker);
         assert_eq!(cfg.config.runtime.sandbox.default_image, "ubuntu:24.04");
-        assert_eq!(cfg.config.runtime.sandbox.network_mode, SandboxNetworkMode::None);
+        assert_eq!(
+            cfg.config.runtime.sandbox.network_mode,
+            SandboxNetworkMode::None
+        );
         assert_eq!(cfg.config.runtime.sandbox.memory_limit_mb, 2048);
         assert_eq!(cfg.config.runtime.sandbox.cpu_limit, 2.0);
         assert!(cfg.config.runtime.sandbox.read_only_rootfs);
@@ -2433,11 +2476,15 @@ mod tests {
         let env = env_from(&[("REMOTE_NXR", "nxr_from_env_777")]);
         let cfg = Config::load_with_env(paths2, &env).unwrap();
         assert_eq!(
-            cfg.config.runtime.remote_servers[0].auth_token_ref.as_deref(),
+            cfg.config.runtime.remote_servers[0]
+                .auth_token_ref
+                .as_deref(),
             Some("auth:remote:lan-auth")
         );
         assert_eq!(
-            cfg.config.runtime.remote_servers[1].auth_token_ref.as_deref(),
+            cfg.config.runtime.remote_servers[1]
+                .auth_token_ref
+                .as_deref(),
             Some("{env:REMOTE_NXR}")
         );
         assert_eq!(
@@ -2466,8 +2513,13 @@ mod tests {
             env: BTreeMap::from([("CUSTOM_API_TOKEN".into(), "raw-secret-literal-123".into())]),
             ..Default::default()
         };
-        let err = update_mcp_server_in_file_with_env(&cfg_path, "custom", &bad_secret_key, &env_from(&[]))
-            .unwrap_err();
+        let err = update_mcp_server_in_file_with_env(
+            &cfg_path,
+            "custom",
+            &bad_secret_key,
+            &env_from(&[]),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("auth.json"), "{err}");
 
         // Recognized secret pattern even under a non-secret key name must also be rejected.
@@ -2493,7 +2545,10 @@ mod tests {
             env: BTreeMap::from([
                 ("CUSTOM_API_TOKEN".into(), "{env:CUSTOM_MCP_TOKEN}".into()),
                 ("SERVICE_SECRET".into(), "auth:mcp:custom".into()),
-                ("GOOGLE_OAUTH_ACCESS_TOKEN".into(), "{google_oauth:access_token}".into()),
+                (
+                    "GOOGLE_OAUTH_ACCESS_TOKEN".into(),
+                    "{google_oauth:access_token}".into(),
+                ),
                 ("LOG_LEVEL".into(), "info".into()),
             ]),
             ..Default::default()
@@ -2523,11 +2578,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            loaded.config.mcp_servers["custom"].env.get("CUSTOM_API_TOKEN").map(String::as_str),
+            loaded.config.mcp_servers["custom"]
+                .env
+                .get("CUSTOM_API_TOKEN")
+                .map(String::as_str),
             Some("resolved-from-env")
         );
         assert_eq!(
-            loaded.config.mcp_servers["custom"].env.get("SERVICE_SECRET").map(String::as_str),
+            loaded.config.mcp_servers["custom"]
+                .env
+                .get("SERVICE_SECRET")
+                .map(String::as_str),
             Some("resolved-from-auth-json")
         );
 
@@ -2543,11 +2604,20 @@ mod tests {
             None,
         );
         let findings = scan_config_for_literal_secrets(&legacy_paths.config_file()).unwrap();
-        assert!(findings.contains(&"providers.openai.apiKey".to_string()), "{findings:?}");
-        assert!(findings.contains(&"mcpServers.legacy.env.LEGACY_TOKEN".to_string()), "{findings:?}");
+        assert!(
+            findings.contains(&"providers.openai.apiKey".to_string()),
+            "{findings:?}"
+        );
+        assert!(
+            findings.contains(&"mcpServers.legacy.env.LEGACY_TOKEN".to_string()),
+            "{findings:?}"
+        );
         let raw_servers = load_raw_mcp_servers(&legacy_paths.config_file()).unwrap();
         assert_eq!(
-            raw_servers["legacy"].env.get("LEGACY_TOKEN").map(String::as_str),
+            raw_servers["legacy"]
+                .env
+                .get("LEGACY_TOKEN")
+                .map(String::as_str),
             Some(crate::redact::REDACTED)
         );
         // Provider save path strips legacy literal apiKey from config.jsonc so it is never echoed back.
@@ -2557,10 +2627,14 @@ mod tests {
             None,
             Some(25.0),
             Some(true),
+            None,
             &env_from(&[]),
         )
         .unwrap();
         let updated_disk = fs::read_to_string(legacy_paths.config_file()).unwrap();
-        assert!(!updated_disk.contains("sk-legacy-config-1234567890"), "{updated_disk}");
+        assert!(
+            !updated_disk.contains("sk-legacy-config-1234567890"),
+            "{updated_disk}"
+        );
     }
 }

@@ -187,6 +187,7 @@ impl Default for NexusConfig {
                 base_url: Some(DEFAULT_OPENAI_BASE_URL.into()),
                 monthly_budget_usd: None,
                 enabled: None,
+                models: Vec::new(),
             },
         );
         providers.insert(
@@ -196,6 +197,7 @@ impl Default for NexusConfig {
                 base_url: Some(DEFAULT_GEMINI_BASE_URL.into()),
                 monthly_budget_usd: None,
                 enabled: None,
+                models: Vec::new(),
             },
         );
         providers.insert(
@@ -205,6 +207,7 @@ impl Default for NexusConfig {
                 base_url: Some(DEFAULT_ANTHROPIC_BASE_URL.into()),
                 monthly_budget_usd: Some(0.0),
                 enabled: None,
+                models: Vec::new(),
             },
         );
         providers.insert(
@@ -214,6 +217,7 @@ impl Default for NexusConfig {
                 base_url: Some(DEFAULT_OLLAMA_BASE_URL.into()),
                 monthly_budget_usd: None,
                 enabled: Some(true),
+                models: Vec::new(),
             },
         );
         Self {
@@ -322,6 +326,9 @@ impl NexusConfig {
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct ProviderConfig {
+    /// User-managed model IDs for this provider.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
     /// API key. Prefer `{env:VAR_NAME}` or `auth.json` over a literal value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
@@ -349,6 +356,7 @@ impl fmt::Debug for ProviderConfig {
             .field("base_url", &self.base_url)
             .field("monthly_budget_usd", &self.monthly_budget_usd)
             .field("enabled", &self.enabled)
+            .field("models", &self.models)
             .finish()
     }
 }
@@ -1367,9 +1375,15 @@ impl fmt::Debug for GoogleOAuthTokens {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GoogleOAuthTokens")
             .field("client_id", &self.client_id)
-            .field("client_secret", &self.client_secret.as_deref().map(mask_secret))
+            .field(
+                "client_secret",
+                &self.client_secret.as_deref().map(mask_secret),
+            )
             .field("access_token", &mask_secret(&self.access_token))
-            .field("refresh_token", &self.refresh_token.as_deref().map(mask_secret))
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_deref().map(mask_secret),
+            )
             .field("expires_at", &self.expires_at)
             .field("granted_scopes", &self.granted_scopes)
             .field("account_email", &self.account_email)

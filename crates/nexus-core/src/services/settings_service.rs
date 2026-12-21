@@ -1,8 +1,8 @@
 use super::{NexusRuntime, err_str};
 use crate::config::{
-    AuthStore, KeySource, MemoryConfig, ModelTiers, NotificationsConfig, PrivacyConfig,
-    RoutingConfig, update_notifications_in_file, update_privacy_routing_in_file,
-    update_provider_in_file,
+    AuthStore, BudgetConfig, KeySource, MemoryConfig, ModelTiers, NotificationsConfig,
+    PrivacyConfig, RoutingConfig, update_budget_in_file, update_notifications_in_file,
+    update_privacy_routing_in_file, update_provider_in_file,
 };
 use crate::providers::ollama::OllamaModelsResult;
 use crate::providers::router::{ProviderTestResult, list_ollama_models, resolve_model_id};
@@ -48,6 +48,7 @@ pub struct ProviderStatus {
     pub masked_key: Option<String>,
     pub base_url: Option<String>,
     pub monthly_cap_usd: Option<f64>,
+    pub models: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -62,10 +63,11 @@ pub struct ProvidersStatus {
     pub routing: RoutingConfig,
     pub privacy: PrivacyConfig,
     pub memory: MemoryConfig,
+    pub budget: BudgetConfig,
     pub providers: Vec<ProviderStatus>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdatePrivacyRoutingInput {
     pub cloud_model_usage: Option<bool>,
@@ -74,9 +76,14 @@ pub struct UpdatePrivacyRoutingInput {
     pub planning_model: Option<String>,
     pub primary_model: Option<String>,
     pub image_gen_model: Option<String>,
+    pub triage_model: Option<String>,
+    pub fallback_model: Option<String>,
+    pub image_fallback_model: Option<String>,
+    pub downgrade_threshold: Option<f64>,
+    pub pause_threshold: Option<f64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigureProviderInput {
     pub provider: String,
@@ -85,6 +92,7 @@ pub struct ConfigureProviderInput {
     pub base_url: Option<String>,
     pub monthly_budget_usd: Option<f64>,
     pub enabled: Option<bool>,
+    pub models: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -201,6 +209,7 @@ impl NexusRuntime {
                 masked_key,
                 base_url,
                 monthly_cap_usd,
+                models: provider_cfg.map(|p| p.models.clone()).unwrap_or_default(),
             });
         }
 
@@ -218,6 +227,7 @@ impl NexusRuntime {
             routing: cfg.config.routing,
             privacy: cfg.config.privacy,
             memory: cfg.config.memory,
+            budget: cfg.config.budget,
             providers,
         })
     }
@@ -233,6 +243,54 @@ impl NexusRuntime {
     pub async fn list_ollama_models(&self) -> Result<OllamaModelsResult, crate::NexusError> {
         let cfg = self.reload();
         Ok(list_ollama_models(&cfg).await)
+    }
+
+    /// Lists saved model IDs and, for Ollama, models discovered locally.
+    pub async fn list_provider_models(
+        &self,
+        provider: String,
+        refresh: bool,
+    ) -> Result<Vec<String>, crate::NexusError> {
+        let provider = provider.trim().to_ascii_lowercase();
+        if !matches!(
+            provider.as_str(),
+            "openai" | "gemini" | "anthropic" | "ollama"
+        ) {
+            return Err("Unsupported provider".into());
+        }
+        let cfg = self.reload();
+        if refresh && provider != "ollama" && cfg.config.privacy.is_local_only_enforced() {
+            return Err("Cloud model sync blocked by Local-only mode".into());
+        }
+        let mut models = cfg
+            .config
+            .providers
+            .get(&provider)
+            .map(|p| p.models.clone())
+            .unwrap_or_default();
+        if refresh && provider == "ollama" {
+            let found = list_ollama_models(&cfg).await;
+            if !found.available {
+                return Err(found.message.into());
+            }
+            models.extend(found.models.into_iter().map(|model| model.name));
+        } else if refresh {
+            return Err("Cloud model discovery is not supported; add model IDs manually".into());
+        }
+        models.sort();
+        models.dedup();
+        Ok(models)
+    }
+
+    pub fn clear_provider_api_key(
+        &self,
+        provider: String,
+    ) -> Result<ProvidersStatus, crate::NexusError> {
+        self.configure_provider(ConfigureProviderInput {
+            provider,
+            clear_api_key: Some(true),
+            ..Default::default()
+        })
     }
 
     pub fn update_privacy_routing_flags(
@@ -288,12 +346,41 @@ impl NexusRuntime {
             routing.image_gen = image_gen.to_string();
         }
 
-        update_privacy_routing_in_file(
-            &cfg.paths.config_file(),
-            &privacy,
-            &models,
-            &routing,
-        )?;
+        for (value, slot) in [
+            (input.triage_model, &mut models.triage),
+            (input.fallback_model, &mut models.fallback),
+            (input.image_fallback_model, &mut models.image_fallback),
+        ] {
+            if let Some(value) = value {
+                let value = value.trim();
+                if value.is_empty() {
+                    return Err("Model ID cannot be empty".into());
+                }
+                *slot = value.to_string();
+            }
+        }
+        if input.downgrade_threshold.is_some() || input.pause_threshold.is_some() {
+            let mut budget = cfg.config.budget.clone();
+            if let Some(value) = input.downgrade_threshold {
+                budget.downgrade_threshold = value;
+            }
+            if let Some(value) = input.pause_threshold {
+                budget.pause_threshold = value;
+            }
+            if !budget.downgrade_threshold.is_finite()
+                || !budget.pause_threshold.is_finite()
+                || !(0.0..=1.0).contains(&budget.downgrade_threshold)
+                || !(0.0..=1.0).contains(&budget.pause_threshold)
+                || budget.downgrade_threshold > budget.pause_threshold
+            {
+                return Err(
+                    "Budget thresholds must be between 0 and 100 percent and in ascending order"
+                        .into(),
+                );
+            }
+            update_budget_in_file(&cfg.paths.config_file(), &budget)?;
+        }
+        update_privacy_routing_in_file(&cfg.paths.config_file(), &privacy, &models, &routing)?;
         let _ = self.refresh();
         self.push_runtime_log(
             "INFO",
@@ -318,6 +405,29 @@ impl NexusRuntime {
             return Err(format!("Unsupported provider `{provider_id}`").into());
         }
 
+        if let Some(url) = input
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            && (!crate::config::locality::permitted(url, provider_id == "ollama", false)
+                || crate::redact::redact(url) != url)
+        {
+            return Err("Invalid provider endpoint".into());
+        }
+        if input
+            .monthly_budget_usd
+            .is_some_and(|cap| !cap.is_finite() || cap < 0.0)
+        {
+            return Err("Budget cap must be non-negative".into());
+        }
+        if input.models.as_ref().is_some_and(|models| {
+            models
+                .iter()
+                .any(|model| model.trim().is_empty() || model.contains(['\n', '\r']) || crate::redact::redact(model) != model.as_str())
+        }) {
+            return Err("Invalid model ID".into());
+        }
         let cfg = self.reload();
         if provider_id != "ollama" {
             let auth_path = cfg.paths.auth_file();
@@ -346,6 +456,7 @@ impl NexusRuntime {
             input.base_url.as_deref(),
             input.monthly_budget_usd,
             input.enabled,
+            input.models.as_deref(),
         )?;
         let _ = self.refresh();
         self.push_runtime_log(
@@ -445,5 +556,53 @@ impl NexusRuntime {
                 "Test OS notification dispatched.".into()
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::NexusPaths;
+    use crate::scheduler::{EventEmitter, RuntimeEvent};
+    use std::sync::Arc;
+
+    struct Events;
+    impl EventEmitter for Events {
+        fn emit(&self, _: RuntimeEvent<'_>) {}
+        fn notify(&self, _: &str, _: &str) -> Result<(), String> { Ok(()) }
+    }
+
+    #[tokio::test]
+    async fn provider_settings_keep_keys_separate_and_enforce_local_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        let runtime = NexusRuntime::at(paths.clone(), Arc::new(Events)).unwrap();
+        let secret = "sk-test-12345678901234567890";
+        runtime.configure_provider(ConfigureProviderInput {
+            provider: "openai".into(), api_key: Some(secret.into()),
+            models: Some(vec!["new-model".into()]), monthly_budget_usd: Some(23.0),
+            ..Default::default()
+        }).unwrap();
+        runtime.update_privacy_routing_flags(UpdatePrivacyRoutingInput {
+            downgrade_threshold: Some(0.6), pause_threshold: Some(0.8),
+            local_only_requests: Some(true), ..Default::default()
+        }).unwrap();
+        let config = std::fs::read_to_string(paths.config_file()).unwrap();
+        let auth = std::fs::read_to_string(paths.auth_file()).unwrap();
+        assert!(!config.contains(secret));
+        assert!(auth.contains(secret));
+        assert!(config.contains("new-model"));
+        let status = runtime.get_providers_status().unwrap();
+        assert_eq!(status.budget.downgrade_threshold, 0.6);
+        assert_eq!(status.budget.pause_threshold, 0.8);
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(paths.auth_file()).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert!(!runtime.test_provider_connection("openai".into()).await.unwrap().ok);
+        assert!(runtime.list_provider_models("openai".into(), true).await.is_err());
+        assert!(runtime.configure_provider(ConfigureProviderInput { provider: "ollama".into(), base_url: Some("http://example.com".into()), ..Default::default() }).is_err());
+        runtime.clear_provider_api_key("openai".into()).unwrap();
+        assert!(!std::fs::read_to_string(paths.auth_file()).unwrap().contains(secret));
     }
 }

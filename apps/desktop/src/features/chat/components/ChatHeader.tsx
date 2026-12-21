@@ -277,7 +277,7 @@ export function ChatHeader({
                     checked={autoRoute}
                     onChange={(next) => {
                       setAutoRoute(next);
-                      if (!next && selectedAgent) onSelectAgent(null);
+                      if (next && selectedAgent) onSelectAgent(null);
                     }}
                     disabled={sending}
                     label="Auto-route agents"
@@ -287,7 +287,7 @@ export function ChatHeader({
               </div>
 
               <div className="space-y-2.5 border-t border-border-subtle pt-3">
-                {autoRoute && (
+                {!autoRoute && (
                   <div className="space-y-1">
                     <label
                       htmlFor="chat-agent-select"

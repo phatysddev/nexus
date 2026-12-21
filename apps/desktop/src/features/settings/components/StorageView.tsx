@@ -20,6 +20,7 @@ import {
   updateBackupSettings,
 } from "../api";
 import { type SettingsModel } from "../hooks/useSettings";
+import { MemorySearchCard } from "./MemorySearchCard";
 import { BackupCard } from "./BackupCard";
 import { DangerZoneCard } from "./DangerZoneCard";
 import { RestoreModal } from "./RestoreModal";
@@ -211,6 +212,8 @@ export function StorageView({ model }: { model: SettingsModel }) {
           ))}
         </div>
       </Card>
+
+      <MemorySearchCard model={model} />
 
       <BackupCard
         inTauri={inTauri}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { redactSecrets } from "../../../lib/redact";
 import { useToast } from "../../../app/ToastProvider";
 import { findSettingsItem } from "../../../app/routes";
 import {
@@ -63,7 +64,7 @@ export function useSettings({
         available: false,
         baseUrl: "http://127.0.0.1:11434",
         models: [],
-        message: String(err),
+        message: redactSecrets(String(err)),
       });
     } finally {
       setLoadingOllama(false);
@@ -114,7 +115,7 @@ export function useSettings({
           latencyMs: 0,
           keySource: null,
           maskedKey: null,
-          message: String(err),
+          message: redactSecrets(String(err)),
         },
       }));
     } finally {
@@ -131,7 +132,7 @@ export function useSettings({
       await onRefreshTelemetry();
       toast.success("Privacy & routing preferences saved");
     } catch (err) {
-      const message = String(err);
+      const message = redactSecrets(String(err));
       setRoutingError(message);
       toast.error(message);
     } finally {
@@ -152,7 +153,7 @@ export function useSettings({
       setConfiguringProvider(null);
       toast.success(`Saved ${input.provider} configuration`);
     } catch (err) {
-      const message = String(err);
+      const message = redactSecrets(String(err));
       setProviderSaveError(message);
       toast.error(message);
     } finally {
@@ -171,7 +172,7 @@ export function useSettings({
       await onRefreshTelemetry();
       toast.success("Memory search settings saved");
     } catch (err) {
-      const message = String(err);
+      const message = redactSecrets(String(err));
       setMemorySearchError(message);
       toast.error(message);
     } finally {

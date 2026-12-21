@@ -948,6 +948,13 @@
             "null"
           ]
         },
+        "models": {
+          "description": "User-managed model IDs for this provider.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "monthlyBudgetUsd": {
           "description": "Optional provider monthly budget cap in USD (e.g., Anthropic).",
           "type": [

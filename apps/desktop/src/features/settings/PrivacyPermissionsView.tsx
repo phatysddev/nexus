@@ -4,6 +4,8 @@ import { AuditLogPanel } from "./components/AuditLogPanel";
 import { EmergencyStopCard } from "./components/EmergencyStopCard";
 import { GovernanceLimitsCard } from "./components/GovernanceLimitsCard";
 import { ScopedApprovalsPanel } from "./components/ScopedApprovalsPanel";
+import { PrivacyRoutingCard } from "./components/PrivacyRoutingCard";
+import { type SettingsModel } from "./hooks/useSettings";
 import { usePrivacySettings } from "./hooks/usePrivacySettings";
 
 const ACTION_CATEGORIES: Array<{
@@ -49,7 +51,7 @@ const AUTONOMY_MODES = [
   ["autonomous", "Autonomous", "Auto-run scoped policies up to run caps."],
 ] as const;
 
-export function PrivacyPermissionsView() {
+export function PrivacyPermissionsView({ model }: { model: SettingsModel }) {
   const {
     settings,
     saving,
@@ -62,7 +64,6 @@ export function PrivacyPermissionsView() {
     setAutonomyLevel,
     setActionPolicy,
     updateLimits,
-    updateBudgetCap,
     saveCurrent,
     handleEmergencyStop,
   } = usePrivacySettings();
@@ -79,6 +80,8 @@ export function PrivacyPermissionsView() {
           {banner}
         </div>
       )}
+
+      <PrivacyRoutingCard model={model} />
 
       <Card variant="form">
         <div className="flex items-center justify-between gap-2">
@@ -167,7 +170,6 @@ export function PrivacyPermissionsView() {
         settings={settings}
         saving={saving}
         updateLimits={updateLimits}
-        updateBudgetCap={updateBudgetCap}
         saveCurrent={saveCurrent}
       />
 

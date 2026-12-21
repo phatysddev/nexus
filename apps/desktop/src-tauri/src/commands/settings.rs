@@ -21,6 +21,25 @@ pub async fn list_ollama_models(state: State<'_, AppState>) -> Result<OllamaMode
     state.0.list_ollama_models().await.map_err(ipc_error)
 }
 #[tauri::command]
+pub async fn list_provider_models(
+    state: State<'_, AppState>,
+    provider: String,
+    refresh: bool,
+) -> Result<Vec<String>, String> {
+    state
+        .0
+        .list_provider_models(provider, refresh)
+        .await
+        .map_err(ipc_error)
+}
+#[tauri::command]
+pub fn clear_provider_api_key(
+    state: State<'_, AppState>,
+    provider: String,
+) -> Result<ProvidersStatus, String> {
+    state.0.clear_provider_api_key(provider).map_err(ipc_error)
+}
+#[tauri::command]
 pub fn update_privacy_routing_flags(
     state: State<'_, AppState>,
     input: UpdatePrivacyRoutingInput,

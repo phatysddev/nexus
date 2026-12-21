@@ -48,6 +48,7 @@ export interface ProviderStatus {
   maskedKey: string | null;
   baseUrl: string | null;
   monthlyCapUsd: number | null;
+  models: string[];
 }
 
 export interface ProvidersStatus {
@@ -60,6 +61,7 @@ export interface ProvidersStatus {
   routing: RoutingConfig;
   privacy: PrivacyConfig;
   memory: MemoryConfig;
+  budget: BudgetConfig;
   providers: ProviderStatus[];
 }
 
@@ -87,6 +89,11 @@ export interface UpdatePrivacyRoutingInput {
   planningModel?: string;
   primaryModel?: string;
   imageGenModel?: string;
+  triageModel?: string;
+  fallbackModel?: string;
+  imageFallbackModel?: string;
+  downgradeThreshold?: number;
+  pauseThreshold?: number;
 }
 
 export interface ConfigureProviderInput {
@@ -96,6 +103,7 @@ export interface ConfigureProviderInput {
   baseUrl?: string;
   monthlyBudgetUsd?: number;
   enabled?: boolean;
+  models?: string[];
 }
 
 export interface ProviderTestResult {

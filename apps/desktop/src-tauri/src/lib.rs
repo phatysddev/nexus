@@ -100,6 +100,8 @@ pub fn run() {
             commands::get_providers_status,
             commands::test_provider_connection,
             commands::list_ollama_models,
+            commands::list_provider_models,
+            commands::clear_provider_api_key,
             commands::update_privacy_routing_flags,
             commands::configure_provider,
             commands::chat,

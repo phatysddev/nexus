@@ -173,6 +173,8 @@ interface Commands {
   get_providers_status: Command<ProvidersStatus>;
   test_provider_connection: Command<ProviderTestResult, { provider: string }>;
   list_ollama_models: Command<OllamaModelsResult>;
+  list_provider_models: Command<string[], { provider: string; refresh: boolean }>;
+  clear_provider_api_key: Command<ProvidersStatus, { provider: string }>;
   update_privacy_routing_flags: Command<ProvidersStatus, { input: UpdatePrivacyRoutingInput }>;
   configure_provider: Command<ProvidersStatus, { input: ConfigureProviderInput }>;
   chat: Command<ChatOutput, { input: ChatInput }>;
@@ -458,6 +460,14 @@ export async function testProviderConnection(
   provider: string,
 ): Promise<ProviderTestResult> {
   return invoke("test_provider_connection", { provider });
+}
+
+export async function listProviderModels(provider: string, refresh: boolean): Promise<string[]> {
+  return invoke("list_provider_models", { provider, refresh });
+}
+
+export async function clearProviderApiKey(provider: string): Promise<ProvidersStatus> {
+  return invoke("clear_provider_api_key", { provider });
 }
 
 export async function listOllamaModels(): Promise<OllamaModelsResult> {
