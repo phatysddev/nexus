@@ -63,11 +63,41 @@ pub struct OrchestratorConfig {
     pub adapters: BTreeMap<String, ExternalAdapterConfig>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct ChatConfig {
+    pub auto_routing: AutoRoutingConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct AutoRoutingConfig {
+    pub enabled: bool,
+    pub use_triage_model: bool,
+    pub high_confidence_threshold: f32,
+    pub min_margin: f32,
+    pub low_confidence_threshold: f32,
+}
+
+impl Default for AutoRoutingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            use_triage_model: true,
+            high_confidence_threshold: 0.62,
+            min_margin: 0.15,
+            low_confidence_threshold: 0.25,
+        }
+    }
+}
+
 /// Root of `config.jsonc`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct NexusConfig {
     pub orchestrator: OrchestratorConfig,
+    #[serde(default)]
+    pub chat: ChatConfig,
     /// Path/URL of the JSON schema (editor autocomplete only).
     #[serde(rename = "$schema", skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
@@ -170,6 +200,7 @@ impl Default for NexusConfig {
             privacy: PrivacyConfig::default(),
             preferences: PreferencesConfig::default(),
             orchestrator: Default::default(),
+            chat: ChatConfig::default(),
             memory: MemoryConfig::default(),
             updates: UpdateConfig::default(),
             generative: GenerativeConfig::default(),
@@ -218,6 +249,10 @@ impl NexusConfig {
         self.generative.default_variant_count = self.generative.default_variant_count.clamp(1, 6);
         self.backup.retention_count = self.backup.retention_count.clamp(1, 30);
         self.preferences.scale = normalize_ui_scale(self.preferences.scale);
+        let auto = &mut self.chat.auto_routing;
+        auto.high_confidence_threshold = auto.high_confidence_threshold.clamp(0.1, 1.0);
+        auto.min_margin = auto.min_margin.clamp(0.0, 1.0);
+        auto.low_confidence_threshold = auto.low_confidence_threshold.clamp(0.0, 1.0);
     }
 
     /// Resolves the trimmed base URL for `provider`, falling back to built-in defaults.

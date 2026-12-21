@@ -51,6 +51,7 @@ function AppShell() {
     useState<ProvidersStatus | null>(null);
   const [pendingApprovals, setPendingApprovals] = useState<number>(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
 
   const inTauri = isTauriRuntime();
   const initialSelectionDone = useRef(false);
@@ -124,6 +125,10 @@ function AppShell() {
     if (preferences.theme !== "system") return;
     return watchSystemTheme(() => applyPreferencesToDocument(preferences));
   }, [preferences]);
+
+  useEffect(() => {
+    if (activeRoute !== "chat") setSidebarOpen(true);
+  }, [activeRoute]);
 
   useEffect(() => {
     if (!inTauri) return;
@@ -213,6 +218,12 @@ function AppShell() {
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-canvas text-primary">
       {/* Layer 1: Fixed Left Sidebar */}
+      <div
+        id="app-sidebar"
+        inert={!sidebarOpen}
+        aria-hidden={!sidebarOpen}
+        className={`flex shrink-0 overflow-hidden transition-[width] duration-200 ${sidebarOpen ? "w-[220px]" : "w-0"}`}
+      >
       <Sidebar
         activeRoute={activeRoute}
         onNavigate={handleNavigate}
@@ -220,22 +231,26 @@ function AppShell() {
         version={coreVersion}
         pendingApprovals={pendingApprovals}
       />
+      </div>
 
       {/* Layer 2 & 3: Top Bar + Main Content Router */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <TopBar
+        {activeRoute !== "chat" && <TopBar
           route={activeRoute}
           settingsSection={settingsSection}
           subBreadcrumb={subBreadcrumb}
           temporaryChat={temporaryChat}
           localOnlyActive={localOnlyActive}
           onToggleTemporaryChat={setTemporaryChat}
-        />
+        />}
 
         <MainRouter
           route={activeRoute}
           settingsSection={settingsSection}
           temporaryChat={temporaryChat}
+          onToggleTemporaryChat={setTemporaryChat}
+          sidebarOpen={sidebarOpen}
+          onToggleSidebar={() => setSidebarOpen((open) => !open)}
           preferences={preferences}
           newChatNonce={newChatNonce}
           onPreferencesUpdated={(next) => {

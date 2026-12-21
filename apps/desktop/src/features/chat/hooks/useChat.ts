@@ -27,6 +27,7 @@ export function useChat({
   routing,
   privacy,
   temporaryChat,
+  onToggleTemporaryChat,
   enterToSend = true,
   expandSummaryByDefault = false,
   newChatNonce = 0,
@@ -39,6 +40,7 @@ export function useChat({
 }: ChatViewProps) {
   const [conversationId, setConversationId] = useState<string>(() => newId());
   const [messages, setMessages] = useState<UiMessage[]>([]);
+  const [threads, setThreads] = useState<{ id: string; messages: UiMessage[] }[]>([]);
   const [draft, setDraft] = useState("");
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [ollamaModelIds, setOllamaModelIds] = useState<string[]>([]);
@@ -48,6 +50,7 @@ export function useChat({
   const { copiedId, previewImage, setPreviewImage, handleCopyPath, handleReveal } =
     useArtifacts(setError);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const attachmentGeneration = useRef(0);
 
   const inTauri = isTauriRuntime();
   const localOnlyActive = Boolean(
@@ -72,7 +75,9 @@ export function useChat({
     latestActiveRunImageModel ?? activeAgent?.imageModel ?? null;
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
+    endRef.current?.scrollIntoView({
+      behavior: document.documentElement.dataset.reduceMotion === "true" ? "auto" : "smooth",
+    });
   }, [messages.length, sending]);
 
   useEffect(() => {
@@ -120,14 +125,8 @@ export function useChat({
         ),
       );
 
-  const starterPrompt =
-    activeAgent?.name === "pixel-gen-style"
-      ? "Create a Pixel Art mage character for my game"
-      : activeAgent?.name === "my-subscription"
-        ? "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?"
-        : "Summarize what you know about me from my Personal Brain.";
-
   async function handleAttachFiles(fileList: FileList | File[]) {
+    const generation = attachmentGeneration.current;
     const files = Array.from(fileList);
     for (const file of files) {
       try {
@@ -137,12 +136,14 @@ export function useChat({
           reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
           reader.readAsDataURL(file);
         });
-        setAttachedImages((prev) => [
-          ...prev,
-          { id: newId(), filename: file.name, dataUrl },
-        ]);
+        if (generation === attachmentGeneration.current) {
+          setAttachedImages((prev) => [
+            ...prev,
+            { id: newId(), filename: file.name, dataUrl },
+          ]);
+        }
       } catch (e) {
-        setError(String(e));
+        if (generation === attachmentGeneration.current) setError(String(e));
       }
     }
   }
@@ -200,6 +201,7 @@ export function useChat({
         ...prev,
         {
           id: newId(),
+          createdAt: Date.now(),
           role: "assistant",
           sourcePrompt,
           agent: res.agent,
@@ -234,6 +236,23 @@ export function useChat({
       return;
     }
 
+    const lowerPrompt = prompt.toLowerCase();
+    const matchedProject = projects.find(
+      (p) =>
+        lowerPrompt.includes(p.name.toLowerCase()) ||
+        lowerPrompt.includes(p.id.toLowerCase()),
+    );
+    const isSecurityGoal =
+      lowerPrompt.startsWith("/fix ") ||
+      activeAgent?.archetype === "external" ||
+      ((lowerPrompt.includes("security audit") || lowerPrompt.includes("audit")) &&
+        (Boolean(matchedProject) || lowerPrompt.includes("google sheets")));
+    // Goal dispatch creates durable task records and has no temporary mode.
+    if (temporaryChat && isSecurityGoal) {
+      setError("Task dispatch is unavailable in Temporary Chat because tasks are saved. Turn off Temporary Chat to continue.");
+      return;
+    }
+
     const currentAttachments = attachedImages;
     setError(null);
     setDraft("");
@@ -241,6 +260,7 @@ export function useChat({
 
     const userMsg: UiMessage = {
       id: newId(),
+      createdAt: Date.now(),
       role: "user",
       content: prompt,
       agent: activeAgent?.name,
@@ -253,18 +273,6 @@ export function useChat({
     setMessages((prev) => [...prev, userMsg]);
     setSending(true);
 
-    const lowerPrompt = prompt.toLowerCase();
-    const matchedProject = projects.find(
-      (p) =>
-        lowerPrompt.includes(p.name.toLowerCase()) ||
-        lowerPrompt.includes(p.id.toLowerCase()),
-    );
-    const isSecurityGoal =
-      lowerPrompt.startsWith("/fix ") ||
-      activeAgent?.archetype === "external" ||
-      ((lowerPrompt.includes("security audit") || lowerPrompt.includes("audit")) &&
-        (Boolean(matchedProject) || lowerPrompt.includes("google sheets")));
-
     try {
       if (isSecurityGoal) {
         const res = await planAndDispatchGoal({
@@ -276,6 +284,7 @@ export function useChat({
           ...prev,
           {
             id: newId(),
+            createdAt: Date.now(),
             role: "assistant",
             sourcePrompt: prompt,
             agent: res.task.assignedAgentId ?? "nexus-orchestrator",
@@ -315,6 +324,7 @@ export function useChat({
           ...prev,
           {
             id: newId(),
+            createdAt: Date.now(),
             role: "assistant",
             sourcePrompt: prompt,
             agent: res.agent,
@@ -348,6 +358,7 @@ export function useChat({
           ...prev,
           {
             id: newId(),
+            createdAt: Date.now(),
             role: "assistant",
             sourcePrompt: prompt,
             agent: res.agent,
@@ -380,6 +391,7 @@ export function useChat({
           ...prev,
           {
             id: newId(),
+            createdAt: Date.now(),
             role: "assistant",
             sourcePrompt: prompt,
             agent: res.agent,
@@ -411,6 +423,7 @@ export function useChat({
           ...prev,
           {
             id: newId(),
+            createdAt: Date.now(),
             role: "assistant",
             sourcePrompt: prompt,
             content: res.content,
@@ -447,9 +460,42 @@ export function useChat({
   }
 
   function handleNewChat() {
+    if (sending) return;
+    attachmentGeneration.current += 1;
+    saveCurrentThread();
     setMessages([]);
     setConversationId(newId());
     setError(null);
+    setDraft("");
+    setAttachedImages([]);
+  }
+
+  function saveCurrentThread() {
+    if (temporaryChat || messages.length === 0) return;
+    setThreads((previous) => [
+      { id: conversationId, messages },
+      ...previous.filter((thread) => thread.id !== conversationId),
+    ]);
+  }
+
+  function handleSwitchThread(id: string) {
+    if (sending || id === conversationId) return;
+    const thread = threads.find((item) => item.id === id);
+    if (!thread) return;
+    attachmentGeneration.current += 1;
+    saveCurrentThread();
+    setConversationId(thread.id);
+    setMessages(thread.messages);
+    setDraft("");
+    setAttachedImages([]);
+    setError(null);
+    if (temporaryChat) onToggleTemporaryChat(false);
+  }
+
+  function handleToggleTemporary(next: boolean) {
+    if (sending || next === temporaryChat) return;
+    handleNewChat();
+    onToggleTemporaryChat(next);
   }
 
   const lastNonceRef = useRef(newChatNonce);
@@ -469,7 +515,8 @@ export function useChat({
     selectedModel, setSelectedModel, sending, setError,
     error, copiedId, setPreviewImage, previewImage,
     endRef, activeAgent, enabledAgents, headerImageModel,
-    modelChoices, starterPrompt, submitPrompt, handleKeyDown,
+    modelChoices, submitPrompt, handleKeyDown,
+    threads, conversationId, handleSwitchThread, handleToggleTemporary,
     handleNewChat, handleReveal, handleCopyPath,
   };
 }

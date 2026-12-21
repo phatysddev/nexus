@@ -23,6 +23,7 @@ export interface UiMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  createdAt?: number;
   sourcePrompt?: string;
   agent?: string;
   model?: string;
@@ -61,6 +62,11 @@ export interface ChatViewProps {
   routing?: RoutingConfig | null;
   privacy?: PrivacyConfig | null;
   temporaryChat: boolean;
+  onToggleTemporaryChat: (next: boolean) => void;
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
+  runtimeOnline: boolean;
+  onOpenSettings: (section: "models" | "privacy") => void;
   enterToSend?: boolean;
   expandSummaryByDefault?: boolean;
   newChatNonce?: number;

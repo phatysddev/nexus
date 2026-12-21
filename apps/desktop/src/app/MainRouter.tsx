@@ -23,6 +23,9 @@ interface MainRouterProps {
   route: RouteId;
   settingsSection: SettingsSection;
   temporaryChat: boolean;
+  onToggleTemporaryChat: (next: boolean) => void;
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
   preferences?: PreferencesConfig;
   newChatNonce?: number;
   onPreferencesUpdated?: (next: PreferencesConfig) => void;
@@ -53,6 +56,9 @@ export function MainRouter({
   route,
   settingsSection,
   temporaryChat,
+  onToggleTemporaryChat,
+  sidebarOpen,
+  onToggleSidebar,
   preferences,
   newChatNonce,
   onPreferencesUpdated,
@@ -109,6 +115,14 @@ export function MainRouter({
           routing={providersStatus?.routing ?? null}
           privacy={providersStatus?.privacy ?? null}
           temporaryChat={temporaryChat}
+          onToggleTemporaryChat={onToggleTemporaryChat}
+          sidebarOpen={sidebarOpen}
+          onToggleSidebar={onToggleSidebar}
+          runtimeOnline={Boolean(coreVersion)}
+          onOpenSettings={(section) => {
+            onSelectSettingsSection(section);
+            onNavigate("settings");
+          }}
           enterToSend={preferences?.chatEnterToSend ?? true}
           expandSummaryByDefault={preferences?.chatExpandSummaryByDefault ?? false}
           newChatNonce={newChatNonce ?? 0}

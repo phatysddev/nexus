@@ -1,8 +1,11 @@
 export {
   generateAssetVariants,
+  getOverviewSummary,
   isTauriRuntime,
   listArtifacts,
+  listApprovals,
   listOllamaModels,
+  listTasks,
   pickSavePath,
   planAndDispatchGoal,
   revealArtifact,
@@ -10,4 +13,5 @@ export {
   runGenerativeAgent,
   saveArtifactAs,
   sendChat,
+  subscribe,
 } from "../../lib/tauri";

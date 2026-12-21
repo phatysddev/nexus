@@ -1,170 +1,136 @@
-import { useRef } from "react";
-import { ArrowUp, AtSign, ChevronDown, Lock, Paperclip, X } from "lucide-react";
-import { type ChatModel } from "../hooks/useChat";
+import { useLayoutEffect, useRef, useState } from "react";
+import { ArrowUp, Plus, X } from "lucide-react";
+import type { ChatModel } from "../hooks/useChat";
 
 export function Composer({ model }: { model: ChatModel }) {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [multiline, setMultiline] = useState(false);
   const {
-    selectedAgent, onSelectAgent, models, routing, localOnlyActive, setDraft,
-    draft, attachedImages, handleAttachFiles, handleRemoveAttachment,
-    selectedModel, setSelectedModel, sending,
-    activeAgent, enabledAgents, modelChoices, submitPrompt,
-    handleKeyDown,
+    setDraft, draft, attachedImages, handleAttachFiles, handleRemoveAttachment,
+    sending, enabledAgents, onSelectAgent, submitPrompt, handleKeyDown,
   } = model;
+  const matches = mention
+    ? enabledAgents.filter((agent) => agent.name.toLowerCase().includes(mention.query.toLowerCase()))
+    : [];
+
+  useLayoutEffect(() => {
+    const input = textareaRef.current;
+    if (!input) return;
+    function resize() {
+      if (!input) return;
+      input.style.height = "auto";
+      const styles = getComputedStyle(input);
+      const lineHeight = parseFloat(styles.lineHeight);
+      const padding = parseFloat(styles.paddingTop) + parseFloat(styles.paddingBottom);
+      setMultiline(input.scrollHeight > lineHeight + padding + 1);
+      input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
+    }
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(input);
+    return () => observer.disconnect();
+  }, [draft]);
+
+  function updateMention(value: string, cursor: number) {
+    const before = value.slice(0, cursor);
+    const match = /(?:^|\s)@([a-zA-Z0-9_-]*)$/.exec(before);
+    setMention(match ? { start: cursor - match[1].length - 1, end: cursor, query: match[1] } : null);
+    setMentionIndex(0);
+  }
+
+  function selectMention(name: string) {
+    if (!mention) return;
+    const next = `${draft.slice(0, mention.start)}@${name} ${draft.slice(mention.end)}`;
+    const cursor = mention.start + name.length + 2;
+    onSelectAgent(name);
+    setDraft(next);
+    setMention(null);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+      textareaRef.current?.setSelectionRange(cursor, cursor);
+    });
+  }
+
   return (
-    <div className="border-t border-border-subtle bg-canvas px-6 py-4">
-      <div className="mx-auto max-w-3xl rounded-xl border border-border-subtle bg-surface p-3 focus-within:border-border-strong">
+    <div className="bg-canvas px-6 pb-5 pt-2">
+      <div className="relative mx-auto max-w-3xl">
+        {mention && matches.length > 0 && (
+          <div id="agent-mentions" role="listbox" aria-label="Mention an agent"
+            className="absolute bottom-full left-0 z-10 mb-2 max-h-48 w-64 max-w-full overflow-y-auto rounded-xl border border-border-subtle bg-surface-elevated p-1 shadow-xl">
+            {matches.map((agent, index) => (
+              <button key={agent.name} id={`mention-${index}`} role="option" aria-selected={index === mentionIndex}
+                type="button" onMouseDown={(event) => event.preventDefault()}
+                onClick={() => selectMention(agent.name)}
+                className={`block w-full rounded-lg px-3 py-2 text-left text-xs ${index === mentionIndex ? "bg-surface text-primary" : "text-secondary hover:bg-surface"}`}>
+                @{agent.name} <span className="capitalize text-muted">· {agent.archetype}</span>
+              </button>
+            ))}
+          </div>
+        )}
         {attachedImages.length > 0 && (
-          <div className="mb-2 flex flex-wrap gap-2 border-b border-border-subtle pb-2.5">
+          <div className="mb-2 flex flex-wrap gap-2">
             {attachedImages.map((img) => (
-              <div
-                key={img.id}
-                className="flex items-center gap-2 rounded-lg border border-border-subtle bg-canvas py-1 pl-1 pr-2 text-xs"
-              >
-                <img
-                  src={img.dataUrl}
-                  alt={img.filename}
-                  className="h-7 w-7 rounded object-cover"
-                />
-                <span className="max-w-[140px] truncate font-mono text-[11px] text-primary">
-                  {img.filename}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleRemoveAttachment(img.id)}
-                  className="rounded p-0.5 text-muted hover:text-danger"
-                  title="Remove attachment"
-                >
+              <div key={img.id} className="flex items-center gap-2 rounded-lg border border-border-subtle bg-canvas py-1 pl-1 pr-2 text-xs">
+                <img src={img.dataUrl} alt={img.filename} className="h-7 w-7 rounded object-cover" />
+                <span className="max-w-[140px] truncate font-mono text-[11px] text-primary">{img.filename}</span>
+                <button type="button" onClick={() => handleRemoveAttachment(img.id)}
+                  aria-label={`Remove ${img.filename}`} className="rounded p-0.5 text-muted hover:text-danger">
                   <X className="h-3 w-3" strokeWidth={1.75} />
                 </button>
               </div>
             ))}
           </div>
         )}
-
-        <textarea
-          rows={2}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={handleKeyDown}
-          disabled={sending}
-          placeholder={
-            activeAgent
-              ? `Message @${activeAgent.name}…`
-              : "Ask NEXUS anything..."
-          }
-          className="max-h-40 min-h-[44px] w-full resize-none bg-transparent px-1.5 py-1 text-[13px] text-primary placeholder:text-muted focus:outline-none disabled:opacity-60"
-        />
-
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              disabled={sending}
-              onClick={() => fileInputRef.current?.click()}
-              title="Attach local reference images (PNG, JPEG, WebP) for Asset Variants"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border-subtle bg-canvas text-secondary transition-colors hover:border-border-strong hover:text-primary disabled:opacity-50"
-            >
-              <Paperclip className="h-4 w-4" strokeWidth={1.75} />
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files) void handleAttachFiles(e.target.files);
-                e.target.value = "";
-              }}
-            />
-
-            {/* @ Agent Selector */}
-            <div className="relative flex items-center rounded-lg border border-border-subtle bg-canvas px-2">
-              <AtSign
-                className="h-3.5 w-3.5 shrink-0 text-mint"
-                strokeWidth={1.75}
-              />
-              <select
-                aria-label="Select Agent"
-                value={selectedAgent ?? ""}
-                onChange={(e) => onSelectAgent(e.target.value || null)}
-                disabled={sending}
-                className="h-8 appearance-none bg-transparent pl-1.5 pr-5 text-xs font-medium text-primary outline-none"
-              >
-                <option value="" className="bg-surface text-primary">
-                  General Chat
-                </option>
-                {enabledAgents.map((a) => (
-                  <option
-                    key={a.name}
-                    value={a.name}
-                    className="bg-surface text-primary"
-                  >
-                    {a.name}
-                    {a.imageModel ? " (Image)" : ""}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown
-                className="pointer-events-none -ml-4 h-3.5 w-3.5 text-muted"
-                strokeWidth={1.75}
-              />
-            </div>
-
-            {/* Model Selector (General Chat) */}
-            <div className="relative flex items-center rounded-lg border border-border-subtle bg-canvas px-2.5">
-              <select
-                aria-label="Select Model"
-                value={selectedModel}
-                onChange={(e) => setSelectedModel(e.target.value)}
-                disabled={sending || Boolean(activeAgent)}
-                title={
-                  activeAgent
-                    ? "Agent configuration controls its own model"
-                    : "Override model for General Chat"
-                }
-                className="h-8 appearance-none bg-transparent pr-5 font-mono text-[11px] text-secondary outline-none disabled:opacity-50"
-              >
-                <option value="" className="bg-surface text-primary">
-                  Auto (
-                  {localOnlyActive
-                    ? routing?.localInference ?? "ollama/llama3.2"
-                    : models?.primary ?? "primary"}
-                  )
-                </option>
-                {modelChoices.map((m) => (
-                  <option
-                    key={m}
-                    value={m}
-                    className="bg-surface text-primary"
-                  >
-                    {m}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown
-                className="pointer-events-none -ml-4 h-3.5 w-3.5 text-muted"
-                strokeWidth={1.75}
-              />
-            </div>
-
-            {localOnlyActive && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-mint/30 bg-mint-bg px-2 py-0.5 text-[11px] font-medium text-mint">
-                <Lock className="h-3 w-3" strokeWidth={1.75} />
-                <span>Local-only</span>
-              </span>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => void submitPrompt(draft)}
-            disabled={sending || !draft.trim()}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-mint px-3 text-xs font-semibold text-mint-text transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <ArrowUp className="h-3.5 w-3.5" strokeWidth={1.75} />
-            <span>{sending ? "Running…" : "Send"}</span>
+        <div className={`flex min-h-[48px] items-end gap-2 border border-border-subtle bg-surface px-2 py-[7px] transition-[border-radius,border-color] focus-within:border-border-strong focus-within:ring-1 focus-within:ring-border-strong ${multiline ? "rounded-2xl" : "rounded-full"}`}>
+          <button type="button" disabled={sending} onClick={() => fileInputRef.current?.click()}
+            aria-label="Attach file" title="Attach local reference images (PNG, JPEG, WebP) for Asset Variants"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-secondary hover:bg-surface-elevated hover:text-primary disabled:opacity-50">
+            <Plus className="h-4 w-4" strokeWidth={1.75} />
+          </button>
+          <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp" multiple className="hidden"
+            onChange={(event) => {
+              if (event.target.files) void handleAttachFiles(event.target.files);
+              event.target.value = "";
+            }} />
+        <textarea ref={textareaRef} rows={1} value={draft}
+          aria-label="Message NEXUS" aria-autocomplete="list"
+          aria-controls={mention && matches.length ? "agent-mentions" : undefined}
+          aria-activedescendant={mention && matches.length ? `mention-${Math.min(mentionIndex, matches.length - 1)}` : undefined}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            updateMention(event.target.value, event.target.selectionStart);
+          }}
+          onClick={(event) => updateMention(event.currentTarget.value, event.currentTarget.selectionStart)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (mention && event.key === "Escape") {
+              event.preventDefault();
+              setMention(null);
+              return;
+            }
+            if (mention && matches.length) {
+              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                setMentionIndex((index) => (index + (event.key === "ArrowDown" ? 1 : matches.length - 1)) % matches.length);
+                return;
+              }
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                selectMention(matches[Math.min(mentionIndex, matches.length - 1)].name);
+                return;
+              }
+            }
+            handleKeyDown(event);
+          }}
+          disabled={sending} placeholder="Send a message..."
+          className="my-auto max-h-40 min-w-0 flex-1 resize-none bg-transparent py-1 text-[13px] leading-5 text-primary placeholder:text-muted focus:outline-none disabled:opacity-60" />
+          <button type="button" onClick={() => void submitPrompt(draft)} disabled={sending || !draft.trim()}
+            aria-label={sending ? "Running" : "Send message"}
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed ${!sending && draft.trim() ? "bg-mint text-mint-text hover:opacity-90" : "bg-surface-elevated text-muted"}`}>
+            <ArrowUp className="h-4 w-4" strokeWidth={1.75} />
           </button>
         </div>
       </div>
