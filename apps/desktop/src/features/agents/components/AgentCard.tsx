@@ -14,7 +14,7 @@ export function AgentCard({ agent, onSelect, onChat }: {
   const description = redactSecrets(agent.description);
 
   return (
-    <li className="agents-catalog-card group relative flex min-h-[144px] min-w-0 flex-col justify-between gap-4 p-5">
+    <li className="agents-catalog-card group relative flex min-h-[136px] min-w-0 flex-col justify-between gap-3 p-5">
       <div className="flex items-center justify-between gap-2">
         <AgentIcon archetype={agent.archetype} icon={agent.icon} />
         <span className="flex items-center gap-1.5 text-xs text-secondary">

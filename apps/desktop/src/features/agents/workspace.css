@@ -2,22 +2,6 @@
   container: agents / inline-size;
 }
 
-.agents-split {
-  grid-template-columns: minmax(0, 1fr) 360px;
-}
-
-.agents-list-pane {
-  overflow-y: auto;
-}
-
-.agents-inspector {
-  border-inline-start: 1px solid var(--border-subtle);
-}
-
-.agents-routing-preview {
-  width: min(24rem, 70cqi);
-}
-
 .agents-metrics {
   background: var(--border-subtle);
   gap: 1px;
@@ -31,60 +15,6 @@
   grid-column: 1 / -1;
 }
 
-@container agents (width < 46rem) {
-  .agents-toolbar {
-    flex-wrap: wrap;
-  }
-
-  .agents-filters {
-    flex-basis: 100%;
-    justify-content: flex-start;
-  }
-
-  .agents-filters > :last-child {
-    max-width: none;
-  }
-
-  .agents-split {
-    display: flex;
-    flex-direction: column;
-    overflow-y: auto;
-  }
-
-  .agents-list-pane {
-    overflow: visible;
-  }
-
-  .agents-inspector {
-    flex: none;
-    border-inline-start: 0;
-    border-top: 1px solid var(--border-subtle);
-  }
-
-  .agents-inspector-body {
-    overflow-y: visible;
-  }
-
-  .agents-inspector > header,
-  .agents-inspector > footer {
-    position: sticky;
-  }
-
-  .agents-inspector > header {
-    top: 0;
-  }
-
-  .agents-inspector > footer {
-    bottom: 0;
-  }
-}
-
-@container agents (width < 39rem) {
-  .agents-routing-label {
-    display: none;
-  }
-}
-
 .agents-catalog-grid {
   grid-template-columns: minmax(0, 1fr);
 }
@@ -95,7 +25,7 @@
   }
 }
 
-@container agents (width >= 63rem) {
+@container agents (width >= 57rem) {
   .agents-catalog-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }

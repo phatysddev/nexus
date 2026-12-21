@@ -1,39 +1,18 @@
-import { useState } from "react";
 import { Button } from "../../../components/ui";
-import { redactSecrets } from "../../../lib/redact";
-import type { RoutingDecision } from "../../../types/chat";
 import { RoutingScores } from "../../chat/components/RoutingDetails";
-import { isTauriRuntime, previewAgentRoute } from "../api";
+import { isTauriRuntime } from "../api";
+import { useRoutingPreview } from "../hooks/useRoutingPreview";
 
 const field = "min-w-0 flex-1 rounded-lg border border-border-subtle bg-surface-recessed px-3 py-2 text-xs text-primary placeholder:text-muted";
 
 export function RoutingTestForm() {
-  const [prompt, setPrompt] = useState("");
-  const [decision, setDecision] = useState<RoutingDecision | null>(null);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  async function test() {
-    setBusy(true);
-    setDecision(null);
-    setError("");
-    try {
-      setDecision(await previewAgentRoute(prompt.trim()));
-    } catch (reason) {
-      setError(redactSecrets(String(reason)));
-    } finally {
-      setBusy(false);
-    }
-  }
+  const { prompt, updatePrompt, decision, error, busy, test } = useRoutingPreview();
   return (
     <div className="text-xs text-secondary">
       <p className="mb-2 text-[11px] text-secondary">Preview how the saved catalog routes a prompt.</p>
       <div className="flex gap-2">
         <input className={field} aria-label="Routing test prompt" placeholder="Enter a prompt" value={prompt}
-          onChange={(event) => {
-            setPrompt(event.target.value);
-            setDecision(null);
-            setError("");
-          }}
+          onChange={(event) => updatePrompt(event.target.value)}
           onKeyDown={(event) => {
             if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
             event.preventDefault();

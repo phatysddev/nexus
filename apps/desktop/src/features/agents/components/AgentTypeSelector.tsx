@@ -3,7 +3,7 @@ import { Button, StatusPill } from "../../../components/ui";
 import { type AgentsModel } from "../hooks/useAgents";
 
 export function AgentTypeSelector({ model }: { model: AgentsModel }) {
-  const { onWizardModeChange, setWizardMode, closeWizard } = model;
+  const { setWizardMode, closeWizard } = model;
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-canvas px-6 py-8">
       <div className="mx-auto w-full max-w-4xl space-y-6">
@@ -29,7 +29,6 @@ export function AgentTypeSelector({ model }: { model: AgentsModel }) {
           <Button
             onClick={() => {
               setWizardMode({ kind: "native", agent: null });
-              onWizardModeChange("Create native agent");
             }}
             variant="choiceCard"
          >
@@ -56,7 +55,6 @@ export function AgentTypeSelector({ model }: { model: AgentsModel }) {
           <Button
             onClick={() => {
               setWizardMode({ kind: "generative", agent: null });
-              onWizardModeChange("Create generative agent");
             }}
             variant="choiceCard"
          >
@@ -83,7 +81,6 @@ export function AgentTypeSelector({ model }: { model: AgentsModel }) {
           <Button
             onClick={() => {
               setWizardMode({ kind: "external", agent: null });
-              onWizardModeChange("Create external agent");
             }}
             variant="choiceCard"
           >

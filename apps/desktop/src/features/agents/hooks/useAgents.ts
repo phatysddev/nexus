@@ -3,8 +3,8 @@ import { type AgentArchetype, type AgentSummary } from "../../../types";
 import { useToast } from "../../../app/ToastProvider";
 import { redactSecrets } from "../../../lib/redact";
 import { formatAgentDisplayName } from "../../chat/chat";
-import { type AgentsViewProps, TABS } from "../agents";
-import { deleteAgent, isTauriRuntime, saveAgent } from "../api";
+import { type AgentsViewProps, type AgentsTab, type AgentTypeFilter } from "../agents";
+import { deleteAgent, isTauriRuntime, reindexAgentRouting, saveAgent } from "../api";
 import type { AgentTemplate, AgentTemplateDraft } from "../templates";
 
 export function useAgents({
@@ -15,15 +15,12 @@ export function useAgents({
   onRefreshProjects,
   onRefreshTelemetry,
   onChatWithAgent,
-  onWizardModeChange,
+  sidebarOpen, onToggleSidebar, runtimeOnline, localOnlyActive, onOpenSettings,
 }: AgentsViewProps) {
   const toast = useToast();
-  const [tab, setTab] = useState<(typeof TABS)[number]>("My Agents");
+  const [tab, setTab] = useState<AgentsTab>("My Agents");
   const [search, setSearch] = useState("");
-  const [typeFilter, setTypeFilter] = useState<"all" | AgentArchetype>("all");
-  const [selectedName, setSelectedName] = useState<string | null>(
-    () => agents[0]?.name ?? null,
-  );
+  const [typeFilter, setTypeFilter] = useState<AgentTypeFilter>("all");
   const [wizardMode, setWizardMode] = useState<
     | { kind: "choose" }
     | { kind: AgentArchetype; agent: AgentSummary | null; templateDraft?: AgentTemplateDraft }
@@ -32,6 +29,7 @@ export function useAgents({
   const [toggling, setToggling] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [reloading, setReloading] = useState(false);
+  const [reindexing, setReindexing] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
@@ -46,9 +44,6 @@ export function useAgents({
         .some((field) => field.toLocaleLowerCase().includes(query))
     );
   });
-  const selectionPool = tab === "My Agents" ? filteredAgents : agents;
-  const activeSelection =
-    selectionPool.find((agent) => agent.name === selectedName) ?? selectionPool[0] ?? null;
 
   async function reload() {
     setReloading(true);
@@ -63,6 +58,20 @@ export function useAgents({
     }
   }
 
+  async function reindex() {
+    setReindexing(true);
+    setError(null);
+    try {
+      const { vectorsAdded } = await reindexAgentRouting();
+      toast.success(`Routing index updated · ${vectorsAdded} vectors added`);
+      await onRefreshAgents();
+    } catch (reason) {
+      setError(redactSecrets(String(reason)));
+    } finally {
+      setReindexing(false);
+    }
+  }
+
   async function copy(text: string, label: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -74,7 +83,6 @@ export function useAgents({
 
   function openCreateWizard() {
     setWizardMode({ kind: "choose" });
-    onWizardModeChange("Create agent");
   }
 
   function openTemplateWizard(template: AgentTemplate) {
@@ -88,7 +96,6 @@ export function useAgents({
       agent: null,
       templateDraft: { ...template.preset, name, icon: template.icon, description: template.description },
     });
-    onWizardModeChange("Create agent");
   }
 
   function openEditWizard(agent: AgentSummary) {
@@ -99,16 +106,14 @@ export function useAgents({
     } else {
       setWizardMode({ kind: "native", agent });
     }
-    onWizardModeChange(`Edit @${agent.name}`);
   }
 
   function closeWizard() {
     setWizardMode(null);
-    onWizardModeChange(null);
   }
 
-  async function handleToggleEnabled(agent: AgentSummary, next: boolean) {
-    if (!isTauriRuntime()) return;
+  async function saveAgentFlags(agent: AgentSummary, flags: Pick<AgentSummary, "enabled" | "autoRouteEnabled">) {
+    if (!isTauriRuntime() || toggling || deleting) return;
     setError(null);
     setToggling(true);
     try {
@@ -126,7 +131,7 @@ export function useAgents({
         imageModel: agent.imageModel,
         stylePrompt: agent.stylePrompt,
         styleReferences: agent.styleReferences,
-        enabled: next,
+        enabled: flags.enabled,
         brain: agent.brain,
         systemPrompt: agent.systemPrompt,
         category: agent.category,
@@ -135,7 +140,7 @@ export function useAgents({
         routingExamples: agent.routingExamples,
         routingTags: agent.routingTags,
         antiRoutingExamples: agent.antiRoutingExamples,
-        autoRouteEnabled: agent.autoRouteEnabled,
+        autoRouteEnabled: flags.autoRouteEnabled,
         aspectRatio: agent.aspectRatio,
         outputFormat: agent.outputFormat,
         preferredCurrency: agent.preferredCurrency,
@@ -176,6 +181,14 @@ export function useAgents({
     }
   }
 
+  function handleToggleEnabled(agent: AgentSummary, enabled: boolean) {
+    return saveAgentFlags(agent, { enabled, autoRouteEnabled: agent.autoRouteEnabled });
+  }
+
+  function handleToggleAutoRouting(agent: AgentSummary, autoRouteEnabled: boolean) {
+    return saveAgentFlags(agent, { enabled: agent.enabled, autoRouteEnabled });
+  }
+
   async function handleDelete(agent: AgentSummary) {
     if (!isTauriRuntime() || deleting || toggling) return false;
     setError(null);
@@ -194,13 +207,14 @@ export function useAgents({
 
   return {
     memories, projects, onRefreshAgents, onRefreshProjects, onRefreshTelemetry,
-    onChatWithAgent, onWizardModeChange, setTab, tab, search,
-    setSearch, typeFilter, setTypeFilter, setSelectedName,
+    onChatWithAgent, sidebarOpen, onToggleSidebar, runtimeOnline, localOnlyActive, onOpenSettings, setTab, tab, search,
+    setSearch, typeFilter, setTypeFilter,
     setWizardMode, wizardMode, toggling, error,
-    activeSelection, filteredAgents, openCreateWizard, openEditWizard,
-    closeWizard, openTemplateWizard, handleToggleEnabled, handleDelete, deleting, reload, reloading, refreshVersion, copy,
+    agents, filteredAgents, openCreateWizard, openEditWizard,
+    closeWizard, openTemplateWizard, handleToggleEnabled, handleToggleAutoRouting,
+    handleDelete, deleting, reload, reloading, refreshVersion, copy,
+    reindex, reindexing,
     agentCount: agents.length,
-    activeCount: agents.filter((agent) => agent.enabled).length,
   };
 }
 

@@ -10,7 +10,6 @@ import {
 interface TopBarProps {
   route: RouteId;
   settingsSection: SettingsSection;
-  subBreadcrumb?: string | null;
   temporaryChat: boolean;
   localOnlyActive: boolean;
   onToggleTemporaryChat: (next: boolean) => void;
@@ -27,16 +26,11 @@ function formatOverviewDate(): string {
 export function TopBar({
   route,
   settingsSection,
-  subBreadcrumb,
   temporaryChat,
   localOnlyActive,
   onToggleTemporaryChat,
 }: TopBarProps) {
-  const baseSegments = getBreadcrumb(route, settingsSection);
-  const segments =
-    subBreadcrumb && route === "agents"
-      ? [...baseSegments, subBreadcrumb]
-      : baseSegments;
+  const segments = getBreadcrumb(route, settingsSection);
 
   return (
     <header className="flex h-[48px] shrink-0 items-center justify-between gap-4 border-b border-border-subtle bg-canvas px-6">

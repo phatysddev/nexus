@@ -9,7 +9,7 @@ import { AgentOverlay } from "./AgentOverlay";
 export function AgentTemplates({ onUseTemplate }: { onUseTemplate: (template: AgentTemplate) => void }) {
   const [preview, setPreview] = useState<AgentTemplate | null>(null);
   return (
-    <section aria-labelledby="agent-templates-title" className="mt-10 border-t border-border-subtle pt-6">
+    <section aria-labelledby="agent-templates-title" className="mt-10 border-t border-border-subtle pt-8">
       <header className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <h2 id="agent-templates-title" className="text-base font-semibold tracking-tight text-primary">Templates</h2>
         <span className="rounded-full bg-surface-recessed px-2 py-0.5 text-[11px] text-secondary">
@@ -18,7 +18,7 @@ export function AgentTemplates({ onUseTemplate }: { onUseTemplate: (template: Ag
       </header>
       <ul className="agents-catalog-grid grid gap-4">
         {starterTemplates.map((template) => (
-          <li key={template.id} className="agents-catalog-card relative min-h-[140px] min-w-0 p-5">
+          <li key={template.id} className="agents-catalog-card relative min-h-[136px] min-w-0 p-5">
             <div className="flex items-center justify-between gap-2">
               <AgentIcon archetype={template.archetype} icon={template.icon} compact />
               <span className="flex items-center gap-2 text-muted">

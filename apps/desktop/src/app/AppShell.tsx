@@ -35,7 +35,6 @@ function AppShell() {
   const [activeRoute, setActiveRoute] = useState<RouteId>("chat");
   const [settingsSection, setSettingsSection] =
     useState<SettingsSection>("models");
-  const [subBreadcrumb, setSubBreadcrumb] = useState<string | null>(null);
   const [temporaryChat, setTemporaryChat] = useState(false);
   const [preferences, setPreferences] = useState<PreferencesConfig>(DEFAULT_PREFERENCES);
   const [newChatNonce, setNewChatNonce] = useState(0);
@@ -61,12 +60,7 @@ function AppShell() {
 
   const refreshAgents = useCallback(async () => {
     if (!inTauri) return;
-    try {
-      const list = await listAgents();
-      setAgents(list);
-    } catch {
-      // Ignore transient startup errors when running outside Tauri.
-    }
+    setAgents(await listAgents());
   }, [inTauri]);
 
   const refreshMemories = useCallback(async () => {
@@ -119,7 +113,7 @@ function AppShell() {
   }, [preferences]);
 
   useEffect(() => {
-    if (activeRoute !== "chat") setSidebarOpen(true);
+    if (activeRoute !== "chat" && activeRoute !== "agents") setSidebarOpen(true);
   }, [activeRoute]);
 
   useEffect(() => {
@@ -132,7 +126,7 @@ function AppShell() {
         applyPreferencesToDocument(prefs);
       })
       .catch(() => {});
-    void refreshAgents();
+    void refreshAgents().catch(() => {});
     void refreshMemories();
     void refreshProjects();
     void refreshTelemetry();
@@ -140,7 +134,6 @@ function AppShell() {
     const unlistenCreated = subscribe("approval:created", refreshApprovals);
     const unlistenResolved = subscribe("approval:resolved", refreshApprovals);
     const unlistenHandoff = subscribe("quickbar:handoff", (payload) => {
-      setSubBreadcrumb(null);
       if (payload.agent) setSelectedAgent(payload.agent);
       if (payload.prompt) setQuickAskDraft(payload.prompt);
       setActiveRoute(payload.route as RouteId);
@@ -173,12 +166,10 @@ function AppShell() {
         setPaletteOpen((prev) => !prev);
       } else if (key === "n") {
         e.preventDefault();
-        setSubBreadcrumb(null);
         setNewChatNonce((n) => n + 1);
         setActiveRoute("chat");
       } else if (key === ",") {
         e.preventDefault();
-        setSubBreadcrumb(null);
         setActiveRoute("settings");
       }
     }
@@ -187,14 +178,10 @@ function AppShell() {
   }, []);
 
   function handleNavigate(route: RouteId) {
-    if (route !== "agents") {
-      setSubBreadcrumb(null);
-    }
     setActiveRoute(route);
   }
 
   function handleOpenSettings(section?: SettingsSection) {
-    setSubBreadcrumb(null);
     if (section) {
       setSettingsSection(section);
     }
@@ -203,7 +190,6 @@ function AppShell() {
 
   function handleChatWithAgent(name: string) {
     setSelectedAgent(name);
-    setSubBreadcrumb(null);
     setActiveRoute("chat");
   }
 
@@ -227,10 +213,9 @@ function AppShell() {
 
       {/* Layer 2 & 3: Top Bar + Main Content Router */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {activeRoute !== "chat" && <TopBar
+        {activeRoute !== "chat" && activeRoute !== "agents" && <TopBar
           route={activeRoute}
           settingsSection={settingsSection}
-          subBreadcrumb={subBreadcrumb}
           temporaryChat={temporaryChat}
           localOnlyActive={localOnlyActive}
           onToggleTemporaryChat={setTemporaryChat}
@@ -267,7 +252,6 @@ function AppShell() {
           onSelectSettingsSection={setSettingsSection}
           onSelectAgent={setSelectedAgent}
           onChatWithAgent={handleChatWithAgent}
-          onWizardModeChange={setSubBreadcrumb}
           onRefreshAgents={refreshAgents}
           onRefreshMemories={refreshMemories}
           onRefreshProjects={refreshProjects}

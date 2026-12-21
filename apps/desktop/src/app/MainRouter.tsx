@@ -44,7 +44,6 @@ interface MainRouterProps {
   onSelectSettingsSection: (section: SettingsSection) => void;
   onSelectAgent: (name: string | null) => void;
   onChatWithAgent: (name: string) => void;
-  onWizardModeChange: (label: string | null) => void;
   onRefreshAgents: () => Promise<void>;
   onRefreshMemories: () => Promise<void>;
   onRefreshProjects: () => Promise<void>;
@@ -77,7 +76,6 @@ export function MainRouter({
   onSelectSettingsSection,
   onSelectAgent,
   onChatWithAgent,
-  onWizardModeChange,
   onRefreshAgents,
   onRefreshMemories,
   onRefreshProjects,
@@ -143,7 +141,15 @@ export function MainRouter({
           onRefreshProjects={onRefreshProjects}
           onRefreshTelemetry={onRefreshTelemetry}
           onChatWithAgent={onChatWithAgent}
-          onWizardModeChange={onWizardModeChange}
+          sidebarOpen={sidebarOpen}
+          onToggleSidebar={onToggleSidebar}
+          runtimeOnline={Boolean(coreVersion)}
+          localOnlyActive={Boolean(providersStatus?.privacy?.localOnlyRequests ||
+            providersStatus?.privacy?.cloudModelUsage === false)}
+          onOpenSettings={(section) => {
+            onSelectSettingsSection(section);
+            onNavigate("settings");
+          }}
         />
       )}
       {route === "tasks" && (

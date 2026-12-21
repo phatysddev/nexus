@@ -255,3 +255,41 @@ async fn story2_security_audit_parallel_readonly_deduplicates_and_queues_sheets_
     assert!(approval.payload_json.contains("previewRows"));
     assert!(approval.payload_json.contains("excludedSecrets"));
 }
+
+#[test]
+fn save_agent_preserves_schedule_frontmatter() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new()?;
+    let paths = NexusPaths::from_root(dir.path());
+    let agent_path = paths.agents_dir().join("scheduled-briefing.md");
+    let runtime = NexusRuntime::at(paths, Arc::new(NoopEvents))?;
+    let schedule = "0 30 9 * * 1-5";
+    fs::write(
+        &agent_path,
+        format!(
+            "---\nname: scheduled-briefing\ndescription: Daily briefing\nschedule: '{schedule}'\n---\nPrepare the briefing.\n"
+        ),
+    )?;
+
+    for (description, enabled, auto_route_enabled) in [
+        ("Prepare a workday briefing", true, true),
+        ("Prepare a workday briefing", false, true),
+        ("Prepare a workday briefing", false, false),
+    ] {
+        let saved = runtime.save_agent(serde_json::from_value(json!({
+            "name": "scheduled-briefing",
+            "description": description,
+            "enabled": enabled,
+            "autoRouteEnabled": auto_route_enabled,
+            "systemPrompt": "Prepare the briefing."
+        }))?)?;
+
+        assert_eq!(saved.description, description);
+        assert_eq!(saved.enabled, enabled);
+        assert_eq!(saved.auto_route_enabled, auto_route_enabled);
+        let reloaded =
+            nexus_core::agents::parse_agent(&fs::read_to_string(&agent_path)?, &agent_path)?;
+        assert_eq!(reloaded.meta.schedule.as_deref(), Some(schedule));
+    }
+
+    Ok(())
+}

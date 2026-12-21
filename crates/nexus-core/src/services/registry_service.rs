@@ -394,6 +394,7 @@ impl NexusRuntime {
                 max_duration_mins: input.max_duration_mins,
                 execution_budget_usd: input.execution_budget_usd,
                 mcp_servers: clean_vec(input.mcp_servers),
+                schedule: previous.and_then(|meta| meta.schedule.clone()),
                 tool_permissions: {
                     let mut permissions = input.tool_permissions;
                     if input.workspace_access == Some(WorkspaceAccess::Worktree) {
@@ -430,7 +431,6 @@ impl NexusRuntime {
                 session_strategy: input
                     .session_strategy
                     .or_else(|| is_external.then_some(SessionStrategy::NewPerRun)),
-                ..Default::default()
             },
             system_prompt: input.system_prompt.trim().to_string(),
             source: self

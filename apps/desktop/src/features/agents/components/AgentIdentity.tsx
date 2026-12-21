@@ -1,4 +1,3 @@
-import { Bot, ImageIcon, Terminal } from "lucide-react";
 import type { AgentArchetype, AgentSummary } from "../../../types";
 
 export const archetypeLabels: Record<AgentArchetype, string> = {
@@ -6,27 +5,6 @@ export const archetypeLabels: Record<AgentArchetype, string> = {
   external: "External",
   generative: "Generative",
 };
-
-const icons = {
-  native: Bot,
-  external: Terminal,
-  generative: ImageIcon,
-};
-
-const iconTones = {
-  native: "border-border-subtle bg-mint-bg text-mint",
-  external: "border-border-subtle bg-surface-recessed text-primary",
-  generative: "border-mint/20 bg-surface-recessed text-mint",
-};
-
-export function AgentIcon({ archetype }: { archetype: AgentArchetype }) {
-  const Icon = icons[archetype];
-  return (
-    <span className={`flex size-[36px] shrink-0 items-center justify-center rounded-lg border ${iconTones[archetype]}`}>
-      <Icon aria-hidden="true" className="size-[17px]" strokeWidth={1.75} />
-    </span>
-  );
-}
 
 export const chipClass = "inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-border-subtle bg-surface-recessed px-1.5 py-0.5 text-[11px] leading-4 text-secondary";
 
