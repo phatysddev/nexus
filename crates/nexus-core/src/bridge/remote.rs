@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -22,7 +22,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::NexusError;
-use crate::config::{PrivacyConfig, RemoteRuntimeConfig, SandboxNetworkMode};
+use crate::config::{PrivacyConfig, RemoteRuntimeConfig, SandboxConfig};
 use crate::db::Database;
 use crate::domain::approval::{ApprovalRecord, NewApproval, RiskLevel};
 use crate::domain::project::WorkspaceAccess;
@@ -51,48 +51,23 @@ pub fn generate_remote_token() -> String {
 
 /// Returns `true` when `raw_url` points to a loopback host (`127.0.0.1`, `localhost`, `::1`).
 pub fn is_loopback_url(raw_url: &str) -> bool {
-    let trimmed = raw_url.trim();
-    let without_scheme = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .unwrap_or(trimmed);
-    let authority = without_scheme
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("")
-        .trim();
-    let authority = authority
-        .rsplit_once('@')
-        .map(|(_, host)| host)
-        .unwrap_or(authority);
-
-    let host = if let Some(rest) = authority.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
-    } else {
-        authority.split(':').next().unwrap_or("")
-    };
-
-    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+    crate::config::locality::permitted(raw_url, true, false)
 }
-
-/// Blocks dispatching to non-loopback remote servers when `privacy.localOnlyRequests`
-/// is enforced unless the server is explicitly allowlisted (`allow_in_local_only`).
 pub fn enforce_remote_local_only_policy(
     privacy: &PrivacyConfig,
     server: &RemoteRuntimeConfig,
 ) -> Result<(), NexusError> {
-    if !privacy.is_local_only_enforced() {
+    if crate::config::locality::permitted(
+        &server.url,
+        privacy.is_local_only_enforced(),
+        server.allow_local_lan,
+    ) {
         return Ok(());
     }
-    if is_loopback_url(&server.url) || server.allow_in_local_only {
-        return Ok(());
-    }
-    Err(NexusError::LocalOnlyPolicyBlocked(format!(
-        "Remote runtime `{}` ({}) is blocked because Local-only mode is active. Allow this LAN server explicitly or connect to a loopback endpoint.",
-        server.name, server.url
-    )))
+    Err(NexusError::LocalOnlyPolicyBlocked(
+        "Invalid or disallowed remote endpoint".into(),
+    ))
 }
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteHealthResponse {
@@ -105,21 +80,18 @@ pub struct RemoteHealthResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct RemoteRunRequest {
     pub run_id: Option<String>,
     pub task_id: Option<String>,
     pub agent_id: String,
     pub prompt: String,
-    pub workspace_path: Option<String>,
+    pub workspace_id: Option<String>,
     #[serde(default)]
     pub workspace_access: WorkspaceAccess,
     #[serde(default)]
-    pub command: Vec<String>,
-    pub image_override: Option<String>,
-    pub network_mode_override: Option<SandboxNetworkMode>,
+    pub synthetic: bool,
     pub timeout_secs: Option<u64>,
-    #[serde(default)]
-    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -333,6 +305,22 @@ async fn post_remote_run(
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| format!("remote-{}", now_unix()));
+    let run_id = if req.synthetic {
+        run_id
+    } else {
+        format!("worker-{:032x}", rand::random::<u128>())
+    };
+    let prepared = state
+        .runtime
+        .worker_spec(&req, &run_id)
+        .await
+        .map_err(|_| {
+            let body = json!({
+                "status": "unavailable",
+                "error": "No authorized workspace or sandbox adapter available"
+            });
+            (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
+        })?;
     let accepted_at = now_unix();
     let (tx, _rx) = broadcast::channel(128);
     let cancel_token = CancellationToken::new();
@@ -349,6 +337,9 @@ async fn post_remote_run(
 
     {
         let mut runs = state.runs.lock().unwrap_or_else(|e| e.into_inner());
+        if runs.contains_key(&run_id) {
+            return Err(StatusCode::CONFLICT.into_response());
+        }
         runs.insert(run_id.clone(), Arc::clone(&rec));
     }
 
@@ -357,7 +348,7 @@ async fn post_remote_run(
     let rec_bg = Arc::clone(&rec);
 
     tokio::spawn(async move {
-        execute_remote_run(state_bg, rec_bg, run_id_bg, req, cancel_token).await;
+        execute_remote_run(state_bg, rec_bg, run_id_bg, req, prepared, cancel_token).await;
     });
 
     Ok((
@@ -375,9 +366,9 @@ async fn execute_remote_run(
     rec: Arc<Mutex<RemoteRunRecord>>,
     run_id: String,
     req: RemoteRunRequest,
+    prepared: Option<(SandboxConfig, SandboxRunSpec)>,
     cancel_token: CancellationToken,
 ) {
-    let task_id = req.task_id.clone().unwrap_or_else(|| run_id.clone());
     let prompt_clean = sanitize_stream_line(&req.prompt);
     push_run_event(
         &rec,
@@ -397,30 +388,25 @@ async fn execute_remote_run(
         },
     );
 
-    if !req.command.is_empty()
-        && let Some(ws) = req.workspace_path.as_deref().filter(|s| !s.trim().is_empty())
-    {
-        let cfg = state.runtime.current_config();
+    if let Some((sandbox, spec)) = prepared {
         let runner = ContainerSandboxRunner::with_registries(
-            cfg.runtime.sandbox.clone(),
+            sandbox,
             None,
             Some(Arc::clone(&state.container_registry)),
         );
-        let spec = SandboxRunSpec {
-            run_id: run_id.clone(),
-            task_id,
-            workspace_path: PathBuf::from(ws),
-            workspace_access: req.workspace_access,
-            allowed_root: None,
-            command: req.command.clone(),
-            image_override: req.image_override.clone(),
-            network_mode_override: req.network_mode_override,
-            timeout_secs: req.timeout_secs.unwrap_or(300),
-            dry_run: req.dry_run,
-            ..Default::default()
-        };
-
-        match runner.run_in_sandbox(&spec, Some(cancel_token)).await {
+        let mut result = runner
+            .run_in_sandbox(&spec, Some(cancel_token))
+            .await
+            .map_err(NexusError::from);
+        if spec.workspace_access == WorkspaceAccess::Worktree
+            && let Err(err) = state
+                .runtime
+                .finish_worker_tree(&run_id, &req.agent_id, !result.as_ref().is_ok_and(|r| r.ok))
+                .await
+        {
+            result = Err(err);
+        }
+        match result {
             Ok(res) => {
                 for line in res.stdout.lines().filter(|l| !l.trim().is_empty()) {
                     push_run_event(
@@ -459,17 +445,7 @@ async fn execute_remote_run(
                     "failed"
                 };
 
-                let diff_preview = if res.dry_run {
-                    redact(&format!(
-                        "--- dry-run sandbox command ({})\n+++ {}\n",
-                        res.container_name,
-                        res.args.join(" ")
-                    ))
-                    .into_owned()
-                } else {
-                    String::new()
-                };
-
+                let diff_preview = String::new();
                 {
                     let mut guard = rec.lock().unwrap_or_else(|e| e.into_inner());
                     guard.status = final_status.into();
@@ -531,8 +507,8 @@ async fn execute_remote_run(
         return;
     }
 
-    // Prompt-only / synthetic execution when no container command is provided.
-    let wait_ms = if req.dry_run { 20 } else { 150 };
+    // Only explicit offline fixtures reach this branch.
+    let wait_ms = 150;
     tokio::select! {
         _ = tokio::time::sleep(Duration::from_millis(wait_ms)) => {
             let diff_preview = redact(&format!(
@@ -793,7 +769,7 @@ impl RemoteRuntimeClient {
         token: Option<String>,
         privacy: PrivacyConfig,
     ) -> Result<Self, NexusError> {
-        let http = reqwest::Client::builder()
+        let http = crate::config::locality::client()
             .danger_accept_invalid_certs(!server.tls_verify)
             .timeout(Duration::from_secs(30))
             .build()
@@ -948,6 +924,11 @@ impl RemoteRuntimeClient {
             .map_err(|e| NexusError::Message(redact(&e.to_string()).into_owned()))?;
         if !resp.status().is_success() {
             let code = resp.status();
+            if code == StatusCode::SERVICE_UNAVAILABLE {
+                return Err(NexusError::Unavailable(
+                    "No authorized worker profile available".into(),
+                ));
+            }
             let body = resp.text().await.unwrap_or_default();
             return Err(NexusError::Message(format!(
                 "remote dispatch failed ({code}): {}",
@@ -1144,6 +1125,13 @@ mod tests {
         assert_eq!(tok.len(), 52);
         assert_eq!(redact(&tok), "[REDACTED]");
 
+        let legacy = crate::config::parse_config(
+            r#"{"runtime":{"remoteServers":[{"allowInLocalOnly":true}]}}"#,
+            std::path::Path::new("config.jsonc"),
+            &|_| None,
+        )
+        .unwrap();
+        assert!(!legacy.runtime.remote_servers[0].allow_local_lan);
         let privacy_local = PrivacyConfig {
             cloud_model_usage: false,
             local_only_requests: true,
@@ -1161,14 +1149,17 @@ mod tests {
             id: "lan".into(),
             name: "LAN Box".into(),
             url: "https://192.168.1.25:7420".into(),
-            allow_in_local_only: false,
+            allow_local_lan: false,
             ..Default::default()
         };
         let err = enforce_remote_local_only_policy(&privacy_local, &remote_lan).unwrap_err();
-        assert!(matches!(err, NexusError::LocalOnlyPolicyBlocked(_)), "{err:?}");
+        assert!(
+            matches!(err, NexusError::LocalOnlyPolicyBlocked(_)),
+            "{err:?}"
+        );
 
         let remote_allowlisted = RemoteRuntimeConfig {
-            allow_in_local_only: true,
+            allow_local_lan: true,
             ..remote_lan
         };
         assert!(enforce_remote_local_only_policy(&privacy_local, &remote_allowlisted).is_ok());
@@ -1192,7 +1183,7 @@ mod tests {
             enabled: true,
             tls_verify: true,
             auth_token_ref: Some("auth:remote:worker-1".into()),
-            allow_in_local_only: false,
+            allow_local_lan: false,
         };
 
         // 1. Auth rejection (401)
@@ -1217,19 +1208,22 @@ mod tests {
         assert!(ok_test.ok, "{ok_test:?}");
         assert_eq!(ok_test.status, RemoteConnectionStatus::Connected);
 
+        let live: RemoteRunRequest =
+            serde_json::from_value(json!({"agentId":"missing","prompt":"test"})).unwrap();
+        assert!(matches!(
+            client.dispatch_run(&live).await,
+            Err(NexusError::Unavailable(_))
+        ));
         let dispatched = client
             .dispatch_run(&RemoteRunRequest {
                 run_id: Some("rem-run-1".into()),
                 task_id: Some("task-1".into()),
                 agent_id: "sec-audit-codex".into(),
                 prompt: format!("Inspect repo with token {token}"),
-                workspace_path: None,
+                workspace_id: None,
+                synthetic: true,
                 workspace_access: WorkspaceAccess::ReadOnly,
-                command: Vec::new(),
-                image_override: None,
-                network_mode_override: None,
                 timeout_secs: Some(30),
-                dry_run: true,
             })
             .await
             .unwrap();
@@ -1261,13 +1255,10 @@ mod tests {
                 task_id: Some("task-2".into()),
                 agent_id: "sec-audit-codex".into(),
                 prompt: "Long running task".into(),
-                workspace_path: None,
+                workspace_id: None,
+                synthetic: true,
                 workspace_access: WorkspaceAccess::ReadOnly,
-                command: Vec::new(),
-                image_override: None,
-                network_mode_override: None,
                 timeout_secs: Some(30),
-                dry_run: false,
             })
             .await
             .unwrap();
@@ -1280,5 +1271,97 @@ mod tests {
         );
 
         handle.shutdown();
+    }
+
+    #[test]
+    fn worker_rejects_client_authority() {
+        for (field, value) in [
+            ("workspacePath", json!("/")),
+            ("command", json!(["sh"])),
+            ("imageOverride", json!("other")),
+            ("networkModeOverride", json!("bridge")),
+            ("memoryLimitMb", json!(99999)),
+            ("cpuLimit", json!(99)),
+            ("dryRun", json!(true)),
+        ] {
+            let mut request = json!({"agentId":"test","prompt":"test","workspaceId":"project"});
+            request[field] = value;
+            assert!(
+                serde_json::from_value::<RemoteRunRequest>(request).is_err(),
+                "{field}"
+            );
+        }
+    }
+    #[tokio::test]
+    async fn live_requests_require_authority_and_never_synthesize() {
+        let dir = TempDir::new().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        let rt = NexusRuntime::at(paths.clone(), Arc::new(NoopEvents)).unwrap();
+        let req:RemoteRunRequest=serde_json::from_value(json!({"agentId":"missing","prompt":"inspect","workspaceId":"/","workspaceAccess":"worktree"})).unwrap();
+        assert!(matches!(
+            rt.worker_spec(&req, "run").await,
+            Err(NexusError::Unavailable(_))
+        ));
+        assert!(
+            rt.worker_spec(
+                &RemoteRunRequest {
+                    synthetic: true,
+                    ..req
+                },
+                "run"
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+        for a in std::fs::read_dir(paths.agents_dir()).unwrap().flatten() {
+            if a.path().extension().is_some_and(|x| x == "md") {
+                std::fs::remove_file(a.path()).unwrap();
+            }
+        }
+        assert!(matches!(
+            rt.plan_and_dispatch_goal(crate::domain::task::PlanAndDispatchInput {
+                goal_prompt: "inspect".into(),
+                project_id: None,
+                priority: None,
+                synthetic: None
+            })
+            .await,
+            Err(NexusError::Unavailable(_))
+        ));
+    }
+    #[tokio::test]
+    async fn privacy_blocks_generation_probes_and_updates() {
+        let dir = TempDir::new().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        let rt = NexusRuntime::at(paths.clone(), Arc::new(NoopEvents)).unwrap();
+        let input = crate::services::RunAgentInput {
+            agent_name: "pixel-gen-style".into(),
+            local_only: true,
+            prompt: "draw".into(),
+            ..Default::default()
+        };
+        assert!(matches!(
+            rt.run_agent(input).await,
+            Err(NexusError::LocalOnlyPolicyBlocked(_))
+        ));
+        assert!(!rt.updates_blocked().unwrap());
+        for privacy in [
+            json!({"localOnlyRequests":true}),
+            json!({"cloudModelUsage":false}),
+        ] {
+            std::fs::write(
+                paths.config_file(),
+                json!({"privacy":privacy,"providers":{"ollama":{"baseUrl":"https://example.org"}}})
+                    .to_string(),
+            )
+            .unwrap();
+            assert!(rt.updates_blocked().unwrap());
+            for provider in ["openai", "gemini", "anthropic"] {
+                let result = rt.test_provider_connection(provider.into()).await.unwrap();
+                assert!(!result.ok && result.message.contains("Local-only"));
+            }
+            assert!(!rt.list_ollama_models().await.unwrap().available);
+        }
     }
 }

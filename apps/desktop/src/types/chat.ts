@@ -46,6 +46,7 @@ export interface AgentRunOutput {
 }
 
 export interface RunGenerativeAgentInput {
+  localOnly?: boolean;
   conversationId?: string;
   agentName?: string;
   prompt: string;
@@ -70,6 +71,7 @@ export interface ChatInput {
 }
 
 export interface RunAgentInput {
+  localOnly?: boolean;
   conversationId: string;
   agentName: string;
   prompt: string;

@@ -381,6 +381,12 @@ pub fn parse_config(
         jsonc_parser::parse_to_serde_value(text, &jsonc_parser::ParseOptions::default())
             .map_err(|e| ConfigError::parse(source, e))?;
     interpolate_value(&mut value, env);
+    // The old flag allowed arbitrary hosts. Never inherit it as LAN consent.
+    if let Some(servers) = value.pointer_mut("/runtime/remoteServers").and_then(serde_json::Value::as_array_mut) {
+        for server in servers.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+            server.remove("allowInLocalOnly");
+        }
+    }
     let mut cfg: NexusConfig =
         serde_json::from_value(value).map_err(|e| ConfigError::parse(source, e))?;
     for server in &cfg.runtime.remote_servers {

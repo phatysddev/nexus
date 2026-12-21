@@ -61,7 +61,7 @@ export function PrivacyRoutingCard({ model }: { model: SettingsModel }) {
             <p className="mt-0.5 text-xs text-secondary">
               Strictly block all outbound calls to OpenAI, Gemini, and Anthropic
               and route exclusively to local Ollama (never silently falls back
-              to cloud).
+              to cloud). Remote workers require loopback unless you explicitly allow a private LAN IP.
             </p>
           </div>
           <ToggleSwitch

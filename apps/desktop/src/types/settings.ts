@@ -193,7 +193,7 @@ export interface RemoteRuntimeConfig {
   enabled: boolean;
   tlsVerify: boolean;
   authTokenRef?: string | null;
-  allowInLocalOnly: boolean;
+  allowLocalLan: boolean;
 }
 
 export interface RemoteRuntimeSummary {
@@ -203,7 +203,7 @@ export interface RemoteRuntimeSummary {
   enabled: boolean;
   tlsVerify: boolean;
   authTokenRef: string | null;
-  allowInLocalOnly: boolean;
+  allowLocalLan: boolean;
   hasToken: boolean;
   maskedToken: string | null;
 }
@@ -217,7 +217,7 @@ export interface SaveRemoteRuntimeInput {
   authToken?: string | null;
   authTokenRef?: string | null;
   clearAuthToken?: boolean;
-  allowInLocalOnly?: boolean;
+  allowLocalLan?: boolean;
 }
 
 export type RemoteConnectionStatus =

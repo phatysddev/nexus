@@ -49,9 +49,7 @@ pub async fn detect_container_engine(engine: ContainerEngine) -> ContainerEngine
                 ContainerEngine::Docker => {
                     "Install Docker Desktop or Docker Engine and ensure `docker` is in PATH.".into()
                 }
-                ContainerEngine::Podman => {
-                    "Install Podman and ensure `podman` is in PATH.".into()
-                }
+                ContainerEngine::Podman => "Install Podman and ensure `podman` is in PATH.".into(),
             }),
         };
     };
@@ -225,9 +223,7 @@ impl ContainerRegistry {
             let mut guard = self.containers.lock().unwrap_or_else(|e| e.into_inner());
             let keys: Vec<String> = guard
                 .iter()
-                .filter(|(k, v)| {
-                    v.task_id == task_id || *k == task_id || k.starts_with(&prefix)
-                })
+                .filter(|(k, v)| v.task_id == task_id || *k == task_id || k.starts_with(&prefix))
                 .map(|(k, _)| k.clone())
                 .collect();
             keys.into_iter().filter_map(|k| guard.remove(&k)).collect()
@@ -377,20 +373,28 @@ impl ContainerSandboxRunner {
         )?;
 
         let container_name = safe_container_name(&spec.run_id);
-        let network_mode = spec.network_mode_override.unwrap_or(config.network_mode);
+        if spec
+            .network_mode_override
+            .is_some_and(|n| n != config.network_mode)
+            || spec
+                .image_override
+                .as_ref()
+                .is_some_and(|i| i != &config.default_image)
+        {
+            return Err(OrchestratorError::AdapterExecution(
+                "Sandbox image and network are pinned by worker policy".into(),
+            ));
+        }
+        let network_mode = config.network_mode;
         let mem_mb = config.memory_limit_mb.max(128);
         let cpus = config.cpu_limit.max(0.25);
         let cpus_str = format_cpu_limit(cpus);
-        let image = spec
-            .image_override
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| {
-                let def = config.default_image.trim();
-                if def.is_empty() { "ubuntu:24.04" } else { def }
-            });
-
+        let image = config.default_image.trim();
+        if image.is_empty() || image.starts_with('-') {
+            return Err(OrchestratorError::AdapterExecution(
+                "Invalid worker image".into(),
+            ));
+        }
         let mut args = vec![
             "run".into(),
             "--rm".into(),
@@ -596,21 +600,16 @@ fn validate_sandbox_workspace(
         });
     }
 
-    if let Some(root) = allowed_root {
-        let isolation = WorkspaceIsolation::new(root, access)?;
-        let resolved = isolation.resolve_path(raw)?;
-        if !resolved.is_dir() {
-            return Err(OrchestratorError::InvalidWorkspace(resolved));
-        }
-        return Ok(resolved);
+    let root = allowed_root.ok_or_else(|| OrchestratorError::InvalidWorkspace(raw.into()))?;
+    if !root.is_dir() || root.canonicalize()? != root {
+        return Err(OrchestratorError::InvalidWorkspace(root.into()));
     }
-
-    if !raw.is_dir() {
-        return Err(OrchestratorError::InvalidWorkspace(raw.to_path_buf()));
+    let resolved = WorkspaceIsolation::new(root, access)?.resolve_path(raw)?;
+    if !resolved.is_dir() || !resolved.starts_with(root) {
+        return Err(OrchestratorError::InvalidWorkspace(resolved));
     }
-    Ok(raw.canonicalize()?)
+    Ok(resolved)
 }
-
 fn safe_container_name(run_id: &str) -> String {
     let mut out = String::from("nexus-run-");
     for ch in run_id.chars() {
@@ -665,7 +664,8 @@ mod tests {
         let ro_spec = SandboxRunSpec {
             run_id: "goal-1-run-1".into(),
             task_id: "goal-1".into(),
-            workspace_path: dir.path().to_path_buf(),
+            workspace_path: dir.path().canonicalize().unwrap(),
+            allowed_root: Some(dir.path().canonicalize().unwrap()),
             workspace_access: WorkspaceAccess::ReadOnly,
             command: vec!["codex".into(), "--help".into()],
             env: BTreeMap::from([
@@ -678,6 +678,16 @@ mod tests {
             ..Default::default()
         };
 
+        assert!(
+            ContainerSandboxRunner::build_run_args(
+                &cfg,
+                &SandboxRunSpec {
+                    allowed_root: None,
+                    ..ro_spec.clone()
+                }
+            )
+            .is_err()
+        );
         let (name, args) = ContainerSandboxRunner::build_run_args(&cfg, &ro_spec).unwrap();
         assert_eq!(name, "nexus-run-goal-1-run-1");
         assert!(args.contains(&"--rm".to_string()));
@@ -705,6 +715,12 @@ mod tests {
             network_mode_override: Some(SandboxNetworkMode::Bridge),
             image_override: Some("node:22-slim".into()),
             ..ro_spec
+        };
+        assert!(ContainerSandboxRunner::build_run_args(&cfg, &wt_spec).is_err());
+        let cfg = SandboxConfig {
+            network_mode: SandboxNetworkMode::Bridge,
+            default_image: "node:22-slim".into(),
+            ..cfg
         };
         let (_name, wt_args) = ContainerSandboxRunner::build_run_args(&cfg, &wt_spec).unwrap();
         let expected_rw = format!("{}:/workspace:rw", canonical.display());
@@ -792,7 +808,8 @@ mod tests {
                 &SandboxRunSpec {
                     run_id: "dry-run-1".into(),
                     task_id: "task-dry".into(),
-                    workspace_path: dir.path().to_path_buf(),
+                    workspace_path: dir.path().canonicalize().unwrap(),
+                    allowed_root: Some(dir.path().canonicalize().unwrap()),
                     workspace_access: WorkspaceAccess::ReadOnly,
                     command: vec!["true".into()],
                     dry_run: true,

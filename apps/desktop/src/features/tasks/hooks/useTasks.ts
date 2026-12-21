@@ -55,7 +55,7 @@ export function useTasks({
   const [goalPrompt, setGoalPrompt] = useState(STORY2_GOAL_SAMPLE);
   const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
   const [priority, setPriority] = useState<TaskPriority>("high");
-  const [synthetic, setSynthetic] = useState(true);
+  const [synthetic, setSynthetic] = useState(false);
 
   useEffect(() => {
     if (!inTauri) return;

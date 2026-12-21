@@ -46,7 +46,7 @@ export function RemoteRuntimesCard({
   const [token, setToken] = useState("");
   const [tokenRef, setTokenRef] = useState("");
   const [tlsVerify, setTlsVerify] = useState(true);
-  const [allowInLocalOnly, setAllowInLocalOnly] = useState(false);
+  const [allowLocalLan, setAllowLocalLan] = useState(false);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -56,14 +56,14 @@ export function RemoteRuntimesCard({
       authToken: token.trim() || null,
       authTokenRef: tokenRef.trim() || null,
       tlsVerify,
-      allowInLocalOnly,
+      allowLocalLan,
     });
     if (ok) {
       setName("");
       setUrl("http://127.0.0.1:7420");
       setToken("");
       setTokenRef("");
-      setAllowInLocalOnly(false);
+      setAllowLocalLan(false);
       setShowAdd(false);
     }
   }
@@ -152,10 +152,10 @@ export function RemoteRuntimesCard({
               <label className="flex items-center gap-2">
                 <input
                   type="checkbox"
-                  checked={allowInLocalOnly}
-                  onChange={(e) => setAllowInLocalOnly(e.target.checked)}
+                  checked={allowLocalLan}
+                  onChange={(e) => setAllowLocalLan(e.target.checked)}
                 />
-                <span>Allow in Local-only mode (trusted LAN)</span>
+                <span>Allow this private LAN IP in Local-only mode (RFC1918 only)</span>
               </label>
             </div>
             <Button type="submit" variant="primarySmall" disabled={saving}>
@@ -181,7 +181,7 @@ export function RemoteRuntimesCard({
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium text-primary">{srv.name}</span>
                       <span className="font-mono text-[11px] text-muted">{srv.url}</span>
-                      {srv.allowInLocalOnly && (
+                      {srv.allowLocalLan && (
                         <StatusPill tone="neutral" label="LAN allowlisted" />
                       )}
                     </div>

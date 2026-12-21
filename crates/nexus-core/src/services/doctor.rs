@@ -290,11 +290,11 @@ fn check_sqlite_vec(paths: &NexusPaths) -> DiagnosticCheck {
     let db_path = paths.database_file();
     match Database::open(&db_path) {
         Ok(db) => {
-            let versions: rusqlite::Result<(String, String)> = db.conn().query_row(
-                "SELECT sqlite_version(), vec_version()",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            );
+            let versions: rusqlite::Result<(String, String)> =
+                db.conn()
+                    .query_row("SELECT sqlite_version(), vec_version()", [], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    });
             match versions {
                 Ok((sql_v, vec_v)) => DiagnosticCheck {
                     id: "sqlite_vec".into(),
@@ -399,7 +399,18 @@ async fn check_ollama_endpoint(cfg: Option<&NexusConfig>) -> DiagnosticCheck {
     let local_only = cfg.is_some_and(|c| c.privacy.is_local_only_enforced());
     let tags_url = format!("{base_url}/api/tags");
 
-    let client = match reqwest::Client::builder()
+    if !crate::config::locality::permitted(base_url, true, false) {
+        return DiagnosticCheck {
+            id: "ollama_endpoint".into(),
+            category: "providers".into(),
+            label: "Ollama Local Endpoint".into(),
+            status: DiagnosticStatus::Fail,
+            detail: "Ollama requires a loopback endpoint".into(),
+            remediation_hint: None,
+            os_settings_target: None,
+        };
+    }
+    let client = match crate::config::locality::client()
         .timeout(Duration::from_secs(2))
         .build()
     {
@@ -682,6 +693,12 @@ impl NexusRuntime {
         run_core_diagnostics(&self.config.paths, bridge_addr.as_deref()).await
     }
 
+    pub fn updates_blocked(&self) -> Result<bool, crate::NexusError> {
+        Ok(crate::config::Config::load(self.paths().clone())?
+            .config
+            .privacy
+            .is_local_only_enforced())
+    }
     pub fn get_update_settings(&self) -> Result<UpdateConfig, crate::NexusError> {
         Ok(self.reload().config.updates)
     }
@@ -825,10 +842,23 @@ mod tests {
         assert!(!report.checks[0].detail.contains("sk-ant-api03"));
         assert!(!report.checks[0].detail.contains("AIzaSySecret"));
         assert!(report.checks[0].detail.contains("[REDACTED]"));
-        assert!(!report.checks[0]
-            .remediation_hint
-            .as_deref()
-            .unwrap()
-            .contains("ya29.a0Af"));
+        assert!(
+            !report.checks[0]
+                .remediation_hint
+                .as_deref()
+                .unwrap()
+                .contains("ya29.a0Af")
+        );
+    }
+
+    #[tokio::test]
+    async fn doctor_rejects_nonlocal_ollama_before_probe() {
+        let mut cfg = NexusConfig::default();
+        cfg.privacy.local_only_requests = true;
+        cfg.providers.entry("ollama".into()).or_default().base_url =
+            Some("https://example.org".into());
+        let result = check_ollama_endpoint(Some(&cfg)).await;
+        assert_eq!(result.status, DiagnosticStatus::Fail);
+        assert!(result.detail.contains("loopback"));
     }
 }

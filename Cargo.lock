@@ -2647,6 +2647,7 @@ dependencies = [
  "tokio-cron-scheduler",
  "tokio-util",
  "tracing",
+ "url",
  "wiremock",
  "zip 2.6.1",
 ]

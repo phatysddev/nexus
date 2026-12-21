@@ -89,7 +89,7 @@ export function UpdatesCard() {
           <div>
             <div className="font-medium text-primary">Auto-check on startup</div>
             <div className="text-[11px] text-muted">
-              Skipped automatically when Local-Only privacy mode is active.
+              Local-only mode blocks automatic checks, manual checks and downloads.
             </div>
           </div>
           <ToggleSwitch

@@ -226,7 +226,7 @@ impl NexusRuntime {
         &self,
         provider: String,
     ) -> Result<ProviderTestResult, crate::NexusError> {
-        let cfg = self.reload();
+        let cfg = crate::config::Config::load(self.paths().clone())?;
         Ok(crate::router::test_provider_connection(&cfg, &provider).await)
     }
 

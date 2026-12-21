@@ -259,11 +259,25 @@ impl Router {
         Ok(self.db().budget_status(provider, self.budget())?.level)
     }
 
+    fn dispatch_client(&self, model: &ModelRef) -> Result<reqwest::Client, RouterError> {
+        if model.provider != "ollama" {
+            return Ok(self.http.clone());
+        }
+        crate::config::locality::client()
+            .timeout(Duration::from_secs(180))
+            .build()
+            .map_err(|_| Self::invalid(model, "Cannot build local client"))
+    }
     pub(crate) fn base_url(&self, provider: &str) -> Result<String, RouterError> {
         let url = self
             .config
             .provider_base_url(provider)
             .ok_or_else(|| RouterError::UnsupportedProvider(provider.to_string()))?;
+        if provider == "ollama" && !crate::config::locality::permitted(url, true, false) {
+            return Err(RouterError::LocalOnlyPolicyBlocked(
+                "Ollama requires a loopback URL".into(),
+            ));
+        }
         Ok(url.trim_end_matches('/').to_string())
     }
 
@@ -654,7 +668,7 @@ impl Router {
     ) -> Result<Value, RouterError> {
         let name = model.to_string();
         let limit = self.config.runtime.error_body_limit;
-        let mut req = self.http.post(&url);
+        let mut req = self.dispatch_client(model)?.post(&url);
         for (k, v) in headers {
             req = req.header(*k, v);
         }
@@ -733,7 +747,7 @@ impl Router {
     ) -> Result<reqwest::Response, RouterError> {
         let name = model.to_string();
         let limit = self.config.runtime.error_body_limit;
-        let mut req = self.http.post(&url);
+        let mut req = self.dispatch_client(model)?.post(&url);
         for (k, v) in headers {
             req = req.header(*k, v);
         }
@@ -860,7 +874,7 @@ pub(crate) async fn test_provider_connection_with(
 
     if provider_id == "ollama" {
         let started = Instant::now();
-        let res = super::ollama::list_ollama_models_with(http, cfg).await;
+        let res = super::ollama::list_ollama_models(cfg).await;
         let latency_ms = started.elapsed().as_millis() as u64;
         return ProviderTestResult {
             provider: provider_id,
@@ -873,6 +887,17 @@ pub(crate) async fn test_provider_connection_with(
         };
     }
 
+    if cfg.config.privacy.is_local_only_enforced() {
+        return ProviderTestResult {
+            provider: provider_id,
+            ok: false,
+            status_code: None,
+            latency_ms: 0,
+            key_source: None,
+            masked_key: None,
+            message: "Cloud provider test blocked by Local-only mode".into(),
+        };
+    }
     let resolved = cfg.resolve_api_key_with_env(&provider_id, env);
     let Some(resolved) = resolved else {
         return ProviderTestResult {

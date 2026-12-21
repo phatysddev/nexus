@@ -279,17 +279,19 @@ impl NexusRuntime {
         let (reg, _) = AgentRegistry::load_dir(&cfg.paths.agents_dir())?;
         let agents: Vec<_> = reg.list().cloned().collect();
 
-        let synthetic = input.synthetic.unwrap_or(false)
-            || !agents
-                .iter()
-                .any(|a| a.is_enabled() && a.meta.adapter.is_some());
-
+        let synthetic = input.synthetic.unwrap_or(false);
         let write = crate::orchestrator::planner::requests_code_change(&input.goal_prompt);
-        if write && input.synthetic == Some(true) {
+        if write && synthetic {
             return Err("Turn off synthetic fixtures to request code changes.".into());
         }
-        if write && synthetic && input.synthetic != Some(true) {
-            return Err("An enabled external writer is required".into());
+        if !synthetic
+            && !agents
+                .iter()
+                .any(|a| a.is_enabled() && a.meta.adapter.is_some())
+        {
+            return Err(crate::NexusError::Unavailable(
+                "An enabled external adapter is required".into(),
+            ));
         }
         let router = self.router();
         let mut plan = build_execution_plan(PlanContext {

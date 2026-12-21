@@ -1,6 +1,8 @@
 use crate::redact::redact;
 #[derive(thiserror::Error)]
 pub enum NexusError {
+    #[error("Execution unavailable: {}",redact(.0))]
+    Unavailable(String),
     #[error(
         "Worktree conflict. The patch no longer applies cleanly. Your checkout was left unchanged."
     )]
@@ -49,6 +51,9 @@ impl From<crate::router::RouterError> for NexusError {
 impl From<crate::mcp::McpError> for NexusError {
     fn from(err: crate::mcp::McpError) -> Self {
         match err {
+            crate::mcp::McpError::LocalOnly => {
+                Self::LocalOnlyPolicyBlocked("Cloud MCP blocked by Local-only mode".into())
+            }
             crate::mcp::McpError::ReauthRequired(msg) => Self::ReauthRequired(msg),
             other => Self::Mcp(other),
         }

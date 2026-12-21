@@ -110,6 +110,12 @@ nexus export --out ./nexus-export.zip
 
 ---
 
+## Remote worker access
+
+For live runs, enable `runtime.sandbox.enabled` on the worker and set `defaultImage` to an image containing the registered Codex or Claude Code CLI. Link an enabled `docker_sandbox` agent to a project saved on the worker. Use the project ID as `workspaceId` and the agent name as `agentId` in `POST /v1/runs`. The worker supplies the command, image, network and limits. Live runs use server-generated run IDs. Both the project and agent must permit `worktree` access for writes. Review changes on the worker. Offline fixtures require explicit `synthetic: true`.
+
+Ollama requires loopback. In Local-only mode, remote workers also require loopback unless that server has `allowLocalLan: true` and uses an RFC1918 IPv4 literal. The old `allowInLocalOnly` setting grants no access. Protected clients reject redirects. Local-only mode pauses update checks and downloads.
+
 ## Development & Verification
 
 ```bash

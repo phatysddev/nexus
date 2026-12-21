@@ -108,7 +108,12 @@ export function useUpdater() {
       await restartApp();
     } catch (e) {
       setDownloading(false);
-      setError(String(e));
+      setProgress(null);
+      setError(
+        String(e) === "blockedByLocalOnly"
+          ? "Downloads are paused by Local-only mode."
+          : String(e),
+      );
     }
   }
 

@@ -127,10 +127,8 @@ impl NexusRuntime {
         &self,
         input: StartGoogleOAuthInput,
     ) -> Result<PendingOAuthFlow, crate::NexusError> {
-        let cfg = self.reload();
-        self.google_auth
-            .start_pkce_flow(&cfg.config, input)
-            .await
+        let cfg = crate::config::Config::load(self.paths().clone())?;
+        self.google_auth.start_pkce_flow(&cfg.config, input).await
     }
 
     pub async fn complete_google_oauth(
@@ -580,6 +578,66 @@ mod tests {
             mcp.authorize_scoped(&rt.db.lock().unwrap(), request, &args)
                 .unwrap()
                 .is_none()
+        );
+    }
+    #[tokio::test]
+    async fn privacy_change_blocks_live_tools_and_pending_approval() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        let rt = NexusRuntime::at(paths.clone(), Arc::new(Events)).unwrap();
+        let agent = "my-subscription";
+        let server = "google-sheets";
+        let tool = "append_rows";
+        let args = json!({"spreadsheetId": "sheet-123", "range": "A1", "values": [["one"]]});
+        let (action, destination, _) = classify_tool_approval(server, tool, &args);
+        let approval = queue_mcp_approval(
+            &rt.db.lock().unwrap(),
+            NewApproval {
+                run_id: "run-1".into(),
+                agent_id: agent.into(),
+                project_name: "Audit".into(),
+                server_id: server.into(),
+                tool_name: tool.into(),
+                action_label: action.clone(),
+                destination: destination.clone(),
+                risk_level: RiskLevel::High,
+                payload_json: build_approval_payload(server, tool, &args),
+            },
+            args.clone(),
+            Some("audit-project".into()),
+            false,
+        )
+        .unwrap();
+
+        let mut cfg = rt.current_config();
+        cfg.mcp_servers.get_mut(server).unwrap().mode = Some(McpServerMode::LiveNative);
+        let auth = Arc::new(GoogleAuthManager::new(paths.auth_file()));
+        let stale = McpManager::from_config(&cfg).with_google_auth(auth.clone());
+        assert!(stale.is_cloud_action(server));
+        assert!(!rt.mcp().is_cloud_action(server));
+        assert!(matches!(
+            stale
+                .call_tool_with_privacy(server, tool, args.clone(), true)
+                .await,
+            Err(McpError::LocalOnly)
+        ));
+        cfg.privacy.local_only_requests = true;
+        std::fs::write(paths.config_file(), serde_json::to_vec(&cfg).unwrap()).unwrap();
+        assert!(matches!(
+            stale.call_tool(server, tool, args.clone()).await,
+            Err(crate::NexusError::LocalOnlyPolicyBlocked(_))
+        ));
+        let live = crate::mcp::google_live::GoogleLiveClient::new(auth);
+        assert!(matches!(
+            live.call_tool(server, tool, &args).await,
+            Err(crate::NexusError::LocalOnlyPolicyBlocked(_))
+        ));
+        let outcome = rt
+            .resolve_approval(approval.id, "approve_once".into())
+            .await;
+        assert!(
+            matches!(outcome, Err(crate::NexusError::LocalOnlyPolicyBlocked(_))),
+            "{outcome:?}"
         );
     }
 }

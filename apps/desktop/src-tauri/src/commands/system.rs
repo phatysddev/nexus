@@ -269,6 +269,28 @@ pub fn update_update_settings(
     state.0.update_update_settings(input).map_err(ipc_error)
 }
 
+// The manual flag remains part of the IPC contract and grants no authority.
+fn blocked_check(local_only: bool, _manual: Option<bool>) -> bool {
+    local_only
+}
+
+fn guard_download(local_only: bool) -> Result<(), String> {
+    if local_only {
+        return Err("blockedByLocalOnly".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn local_only_blocks_automatic_manual_and_previously_pending_updates() {
+    for manual in [None, Some(false), Some(true)] {
+        assert!(blocked_check(true, manual));
+        assert!(!blocked_check(false, manual));
+    }
+    assert_eq!(guard_download(true).unwrap_err(), "blockedByLocalOnly");
+    assert!(guard_download(false).is_ok());
+}
+
 #[tauri::command]
 pub async fn check_for_updates(
     app: AppHandle,
@@ -278,7 +300,7 @@ pub async fn check_for_updates(
 ) -> Result<UpdateCheckResult, String> {
     let cfg = state.0.current_config();
     let current_version = nexus_core::VERSION.to_string();
-    if cfg.privacy.is_local_only_enforced() && !manual.unwrap_or(false) {
+    if blocked_check(state.0.updates_blocked().map_err(ipc_error)?, manual) {
         return Ok(UpdateCheckResult {
             available: false,
             current_version,
@@ -326,9 +348,11 @@ pub async fn check_for_updates(
 
 #[tauri::command]
 pub async fn download_and_install_update(
+    state: State<'_, AppState>,
     app: AppHandle,
     pending: State<'_, PendingUpdate>,
 ) -> Result<(), String> {
+    guard_download(state.0.updates_blocked().map_err(ipc_error)?)?;
     let update = {
         let mut guard = pending.0.lock().unwrap_or_else(|e| e.into_inner());
         guard.take()
@@ -495,7 +519,9 @@ pub fn open_os_settings(app: AppHandle, target: String) -> Result<(), String> {
         "macos_accessibility" => {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
         }
-        "macos_notifications" => "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
+        "macos_notifications" => {
+            "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+        }
         "windows_notifications" => "ms-settings:notifications",
         "windows_startup" => "ms-settings:startupapps",
         other => return Err(format!("unsupported OS settings target: {other}")),

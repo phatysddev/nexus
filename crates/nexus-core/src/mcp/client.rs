@@ -1539,6 +1539,18 @@ impl McpManager {
             };
         }
 
+        if eff_mode != McpServerMode::Mock && self.cloud_blocked() {
+            return McpConnectionTestResult {
+                server_id: server_id.into(),
+                ok: false,
+                mode: mode_label.into(),
+                latency_ms: 0,
+                protocol_version: None,
+                server_info: None,
+                tool_count: 0,
+                message: McpError::LocalOnly.to_string(),
+            };
+        }
         match eff_mode {
             McpServerMode::Mock => {
                 let tools = synthetic_tools(server_id, cfg);
@@ -1660,6 +1672,13 @@ impl McpManager {
         res
     }
 
+    fn cloud_blocked(&self) -> bool {
+        self.local_only
+            || self
+                .google_auth
+                .as_ref()
+                .is_some_and(|a| a.check_cloud().is_err())
+    }
     pub(crate) fn is_cloud_action(&self, server_id: &str) -> bool {
         // A stdio executable may make network requests.
         self.server(server_id)
@@ -1735,9 +1754,10 @@ impl McpManager {
         server_id: &str,
         tool_name: &str,
         arguments: Value,
-    ) -> Result<McpToolCallResult, McpError> {
+    ) -> Result<McpToolCallResult, crate::NexusError> {
         self.call_tool_with_privacy(server_id, tool_name, arguments, false)
             .await
+            .map_err(Into::into)
     }
 
     pub(crate) async fn call_tool_with_privacy(
@@ -1770,7 +1790,7 @@ impl McpManager {
             return Err(McpError::ServerDisabled(server_id.to_string()));
         }
         let mode = cfg.effective_mode();
-        if (local_only || self.local_only) && mode != McpServerMode::Mock {
+        if mode != McpServerMode::Mock && (local_only || self.cloud_blocked()) {
             return Err(McpError::LocalOnly);
         }
         let needs_approval = || McpError::ApprovalRequired {
@@ -1791,6 +1811,9 @@ impl McpManager {
         }
 
         let on_dispatch = move || {
+            if mode != McpServerMode::Mock && self.cloud_blocked() {
+                return Err(McpError::LocalOnly);
+            }
             if let ToolAuthorization::Scoped(scope, db) = authorization {
                 let db = db.lock().unwrap_or_else(|e| e.into_inner());
                 if !scope
@@ -1840,6 +1863,9 @@ impl McpManager {
     /// environment ONLY when explicitly requested via `{google_oauth:access_token}` or an empty
     /// `GOOGLE_OAUTH_ACCESS_TOKEN` / `GOOGLE_ACCESS_TOKEN` entry.
     async fn prepare_stdio_cfg(&self, cfg: &McpServerConfig) -> Result<McpServerConfig, McpError> {
+        if self.cloud_blocked() {
+            return Err(McpError::LocalOnly);
+        }
         let needs_token = cfg.env.iter().any(|(k, v)| {
             v == "{google_oauth:access_token}"
                 || ((k == "GOOGLE_OAUTH_ACCESS_TOKEN" || k == "GOOGLE_ACCESS_TOKEN")
@@ -1854,10 +1880,14 @@ impl McpManager {
                     .into(),
             ));
         };
-        let token = auth.get_valid_access_token().await.map_err(|err| match err {
-            crate::NexusError::ReauthRequired(m) => McpError::ReauthRequired(m),
-            other => McpError::Auth(redacted_str(other)),
-        })?;
+        let token = auth
+            .get_valid_access_token()
+            .await
+            .map_err(|err| match err {
+                crate::NexusError::LocalOnlyPolicyBlocked(_) => McpError::LocalOnly,
+                crate::NexusError::ReauthRequired(m) => McpError::ReauthRequired(m),
+                other => McpError::Auth(redacted_str(other)),
+            })?;
         let mut cloned = cfg.clone();
         for (k, v) in cloned.env.iter_mut() {
             if v == "{google_oauth:access_token}"
@@ -1982,8 +2012,14 @@ pub async fn run_native_synthetic_test(
             )
             .await;
         let gated_ok = match sheets_perm {
-            ToolPermission::Ask => matches!(sheets_res, Err(McpError::ApprovalRequired { .. })),
-            ToolPermission::Deny => matches!(sheets_res, Err(McpError::PermissionDenied { .. })),
+            ToolPermission::Ask => matches!(
+                sheets_res,
+                Err(crate::NexusError::Mcp(McpError::ApprovalRequired { .. }))
+            ),
+            ToolPermission::Deny => matches!(
+                sheets_res,
+                Err(crate::NexusError::Mcp(McpError::PermissionDenied { .. }))
+            ),
             ToolPermission::Allow => sheets_res.is_ok(),
         };
         checks.push(SyntheticTestCheck {
@@ -2007,7 +2043,10 @@ pub async fn run_native_synthetic_test(
             )
             .await;
         let deny_ok = match send_perm {
-            ToolPermission::Deny => matches!(send_res, Err(McpError::PermissionDenied { .. })),
+            ToolPermission::Deny => matches!(
+                send_res,
+                Err(crate::NexusError::Mcp(McpError::PermissionDenied { .. }))
+            ),
             ToolPermission::Ask | ToolPermission::Allow => true,
         };
         checks.push(SyntheticTestCheck {
@@ -2212,7 +2251,7 @@ mod tests {
             )
             .await
             .unwrap_err(),
-            McpError::ApprovalRequired { .. }
+            crate::NexusError::Mcp(McpError::ApprovalRequired { .. })
         ));
         assert!(matches!(
             mgr.call_tool(
@@ -2222,7 +2261,7 @@ mod tests {
             )
             .await
             .unwrap_err(),
-            McpError::PermissionDenied { .. }
+            crate::NexusError::Mcp(McpError::PermissionDenied { .. })
         ));
 
         // Calendar read tools succeed; create_event requires approval; delete_event is denied.
@@ -2257,7 +2296,7 @@ mod tests {
             )
             .await
             .unwrap_err(),
-            McpError::ApprovalRequired { .. }
+            crate::NexusError::Mcp(McpError::ApprovalRequired { .. })
         ));
         assert!(matches!(
             mgr.call_tool(
@@ -2267,7 +2306,7 @@ mod tests {
             )
             .await
             .unwrap_err(),
-            McpError::PermissionDenied { .. }
+            crate::NexusError::Mcp(McpError::PermissionDenied { .. })
         ));
     }
 
@@ -2294,7 +2333,10 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(matches!(err, McpError::ApprovalRequired { .. }));
+        assert!(matches!(
+            err,
+            crate::NexusError::Mcp(McpError::ApprovalRequired { .. })
+        ));
 
         // Denied tools fail before dispatch.
         let denied = mgr
@@ -2305,7 +2347,10 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(matches!(denied, McpError::PermissionDenied { .. }));
+        assert!(matches!(
+            denied,
+            crate::NexusError::Mcp(McpError::PermissionDenied { .. })
+        ));
     }
 
     #[tokio::test]

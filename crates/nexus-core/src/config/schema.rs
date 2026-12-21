@@ -482,9 +482,9 @@ pub struct RemoteRuntimeConfig {
     /// Token reference (`auth:remote:<id>` or `{env:VAR_NAME}` — never a raw `nxr_*` token).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_token_ref: Option<String>,
-    /// Explicitly allow dispatching to this server when `privacy.localOnlyRequests` is enabled (e.g. trusted LAN).
+    /// Allow this RFC1918 IPv4 literal in Local-only mode. Defaults to false (loopback only).
     #[serde(default)]
-    pub allow_in_local_only: bool,
+    pub allow_local_lan: bool,
 }
 
 impl Default for RemoteRuntimeConfig {
@@ -496,7 +496,7 @@ impl Default for RemoteRuntimeConfig {
             enabled: true,
             tls_verify: true,
             auth_token_ref: None,
-            allow_in_local_only: false,
+            allow_local_lan: false,
         }
     }
 }
@@ -513,7 +513,7 @@ impl fmt::Debug for RemoteRuntimeConfig {
                 "auth_token_ref",
                 &self.auth_token_ref.as_deref().map(mask_secret),
             )
-            .field("allow_in_local_only", &self.allow_in_local_only)
+            .field("allow_local_lan", &self.allow_local_lan)
             .finish()
     }
 }

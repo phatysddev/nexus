@@ -891,8 +891,8 @@
       "description": "Remote NEXUS Server worker endpoint configuration (`runtime.remoteServers`).",
       "type": "object",
       "properties": {
-        "allowInLocalOnly": {
-          "description": "Explicitly allow dispatching to this server when `privacy.localOnlyRequests` is enabled (e.g. trusted LAN).",
+        "allowLocalLan": {
+          "description": "Allow this RFC1918 IPv4 literal in Local-only mode. Defaults to false (loopback only).",
           "type": "boolean",
           "default": false
         },

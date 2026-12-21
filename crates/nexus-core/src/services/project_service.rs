@@ -83,6 +83,11 @@ impl NexusRuntime {
             .into());
         }
 
+        let root_path = root
+            .canonicalize()?
+            .to_str()
+            .ok_or("Project path must be UTF-8")?
+            .to_owned();
         let (git_connected, git_branch) = detect_git_status(root);
         let default_access = input.default_access.unwrap_or(WorkspaceAccess::ReadOnly);
         let description = input.description.unwrap_or_default().trim().to_string();

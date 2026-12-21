@@ -341,6 +341,7 @@ export function useChat({
           prompt,
           history: priorHistory,
           temporary: temporaryChat,
+          localOnly: localOnlyActive,
         });
         setMessages((prev) => [
           ...prev,
@@ -372,6 +373,7 @@ export function useChat({
           prompt,
           history: priorHistory,
           temporary: temporaryChat,
+          localOnly: localOnlyActive,
         });
         setMessages((prev) => [
           ...prev,

@@ -54,8 +54,9 @@ impl Router {
         }
         let base_url = self.base_url("ollama").ok()?;
         let url = format!("{base_url}/api/tags");
-        let resp = self
-            .http
+        let resp = crate::config::locality::client()
+            .build()
+            .ok()?
             .get(&url)
             .timeout(Duration::from_secs(2))
             .send()

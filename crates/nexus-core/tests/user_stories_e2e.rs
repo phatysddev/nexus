@@ -75,8 +75,35 @@ async fn story3_pixel_gen_style_enhances_generates_saves_artifact_and_logs_budge
     let paths = NexusPaths::from_root(dir.path());
     let runtime = NexusRuntime::at(paths, Arc::new(NoopEvents)).unwrap();
 
+    let blocked = runtime
+        .run_agent(RunAgentInput {
+            agent_name: "pixel-gen-style".into(),
+            prompt: "private prompt".into(),
+            local_only: true,
+            ..Default::default()
+        })
+        .await;
+    assert!(matches!(
+        blocked,
+        Err(nexus_core::NexusError::LocalOnlyPolicyBlocked(_))
+    ));
+    let direct = runtime
+        .run_generative_agent(
+            serde_json::from_value(json!({
+                "prompt": "private prompt", "localOnly": true
+            }))
+            .unwrap(),
+        )
+        .await;
+    assert!(matches!(
+        direct,
+        Err(nexus_core::NexusError::LocalOnlyPolicyBlocked(_))
+    ));
+    assert!(server.received_requests().await.unwrap().is_empty());
+
     let output = runtime
         .run_generative_agent(RunGenerativeAgentInput {
+            local_only: false,
             conversation_id: Some("e2e-story3".into()),
             agent_name: Some("pixel-gen-style".into()),
             prompt: "ช่วยสร้างตัวละครนักเวทสไตล์ Pixel Art สำหรับเกมให้หน่อย".into(),

@@ -230,9 +230,10 @@ impl GoogleLiveClient {
         server_id: &str,
         tool_name: &str,
         arguments: &Value,
-    ) -> Result<McpToolCallResult, McpError> {
+    ) -> Result<McpToolCallResult, crate::NexusError> {
         self.call_tool_with_dispatch(server_id, tool_name, arguments, || Ok(()))
             .await
+            .map_err(Into::into)
     }
 
     pub(crate) async fn call_tool_with_dispatch(
@@ -242,6 +243,7 @@ impl GoogleLiveClient {
         arguments: &Value,
         on_dispatch: impl FnOnce() -> Result<(), McpError> + Send,
     ) -> Result<McpToolCallResult, McpError> {
+        self.auth.check_cloud().map_err(map_auth_error)?;
         let mut dispatch: BeforeDispatch<'_> = Some(Box::new(on_dispatch));
         match (server_id, tool_name) {
             ("gmail", "search_messages") => {
@@ -997,6 +999,7 @@ impl GoogleLiveClient {
             if let Some(before_dispatch) = dispatch.take() {
                 before_dispatch()?;
             }
+            self.auth.check_cloud().map_err(map_auth_error)?;
             let resp = self.http.execute(request).await.map_err(|e| {
                 McpError::Http(format!(
                     "Google API request failed: {}",
@@ -1046,6 +1049,7 @@ impl GoogleLiveClient {
 
 fn map_auth_error(err: NexusError) -> McpError {
     match err {
+        NexusError::LocalOnlyPolicyBlocked(_) => McpError::LocalOnly,
         NexusError::ReauthRequired(msg) => McpError::ReauthRequired(msg),
         other => McpError::Auth(redact(&other.to_string()).into_owned()),
     }
@@ -1446,7 +1450,10 @@ mod tests {
         ] {
             let err = mgr.call_tool(srv, tool, args).await.unwrap_err();
             assert!(
-                matches!(err, McpError::ApprovalRequired { .. }),
+                matches!(
+                    err,
+                    crate::NexusError::Mcp(McpError::ApprovalRequired { .. })
+                ),
                 "expected ApprovalRequired for {srv}:{tool}, got {err:?}"
             );
         }

@@ -65,29 +65,6 @@ fn ollama_enabled_in_config(cfg: &Config) -> bool {
 /// Discovers installed local Ollama models via `GET /api/tags`.
 pub async fn list_ollama_models(cfg: &Config) -> OllamaModelsResult {
     let base_url = ollama_base_url_from_config(cfg);
-    let http = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .connect_timeout(Duration::from_secs(5))
-        .build()
-    {
-        Ok(client) => client,
-        Err(err) => {
-            return OllamaModelsResult {
-                available: false,
-                base_url,
-                models: Vec::new(),
-                message: redact(&err.to_string()).into_owned(),
-            };
-        }
-    };
-    list_ollama_models_with(&http, cfg).await
-}
-
-pub(crate) async fn list_ollama_models_with(
-    http: &reqwest::Client,
-    cfg: &Config,
-) -> OllamaModelsResult {
-    let base_url = ollama_base_url_from_config(cfg);
     if !ollama_enabled_in_config(cfg) {
         return OllamaModelsResult {
             available: false,
@@ -97,6 +74,21 @@ pub(crate) async fn list_ollama_models_with(
         };
     }
 
+    let blocked = || OllamaModelsResult {
+        available: false,
+        base_url: String::new(),
+        models: Vec::new(),
+        message: "Ollama requires a protected loopback endpoint".into(),
+    };
+    if !crate::config::locality::permitted(&base_url, true, false) {
+        return blocked();
+    }
+    let Ok(http) = crate::config::locality::client()
+        .timeout(Duration::from_secs(10))
+        .build()
+    else {
+        return blocked();
+    };
     let url = format!("{base_url}/api/tags");
     let limit = cfg.config.runtime.error_body_limit;
     let resp = match http.get(&url).send().await {
@@ -199,7 +191,10 @@ fn ollama_chat_messages(messages: &[ChatMessage]) -> Vec<Value> {
 }
 
 impl Router {
-    fn ensure_ollama_enabled(&self) -> Result<(), RouterError> {
+    fn ensure_ollama_enabled(&self, model: &ModelRef) -> Result<(), RouterError> {
+        if model.provider != "ollama" {
+            return Err(Self::invalid(model, "Expected an Ollama model"));
+        }
         let enabled = self
             .config
             .providers
@@ -219,7 +214,7 @@ impl Router {
         model: &ModelRef,
         messages: &[ChatMessage],
     ) -> Result<(String, Usage), RouterError> {
-        self.ensure_ollama_enabled()?;
+        self.ensure_ollama_enabled(model)?;
         let body = json!({
             "model": model.model,
             "messages": ollama_chat_messages(messages),
@@ -241,7 +236,7 @@ impl Router {
         messages: &[ChatMessage],
         mut on_delta: impl FnMut(&str),
     ) -> Result<(String, Usage), RouterError> {
-        self.ensure_ollama_enabled()?;
+        self.ensure_ollama_enabled(model)?;
         let body = json!({
             "model": model.model,
             "messages": ollama_chat_messages(messages),
@@ -306,7 +301,7 @@ impl Router {
         tools: &[Value],
         temperature: Option<f32>,
     ) -> Result<ToolTurnOutcome, RouterError> {
-        self.ensure_ollama_enabled()?;
+        self.ensure_ollama_enabled(model)?;
         let mut body = json!({
             "model": model.model,
             "messages": messages,
@@ -367,7 +362,7 @@ impl Router {
         model: &ModelRef,
         prompt: &str,
     ) -> Result<Vec<f32>, RouterError> {
-        self.ensure_ollama_enabled()?;
+        self.ensure_ollama_enabled(model)?;
         let body = json!({
             "model": model.model,
             "prompt": prompt,
@@ -376,7 +371,11 @@ impl Router {
         let v = self.post_json_headers(model, url, &[], &body).await?;
         let arr = v["embedding"]
             .as_array()
-            .or_else(|| v["embeddings"].as_array().and_then(|e| e.first()?.as_array()))
+            .or_else(|| {
+                v["embeddings"]
+                    .as_array()
+                    .and_then(|e| e.first()?.as_array())
+            })
             .ok_or_else(|| Self::invalid(model, "missing embedding vector in Ollama response"))?;
         let vec = arr
             .iter()
@@ -448,7 +447,7 @@ mod tests {
             auth: AuthStore::default(),
         };
 
-        let res = list_ollama_models_with(&test_http(), &cfg).await;
+        let res = list_ollama_models(&cfg).await;
         assert!(res.available, "{res:?}");
         assert_eq!(res.models.len(), 2);
         assert_eq!(res.models[0].model_id, "ollama/llama3.2:latest");

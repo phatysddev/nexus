@@ -152,6 +152,21 @@ impl PkceChallenge {
 }
 
 /// Computes least-privilege OAuth scopes dynamically from enabled Google MCP servers.
+fn requires_oauth(server: &crate::config::McpServerConfig) -> bool {
+    use crate::config::McpServerMode;
+    server.enabled
+        && match server.effective_mode() {
+            McpServerMode::Mock => false,
+            McpServerMode::LiveNative => true,
+            McpServerMode::Stdio => server.env.iter().any(|(k, v)| {
+                v == "{google_oauth:access_token}"
+                    || (matches!(
+                        k.as_str(),
+                        "GOOGLE_ACCESS_TOKEN" | "GOOGLE_OAUTH_ACCESS_TOKEN"
+                    ) && v.trim().is_empty())
+            }),
+        }
+}
 pub fn scopes_for_config(config: &NexusConfig) -> Vec<String> {
     let mut scopes = vec!["https://www.googleapis.com/auth/userinfo.email".to_string()];
 
@@ -162,20 +177,27 @@ pub fn scopes_for_config(config: &NexusConfig) -> Vec<String> {
     };
 
     if let Some(gmail) = config.mcp_servers.get("gmail")
-        && gmail.enabled
+        && requires_oauth(gmail)
     {
         // Least privilege: strictly read-only for Gmail receipts; never full mail/send/delete.
         push_unique("https://www.googleapis.com/auth/gmail.readonly");
     }
 
     if let Some(sheets) = config.mcp_servers.get("google-sheets")
-        && sheets.enabled
+        && requires_oauth(sheets)
     {
-        push_unique("https://www.googleapis.com/auth/spreadsheets");
+        if ["append_rows", "update_sheet"]
+            .iter()
+            .any(|tool| sheets.permission_for(tool) != ToolPermission::Deny)
+        {
+            push_unique("https://www.googleapis.com/auth/spreadsheets");
+        } else {
+            push_unique("https://www.googleapis.com/auth/spreadsheets.readonly");
+        }
     }
 
     if let Some(drive) = config.mcp_servers.get("google-drive")
-        && drive.enabled
+        && requires_oauth(drive)
     {
         push_unique("https://www.googleapis.com/auth/drive.readonly");
         let upload_allowed = drive.permission_for("upload_file") != ToolPermission::Deny;
@@ -186,7 +208,7 @@ pub fn scopes_for_config(config: &NexusConfig) -> Vec<String> {
     }
 
     if let Some(cal) = config.mcp_servers.get("google-calendar")
-        && cal.enabled
+        && requires_oauth(cal)
     {
         let create_allowed = cal.permission_for("create_event") != ToolPermission::Deny;
         let update_allowed = cal.permission_for("update_event") != ToolPermission::Deny;
@@ -296,11 +318,10 @@ impl PendingOAuthFlow {
 
     async fn accept_loop(self) -> Result<GoogleAuthStatus, NexusError> {
         loop {
-            let (mut stream, peer_addr) = self
-                .listener
-                .accept()
-                .await
-                .map_err(|e| NexusError::Message(format!("OAuth loopback accept failed: {e}")))?;
+            let (mut stream, peer_addr) =
+                self.listener.accept().await.map_err(|e| {
+                    NexusError::Message(format!("OAuth loopback accept failed: {e}"))
+                })?;
 
             if !peer_addr.ip().is_loopback() {
                 let _ = write_html_response(
@@ -434,6 +455,7 @@ impl PendingOAuthFlow {
         let body = encode_form_urlencoded(&form);
 
         let token_resp = post_form_with_retry(
+            &self.auth_path,
             &self.http,
             &self.endpoints.token_url,
             &body,
@@ -444,7 +466,9 @@ impl PendingOAuthFlow {
         let access_token = token_resp
             .access_token
             .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| NexusError::Message("Google OAuth token response missing access_token".into()))?;
+            .ok_or_else(|| {
+                NexusError::Message("Google OAuth token response missing access_token".into())
+            })?;
 
         let mut store = AuthStore::load(&self.auth_path)?;
         let prev_refresh = store
@@ -461,18 +485,18 @@ impl PendingOAuthFlow {
         let granted_scopes = token_resp
             .scope
             .as_deref()
-            .map(|s| {
-                s.split_whitespace()
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            })
+            .map(|s| s.split_whitespace().map(str::to_string).collect::<Vec<_>>())
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| self.scopes.clone());
 
-        let account_email =
-            fetch_account_email(&self.http, &self.endpoints.userinfo_url, &access_token)
-                .await
-                .or_else(|| store.google_oauth().and_then(|g| g.account_email.clone()));
+        let account_email = fetch_account_email(
+            &self.auth_path,
+            &self.http,
+            &self.endpoints.userinfo_url,
+            &access_token,
+        )
+        .await
+        .or_else(|| store.google_oauth().and_then(|g| g.account_email.clone()));
 
         let tokens = GoogleOAuthTokens {
             client_id: self.client_id.clone(),
@@ -513,7 +537,25 @@ impl std::fmt::Debug for GoogleAuthManager {
     }
 }
 
+fn check_cloud(auth_path: &std::path::Path) -> Result<(), NexusError> {
+    let path = auth_path.with_file_name(crate::config::CONFIG_FILE);
+    if path.try_exists()? {
+        let cfg = crate::config::parse_config(&std::fs::read_to_string(&path)?, &path, &|key| {
+            std::env::var(key).ok()
+        })?;
+        if cfg.privacy.is_local_only_enforced() {
+            return Err(NexusError::LocalOnlyPolicyBlocked(
+                "Google access blocked by Local-only mode".into(),
+            ));
+        }
+    }
+    Ok(())
+}
 impl GoogleAuthManager {
+    pub(crate) fn check_cloud(&self) -> Result<(), NexusError> {
+        check_cloud(&self.auth_path)
+    }
+
     pub fn new(auth_path: impl Into<PathBuf>) -> Self {
         let http = reqwest::Client::builder()
             .timeout(DEFAULT_HTTP_TIMEOUT)
@@ -565,9 +607,9 @@ impl GoogleAuthManager {
     pub fn status(&self) -> Result<GoogleAuthStatus, NexusError> {
         let store = AuthStore::load(&self.auth_path)?;
         let reauth = self.reauth_required.load(Ordering::Acquire)
-            || store
-                .google_oauth()
-                .is_some_and(|g| !g.client_id.is_empty() && g.access_token.is_empty() && g.refresh_token.is_none());
+            || store.google_oauth().is_some_and(|g| {
+                !g.client_id.is_empty() && g.access_token.is_empty() && g.refresh_token.is_none()
+            });
         Ok(build_status(store.google_oauth(), reauth))
     }
 
@@ -579,6 +621,12 @@ impl GoogleAuthManager {
         input: StartGoogleOAuthInput,
     ) -> Result<PendingOAuthFlow, NexusError> {
         let store = AuthStore::load(&self.auth_path)?;
+        if config.privacy.is_local_only_enforced() {
+            return Err(NexusError::LocalOnlyPolicyBlocked(
+                "OAuth blocked by Local-only mode".into(),
+            ));
+        }
+        self.check_cloud()?;
         let existing = store.google_oauth();
 
         let client_id = input
@@ -615,12 +663,12 @@ impl GoogleAuthManager {
                 }),
         };
 
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .map_err(|e| NexusError::Message(format!("Failed to bind OAuth loopback listener: {e}")))?;
-        let local_addr = listener
-            .local_addr()
-            .map_err(|e| NexusError::Message(format!("Failed to read OAuth loopback address: {e}")))?;
+        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| {
+            NexusError::Message(format!("Failed to bind OAuth loopback listener: {e}"))
+        })?;
+        let local_addr = listener.local_addr().map_err(|e| {
+            NexusError::Message(format!("Failed to read OAuth loopback address: {e}"))
+        })?;
         let redirect_uri = format!("http://127.0.0.1:{}/callback", local_addr.port());
 
         let pkce = PkceChallenge::generate();
@@ -673,6 +721,7 @@ impl GoogleAuthManager {
     }
 
     async fn get_token_inner(&self, force_refresh: bool) -> Result<String, NexusError> {
+        self.check_cloud()?;
         let now = now_unix();
         if !force_refresh && !self.reauth_required.load(Ordering::Acquire) {
             let store = AuthStore::load(&self.auth_path)?;
@@ -731,6 +780,7 @@ impl GoogleAuthManager {
         let body = encode_form_urlencoded(&form);
 
         match post_form_with_retry(
+            &self.auth_path,
             &self.http,
             &self.endpoints.token_url,
             &body,
@@ -791,6 +841,7 @@ impl GoogleAuthManager {
     /// Calls Google's OAuth token revocation endpoint (best-effort) and clears
     /// `googleOAuth` from `auth.json` (`0600` on Unix).
     pub async fn revoke_and_disconnect(&self) -> Result<GoogleAuthStatus, NexusError> {
+        self.check_cloud()?;
         let _guard = self.refresh_lock.lock().await;
         let mut store = AuthStore::load(&self.auth_path)?;
 
@@ -799,10 +850,13 @@ impl GoogleAuthManager {
                 .refresh_token
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
-                .or_else(|| (!tokens.access_token.trim().is_empty()).then_some(tokens.access_token.as_str()));
+                .or_else(|| {
+                    (!tokens.access_token.trim().is_empty()).then_some(tokens.access_token.as_str())
+                });
 
             if let Some(token) = token_to_revoke {
                 let body = encode_form_urlencoded(&[("token", token)]);
+                self.check_cloud()?;
                 let _ = self
                     .http
                     .post(&self.endpoints.revoke_url)
@@ -848,6 +902,7 @@ fn build_status(tokens: Option<&GoogleOAuthTokens>, reauth_required: bool) -> Go
 }
 
 async fn post_form_with_retry(
+    auth_path: &std::path::Path,
     http: &reqwest::Client,
     url: &str,
     form_body: &str,
@@ -855,13 +910,19 @@ async fn post_form_with_retry(
 ) -> Result<TokenResponse, NexusError> {
     let mut attempt: u32 = 0;
     loop {
+        check_cloud(auth_path)?;
         let resp = http
             .post(url)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .body(form_body.to_string())
             .send()
             .await
-            .map_err(|e| NexusError::Message(format!("Google OAuth HTTP request failed: {}", redact(&e.to_string()))))?;
+            .map_err(|e| {
+                NexusError::Message(format!(
+                    "Google OAuth HTTP request failed: {}",
+                    redact(&e.to_string())
+                ))
+            })?;
 
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
@@ -928,10 +989,12 @@ async fn post_form_with_retry(
 }
 
 async fn fetch_account_email(
+    auth_path: &std::path::Path,
     http: &reqwest::Client,
     userinfo_url: &str,
     access_token: &str,
 ) -> Option<String> {
+    check_cloud(auth_path).ok()?;
     let resp = http
         .get(userinfo_url)
         .bearer_auth(access_token)
@@ -1059,9 +1122,17 @@ mod tests {
         assert_eq!(pkce.code_challenge, expected_challenge);
 
         let mut cfg = NexusConfig::default();
+        assert_eq!(scopes_for_config(&cfg).len(), 1);
+        for server in cfg.mcp_servers.values_mut() {
+            server.mode = Some(crate::config::McpServerMode::LiveNative);
+        }
         let scopes = scopes_for_config(&cfg);
         assert!(scopes.contains(&"https://www.googleapis.com/auth/gmail.readonly".to_string()));
-        assert!(!scopes.iter().any(|s| s.contains("mail.google.com") || s.contains("gmail.send")));
+        assert!(
+            !scopes
+                .iter()
+                .any(|s| s.contains("mail.google.com") || s.contains("gmail.send"))
+        );
         assert!(scopes.contains(&"https://www.googleapis.com/auth/spreadsheets".to_string()));
         assert!(scopes.contains(&"https://www.googleapis.com/auth/drive.readonly".to_string()));
         assert!(scopes.contains(&"https://www.googleapis.com/auth/drive.file".to_string()));
@@ -1069,11 +1140,27 @@ mod tests {
 
         // Restricting calendar writes downgrades requested scope to calendar.readonly
         let cal = cfg.mcp_servers.get_mut("google-calendar").unwrap();
-        cal.permissions.insert("create_event".into(), ToolPermission::Deny);
-        cal.permissions.insert("update_event".into(), ToolPermission::Deny);
+        cal.permissions
+            .insert("create_event".into(), ToolPermission::Deny);
+        cal.permissions
+            .insert("update_event".into(), ToolPermission::Deny);
+        let sheets = cfg.mcp_servers.get_mut("google-sheets").unwrap();
+        for t in ["append_rows", "update_sheet"] {
+            sheets.permissions.insert(t.into(), ToolPermission::Deny);
+        }
         let restricted = scopes_for_config(&cfg);
-        assert!(restricted.contains(&"https://www.googleapis.com/auth/calendar.readonly".to_string()));
-        assert!(!restricted.contains(&"https://www.googleapis.com/auth/calendar.events".to_string()));
+        assert!(
+            restricted
+                .iter()
+                .any(|s| s.ends_with("/spreadsheets.readonly"))
+        );
+        assert!(!restricted.iter().any(|s| s.ends_with("/spreadsheets")));
+        assert!(
+            restricted.contains(&"https://www.googleapis.com/auth/calendar.readonly".to_string())
+        );
+        assert!(
+            !restricted.contains(&"https://www.googleapis.com/auth/calendar.events".to_string())
+        );
     }
 
     #[tokio::test]
@@ -1381,5 +1468,38 @@ mod tests {
         let reloaded = AuthStore::load(&auth_path).unwrap();
         assert!(reloaded.google_oauth().is_none());
         assert_eq!(reloaded.api_key("openai"), Some("sk-keep-me-123456"));
+    }
+
+    #[tokio::test]
+    async fn privacy_change_blocks_pending_exchange_refresh_revoke_and_new_flow() {
+        let dir = TempDir::new().unwrap();
+        let mgr = GoogleAuthManager::new(dir.path().join("auth.json"));
+        let input = || StartGoogleOAuthInput {
+            client_id: Some("test".into()),
+            client_secret: None,
+        };
+        let cfg = NexusConfig::default();
+        let flow = mgr.start_pkce_flow(&cfg, input()).await.unwrap();
+        std::fs::write(
+            dir.path().join("config.jsonc"),
+            r#"{"privacy":{"localOnlyRequests":true}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            flow.exchange_code_and_persist("unused").await,
+            Err(NexusError::LocalOnlyPolicyBlocked(_))
+        ));
+        assert!(matches!(
+            mgr.start_pkce_flow(&cfg, input()).await,
+            Err(NexusError::LocalOnlyPolicyBlocked(_))
+        ));
+        assert!(matches!(
+            mgr.force_refresh_access_token().await,
+            Err(NexusError::LocalOnlyPolicyBlocked(_))
+        ));
+        assert!(matches!(
+            mgr.revoke_and_disconnect().await,
+            Err(NexusError::LocalOnlyPolicyBlocked(_))
+        ));
     }
 }

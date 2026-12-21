@@ -93,7 +93,7 @@ pub struct RemoteRuntimeSummary {
     pub enabled: bool,
     pub tls_verify: bool,
     pub auth_token_ref: Option<String>,
-    pub allow_in_local_only: bool,
+    pub allow_local_lan: bool,
     pub has_token: bool,
     pub masked_token: Option<String>,
 }
@@ -109,7 +109,7 @@ pub struct SaveRemoteRuntimeInput {
     pub auth_token: Option<String>,
     pub auth_token_ref: Option<String>,
     pub clear_auth_token: Option<bool>,
-    pub allow_in_local_only: Option<bool>,
+    pub allow_local_lan: Option<bool>,
 }
 
 fn slugify_remote_id(raw: &str) -> String {
@@ -146,7 +146,7 @@ fn summarize_remote_server(
         enabled: server.enabled,
         tls_verify: server.tls_verify,
         auth_token_ref: server.auth_token_ref.clone(),
-        allow_in_local_only: server.allow_in_local_only,
+        allow_local_lan: server.allow_local_lan,
         has_token,
         masked_token,
     }
@@ -719,8 +719,8 @@ impl NexusRuntime {
             return Err("remote server name is required".into());
         }
         let url = input.url.trim().trim_end_matches('/').to_string();
-        if !url.starts_with("http://") && !url.starts_with("https://") {
-            return Err("remote server URL must start with http:// or https://".into());
+        if !crate::config::locality::permitted(&url, false, false) {
+            return Err("Use an HTTP(S) server URL without embedded credentials".into());
         }
         let id = input
             .id
@@ -780,14 +780,16 @@ impl NexusRuntime {
             id: id.clone(),
             name,
             url,
-            enabled: input.enabled.unwrap_or_else(|| existing.is_none_or(|e| e.enabled)),
+            enabled: input
+                .enabled
+                .unwrap_or_else(|| existing.is_none_or(|e| e.enabled)),
             tls_verify: input
                 .tls_verify
                 .unwrap_or_else(|| existing.is_none_or(|e| e.tls_verify)),
             auth_token_ref: token_ref,
-            allow_in_local_only: input
-                .allow_in_local_only
-                .unwrap_or_else(|| existing.is_some_and(|e| e.allow_in_local_only)),
+            allow_local_lan: input
+                .allow_local_lan
+                .unwrap_or_else(|| existing.is_some_and(|e| e.allow_local_lan)),
         };
 
         let mut servers = cfg.config.runtime.remote_servers;

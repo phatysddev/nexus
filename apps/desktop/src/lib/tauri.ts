@@ -441,7 +441,9 @@ export async function runAgent(params: RunAgentInput): Promise<AgentRunOutput> {
 export async function runGenerativeAgent(
   input: RunGenerativeAgentInput,
 ): Promise<AgentRunOutput> {
-  return invoke("run_generative_agent", { input });
+  return invoke("run_generative_agent", {
+    input: { ...input, localOnly: input.localOnly ?? false },
+  });
 }
 
 export async function listArtifacts(params?: {

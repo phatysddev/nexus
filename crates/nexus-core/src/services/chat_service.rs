@@ -793,6 +793,8 @@ pub struct RunAgentInput {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunGenerativeAgentInput {
+    #[serde(default)]
+    pub local_only: bool,
     pub conversation_id: Option<String>,
     pub agent_name: Option<String>,
     pub prompt: String,
@@ -924,6 +926,12 @@ impl NexusRuntime {
         &self,
         input: RunGenerativeAgentInput,
     ) -> Result<AgentRunOutput, crate::NexusError> {
+        let local_only = input.local_only;
+        if local_only {
+            return Err(crate::NexusError::LocalOnlyPolicyBlocked(
+                "Cloud image generation blocked by Local-only mode".into(),
+            ));
+        }
         let loaded_agent = if let Some(name) = input.agent_name.as_deref() {
             let (reg, _errors) = AgentRegistry::load_dir(&self.config.paths.agents_dir())?;
             reg.get(name).ok().cloned()
@@ -941,7 +949,7 @@ impl NexusRuntime {
             .brain
             .or_else(|| loaded_agent.as_ref().map(|a| a.meta.brain.clone()))
             .unwrap_or_default();
-        let local_only = self.current_config().privacy.is_local_only_enforced();
+
         let (brain_ctx, brain_sources, brain_citations) = self
             .retrieve_brain_context(&input.prompt, None, &brain_docs, local_only)
             .await;
@@ -990,6 +998,7 @@ impl NexusRuntime {
                     .and_then(|a| a.meta.prompt_enhancer_model.clone())
             });
         let mut enhancer_req = ChatRequest::new(Tier::Primary, messages);
+        enhancer_req.local_only = local_only;
         enhancer_req.model = enhancer_model;
         let router = self.router();
         let enhanced = router.chat(enhancer_req).await?;
@@ -1026,7 +1035,7 @@ impl NexusRuntime {
                 model: image_model,
                 size: input.size.filter(|s| !s.trim().is_empty()),
                 background: false,
-                local_only: false,
+                local_only,
             })
             .await?;
 
@@ -1105,8 +1114,12 @@ impl NexusRuntime {
 
     pub async fn run_generative_agent(
         &self,
-        input: RunGenerativeAgentInput,
+        mut input: RunGenerativeAgentInput,
     ) -> Result<AgentRunOutput, crate::NexusError> {
+        input.local_only |= crate::config::Config::load(self.paths().clone())?
+            .config
+            .privacy
+            .is_local_only_enforced();
         self.execute_generative_pipeline(input).await
     }
 
@@ -1117,9 +1130,15 @@ impl NexusRuntime {
         let (reg, _errors) = AgentRegistry::load_dir(&self.config.paths.agents_dir())?;
         let agent = reg.get(&input.agent_name)?.clone();
 
+        let local_only = input.local_only
+            || crate::config::Config::load(self.paths().clone())?
+                .config
+                .privacy
+                .is_local_only_enforced();
         if agent.archetype() == AgentArchetype::Generative {
             return self
                 .execute_generative_pipeline(RunGenerativeAgentInput {
+                    local_only,
                     conversation_id: Some(input.conversation_id),
                     agent_name: Some(agent.name),
                     prompt: input.prompt,
@@ -1136,7 +1155,6 @@ impl NexusRuntime {
                 .await;
         }
 
-        let local_only = input.local_only || self.current_config().privacy.is_local_only_enforced();
         let (brain_ctx, brain_sources, brain_citations) = self
             .retrieve_brain_context(&input.prompt, None, &agent.meta.brain, local_only)
             .await;
@@ -1202,7 +1220,7 @@ impl NexusRuntime {
                         max_tool_calls: agent.meta.max_tool_calls.unwrap_or(8),
                         execution_budget_usd: agent.meta.execution_budget_usd,
                         background: false,
-                        local_only: input.local_only,
+                        local_only,
                     },
                     &mcp,
                 )
@@ -1302,7 +1320,7 @@ impl NexusRuntime {
             .model
             .filter(|m| !m.trim().is_empty())
             .or_else(|| agent.meta.model.clone());
-        req.local_only = input.local_only;
+        req.local_only = local_only;
         let resp = self.router().chat(req).await?;
 
         maybe_store_message(
