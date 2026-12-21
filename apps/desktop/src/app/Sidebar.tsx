@@ -1,5 +1,5 @@
 import { ChevronRight, Settings } from "lucide-react";
-import { StatusPill } from "../components/ui";
+import { NexusLogo, StatusPill } from "../components/ui";
 import {
   LIBRARY_NAV,
   type NavItem,
@@ -72,11 +72,7 @@ export function Sidebar({
       {/* Header */}
       <div className="space-y-3 border-b border-border-subtle px-4 py-4">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-mint/25 bg-surface-recessed highlight-top">
-            <span className="flex h-5 w-5 items-center justify-center rounded-full border border-mint/45 bg-mint-bg">
-              <span className="h-2 w-2 rounded-full bg-mint shadow-[0_0_8px_var(--accent-mint-glow)]" />
-            </span>
-          </div>
+          <NexusLogo size={32} variant="badge" />
           <div className="min-w-0">
             <div className="text-sm font-semibold tracking-tight text-primary">
               NEXUS

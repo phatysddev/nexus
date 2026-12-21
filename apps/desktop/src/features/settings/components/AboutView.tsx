@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
-import { Card, StatusPill } from "../../../components/ui";
+import { Card, NexusLogo, StatusPill } from "../../../components/ui";
 import type { SystemInfo } from "../../../types";
 import { getSystemInfo, isTauriRuntime, openExternalUrl } from "../api";
 import { type SettingsModel } from "../hooks/useSettings";
@@ -51,11 +51,14 @@ export function AboutView({ model }: { model: SettingsModel }) {
     <div className="space-y-5">
       <Card>
         <div className="flex items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-medium text-primary">NEXUS</h2>
-            <p className="mt-1 text-[13px] text-secondary">
-              Personal AI Operating System &amp; Universal Agent Control Plane
-            </p>
+          <div className="flex items-center gap-3">
+            <NexusLogo size={40} variant="badge" />
+            <div>
+              <h2 className="text-sm font-medium text-primary">NEXUS</h2>
+              <p className="mt-1 text-[13px] text-secondary">
+                Personal AI Operating System &amp; Universal Agent Control Plane
+              </p>
+            </div>
           </div>
           <StatusPill tone="mint" label={`v${version}`} />
         </div>

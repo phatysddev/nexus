@@ -76,6 +76,35 @@
   .nexus-orb-glow {
     animation: nexus-orb-breathe 3.6s ease-in-out infinite;
   }
+
+  .nexus-logo {
+    display: block;
+    flex: none;
+    color: var(--accent-mint);
+  }
+
+  .nexus-logo--badge,
+  .nexus-logo--orb {
+    border: 1px solid var(--border-subtle);
+    border-radius: 24%;
+    background-color: var(--bg-surface);
+    box-shadow: var(--highlight-top);
+  }
+
+  .nexus-logo--orb {
+    background-color: var(--bg-canvas);
+    box-shadow: var(--highlight-top), 0 0 14px var(--accent-mint-glow);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .nexus-logo--orb {
+      animation: nexus-logo-glow 3.6s ease-in-out infinite;
+    }
+
+    [data-reduce-motion="true"] .nexus-logo--orb {
+      animation: none;
+    }
+  }
 }
 
 @keyframes nexus-pulse {
@@ -97,5 +126,15 @@
   50% {
     opacity: 1;
     transform: scale(1.06);
+  }
+}
+
+@keyframes nexus-logo-glow {
+  0%,
+  100% {
+    box-shadow: var(--highlight-top), 0 0 14px var(--accent-mint-glow);
+  }
+  50% {
+    box-shadow: var(--highlight-top), 0 0 21px var(--accent-mint-glow);
   }
 }

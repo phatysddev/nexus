@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { OctagonX, Send, ShieldAlert, Sparkles } from "lucide-react";
-import { Select } from "../../components/ui";
+import { OctagonX, Send, ShieldAlert } from "lucide-react";
+import { NexusLogo, Select } from "../../components/ui";
 import {
   emergencyStopAll,
   getPendingApprovalCount,
@@ -67,26 +67,25 @@ export function QuickBarWindow() {
     <div className="flex h-screen w-screen items-center justify-center bg-transparent p-2">
       <div className="w-full rounded-xl border border-border-strong bg-surface p-3 shadow-2xl">
         <form onSubmit={(e) => void handleSubmit(e)} className="flex items-center gap-2">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-mint/40 bg-mint-bg text-mint">
-            <Sparkles className="h-4 w-4" strokeWidth={1.75} />
-          </div>
+          <NexusLogo size={32} variant="badge" />
 
-          <Select
-            ariaLabel="Target agent"
-            size="sm"
-            mono
-            className="w-32 shrink-0"
-            value={selectedAgent}
-            onChange={setSelectedAgent}
-            options={[
-              { value: "", label: "@nexus", dot: "mint", mono: true },
-              ...agents.map((a) => ({
-                value: a.name,
-                label: `@${a.name}`,
-                mono: true,
-              })),
-            ]}
-          />
+          <div className="w-32 shrink-0">
+            <Select
+              ariaLabel="Target agent"
+              size="sm"
+              mono
+              value={selectedAgent}
+              onChange={setSelectedAgent}
+              options={[
+                { value: "", label: "@nexus", dot: "mint", mono: true },
+                ...agents.map((a) => ({
+                  value: a.name,
+                  label: `@${a.name}`,
+                  mono: true,
+                })),
+              ]}
+            />
+          </div>
 
           <input
             ref={inputRef}

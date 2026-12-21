@@ -1,5 +1,6 @@
 use tauri::{
     Manager, WindowEvent,
+    image::Image,
     menu::{MenuBuilder, MenuItemBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
@@ -23,7 +24,7 @@ pub fn install(app: &tauri::App, config_root: std::path::PathBuf) -> tauri::Resu
         .item(&quit_item)
         .build()?;
 
-    let mut tray = TrayIconBuilder::with_id("nexus-tray")
+    let tray = TrayIconBuilder::with_id("nexus-tray")
         .tooltip("NEXUS — Idle")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -49,9 +50,14 @@ pub fn install(app: &tauri::App, config_root: std::path::PathBuf) -> tauri::Resu
             }
         });
 
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
-    }
+    #[cfg(target_os = "macos")]
+    let tray = tray.icon_templated(Image::from_bytes(include_bytes!(
+        "../icons/tray/tray-template@2x.png"
+    ))?);
+    #[cfg(not(target_os = "macos"))]
+    let tray = tray.icon(Image::from_bytes(include_bytes!(
+        "../icons/tray/tray-color.png"
+    ))?);
 
     tray.build(app)?;
     Ok(())

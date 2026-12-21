@@ -8,6 +8,7 @@ export { InspectorPanel } from "./InspectorPanel";
 export { Keycap } from "./Keycap";
 export { MasterDetailLayout } from "./MasterDetailLayout";
 export { Modal } from "./Modal";
+export { NexusLogo } from "./NexusLogo";
 export { PolicyBadge, type ActionPolicy } from "./PolicyBadge";
 export { Section, type SectionProps } from "./Section";
 export {

@@ -4,6 +4,7 @@ import {
   CornerDownLeft,
   Cpu,
 } from "lucide-react";
+import { NexusLogo } from "../../../components/ui";
 import { redactSecrets } from "../../../lib/redact";
 import { useBriefing } from "../hooks/useBriefing";
 import type { ChatModel } from "../hooks/useChat";
@@ -80,19 +81,8 @@ export function CompanionBriefing({ model, runtimeOnline }: { model: ChatModel; 
   return (
     <section aria-label="Workspace briefing" className="pb-8 pt-8">
       <div className="flex flex-col items-center text-center">
-        {/* Layered Obsidian-Mint NEXUS Orb */}
-        <div aria-hidden="true" className="relative flex h-14 w-14 items-center justify-center">
-          <span
-            className="nexus-orb-glow absolute inset-0 rounded-full"
-            style={{
-              background: "radial-gradient(circle, var(--accent-mint-glow) 0%, transparent 72%)",
-            }}
-          />
-          <span className="relative flex h-12 w-12 items-center justify-center rounded-full border border-mint/25 bg-surface-recessed/70 highlight-top">
-            <span className="flex h-8 w-8 items-center justify-center rounded-full border border-mint/45 bg-mint-bg">
-              <span className="h-3 w-3 rounded-full bg-mint shadow-[0_0_12px_var(--accent-mint-glow)]" />
-            </span>
-          </span>
+        <div className="flex h-14 w-14 items-center justify-center">
+          <NexusLogo size={48} variant="orb" />
         </div>
 
         <h1 className="mt-4 text-base font-semibold tracking-tight text-primary">
