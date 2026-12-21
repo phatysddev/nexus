@@ -19,6 +19,7 @@ pub enum RuntimeEvent<'a> {
     ApprovalResolved(&'a ApprovalRecord),
     ActivityUpdated,
     BrainIndexUpdated(&'a BrainIndexSyncReport),
+    AgentRouted(crate::services::AgentRoutedEvent<'a>),
     JobCompleted(&'a JobRunRecord),
     TaskUpdated(&'a TaskRecord),
     TaskLog(&'a TaskLogEvent),

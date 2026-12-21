@@ -2,6 +2,7 @@ import { ShieldCheck } from "lucide-react";
 import { BudgetBar, Card, StatusPill } from "../../../components/ui";
 import { type SettingsModel } from "../hooks/useSettings";
 import { PROVIDER_DISPLAY } from "../settings";
+import { AutoRoutingCard } from "./AutoRoutingCard";
 import { MemorySearchCard } from "./MemorySearchCard";
 import { ModelRoutingCard } from "./ModelRoutingCard";
 import { PrivacyRoutingCard } from "./PrivacyRoutingCard";
@@ -55,6 +56,7 @@ export function ModelsProvidersView({ model }: { model: SettingsModel }) {
 
       {/* Model Routing & Defaults */}
       <ModelRoutingCard model={model} />
+      <AutoRoutingCard />
 
       {/* Configured Providers */}
       <ProviderList model={model} />

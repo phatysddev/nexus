@@ -1,4 +1,5 @@
-import type { VariantFidelity } from "./agent";
+import type { AgentArchetype, VariantFidelity } from "./agent";
+import type { GoalDispatchResult } from "./task";
 import type { ApprovalRecord } from "./approval";
 import type { BrainCitation } from "./brain";
 import type { SourceCitation, ToolCallTrace } from "./mcp";
@@ -20,6 +21,37 @@ export interface ChatOutput {
   outputTokens: number;
   costUsd: number;
   fellBack: boolean;
+  routingDecision: RoutingDecision | null;
+  agentRun: AgentRunOutput | null;
+  variantsRun: GenerateVariantsOutput | null;
+  goalResult: GoalDispatchResult | null;
+  needsProject: boolean;
+}
+
+export interface RoutingDecision {
+  selectedAgentId: string | null;
+  selectedAgentName: string | null;
+  selectedAgentKind: AgentArchetype | null;
+  source: "explicit_mention" | "explicit_selection" | "decision_model" | "local_vector" | "general_fallback" | "disabled";
+  scores: { agent_id: string; score: number; reason: string }[];
+  winnerScore: number | null;
+  runnerUpScore: number | null;
+  reason: string;
+  candidates: { agentId: string; confidence: number; retrievalScore: number }[];
+  candidateCount: number;
+  decisionModelUsed: string | null;
+  latencyMs: number;
+}
+
+export interface AutoRoutingSettings {
+  enabled: boolean;
+  topK: number;
+  decisionProvider: string | null;
+  decisionModel: string | null;
+  decisionThreshold: number;
+  minMargin: number;
+  timeoutMs: number;
+  localFallbackMode: "ollama_then_general" | "vector_threshold" | "general_only";
 }
 
 export interface AgentRunOutput {
@@ -68,6 +100,9 @@ export interface ChatInput {
   model?: string;
   temporary?: boolean;
   localOnly?: boolean;
+  autoRoute?: boolean;
+  agentName?: string;
+  projectId?: string;
 }
 
 export interface RunAgentInput {

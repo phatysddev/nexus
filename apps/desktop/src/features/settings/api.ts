@@ -1,4 +1,7 @@
 export {
+  getAutoRouting,
+  reindexAgentRouting,
+  updateAutoRouting,
   checkForUpdates,
   clearCache,
   configureProvider,

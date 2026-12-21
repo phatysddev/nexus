@@ -226,6 +226,7 @@ impl Router {
         target: &EmbeddingTarget,
         text: &str,
         local_only: bool,
+        record_usage: bool,
     ) -> Result<EmbeddingOutput, RouterError> {
         if local_only && target.provider != "ollama" {
             return Err(RouterError::LocalOnlyPolicyBlocked(format!(
@@ -254,38 +255,50 @@ impl Router {
             }
             "openai" => {
                 let (vector, input_tokens) = self.openai_embed(&target.model, text).await?;
-                let rec = self.db().record_usage(
-                    &target.model.to_string(),
-                    "embedding",
-                    "embedding",
-                    input_tokens,
-                    0,
-                    0,
-                )?;
+                let cost_usd = if record_usage {
+                    self.db()
+                        .record_usage(
+                            &target.model.to_string(),
+                            "embedding",
+                            "embedding",
+                            input_tokens,
+                            0,
+                            0,
+                        )?
+                        .cost_usd
+                } else {
+                    0.0
+                };
                 Ok(EmbeddingOutput {
                     vector,
                     model: target.model.to_string(),
                     provider: "openai".into(),
                     input_tokens,
-                    cost_usd: rec.cost_usd,
+                    cost_usd,
                 })
             }
             "gemini" => {
                 let (vector, input_tokens) = self.gemini_embed(&target.model, text).await?;
-                let rec = self.db().record_usage(
-                    &target.model.to_string(),
-                    "embedding",
-                    "embedding",
-                    input_tokens,
-                    0,
-                    0,
-                )?;
+                let cost_usd = if record_usage {
+                    self.db()
+                        .record_usage(
+                            &target.model.to_string(),
+                            "embedding",
+                            "embedding",
+                            input_tokens,
+                            0,
+                            0,
+                        )?
+                        .cost_usd
+                } else {
+                    0.0
+                };
                 Ok(EmbeddingOutput {
                     vector,
                     model: target.model.to_string(),
                     provider: "gemini".into(),
                     input_tokens,
-                    cost_usd: rec.cost_usd,
+                    cost_usd,
                 })
             }
             other => Err(RouterError::UnsupportedProvider(other.to_string())),
@@ -517,7 +530,7 @@ impl Router {
             .await;
 
         for target in candidates {
-            match self.embed_once(&target, text, local_only).await {
+            match self.embed_once(&target, text, local_only, true).await {
                 Ok(out) => return Ok(Some(out)),
                 Err(err) => {
                     tracing::warn!(
@@ -531,5 +544,82 @@ impl Router {
         }
 
         Ok(None)
+    }
+
+    pub(crate) async fn embed_routing_text(
+        &self,
+        target: &EmbeddingTarget,
+        text: &str,
+        local_only: bool,
+        record_usage: bool,
+    ) -> Result<EmbeddingOutput, RouterError> {
+        if target.provider != "ollama" && !self.cloud_provider_ready(&target.provider) {
+            return Err(Self::invalid(
+                &target.model,
+                "Embedding provider unavailable",
+            ));
+        }
+        self.embed_once(target, text, self.is_local_only(local_only), record_usage)
+            .await
+    }
+
+    pub(crate) async fn routing_index_target(&self, local_only: bool) -> Option<EmbeddingTarget> {
+        let local_only = self.is_local_only(local_only);
+        let target = self.resolve_embedding_target(local_only)?;
+        if target.provider == "ollama"
+            && self
+                .configured_embedding_override()
+                .is_none_or(|(provider, _)| provider.as_deref().is_some_and(|p| p != "ollama"))
+        {
+            // The routing index only uses a configured or discovered local model.
+            let discovered = self.probe_ollama_embedding_model().await;
+            return if let Some(model) = discovered {
+                Some(EmbeddingTarget {
+                    provider: "ollama".into(),
+                    model: ModelRef {
+                        provider: "ollama".into(),
+                        model,
+                    },
+                })
+            } else if !local_only
+                && self.config.memory.embedding_provider == EmbeddingProvider::Auto
+            {
+                self.resolve_async_candidates(None, false)
+                    .await
+                    .into_iter()
+                    .find(|candidate| candidate.provider != "ollama")
+            } else {
+                None
+            };
+        }
+        Some(target)
+    }
+
+    pub(crate) fn routing_query_target(
+        &self,
+        stored: &str,
+        local_only: bool,
+    ) -> Option<EmbeddingTarget> {
+        let local_only = self.is_local_only(local_only);
+        let preferred = self.resolve_embedding_target(local_only)?;
+        let stored = ModelRef::parse(stored).ok()?;
+        if preferred.model == stored {
+            return Some(preferred);
+        }
+        let allowed = if stored.provider == "ollama" {
+            preferred.provider == "ollama"
+                && self
+                    .configured_embedding_override()
+                    .is_none_or(|(provider, _)| provider.as_deref().is_some_and(|p| p != "ollama"))
+        } else {
+            !local_only
+                && self.config.memory.embedding_provider == EmbeddingProvider::Auto
+                && self.configured_embedding_override().is_none()
+                && self.cloud_provider_ready(&stored.provider)
+        };
+        allowed.then(|| EmbeddingTarget {
+            provider: stored.provider.clone(),
+            model: stored,
+        })
     }
 }

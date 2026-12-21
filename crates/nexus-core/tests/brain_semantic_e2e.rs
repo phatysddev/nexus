@@ -682,6 +682,9 @@ async fn chat_and_planner_retrieve_targeted_memories_and_respect_temporary_mode(
             model: None,
             temporary: true,
             local_only: false,
+            auto_route: Some(false),
+            agent_name: None,
+            project_id: None,
         })
         .await
         .unwrap();

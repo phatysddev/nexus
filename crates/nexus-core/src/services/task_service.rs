@@ -9,7 +9,8 @@ use crate::domain::task::{
 };
 use crate::orchestrator::{
     PlanContext, build_execution_plan, deduplicate_and_sort_findings, default_adapter_factory,
-    dispatcher::dispatch_supervised_with_config, queue_sheets_export_approval, save_audit_report,
+    dispatcher::dispatch_supervised_with_config, save_audit_report,
+    synthesizer::queue_sheets_export_in_generation,
 };
 use crate::scheduler::{NotificationEventKind, RuntimeEvent, record_activity};
 use crate::storage::agent_store::AgentRegistry;
@@ -226,7 +227,10 @@ impl NexusRuntime {
             flag.store(true, Ordering::Relaxed);
             token.cancel();
         }
-        let stopped_procs = self.stop_controller.process_registry().stop_runs_for_task(id);
+        let stopped_procs = self
+            .stop_controller
+            .process_registry()
+            .stop_runs_for_task(id);
         let stopped_containers = self
             .stop_controller
             .container_registry()
@@ -271,13 +275,69 @@ impl NexusRuntime {
         &self,
         input: PlanAndDispatchInput,
     ) -> Result<GoalDispatchResult, crate::NexusError> {
+        self.dispatch_goal_in_fence(input, None, self.stop_controller.fence())
+            .await
+    }
+
+    pub(super) async fn dispatch_goal_in_fence(
+        &self,
+        input: PlanAndDispatchInput,
+        routed_agent: Option<&str>,
+        fence: crate::governance::limits::StopFence,
+    ) -> Result<GoalDispatchResult, crate::NexusError> {
         let cfg = self.reload();
+        self.stop_controller.check_generation(fence.generation)?;
         let projects = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
             db.list_projects()?
         };
         let (reg, _) = AgentRegistry::load_dir(&cfg.paths.agents_dir())?;
-        let agents: Vec<_> = reg.list().cloned().collect();
+        let agents: Vec<_> = reg
+            .list()
+            .filter(|a| routed_agent.is_none_or(|id| a.name == id))
+            .cloned()
+            .collect();
+        let bound_project = if let Some(id) = routed_agent {
+            let agent = reg.get(id)?;
+            if crate::config::Config::load(self.paths().clone())?
+                .config
+                .privacy
+                .is_local_only_enforced()
+            {
+                return Err(crate::NexusError::LocalOnlyPolicyBlocked(
+                    "External agent network access cannot be verified in Local-only mode".into(),
+                ));
+            }
+            if agent.meta.execution_runtime.unwrap_or_default()
+                != crate::domain::agent::ExecutionRuntime::Local
+            {
+                return Err(
+                    "This external agent requires its configured sandbox or remote runtime.".into(),
+                );
+            }
+            if agent
+                .meta
+                .tool_permissions
+                .get("filesystem:read")
+                .is_some_and(|permission| *permission != crate::config::ToolPermission::Allow)
+            {
+                return Err(
+                    "The external agent's filesystem read policy does not allow direct dispatch."
+                        .into(),
+                );
+            }
+            Some(
+                projects
+                    .iter()
+                    .find(|p| {
+                        Some(p.id.as_str()) == input.project_id.as_deref()
+                            && std::path::Path::new(&p.root_path).is_dir()
+                    })
+                    .ok_or("Choose a registered project with an available workspace.")?,
+            )
+        } else {
+            None
+        };
 
         let synthetic = input.synthetic.unwrap_or(false);
         let write = crate::orchestrator::planner::requests_code_change(&input.goal_prompt);
@@ -308,10 +368,37 @@ impl NexusRuntime {
             synthetic,
         })
         .await?;
+        if let Some(project) = bound_project {
+            if plan.project_id.as_deref() != Some(project.id.as_str())
+                || plan.workspace_path != project.root_path
+            {
+                return Err("The registered workspace is unavailable.".into());
+            }
+            if let Some(id) = routed_agent
+                && reg
+                    .get(id)?
+                    .meta
+                    .tool_permissions
+                    .get("google-sheets:append_rows")
+                    == Some(&crate::config::ToolPermission::Deny)
+            {
+                plan.export_to_sheets = false;
+            }
+            if crate::config::Config::load(self.paths().clone())?
+                .config
+                .privacy
+                .is_local_only_enforced()
+            {
+                return Err(crate::NexusError::LocalOnlyPolicyBlocked(
+                    "External agent network access cannot be verified in Local-only mode".into(),
+                ));
+            }
+        }
 
         let task_id = new_task_id("goal");
         let run_id = format!("{task_id}-run-1");
-        let child_token = self.stop_controller.child_token();
+        self.stop_controller.check_generation(fence.generation)?;
+        let child_token = fence.token;
         use crate::domain::project::WorkspaceAccess;
         let worktree = if write && !synthetic {
             let project =
@@ -330,10 +417,7 @@ impl NexusRuntime {
         self.active_task_cancels
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(
-                task_id.clone(),
-                (cancel_flag.clone(), child_token.clone()),
-            );
+            .insert(task_id.clone(), (cancel_flag.clone(), child_token.clone()));
 
         let initial_task = TaskRecord {
             id: task_id.clone(),
@@ -425,7 +509,8 @@ impl NexusRuntime {
             all_findings.extend(findings);
         }
 
-        let cancelled = cancel_flag.load(Ordering::Relaxed)
+        let cancelled = !self.stop_controller.is_generation_current(fence.generation)
+            || cancel_flag.load(Ordering::Relaxed)
             || runs.iter().any(|r| r.status == TaskStatus::Cancelled);
         let all_failed = runs.is_empty() || runs.iter().all(|r| r.status == TaskStatus::Failed);
         // Serialize publication with resolution, including the task's approval ID.
@@ -439,9 +524,12 @@ impl NexusRuntime {
                 .finish_worktree(
                     &m,
                     &run_id,
-                    &participating[0],
+                    participating
+                        .first()
+                        .ok_or("No external agent ran in the worktree")?,
                     &plan.project_name,
                     cancelled || all_failed,
+                    fence.generation,
                 )
                 .await;
             match result {
@@ -501,8 +589,14 @@ impl NexusRuntime {
         let pending_approval = if local.is_some() {
             local
         } else if !all_failed && plan.export_to_sheets {
-            let approval =
-                queue_sheets_export_approval(&self.db, &task_id, &plan.project_name, &findings)?;
+            self.stop_controller.check_generation(fence.generation)?;
+            let approval = queue_sheets_export_in_generation(
+                &self.db,
+                &task_id,
+                &plan.project_name,
+                &findings,
+                fence.generation,
+            )?;
             self.events.emit(RuntimeEvent::ApprovalCreated(&approval));
             Some(approval)
         } else {

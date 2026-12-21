@@ -14,6 +14,41 @@ use crate::config::resolve_model_id;
 pub use crate::domain::agent::*;
 use crate::redact::redact;
 
+#[derive(serde::Serialize)]
+pub(crate) struct RoutingDocument {
+    pub name: String,
+    pub kind: AgentArchetype,
+    pub category: String,
+    pub description: String,
+    pub output_type: String,
+    pub routing_tags: Vec<String>,
+    pub capabilities: Vec<String>,
+    pub routing_examples: Vec<String>,
+    pub anti_routing_examples: Vec<String>,
+}
+
+impl Agent {
+    pub(crate) fn routing_document(&self) -> (RoutingDocument, String, String) {
+        let clean = |s: &str| redact(s).into_owned();
+        let list = |values: &[String]| values.iter().map(|s| clean(s)).collect();
+        let doc = RoutingDocument {
+            name: self.name.clone(),
+            kind: self.archetype(),
+            category: clean(self.meta.category.as_deref().unwrap_or_default()),
+            description: clean(&self.meta.description),
+            output_type: clean(self.meta.output_type.as_deref().unwrap_or_default()),
+            routing_tags: list(&self.meta.routing_tags),
+            capabilities: list(&self.meta.capabilities),
+            routing_examples: list(&self.meta.routing_examples),
+            anti_routing_examples: list(&self.meta.anti_routing_examples),
+        };
+        // This struct contains only ordered fields and JSON strings/arrays.
+        let text = serde_json::to_string(&doc).unwrap_or_default();
+        let hash = super::brain_index::sha256_hex(&text);
+        (doc, text, hash)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
     #[error("agent file {path} is missing YAML frontmatter (expected leading `---` block)")]

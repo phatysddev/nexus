@@ -10,6 +10,7 @@ export {
   runAdapterPreflight,
   runGenerativeAgent,
   saveAgent,
+  previewAgentRoute,
   testExternalAdapter,
   testNativeAgent,
   updateExternalAdapterConfig,

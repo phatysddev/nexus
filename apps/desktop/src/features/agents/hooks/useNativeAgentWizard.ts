@@ -2,9 +2,11 @@ import { type ToolPermission } from "../../../types";
 import { saveAgent, testNativeAgent } from "../api";
 import { type NativeAgentWizardProps } from "../native";
 import { useNativeForm } from "./useNativeForm";
+import { useRoutingMetadata } from "./useRoutingMetadata";
 
 export function useNativeAgentWizard(props: NativeAgentWizardProps) {
   const form = useNativeForm(props);
+  const routingMetadata = useRoutingMetadata(props.initialAgent);
   const {
     onSaved, inTauri, name, category,
     description, capabilities, routingExample, setProvider,
@@ -125,6 +127,7 @@ export function useNativeAgentWizard(props: NativeAgentWizardProps) {
     setSaving(true);
     try {
       const saved = await saveAgent({
+        ...routingMetadata.metadata,
         name: name.trim(),
         description: description.trim(),
         archetype: "native",
@@ -141,7 +144,7 @@ export function useNativeAgentWizard(props: NativeAgentWizardProps) {
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean),
-        routingExamples: routingExample.trim() ? [routingExample.trim()] : [],
+        routingExamples: routingExample.split("\n").map((line) => line.trim()).filter(Boolean),
         outputFormat: outputFormat.trim() || "Structured summary",
         preferredCurrency: preferredCurrency.trim() || "THB",
         includeSourceReferences: includeSourceRefs,
@@ -162,6 +165,7 @@ export function useNativeAgentWizard(props: NativeAgentWizardProps) {
   }
 
   return {
+    routingMetadata,
     ...form,
     handleProviderChange, toggleServer, toggleBrain, setToolPolicy,
     handleRunSyntheticTest, persistAgent,

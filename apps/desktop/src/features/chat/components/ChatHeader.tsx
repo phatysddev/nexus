@@ -15,7 +15,7 @@ export function ChatHeader({
     temporaryChat, handleToggleTemporary, sending, handleNewChat, threads,
     conversationId, messages, handleSwitchThread, selectedAgent, onSelectAgent,
     enabledAgents, activeAgent, selectedModel, setSelectedModel, modelChoices,
-    models, routing, localOnlyActive, headerImageModel,
+    models, routing, localOnlyActive, headerImageModel, autoRoute, setAutoRoute,
   } = model;
 
   useEffect(() => {
@@ -99,10 +99,12 @@ export function ChatHeader({
                 Agent
                 <select aria-label="Select Agent" value={selectedAgent ?? ""} disabled={sending}
                   onChange={(event) => onSelectAgent(event.target.value || null)} className={fieldClass}>
-                  <option value="">Default / Auto</option>
+                  <option value="">Auto (Smart routing)</option>
                   {enabledAgents.map((agent) => <option key={agent.name} value={agent.name}>{agent.name} ({agent.archetype})</option>)}
                 </select>
               </label>
+              <ToggleSwitch checked={autoRoute} onChange={setAutoRoute}
+                disabled={sending} label="Auto-route agents" />
               <label className="block text-[11px] text-secondary">
                 Model
                 <select aria-label="Select Model" value={selectedModel} disabled={sending || Boolean(activeAgent)}

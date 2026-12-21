@@ -30,7 +30,7 @@ impl LiveConfig {
         config: Config,
         db: Arc<Mutex<Database>>,
         google_auth: Arc<GoogleAuthManager>,
-        fallback_router: Option<Arc<Router>>,
+        fallback_router: Arc<Router>,
     ) -> Self {
         let mcp = match load_raw_mcp_servers(&config.paths.config_file()) {
             Ok(raw) => McpManager::with_raw_servers(&config.config, raw),
@@ -39,10 +39,7 @@ impl LiveConfig {
         .with_google_auth(google_auth);
         let router = Router::from_config(&config, db)
             .map(Arc::new)
-            .unwrap_or_else(|_| {
-                fallback_router
-                    .unwrap_or_else(|| panic!("failed to construct initial NexusRuntime router"))
-            });
+            .unwrap_or(fallback_router);
         Self {
             config,
             mcp: Arc::new(mcp),
@@ -66,6 +63,8 @@ pub struct NexusRuntime {
     pub(super) bridge: Mutex<Option<BridgeHandle>>,
     pub(super) brain_watcher: Mutex<Option<BrainWatcherHandle>>,
     pub(super) brain_watcher_running: Arc<AtomicBool>,
+    pub(super) agent_watcher: Mutex<Option<BrainWatcherHandle>>,
+    pub(super) agent_vector_sync: tokio::sync::Mutex<()>,
 
     pub(super) brain: Brain,
     pub(super) db: Arc<Mutex<Database>>,
@@ -85,6 +84,8 @@ impl NexusRuntime {
         AgentRegistry::seed_defaults_with_config(&config.paths.agents_dir(), &config.config)?;
 
         let db = Database::open(&config.paths.database_file())?;
+        let (agents, _) = AgentRegistry::load_dir(&config.paths.agents_dir())?;
+        crate::storage::agent_index::sync_catalog(&db, &agents)?;
         let started_at = now_unix();
         db.interrupt_trees()?;
         let (recovered_runs, recovered_tasks) = db.recover_orphaned_runs(started_at)?;
@@ -120,7 +121,7 @@ impl NexusRuntime {
                 config.clone(),
                 db.clone(),
                 google_auth.clone(),
-                Some(router.clone()),
+                router.clone(),
             ))),
             events,
             tree_lock: Default::default(),
@@ -134,6 +135,8 @@ impl NexusRuntime {
             bridge: Mutex::new(None),
             brain_watcher: Mutex::new(None),
             brain_watcher_running: Arc::new(AtomicBool::new(false)),
+            agent_watcher: Mutex::new(None),
+            agent_vector_sync: tokio::sync::Mutex::new(()),
             config,
             brain,
             db,
@@ -198,7 +201,7 @@ impl NexusRuntime {
             cfg,
             self.db.clone(),
             self.google_auth.clone(),
-            Some(self.router.clone()),
+            self.router.clone(),
         ));
         *self.live.write().unwrap_or_else(|e| e.into_inner()) = next.clone();
         next

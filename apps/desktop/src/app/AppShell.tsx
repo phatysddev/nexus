@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   emergencyStopAll,
   getBudgetStatus,
@@ -54,7 +54,6 @@ function AppShell() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
   const inTauri = isTauriRuntime();
-  const initialSelectionDone = useRef(false);
   const localOnlyActive = Boolean(
     providersStatus?.privacy?.localOnlyRequests ||
       providersStatus?.privacy?.cloudModelUsage === false,
@@ -65,13 +64,6 @@ function AppShell() {
     try {
       const list = await listAgents();
       setAgents(list);
-      if (!initialSelectionDone.current) {
-        initialSelectionDone.current = true;
-        const pixel = list.find((a) => a.name === "pixel-gen-style");
-        if (pixel) {
-          setSelectedAgent(pixel.name);
-        }
-      }
     } catch {
       // Ignore transient startup errors when running outside Tauri.
     }

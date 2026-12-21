@@ -113,6 +113,10 @@ export interface AgentSummary {
   outputType: string | null;
   capabilities: string[];
   routingExamples: string[];
+  routingTags: string[];
+  antiRoutingExamples: string[];
+  autoRouteEnabled: boolean;
+  routingVectorReady: boolean;
   aspectRatio: string | null;
   outputFormat: string | null;
   preferredCurrency: string | null;
@@ -166,6 +170,9 @@ export interface SaveAgentInput {
   outputType?: string | null;
   capabilities?: string[];
   routingExamples?: string[];
+  routingTags?: string[];
+  antiRoutingExamples?: string[];
+  autoRouteEnabled?: boolean;
   aspectRatio?: string | null;
   outputFormat?: string | null;
   preferredCurrency?: string | null;

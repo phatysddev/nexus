@@ -17,7 +17,7 @@ impl ChatProvider for Ollama<'_> {
         model: &ModelRef,
         messages: &[ChatMessage],
     ) -> Result<(String, Usage), RouterError> {
-        self.0.ollama_chat(model, messages).await
+        self.0.ollama_chat(model, messages, None).await
     }
 }
 
@@ -213,13 +213,17 @@ impl Router {
         &self,
         model: &ModelRef,
         messages: &[ChatMessage],
+        schema: Option<&Value>,
     ) -> Result<(String, Usage), RouterError> {
         self.ensure_ollama_enabled(model)?;
-        let body = json!({
+        let mut body = json!({
             "model": model.model,
             "messages": ollama_chat_messages(messages),
             "stream": false,
         });
+        if let Some(schema) = schema {
+            body["format"] = schema.clone();
+        }
         let url = format!("{}/api/chat", self.base_url("ollama")?);
         let v = self.post_json_headers(model, url, &[], &body).await?;
         let content = v["message"]["content"]

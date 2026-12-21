@@ -121,10 +121,10 @@ export function IdentityStep({ model }: { model: GenerativeAgentWizardModel }) {
 
         <label className="block space-y-1.5">
           <span className="text-xs font-medium text-secondary">
-            Routing Example Prompt
+            Routing Examples (one per line)
           </span>
-          <input
-            type="text"
+          <textarea
+            rows={2}
             value={routingExample}
             onChange={(e) => setRoutingExample(e.target.value)}
             className={inputClass}

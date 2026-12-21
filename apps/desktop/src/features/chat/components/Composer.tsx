@@ -10,7 +10,7 @@ export function Composer({ model }: { model: ChatModel }) {
   const [multiline, setMultiline] = useState(false);
   const {
     setDraft, draft, attachedImages, handleAttachFiles, handleRemoveAttachment,
-    sending, enabledAgents, onSelectAgent, submitPrompt, handleKeyDown,
+    sending, enabledAgents, submitPrompt, handleKeyDown,
   } = model;
   const matches = mention
     ? enabledAgents.filter((agent) => agent.name.toLowerCase().includes(mention.query.toLowerCase()))
@@ -45,7 +45,6 @@ export function Composer({ model }: { model: ChatModel }) {
     if (!mention) return;
     const next = `${draft.slice(0, mention.start)}@${name} ${draft.slice(mention.end)}`;
     const cursor = mention.start + name.length + 2;
-    onSelectAgent(name);
     setDraft(next);
     setMention(null);
     requestAnimationFrame(() => {

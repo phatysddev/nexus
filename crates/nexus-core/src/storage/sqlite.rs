@@ -414,6 +414,10 @@ impl Database {
             )?;
             tx.pragma_update(None, "user_version", 11)?;
         }
+        if version < 12 {
+            tx.execute_batch(super::agent_index::SCHEMA)?;
+            tx.pragma_update(None, "user_version", 12)?;
+        }
         tx.commit()?;
         Ok(Self {
             conn,

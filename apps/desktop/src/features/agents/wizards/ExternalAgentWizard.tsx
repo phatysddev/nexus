@@ -3,6 +3,7 @@ import { Button, WizardLayout, WizardStepper } from "../../../components/ui";
 import { ConfigurationStep } from "../components/external/ConfigurationStep";
 import { ExternalPreview } from "../components/external/ExternalPreview";
 import { IdentityStep } from "../components/external/IdentityStep";
+import { RoutingMetadataFields } from "../components/RoutingMetadataFields";
 import { TestActivateStep } from "../components/external/TestActivateStep";
 import { ToolsTrustStep } from "../components/external/ToolsTrustStep";
 import type { ExternalAgentWizardProps } from "../external";
@@ -55,7 +56,7 @@ export function ExternalAgentWizard(props: ExternalAgentWizardProps) {
           </div>
         )}
 
-        {step === 0 && <IdentityStep model={model} />}
+        {step === 0 && <><IdentityStep model={model} /><RoutingMetadataFields form={model.routingMetadata} /></>}
         {step === 1 && <ConfigurationStep model={model} />}
         {step === 2 && <ToolsTrustStep model={model} />}
         {step === 3 && <TestActivateStep model={model} />}

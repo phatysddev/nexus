@@ -16,7 +16,7 @@ use nexus_core::orchestrator::worktree::Strategy;
 use nexus_core::providers::router::ChatMessage;
 use nexus_core::services::doctor::{DiagnosticStatus, run_core_diagnostics};
 use nexus_core::services::{
-    ChatInput, GenerateVariantsInput, RunAgentInput, SearchBrainInput,
+    ChatInput, GenerateVariantsInput, SearchBrainInput,
 };
 use serde_json::{Value, json};
 
@@ -46,6 +46,30 @@ pub async fn dispatch(
         },
         Command::Agents(args) => match args.command {
             AgentsCommand::List => run_agents_list(runtime, as_json),
+            AgentsCommand::Reindex { local_only } => {
+                let report = runtime.reindex_agents(local_only).await.map_err(|e| e.to_string())?;
+                if as_json {
+                    print_json(&json!(report))
+                } else {
+                    print_redacted(&format!("{} documents changed; {} vectors added", report.documents_changed, report.vectors_added));
+                    Ok(())
+                }
+            }
+            AgentsCommand::Route { prompt, local_only } => {
+                let decision = runtime.preview_agent_route(&prompt, local_only).await.map_err(|e| e.to_string())?;
+                if as_json {
+                    print_json(&json!(decision))
+                } else {
+                    for candidate in &decision.candidates {
+                        print_redacted(&format!("RAG {}: {:.2}", candidate.agent_id, candidate.retrieval_score));
+                    }
+                    for entry in &decision.scores {
+                        print_redacted(&format!("{}: {:.2}", entry.agent_id, entry.score));
+                    }
+                    print_redacted(&format!("→ {} · {}", decision.selected_agent_id.as_deref().unwrap_or("general_chat"), decision.reason));
+                    Ok(())
+                }
+            }
             AgentsCommand::Detect { verbose } => run_agents_detect(runtime, verbose, as_json).await,
         },
         Command::Approvals(args) => match args.command {
@@ -274,49 +298,12 @@ fn run_budget(runtime: &NexusRuntime, as_json: bool) -> Result<(), String> {
 }
 
 async fn run_chat(runtime: &NexusRuntime, args: ChatArgs, as_json: bool) -> Result<(), String> {
+    let manual = args.agent.as_deref().is_some_and(|id| id != "auto");
     let conv_id = if args.temp {
         "cli-temp".to_string()
     } else {
         "cli-default".to_string()
     };
-
-    if let Some(agent_name) = args.agent {
-        let res = runtime
-            .run_agent(RunAgentInput {
-                conversation_id: conv_id,
-                agent_name,
-                prompt: args.prompt,
-                history: Vec::new(),
-                temporary: args.temp,
-                model: args.model,
-                local_only: args.local_only,
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-
-        if as_json {
-            return print_json(&json!(res));
-        }
-
-        print_redacted(&res.content);
-        if let Some(path) = &res.artifact_path {
-            print_redacted(&format!("\n[artifact] {path}"));
-        }
-        if !res.pending_approvals.is_empty() {
-            print_redacted(&format!(
-                "\n[approvals] {} action(s) paused for approval (run `nexus approvals list`):",
-                res.pending_approvals.len()
-            ));
-            for a in &res.pending_approvals {
-                print_redacted(&format!("  #{} {} -> {}", a.id, a.action_label, a.destination));
-            }
-        }
-        print_redacted(&format!(
-            "\n[{}] cost=${:.6} tokens=in:{} cached:{} out:{}",
-            res.model, res.cost_usd, res.input_tokens, res.cached_tokens, res.output_tokens
-        ));
-        return Ok(());
-    }
 
     let res = runtime
         .chat(ChatInput {
@@ -326,19 +313,45 @@ async fn run_chat(runtime: &NexusRuntime, args: ChatArgs, as_json: bool) -> Resu
             model: args.model,
             temporary: args.temp,
             local_only: args.local_only,
+            auto_route: Some(!args.no_auto_route),
+            agent_name: args.agent,
+            project_id: args.project,
         })
         .await
         .map_err(|e| e.to_string())?;
 
     if as_json {
+        if manual && let Some(run) = &res.agent_run {
+            let mut value = serde_json::to_value(run).map_err(|e| e.to_string())?;
+            value["routingDecision"] = json!(res.routing_decision);
+            return print_json(&value);
+        }
         return print_json(&json!(res));
     }
 
     print_redacted(&res.content);
-    print_redacted(&format!(
-        "\n[{}] cost=${:.6} tokens=in:{} cached:{} out:{}",
-        res.model, res.cost_usd, res.input_tokens, res.cached_tokens, res.output_tokens
-    ));
+    if let Some(path) = res.agent_run.as_ref().and_then(|run| run.artifact_path.as_deref())
+        .or_else(|| res.goal_result.as_ref().and_then(|run| run.artifact_path.as_deref()))
+    {
+        print_redacted(&format!("[artifact] {path}"));
+    }
+    if let Some(run) = &res.variants_run {
+        for variant in &run.variants {
+            print_redacted(&format!("[artifact] {}", variant.file_path));
+        }
+    }
+    let approvals = res.agent_run.iter().flat_map(|run| &run.pending_approvals)
+        .chain(res.variants_run.iter().flat_map(|run| &run.pending_approvals))
+        .chain(res.goal_result.iter().filter_map(|run| run.pending_approval.as_ref()));
+    for approval in approvals {
+        print_redacted(&format!("[approval #{}] {} → {}", approval.id, approval.action_label, approval.destination));
+    }
+    if !res.model.is_empty() {
+        print_redacted(&format!(
+            "\n[{}] cost=${:.6} tokens=in:{} cached:{} out:{}",
+            res.model, res.cost_usd, res.input_tokens, res.cached_tokens, res.output_tokens
+        ));
+    }
     Ok(())
 }
 

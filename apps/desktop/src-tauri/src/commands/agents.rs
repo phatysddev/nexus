@@ -1,12 +1,48 @@
 use super::*;
-use nexus_core::domain::agent::{
-    ExternalAdapterKind, ReferenceImageEntry, ReferencePrivacyTier,
-};
+use nexus_core::domain::agent::{ExternalAdapterKind, ReferenceImageEntry, ReferencePrivacyTier};
 use nexus_core::domain::project::WorkspaceAccess;
 use nexus_core::orchestrator::{
     AdapterConnectionTestResult, AdapterDetectionResult, SandboxValidationResult,
 };
 use nexus_core::services::UploadReferenceImageInput;
+
+#[tauri::command]
+pub async fn preview_agent_route(
+    state: State<'_, AppState>,
+    prompt: String,
+    local_only: Option<bool>,
+) -> Result<nexus_core::services::RoutingDecision, String> {
+    state
+        .0
+        .preview_agent_route(&prompt, local_only.unwrap_or(false))
+        .await
+        .map_err(ipc_error)
+}
+
+#[tauri::command]
+pub async fn reindex_agent_routing(
+    state: State<'_, AppState>,
+) -> Result<nexus_core::services::AgentReindexReport, String> {
+    state.0.reindex_agents(false).await.map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn get_auto_routing(
+    state: State<'_, AppState>,
+) -> Result<nexus_core::config::AutoRoutingConfig, String> {
+    state.0.auto_routing_settings().map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn update_auto_routing(
+    state: State<'_, AppState>,
+    input: nexus_core::config::AutoRoutingConfig,
+) -> Result<nexus_core::config::AutoRoutingConfig, String> {
+    state
+        .0
+        .update_auto_routing_settings(input)
+        .map_err(ipc_error)
+}
 
 #[tauri::command]
 pub fn list_agents(state: State<'_, AppState>) -> Result<Vec<AgentSummary>, String> {

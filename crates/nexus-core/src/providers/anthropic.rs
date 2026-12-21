@@ -16,7 +16,7 @@ impl ChatProvider for Anthropic<'_> {
         model: &ModelRef,
         messages: &[ChatMessage],
     ) -> Result<(String, Usage), RouterError> {
-        self.0.anthropic_chat(model, messages).await
+        self.0.anthropic_chat(model, messages, None).await
     }
 }
 
@@ -63,6 +63,7 @@ impl Router {
         &self,
         model: &ModelRef,
         messages: &[ChatMessage],
+        schema: Option<&Value>,
     ) -> Result<(String, Usage), RouterError> {
         let (system, conv) = split_system_and_messages(messages);
         let mut body = json!({
@@ -70,6 +71,9 @@ impl Router {
             "max_tokens": DEFAULT_ANTHROPIC_MAX_TOKENS,
             "messages": conv,
         });
+        if let Some(schema) = schema {
+            body["output_config"] = json!({"format": {"type": "json_schema", "schema": schema}});
+        }
         if let Some(sys) = system {
             body["system"] = Value::String(sys);
         }

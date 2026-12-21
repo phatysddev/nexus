@@ -204,7 +204,7 @@ impl SessionStrategy {
 }
 
 /// YAML frontmatter of an agent file.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct AgentFrontmatter {
     /// Agent id; defaults to the file stem.
@@ -265,6 +265,12 @@ pub struct AgentFrontmatter {
     /// Example prompts demonstrating when to route to this agent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routing_examples: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routing_tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anti_routing_examples: Vec<String>,
+    #[serde(default = "auto_route_default", skip_serializing_if = "is_true")]
+    pub auto_route_enabled: bool,
     /// Preferred aspect ratio (e.g. `1:1 (1024x1024)`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aspect_ratio: Option<String>,
@@ -361,6 +367,74 @@ pub struct AgentFrontmatter {
     /// Session strategy (`new_per_run` or `reuse_workspace`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_strategy: Option<SessionStrategy>,
+}
+
+const fn auto_route_default() -> bool {
+    true
+}
+
+impl Default for AgentFrontmatter {
+    fn default() -> Self {
+        Self {
+            name: None,
+            description: String::new(),
+            archetype: None,
+            provider: None,
+            tier: None,
+            model: None,
+            triage_model: None,
+            temperature: None,
+            prompt_enhancer_model: None,
+            image_model: None,
+            style_prompt: None,
+            style_references: vec![],
+            enabled: None,
+            brain: vec![],
+            category: None,
+            output_type: None,
+            capabilities: vec![],
+            routing_examples: vec![],
+            routing_tags: vec![],
+            anti_routing_examples: vec![],
+            auto_route_enabled: auto_route_default(),
+            aspect_ratio: None,
+            output_format: None,
+            preferred_currency: None,
+            include_source_references: None,
+            report_uncertainty: None,
+            autonomy: None,
+            max_tool_calls: None,
+            max_duration_mins: None,
+            execution_budget_usd: None,
+            mcp_servers: vec![],
+            schedule: None,
+            tool_permissions: BTreeMap::new(),
+            background: None,
+            images_per_run: None,
+            output_destination: None,
+            reference_image_policy: None,
+            generation_budget_cap: None,
+            reference_images: vec![],
+            variant_defaults: None,
+            reference_transfer_policy: None,
+            adapter: None,
+            execution_runtime: None,
+            remote_server_id: None,
+            sandbox_image: None,
+            sandbox_network_mode: None,
+            project_id: None,
+            workspace_path: None,
+            workspace_access: None,
+            executable_path: None,
+            timeout_mins: None,
+            max_concurrent_runs: None,
+            session_strategy: None,
+        }
+    }
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// A fully parsed agent.

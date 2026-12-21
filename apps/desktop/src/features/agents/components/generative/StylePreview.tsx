@@ -1,6 +1,7 @@
 import { ImageIcon, ShieldCheck } from "lucide-react";
 import { PolicyBadge } from "../../../../components/ui";
 import { type GenerativeAgentWizardModel } from "../../hooks/useGenerativeAgentWizard";
+import { RoutingMetadataPreview } from "../RoutingMetadataFields";
 
 export function StylePreview({ model }: { model: GenerativeAgentWizardModel }) {
   const {
@@ -26,6 +27,7 @@ export function StylePreview({ model }: { model: GenerativeAgentWizardModel }) {
   return (
     <aside className="hidden w-[320px] shrink-0 overflow-y-auto border-l border-border-subtle bg-surface p-5 lg:block">
       <div className="space-y-4">
+        <RoutingMetadataPreview form={model.routingMetadata} />
         <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
           {step === 2 ? "PERMISSION SUMMARY" : "STYLE PREVIEW"}
         </div>

@@ -1,0 +1,67 @@
+import { Button, Card, ToggleSwitch } from "../../../components/ui";
+import type { AutoRoutingSettings } from "../../../types/chat";
+import { useAutoRoutingSettings } from "../hooks/useAutoRoutingSettings";
+
+const field = "mt-1 w-full rounded-lg border border-border-subtle bg-canvas px-2.5 py-2 text-xs text-primary";
+const numericFields = [
+  { key: "decisionThreshold", label: "Decision threshold", min: 0.1, max: 1, step: 0.01 },
+  { key: "topK", label: "Top-K", min: 1, max: 20, step: 1 },
+  { key: "minMargin", label: "Minimum score margin", min: 0, max: 1, step: 0.01 },
+  { key: "timeoutMs", label: "Timeout (ms)", min: 500, max: 30000, step: 1 },
+] as const;
+
+export function AutoRoutingCard() {
+  const { settings, busy, status, error, update, save, reindex } = useAutoRoutingSettings();
+  return (
+    <Card as="section" variant="form">
+      <h2 className="text-sm font-medium text-primary">Auto-Routing Decision Model</h2>
+      <p className="text-xs text-secondary">Score candidates from the local agent index. Leave the provider and model blank to use the triage tier.</p>
+      {settings && (
+        <form onSubmit={(event) => { event.preventDefault(); void save(); }} className="space-y-3">
+          <ToggleSwitch checked={settings.enabled} onChange={(enabled) => update({ enabled })} label="Enabled" disabled={busy} />
+          <fieldset disabled={busy} className="grid gap-3 sm:grid-cols-2">
+            <label className="text-xs text-secondary">
+              Decision provider
+              <select className={field} value={settings.decisionProvider ?? ""}
+                onChange={(event) => update({ decisionProvider: event.target.value || null })}>
+                <option value="">From model or triage tier</option>
+                <option value="gemini">Gemini</option>
+                <option value="openai">OpenAI</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="ollama">Ollama</option>
+              </select>
+            </label>
+            <label className="text-xs text-secondary">
+              Decision model
+              <input className={field} placeholder="Configured model ID" value={settings.decisionModel ?? ""}
+                onChange={(event) => update({ decisionModel: event.target.value })} />
+            </label>
+            {numericFields.map(({ key, label, min, max, step }) => (
+              <label key={key} className="text-xs text-secondary">
+                {label}
+                <input className={field} type="number" required min={min} max={max} step={step}
+                  value={Number.isNaN(settings[key]) ? "" : settings[key]}
+                  onChange={(event) => update({ [key]: event.target.valueAsNumber })} />
+              </label>
+            ))}
+            <label className="text-xs text-secondary">
+              Local fallback mode
+              <select className={field} value={settings.localFallbackMode}
+                onChange={(event) => update({ localFallbackMode: event.target.value as AutoRoutingSettings["localFallbackMode"] })}>
+                <option value="ollama_then_general">Ollama, then general chat</option>
+                <option value="vector_threshold">Ollama, then confident local match</option>
+                <option value="general_only">General chat only</option>
+              </select>
+            </label>
+          </fieldset>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="submit" variant="primarySmall" disabled={busy}>Save routing settings</Button>
+            <Button variant="draft" disabled={busy} onClick={() => void reindex()}>Reindex agents</Button>
+          </div>
+        </form>
+      )}
+      {status && <p role="status" className="text-xs text-secondary">{status}</p>}
+      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+    </Card>
+  );
+}

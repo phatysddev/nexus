@@ -55,6 +55,12 @@ pub fn run() {
             app.manage(state::PendingUpdate(std::sync::Mutex::new(None)));
             app.manage(fs_auth::AuthorizedPaths::default());
             tray::install(app, runtime.paths().root().to_path_buf())?;
+            let agent_runtime = runtime.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) = agent_runtime.start_agent_watcher().await {
+                    tracing::warn!(error=%err,"failed to start agent routing watcher");
+                }
+            });
             tauri::async_runtime::spawn(async move {
                 if let Err(err) = runtime.start_brain_watcher().await {
                     tracing::warn!(error=%err,"failed to start Personal Brain watcher");
@@ -76,6 +82,10 @@ pub fn run() {
             commands::reveal_artifact,
             commands::list_agents,
             commands::save_agent,
+            commands::preview_agent_route,
+            commands::reindex_agent_routing,
+            commands::get_auto_routing,
+            commands::update_auto_routing,
             commands::upload_agent_reference_image,
             commands::delete_agent_reference_image,
             commands::update_reference_privacy_tier,

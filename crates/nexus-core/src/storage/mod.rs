@@ -1,4 +1,5 @@
 pub mod activity_repo;
+pub mod agent_index;
 pub mod agent_store;
 pub mod approval_repo;
 pub mod artifact_repo;

@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::db::{Database, DbError};
 use crate::domain::approval::{ApprovalRecord, NewApproval, RiskLevel};
 use crate::domain::task::{AuditFinding, ExecutionPlan};
-use crate::governance::approvals::{build_approval_payload, queue_mcp_approval};
+use crate::governance::approvals::{build_approval_payload, queue_mcp_approval_in_generation};
 use crate::redact::{redact, strip_ansi};
 
 use super::isolation::OrchestratorError;
@@ -434,6 +434,16 @@ pub fn queue_sheets_export_approval(
     project_name: &str,
     findings: &[AuditFinding],
 ) -> Result<ApprovalRecord, DbError> {
+    queue_sheets_export_in_generation(db, task_id, project_name, findings, 0)
+}
+
+pub(crate) fn queue_sheets_export_in_generation(
+    db: &Mutex<Database>,
+    task_id: &str,
+    project_name: &str,
+    findings: &[AuditFinding],
+    stop_generation: u64,
+) -> Result<ApprovalRecord, DbError> {
     let mut rows = vec![json!([
         "Severity",
         "Finding",
@@ -460,7 +470,7 @@ pub fn queue_sheets_export_approval(
     let payload_json = build_approval_payload("google-sheets", "append_rows", &args);
 
     let guard = db.lock().unwrap_or_else(|e| e.into_inner());
-    queue_mcp_approval(
+    queue_mcp_approval_in_generation(
         &guard,
         NewApproval {
             run_id: task_id.to_string(),
@@ -476,6 +486,7 @@ pub fn queue_sheets_export_approval(
         args,
         guard.get_task(task_id)?.and_then(|task| task.project_id),
         false,
+        stop_generation,
     )
 }
 

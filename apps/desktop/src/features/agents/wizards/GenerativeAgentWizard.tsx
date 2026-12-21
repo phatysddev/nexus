@@ -2,6 +2,7 @@ import { CheckCircle2 } from "lucide-react";
 import { Button, StatusPill, WizardLayout, WizardStepper } from "../../../components/ui";
 import { ConfigurationStep } from "../components/generative/ConfigurationStep";
 import { IdentityStep } from "../components/generative/IdentityStep";
+import { RoutingMetadataFields } from "../components/RoutingMetadataFields";
 import { StylePreview } from "../components/generative/StylePreview";
 import { TestStep } from "../components/generative/TestStep";
 import { ToolsStep } from "../components/generative/ToolsStep";
@@ -46,7 +47,7 @@ export function GenerativeAgentWizard(props: GenerativeAgentWizardProps) {
       {/* Split Form + Sticky Preview / Permission Summary */}
       <WizardLayout preview={<StylePreview model={model} />}>
         {step === 0 && (
-          <IdentityStep model={model} />
+          <><IdentityStep model={model} /><RoutingMetadataFields form={model.routingMetadata} /></>
         )}
 
         {step === 1 && (

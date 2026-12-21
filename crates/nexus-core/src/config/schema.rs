@@ -73,16 +73,47 @@ pub struct ChatConfig {
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct AutoRoutingConfig {
     pub enabled: bool,
+    #[schemars(range(min = 1, max = 20))]
+    pub top_k: usize,
+    pub decision_provider: Option<String>,
+    pub decision_model: Option<String>,
+    #[schemars(range(min = 0.1, max = 1.0))]
+    pub decision_threshold: f32,
+    #[schemars(range(min = 500, max = 30000))]
+    pub timeout_ms: u64,
+    pub local_fallback_mode: LocalRoutingFallback,
+    #[serde(skip_serializing)]
+    #[schemars(skip)]
     pub use_triage_model: bool,
+    #[serde(skip_serializing)]
+    #[schemars(skip)]
     pub high_confidence_threshold: f32,
+    #[schemars(range(min = 0.0, max = 1.0))]
     pub min_margin: f32,
+    #[serde(skip_serializing)]
+    #[schemars(skip)]
     pub low_confidence_threshold: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalRoutingFallback {
+    #[default]
+    OllamaThenGeneral,
+    VectorThreshold,
+    GeneralOnly,
 }
 
 impl Default for AutoRoutingConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            top_k: 8,
+            decision_provider: None,
+            decision_model: None,
+            decision_threshold: 0.65,
+            timeout_ms: 5000,
+            local_fallback_mode: LocalRoutingFallback::default(),
             use_triage_model: true,
             high_confidence_threshold: 0.62,
             min_margin: 0.15,
@@ -250,6 +281,9 @@ impl NexusConfig {
         self.backup.retention_count = self.backup.retention_count.clamp(1, 30);
         self.preferences.scale = normalize_ui_scale(self.preferences.scale);
         let auto = &mut self.chat.auto_routing;
+        auto.top_k = auto.top_k.clamp(1, 20);
+        auto.decision_threshold = auto.decision_threshold.clamp(0.1, 1.0);
+        auto.timeout_ms = auto.timeout_ms.clamp(500, 30_000);
         auto.high_confidence_threshold = auto.high_confidence_threshold.clamp(0.1, 1.0);
         auto.min_margin = auto.min_margin.clamp(0.0, 1.0);
         auto.low_confidence_threshold = auto.low_confidence_threshold.clamp(0.0, 1.0);

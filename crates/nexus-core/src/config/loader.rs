@@ -1147,6 +1147,13 @@ pub fn update_external_adapter_config_in_file_with_env(
     update_config_sections_with_env(path, &updates, env)
 }
 
+/// Updates the auto-routing settings in `config.jsonc`.
+pub fn update_auto_routing_in_file(path: &Path, settings: &AutoRoutingConfig) -> Result<NexusConfig> {
+    let chat = serde_json::to_value(ChatConfig { auto_routing: settings.clone() })
+        .map_err(|e| ConfigError::Serialize { what: CONFIG_FILE, message: e.to_string() })?;
+    update_config_sections_with_env(path, &[("chat", chat)], &|k| std::env::var(k).ok())
+}
+
 /// Updates `memory` in `config.jsonc` while preserving `{env:...}` placeholders.
 pub fn update_memory_config_in_file(path: &Path, memory: &MemoryConfig) -> Result<NexusConfig> {
     update_memory_config_in_file_with_env(path, memory, &|k| std::env::var(k).ok())

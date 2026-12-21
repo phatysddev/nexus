@@ -1,6 +1,7 @@
 import { ShieldCheck } from "lucide-react";
 import { EXTERNAL_ADAPTERS } from "../../external";
 import { type ExternalAgentWizardModel } from "../../hooks/useExternalAgentWizard";
+import { RoutingMetadataPreview } from "../RoutingMetadataFields";
 
 export function ExternalPreview({
   model,
@@ -34,6 +35,7 @@ export function ExternalPreview({
   return (
     <aside className="hidden w-[320px] shrink-0 overflow-y-auto border-l border-border-subtle bg-sidebar p-5 lg:block">
       <div className="space-y-4">
+        <RoutingMetadataPreview form={model.routingMetadata} />
         <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
           Permission Summary
         </div>

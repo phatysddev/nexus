@@ -487,6 +487,97 @@ impl Router {
         }
     }
 
+    pub(crate) async fn score_agent_candidates(
+        &self,
+        settings: &crate::config::AutoRoutingConfig,
+        messages: &[ChatMessage],
+        schema: &Value,
+        local_only: bool,
+        record_usage: bool,
+    ) -> Result<(String, String), RouterError> {
+        let triage = normalize_model_id(&self.config, &self.config.models.triage);
+        let provider = settings
+            .decision_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let configured = settings
+            .decision_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let explicit = configured
+            .map(|raw| {
+                let qualified = raw.split_once('/').is_some_and(|(prefix, _)| {
+                    matches!(prefix, "openai" | "gemini" | "anthropic" | "ollama")
+                        || provider.is_none()
+                });
+                if qualified {
+                    Ok::<_, RouterError>(raw.to_owned())
+                } else {
+                    let provider = provider
+                        .or_else(|| triage.split_once('/').map(|(p, _)| p))
+                        .ok_or_else(|| RouterError::InvalidModel(triage.into()))?;
+                    Ok(format!("{provider}/{raw}"))
+                }
+            })
+            .transpose()?;
+        let explicit = explicit
+            .as_deref()
+            .map(|raw| normalize_model_id(&self.config, raw));
+        let local_only = self.is_local_only(local_only);
+        let model = if local_only {
+            let local_target = explicit
+                .filter(|raw| raw.starts_with("ollama/"))
+                .unwrap_or(triage);
+            self.ensure_local_ollama_model(Some(local_target))?
+        } else {
+            let model = ModelRef::parse(explicit.unwrap_or(triage))?;
+            if provider.is_some_and(|id| id != model.provider) {
+                return Err(Self::invalid(
+                    &model,
+                    "Decision provider requires its own configured model",
+                ));
+            }
+            model
+        };
+        if self
+            .config
+            .providers
+            .get(&model.provider)
+            .is_some_and(|p| !p.is_enabled())
+        {
+            return Err(Self::invalid(&model, "Decision provider is disabled"));
+        }
+        if self.level(&model.provider)? >= BudgetLevel::Exhausted {
+            return Err(RouterError::BudgetExhausted {
+                provider: model.provider,
+            });
+        }
+        let (content, usage) = match model.provider.as_str() {
+            "ollama" => self.ollama_chat(&model, messages, Some(schema)).await?,
+            "openai" if !local_only => self.openai_chat(&model, messages, Some(schema)).await?,
+            "gemini" if !local_only => self.gemini_chat(&model, messages, Some(schema)).await?,
+            "anthropic" if !local_only => {
+                self.anthropic_chat(&model, messages, Some(schema)).await?
+            }
+            other => return Err(RouterError::UnsupportedProvider(other.to_owned())),
+        };
+        let model = model.to_string();
+        if record_usage {
+            self.db().record_usage_with_cache(
+                &model,
+                "triage",
+                "routing",
+                usage.input_tokens,
+                usage.cached_tokens,
+                usage.output_tokens,
+                0,
+            )?;
+        }
+        Ok((content, model))
+    }
+
     // --- images -------------------------------------------------------------
 
     pub async fn generate_image(&self, req: ImageRequest) -> Result<ImageResponse, RouterError> {
@@ -2267,7 +2358,10 @@ mod tests {
             "expected LocalOnlyPolicyBlocked, got {err:?}"
         );
         let nexus_err = crate::NexusError::from(err);
-        assert!(matches!(nexus_err, crate::NexusError::LocalOnlyPolicyBlocked(_)));
+        assert!(matches!(
+            nexus_err,
+            crate::NexusError::LocalOnlyPolicyBlocked(_)
+        ));
     }
 
     #[tokio::test]

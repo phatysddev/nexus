@@ -7,7 +7,7 @@ impl ChatProvider for Gemini<'_> {
         model: &ModelRef,
         messages: &[ChatMessage],
     ) -> Result<(String, Usage), RouterError> {
-        self.0.gemini_chat(model, messages).await
+        self.0.gemini_chat(model, messages, None).await
     }
 }
 impl Router {
@@ -25,10 +25,11 @@ impl Router {
         Ok(("x-goog-api-key", self.key("gemini")?.to_string()))
     }
 
-    async fn gemini_chat(
+    pub(super) async fn gemini_chat(
         &self,
         model: &ModelRef,
         messages: &[ChatMessage],
+        schema: Option<&Value>,
     ) -> Result<(String, Usage), RouterError> {
         let system: Vec<&str> = messages
             .iter()
@@ -48,6 +49,11 @@ impl Router {
             })
             .collect();
         let mut body = json!({ "contents": contents });
+        if let Some(schema) = schema {
+            body["generationConfig"] = json!({
+                "responseMimeType": "application/json", "responseJsonSchema": schema
+            });
+        }
         if !system.is_empty() {
             body["systemInstruction"] = json!({ "parts": [{ "text": system.join("\n\n") }] });
         }

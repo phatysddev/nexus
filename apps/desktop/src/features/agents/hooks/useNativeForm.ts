@@ -28,7 +28,7 @@ export function useNativeForm({
       : "subscription-audit, receipt-filtering, thb-conversion",
   );
   const [routingExample, setRoutingExample] = useState(
-    initialAgent?.routingExamples[0] ??
+    initialAgent?.routingExamples.join("\n") ??
       "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?",
   );
 

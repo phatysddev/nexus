@@ -21,6 +21,7 @@ import {
   type ExternalAgentWizardProps,
 } from "../external";
 import { useExternalForm } from "./useExternalForm";
+import { useRoutingMetadata } from "./useRoutingMetadata";
 
 export function useExternalAgentWizard({
   initialAgent,
@@ -29,6 +30,7 @@ export function useExternalAgentWizard({
   onSaved,
 }: ExternalAgentWizardProps) {
   const form = useExternalForm(initialAgent, projects);
+  const routingMetadata = useRoutingMetadata(initialAgent);
   const [step, setStep] = useState(0);
   const [syntheticMode, setSyntheticMode] = useState(false);
   const [extraArgsInput, setExtraArgsInput] = useState("");
@@ -204,7 +206,7 @@ export function useExternalAgentWizard({
     setSaving(true);
     setError(null);
     try {
-      const saved = await saveAgent(buildExternalSaveInput(form, enabled));
+      const saved = await saveAgent({ ...buildExternalSaveInput(form, enabled), ...routingMetadata.metadata });
       await onSaved(saved);
     } catch (e) {
       setError(String(e));
@@ -214,6 +216,7 @@ export function useExternalAgentWizard({
   }
 
   return {
+    routingMetadata,
     ...form,
     setWorkspaceAccess: (mode: typeof form.workspaceAccess) => {
       form.setWorkspaceAccess(mode);

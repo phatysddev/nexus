@@ -550,7 +550,18 @@ pub async fn sync_brain_index(
     config: &NexusConfig,
     watcher_running: bool,
 ) -> Result<BrainIndexSyncReport, NexusError> {
-    sync_brain_index_inner(brain, db, router, config, watcher_running, false).await
+    sync_brain_index_with_privacy(brain, db, router, config, watcher_running, false).await
+}
+
+pub(crate) async fn sync_brain_index_with_privacy(
+    brain: &Brain,
+    db: &Arc<Mutex<Database>>,
+    router: &Router,
+    config: &NexusConfig,
+    watcher_running: bool,
+    local_only: bool,
+) -> Result<BrainIndexSyncReport, NexusError> {
+    sync_brain_index_inner(brain, db, router, config, watcher_running, false, local_only).await
 }
 
 /// Drops derived vector state and performs a full clean re-index of all brain files.
@@ -561,7 +572,7 @@ pub async fn reindex_all_brain(
     config: &NexusConfig,
     watcher_running: bool,
 ) -> Result<BrainIndexSyncReport, NexusError> {
-    sync_brain_index_inner(brain, db, router, config, watcher_running, true).await
+    sync_brain_index_inner(brain, db, router, config, watcher_running, true, false).await
 }
 
 async fn sync_brain_index_inner(
@@ -571,6 +582,7 @@ async fn sync_brain_index_inner(
     config: &NexusConfig,
     watcher_running: bool,
     force_rebuild: bool,
+    local_only: bool,
 ) -> Result<BrainIndexSyncReport, NexusError> {
     let disk_files = collect_disk_brain_files(brain)?;
     let files_scanned = disk_files.len();
@@ -684,7 +696,7 @@ async fn sync_brain_index_inner(
         for chunk in raw_chunks {
             let embedding = if embeddings_enabled {
                 match router
-                    .embed_text(&chunk.content, observed_model.as_deref(), false)
+                    .embed_text(&chunk.content, observed_model.as_deref(), local_only)
                     .await
                 {
                     Ok(Some(out)) => {
@@ -758,7 +770,7 @@ async fn sync_brain_index_inner(
             let mut file_dim = None;
             for chunk in raw_chunks {
                 let embedding = match router
-                    .embed_text(&chunk.content, observed_model.as_deref(), false)
+                    .embed_text(&chunk.content, observed_model.as_deref(), local_only)
                     .await
                 {
                     Ok(Some(out)) => {

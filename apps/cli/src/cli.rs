@@ -209,6 +209,12 @@ pub struct ChatArgs {
     /// Optional agent ID (e.g. my-subscription, pixel-gen-style)
     #[arg(long)]
     pub agent: Option<String>,
+    /// Skip automatic routing when no agent is specified
+    #[arg(long)]
+    pub no_auto_route: bool,
+    /// Registered project for an External Agent
+    #[arg(long)]
+    pub project: Option<String>,
     /// Optional explicit model override (`provider/model`)
     #[arg(long)]
     pub model: Option<String>,
@@ -260,6 +266,17 @@ pub struct AgentsArgs {
 pub enum AgentsCommand {
     /// List configured Native, External, and Generative agents
     List,
+    /// Reconcile agent routing metadata and fill missing vectors
+    Reindex {
+        #[arg(long)]
+        local_only: bool,
+    },
+    /// Preview candidate retrieval and decision scores without running an agent
+    Route {
+        prompt: String,
+        #[arg(long)]
+        local_only: bool,
+    },
     /// Detect installed external agent CLIs (codex, claude, antigravity)
     Detect {
         /// Show detailed pre-flight diagnostics (binary path, permissions, latency, remediation hints)

@@ -3,6 +3,7 @@ import { BookOpen, ChevronRight, Wrench } from "lucide-react";
 import { formatUsd } from "../../../lib/format";
 import { type BrainMatchMode } from "../../../types";
 import { type UiMessage } from "../chat";
+import { RoutingScores } from "./RoutingDetails";
 
 const MATCH_MODE_LABEL: Record<BrainMatchMode, string> = {
   hybrid: "Hybrid",
@@ -47,6 +48,7 @@ export function ExecutionSummary({
       </summary>
 
       <div className="mt-2.5 space-y-3 rounded-lg border border-border-subtle bg-canvas p-3">
+        {msg.routingDecision && <RoutingScores decision={msg.routingDecision} />}
         {/* Model Pipeline, Tier, Tokens & Cost */}
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
           <div>

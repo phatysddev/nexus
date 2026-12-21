@@ -7,7 +7,7 @@ impl ChatProvider for OpenAi<'_> {
         model: &ModelRef,
         messages: &[ChatMessage],
     ) -> Result<(String, Usage), RouterError> {
-        self.0.openai_chat(model, messages).await
+        self.0.openai_chat(model, messages, None).await
     }
 }
 impl Router {
@@ -17,12 +17,19 @@ impl Router {
         Ok(("authorization", format!("Bearer {}", self.key("openai")?)))
     }
 
-    async fn openai_chat(
+    pub(super) async fn openai_chat(
         &self,
         model: &ModelRef,
         messages: &[ChatMessage],
+        schema: Option<&Value>,
     ) -> Result<(String, Usage), RouterError> {
-        let body = json!({ "model": model.model, "messages": messages });
+        let mut body = json!({ "model": model.model, "messages": messages });
+        if let Some(schema) = schema {
+            body["response_format"] = json!({
+                "type": "json_schema",
+                "json_schema": {"name": "agent_routing", "strict": true, "schema": schema}
+            });
+        }
         let url = format!("{}/chat/completions", self.base_url("openai")?);
         let v = self
             .post_json(model, url, self.openai_auth()?, &body)

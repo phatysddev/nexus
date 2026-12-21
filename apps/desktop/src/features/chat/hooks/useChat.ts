@@ -1,15 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChatMessage, VariantArtifactOutput } from "../../../types";
+import type { RoutingDecision } from "../../../types/chat";
 import {
   generateAssetVariants,
   isTauriRuntime,
   listOllamaModels,
   pickSavePath,
-  planAndDispatchGoal,
-  runAgent,
-  runGenerativeAgent,
   saveArtifactAs,
   sendChat,
+  subscribe,
 } from "../api";
 import {
   type AttachedImage,
@@ -46,6 +45,8 @@ export function useChat({
   const [ollamaModelIds, setOllamaModelIds] = useState<string[]>([]);
   const [attachedImages, setAttachedImages] = useState<AttachedImage[]>([]);
   const [sending, setSending] = useState(false);
+  const [autoRoute, setAutoRoute] = useState(true);
+  const [pendingRoute, setPendingRoute] = useState<RoutingDecision | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { copiedId, previewImage, setPreviewImage, handleCopyPath, handleReveal } =
     useArtifacts(setError);
@@ -78,7 +79,14 @@ export function useChat({
     endRef.current?.scrollIntoView({
       behavior: document.documentElement.dataset.reduceMotion === "true" ? "auto" : "smooth",
     });
-  }, [messages.length, sending]);
+  }, [messages.length, sending, pendingRoute]);
+
+  useEffect(() => {
+    if (!inTauri) return;
+    return subscribe("chat:agent_routed", (event) => {
+      if (event.conversationId === conversationId) setPendingRoute(event.routingDecision);
+    });
+  }, [inTauri, conversationId]);
 
   useEffect(() => {
     if (initialDraft) {
@@ -227,7 +235,7 @@ export function useChat({
     }
   }
 
-  async function submitPrompt(rawPrompt: string) {
+  async function submitPrompt(rawPrompt: string, options?: { general?: boolean; agent?: string; projectId?: string }) {
     const prompt = rawPrompt.trim();
     if (!prompt || sending) return;
 
@@ -236,34 +244,18 @@ export function useChat({
       return;
     }
 
-    const lowerPrompt = prompt.toLowerCase();
-    const matchedProject = projects.find(
-      (p) =>
-        lowerPrompt.includes(p.name.toLowerCase()) ||
-        lowerPrompt.includes(p.id.toLowerCase()),
-    );
-    const isSecurityGoal =
-      lowerPrompt.startsWith("/fix ") ||
-      activeAgent?.archetype === "external" ||
-      ((lowerPrompt.includes("security audit") || lowerPrompt.includes("audit")) &&
-        (Boolean(matchedProject) || lowerPrompt.includes("google sheets")));
-    // Goal dispatch creates durable task records and has no temporary mode.
-    if (temporaryChat && isSecurityGoal) {
-      setError("Task dispatch is unavailable in Temporary Chat because tasks are saved. Turn off Temporary Chat to continue.");
-      return;
-    }
-
-    const currentAttachments = attachedImages;
+    const currentAttachments = options ? [] : attachedImages;
+    const agentName = options?.general ? undefined : options?.agent ?? activeAgent?.name;
     setError(null);
     setDraft("");
-    setAttachedImages([]);
+    if (!options) setAttachedImages([]);
 
     const userMsg: UiMessage = {
       id: newId(),
       createdAt: Date.now(),
       role: "user",
       content: prompt,
-      agent: activeAgent?.name,
+      agent: agentName,
     };
     const priorHistory: ChatMessage[] = messages.map((m) => ({
       role: m.role,
@@ -271,42 +263,11 @@ export function useChat({
     }));
 
     setMessages((prev) => [...prev, userMsg]);
+    setPendingRoute(null);
     setSending(true);
 
     try {
-      if (isSecurityGoal) {
-        const res = await planAndDispatchGoal({
-          goalPrompt: prompt,
-          projectId: activeAgent?.projectId ?? matchedProject?.id ?? null,
-          priority: "high",
-        });
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: newId(),
-            createdAt: Date.now(),
-            role: "assistant",
-            sourcePrompt: prompt,
-            agent: res.task.assignedAgentId ?? "nexus-orchestrator",
-            content: res.markdownSummary,
-            model: res.plan.modelUsed,
-            tier: "planning",
-            brainSources: res.plan.brainSources,
-            artifactPath: res.artifactPath,
-            statusMessage:
-              res.pendingApproval
-                ? res.pendingApproval.serverId === "worktree" ? "Code changes awaiting approval" : "Google Sheets export awaiting approval"
-                : `${res.findings.length} findings synthesized`,
-            pendingApprovals: res.pendingApproval ? [res.pendingApproval] : [],
-            goalResult: res,
-          },
-        ]);
-      } else if (
-        currentAttachments.length > 0 ||
-        (activeAgent &&
-          (activeAgent.outputType === "Asset Variants" ||
-            activeAgent.outputType === "asset_variants"))
-      ) {
+      if (currentAttachments.length > 0) {
         const res = await generateAssetVariants({
           conversationId,
           agentName: activeAgent?.name,
@@ -342,83 +303,18 @@ export function useChat({
             pendingApprovals: res.pendingApprovals,
           },
         ]);
-      } else if (
-        activeAgent &&
-        (activeAgent.archetype === "generative" || Boolean(activeAgent.imageModel))
-      ) {
-        const res = await runGenerativeAgent({
-          conversationId,
-          agentName: activeAgent.name,
-          prompt,
-          history: priorHistory,
-          temporary: temporaryChat,
-          localOnly: localOnlyActive,
-        });
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: newId(),
-            createdAt: Date.now(),
-            role: "assistant",
-            sourcePrompt: prompt,
-            agent: res.agent,
-            content: res.content,
-            model: res.model,
-            tier: res.tier,
-            imageModel: res.imageModel,
-            enhancedPrompt: res.enhancedPrompt,
-            imageDataUrl: res.imageDataUrl,
-            artifactPath: res.artifactPath,
-            brainSources: res.brainSources,
-            brainCitations: res.brainCitations,
-            inputTokens: res.inputTokens,
-            cachedTokens: res.cachedTokens,
-            outputTokens: res.outputTokens,
-            costUsd: res.costUsd,
-            fellBack: res.fellBack,
-          },
-        ]);
-      } else if (activeAgent) {
-        const res = await runAgent({
-          conversationId,
-          agentName: activeAgent.name,
-          prompt,
-          history: priorHistory,
-          temporary: temporaryChat,
-          localOnly: localOnlyActive,
-        });
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: newId(),
-            createdAt: Date.now(),
-            role: "assistant",
-            sourcePrompt: prompt,
-            agent: res.agent,
-            content: res.content,
-            model: res.model,
-            tier: res.tier,
-            brainSources: res.brainSources,
-            brainCitations: res.brainCitations,
-            inputTokens: res.inputTokens,
-            cachedTokens: res.cachedTokens,
-            outputTokens: res.outputTokens,
-            costUsd: res.costUsd,
-            fellBack: res.fellBack,
-            statusMessage: res.statusMessage,
-            toolCalls: res.toolCalls,
-            citations: res.citations,
-            pendingApprovals: res.pendingApprovals,
-          },
-        ]);
       } else {
         const res = await sendChat({
           conversationId,
           messages: [...priorHistory, { role: "user", content: prompt }],
-          model: selectedModel || undefined,
+          model: !agentName ? selectedModel || undefined : undefined,
           temporary: temporaryChat,
           localOnly: localOnlyActive,
+          autoRoute: !options?.general && autoRoute,
+          agentName,
+          projectId: options?.projectId,
         });
+        const { agentRun, variantsRun, goalResult } = res;
         setMessages((prev) => [
           ...prev,
           {
@@ -426,9 +322,17 @@ export function useChat({
             createdAt: Date.now(),
             role: "assistant",
             sourcePrompt: prompt,
+            agent: res.routingDecision?.selectedAgentId ?? undefined,
+            routingDecision: res.routingDecision ?? undefined,
+            needsProject: res.needsProject,
             content: res.content,
-            model: res.model,
-            tier: res.tier,
+            model: res.model || goalResult?.plan.modelUsed,
+            tier: res.tier || (goalResult ? "planning" : undefined),
+            imageModel: agentRun?.imageModel ?? variantsRun?.model,
+            enhancedPrompt: agentRun?.enhancedPrompt ?? variantsRun?.promptUsed,
+            imageDataUrl: agentRun?.imageDataUrl,
+            artifactPath: agentRun?.artifactPath ?? goalResult?.artifactPath,
+            variants: variantsRun?.variants,
             brainSources: res.brainSources,
             brainCitations: res.brainCitations,
             inputTokens: res.inputTokens,
@@ -436,6 +340,12 @@ export function useChat({
             outputTokens: res.outputTokens,
             costUsd: res.costUsd,
             fellBack: res.fellBack,
+            statusMessage: agentRun?.statusMessage ?? variantsRun?.statusMessage,
+            toolCalls: agentRun?.toolCalls,
+            citations: agentRun?.citations,
+            pendingApprovals: agentRun?.pendingApprovals ?? variantsRun?.pendingApprovals ??
+              (goalResult?.pendingApproval ? [goalResult.pendingApproval] : []),
+            goalResult: goalResult ?? undefined,
           },
         ]);
       }
@@ -443,6 +353,7 @@ export function useChat({
     } catch (e) {
       setError(String(e));
     } finally {
+      setPendingRoute(null);
       setSending(false);
     }
   }
@@ -516,6 +427,7 @@ export function useChat({
     error, copiedId, setPreviewImage, previewImage,
     endRef, activeAgent, enabledAgents, headerImageModel,
     modelChoices, submitPrompt, handleKeyDown,
+    autoRoute, setAutoRoute, pendingRoute, projects,
     threads, conversationId, handleSwitchThread, handleToggleTemporary,
     handleNewChat, handleReveal, handleCopyPath,
   };

@@ -11,6 +11,7 @@ import {
   type ToolCallTrace,
   type VariantArtifactOutput,
 } from "../../types";
+import type { RoutingDecision } from "../../types/chat";
 
 export interface AttachedImage {
   id: string;
@@ -45,6 +46,8 @@ export interface UiMessage {
   citations?: SourceCitation[];
   pendingApprovals?: ApprovalRecord[];
   goalResult?: GoalDispatchResult;
+  routingDecision?: RoutingDecision;
+  needsProject?: boolean;
 }
 
 export function formatAgentDisplayName(slug: string): string {

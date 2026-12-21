@@ -383,14 +383,22 @@ impl NexusRuntime {
         &self,
         input: GenerateVariantsInput,
     ) -> Result<GenerateVariantsOutput, crate::NexusError> {
-        self.generate_variants(input, None).await
+        self.generate_asset_variants_with_fence(input, self.stop_controller.fence()).await
+    }
+
+    pub(super) async fn generate_asset_variants_with_fence(
+        &self, input: GenerateVariantsInput, fence: crate::governance::limits::StopFence,
+    ) -> Result<GenerateVariantsOutput, crate::NexusError> {
+        self.generate_variants(input, None, fence).await
     }
 
     async fn generate_variants(
         &self,
         input: GenerateVariantsInput,
         authorization: Option<ImageTransferCapability>,
+        stop_fence: crate::governance::limits::StopFence,
     ) -> Result<GenerateVariantsOutput, crate::NexusError> {
+        self.stop_controller.check_generation(stop_fence.generation)?;
         let prompt_trimmed = input.prompt.trim().to_string();
         if prompt_trimmed.is_empty() {
             return Err("Prompt cannot be empty.".into());
@@ -516,6 +524,7 @@ impl NexusRuntime {
                         any_exif_stripped,
                         &prepared,
                         &input,
+                        stop_fence.generation,
                     )?;
                     return Ok(GenerateVariantsOutput {
                         run_id,
@@ -560,9 +569,9 @@ impl NexusRuntime {
             background: false,
             local_only,
         };
+        self.stop_controller.check_generation(stop_fence.generation)?;
         let variant_res = if private_transfer {
             let mut scope_dispatched = false;
-            let stop_fence = self.stop_controller.fence();
             router
                 .generate_private_image_variants(&model, request, |references| {
                     let blocked = |message: &str| RouterError::ImageTransferBlocked(message.into());
@@ -649,6 +658,7 @@ impl NexusRuntime {
         } else {
             router.generate_image_variants(request).await?
         };
+        self.stop_controller.check_generation(stop_fence.generation)?;
 
         let subdir = agent
             .as_ref()
@@ -847,7 +857,9 @@ impl NexusRuntime {
         exif_stripped: bool,
         prepared: &[PreparedReference],
         input: &GenerateVariantsInput,
+        stop_generation: u64,
     ) -> Result<ApprovalRecord, crate::NexusError> {
+        self.stop_controller.check_generation(stop_generation)?;
         let private_images: Vec<&PreparedReference> = prepared
             .iter()
             .filter(|r| r.privacy_tier == ReferencePrivacyTier::Private)
@@ -921,7 +933,7 @@ impl NexusRuntime {
                     target_key: image_scope_target(model_spec, base_url),
                     project_id: project_id.map(str::to_string),
                 },
-                self.stop_controller.current_generation(),
+                stop_generation,
             )?;
             let _ = record_activity(
                 &db,
@@ -1011,10 +1023,10 @@ impl NexusRuntime {
                         destination: claim.record.destination.clone(),
                         reference_hashes: args.reference_hashes,
                         base_url: args.base_url,
-                        stop_generation: stop_fence.token,
+                        stop_generation: stop_fence.token.clone(),
                         expected_generation: claim.stop_generation,
                     };
-                    self.generate_variants(args.input, Some(capability))
+                    self.generate_variants(args.input, Some(capability), stop_fence)
                         .await
                         .map(Some)
                 }

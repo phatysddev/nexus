@@ -37,11 +37,14 @@
       "$ref": "#/$defs/ChatConfig",
       "default": {
         "autoRouting": {
+          "decisionModel": null,
+          "decisionProvider": null,
+          "decisionThreshold": 0.6499999761581421,
           "enabled": true,
-          "highConfidenceThreshold": 0.6200000047683716,
-          "lowConfidenceThreshold": 0.25,
+          "localFallbackMode": "ollama_then_general",
           "minMargin": 0.15000000596046448,
-          "useTriageModel": true
+          "timeoutMs": 5000,
+          "topK": 8
         }
       }
     },
@@ -313,28 +316,55 @@
     "AutoRoutingConfig": {
       "type": "object",
       "properties": {
+        "decisionModel": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "decisionProvider": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "decisionThreshold": {
+          "type": "number",
+          "format": "float",
+          "default": 0.6499999761581421,
+          "maximum": 1.0,
+          "minimum": 0.1
+        },
         "enabled": {
           "type": "boolean",
           "default": true
         },
-        "highConfidenceThreshold": {
-          "type": "number",
-          "format": "float",
-          "default": 0.6200000047683716
-        },
-        "lowConfidenceThreshold": {
-          "type": "number",
-          "format": "float",
-          "default": 0.25
+        "localFallbackMode": {
+          "$ref": "#/$defs/LocalRoutingFallback",
+          "default": "ollama_then_general"
         },
         "minMargin": {
           "type": "number",
           "format": "float",
-          "default": 0.15000000596046448
+          "default": 0.15000000596046448,
+          "maximum": 1.0,
+          "minimum": 0.0
         },
-        "useTriageModel": {
-          "type": "boolean",
-          "default": true
+        "timeoutMs": {
+          "type": "integer",
+          "format": "uint64",
+          "default": 5000,
+          "maximum": 30000,
+          "minimum": 500
+        },
+        "topK": {
+          "type": "integer",
+          "format": "uint",
+          "default": 8,
+          "maximum": 20,
+          "minimum": 1
         }
       },
       "additionalProperties": false
@@ -424,11 +454,14 @@
         "autoRouting": {
           "$ref": "#/$defs/AutoRoutingConfig",
           "default": {
+            "decisionModel": null,
+            "decisionProvider": null,
+            "decisionThreshold": 0.6499999761581421,
             "enabled": true,
-            "highConfidenceThreshold": 0.6200000047683716,
-            "lowConfidenceThreshold": 0.25,
+            "localFallbackMode": "ollama_then_general",
             "minMargin": 0.15000000596046448,
-            "useTriageModel": true
+            "timeoutMs": 5000,
+            "topK": 8
           }
         }
       },
@@ -572,6 +605,14 @@
         }
       },
       "additionalProperties": false
+    },
+    "LocalRoutingFallback": {
+      "type": "string",
+      "enum": [
+        "ollama_then_general",
+        "vector_threshold",
+        "general_only"
+      ]
     },
     "McpServerConfig": {
       "description": "Configuration for a single MCP server (`mcpServers.<id>` in `config.jsonc`).",

@@ -20,6 +20,7 @@ import {
   DEFAULT_SYSTEM_PROMPT,
   aspectRatioToSize,
 } from "../generative";
+import { useRoutingMetadata } from "./useRoutingMetadata";
 
 export function useGenerativeAgentWizard({
   initialAgent,
@@ -29,6 +30,7 @@ export function useGenerativeAgentWizard({
   onAfterTest,
 }: GenerativeAgentWizardProps) {
   const isEditing = Boolean(initialAgent);
+  const routingMetadata = useRoutingMetadata(initialAgent);
   const [step, setStep] = useState(0);
 
   // Step 1: Identity
@@ -49,7 +51,7 @@ export function useGenerativeAgentWizard({
       : "sprites, character-art, palette-lock, transparent-bg",
   );
   const [routingExample, setRoutingExample] = useState(
-    initialAgent?.routingExamples[0] ??
+    initialAgent?.routingExamples.join("\n") ??
       "Create a Pixel Art mage character for my game",
   );
 
@@ -275,6 +277,7 @@ export function useGenerativeAgentWizard({
     try {
       const parsedImagesPerRun = Number.parseInt(imagesPerRun, 10);
       const saved = await saveAgent({
+        ...routingMetadata.metadata,
         name: normalizedSlug,
         description: description.trim(),
         archetype: "generative",
@@ -295,7 +298,7 @@ export function useGenerativeAgentWizard({
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean),
-        routingExamples: routingExample.trim() ? [routingExample.trim()] : [],
+        routingExamples: routingExample.split("\n").map((line) => line.trim()).filter(Boolean),
         aspectRatio: aspectRatio.trim() || null,
         outputFormat: outputFormat.trim() || null,
         background: backgroundMode.trim() || null,
@@ -326,6 +329,7 @@ export function useGenerativeAgentWizard({
     "w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-[13px] text-primary placeholder:text-muted focus:border-border-strong focus:outline-none";
 
   return {
+    routingMetadata,
     initialAgent, memories, onCancel, isEditing,
     step, setStep, name, setName,
     category, setCategory, description, setDescription,

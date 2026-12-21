@@ -8,6 +8,7 @@ import { ExecutionSummary } from "./ExecutionSummary";
 import { GoalExecutionCard } from "./GoalExecutionCard";
 import { ImageArtifactCard } from "./ImageArtifactCard";
 import { MarkdownMessage } from "./MarkdownMessage";
+import { RoutingBanner } from "./RoutingDetails";
 import { TimelineTime } from "./TimelineTime";
 
 export function MessageStream({ model, runtimeOnline }: { model: ChatModel; runtimeOnline: boolean }) {
@@ -45,7 +46,14 @@ export function MessageStream({ model, runtimeOnline }: { model: ChatModel; runt
               <div key={msg.id} className="space-y-2.5">
                 {showTime && <TimelineTime timestamp={msg.createdAt!} />}
                 {/* Agent Routing Banner */}
-                {(msg.agent || msg.model) && (
+                {msg.routingDecision && (
+                  <RoutingBanner decision={msg.routingDecision}
+                    onGeneral={!sending && msg.sourcePrompt &&
+                      ["decision_model", "local_vector"].includes(msg.routingDecision.source)
+                      ? () => void model.submitPrompt(msg.sourcePrompt ?? "", { general: true })
+                      : undefined} />
+                )}
+                {!msg.routingDecision && (msg.agent || msg.model) && (
                   <div className="inline-flex flex-wrap items-center gap-2 px-1 text-[11px] text-muted">
                     <Sparkles className="h-3 w-3 text-mint" strokeWidth={1.75} />
                     <span>
@@ -86,6 +94,19 @@ export function MessageStream({ model, runtimeOnline }: { model: ChatModel; runt
                 {/* Assistant Body */}
                 <div className="px-1 py-2 text-[13px] leading-relaxed text-primary">
                   <MarkdownMessage content={msg.content} />
+                  {msg.needsProject && model.projects.length > 0 && (
+                    <label className="mt-2 block text-xs text-secondary">
+                      Project workspace
+                      <select value="" disabled={sending}
+                        className="ml-2 rounded-lg border border-border-subtle bg-surface px-2 py-1 text-primary"
+                        onChange={(event) => void model.submitPrompt(msg.sourcePrompt ?? "", {
+                          agent: msg.agent, projectId: event.target.value,
+                        })}>
+                        <option value="" disabled>Choose a project</option>
+                        {model.projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+                      </select>
+                    </label>
+                  )}
 
                   {/* Multi-Agent Goal Execution Plan Card */}
                   <GoalExecutionCard model={model} msg={msg} />
@@ -106,7 +127,10 @@ export function MessageStream({ model, runtimeOnline }: { model: ChatModel; runt
             );
           })}
 
-        {sending && (
+        {sending && model.pendingRoute?.selectedAgentId && (
+          <RoutingBanner decision={model.pendingRoute} running />
+        )}
+        {sending && !model.pendingRoute?.selectedAgentId && (
           <div className="inline-flex items-center gap-2 px-1 py-2 text-xs text-secondary">
             <span className="h-2 w-2 animate-pulse rounded-full bg-mint" />
             <span>
@@ -114,7 +138,7 @@ export function MessageStream({ model, runtimeOnline }: { model: ChatModel; runt
                 ? `Running @${activeAgent?.name} via ${headerImageModel}…`
                 : activeAgent
                     ? `${formatAgentDisplayName(activeAgent.name)} agent selected · Processing request…`
-                    : "Routing request…"}
+                    : model.pendingRoute ? "Preparing general reply…" : "Routing request…"}
             </span>
           </div>
         )}

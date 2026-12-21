@@ -18,12 +18,13 @@ impl NexusRuntime {
         agent: &str,
         failed: bool,
     ) -> Result<(), NexusError> {
+        let generation = self.stop_controller.current_generation();
         let tree = self
             .list_worktrees()?
             .into_iter()
             .find(|t| t.run_id == run && t.status == "active")
             .ok_or("Managed worktree unavailable")?;
-        self.finish_worktree(&tree.manager, run, agent, &tree.project_id, failed)
+        self.finish_worktree(&tree.manager, run, agent, &tree.project_id, failed, generation)
             .await?;
         Ok(())
     }

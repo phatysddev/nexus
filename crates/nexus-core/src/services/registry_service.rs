@@ -94,6 +94,10 @@ pub struct AgentSummary {
     pub output_type: Option<String>,
     pub capabilities: Vec<String>,
     pub routing_examples: Vec<String>,
+    pub routing_tags: Vec<String>,
+    pub anti_routing_examples: Vec<String>,
+    pub auto_route_enabled: bool,
+    pub routing_vector_ready: bool,
     pub aspect_ratio: Option<String>,
     pub output_format: Option<String>,
     pub preferred_currency: Option<String>,
@@ -175,6 +179,10 @@ impl AgentSummary {
             output_type: a.meta.output_type.clone(),
             capabilities: a.meta.capabilities.clone(),
             routing_examples: a.meta.routing_examples.clone(),
+            routing_tags: a.meta.routing_tags.clone(),
+            anti_routing_examples: a.meta.anti_routing_examples.clone(),
+            auto_route_enabled: a.meta.auto_route_enabled,
+            routing_vector_ready: false,
             aspect_ratio: a.meta.aspect_ratio.clone(),
             output_format: a.meta.output_format.clone(),
             preferred_currency: a.meta.preferred_currency.clone(),
@@ -236,8 +244,10 @@ pub struct SaveAgentInput {
     pub output_type: Option<String>,
     #[serde(default)]
     pub capabilities: Vec<String>,
-    #[serde(default)]
-    pub routing_examples: Vec<String>,
+    pub routing_examples: Option<Vec<String>>,
+    pub routing_tags: Option<Vec<String>>,
+    pub anti_routing_examples: Option<Vec<String>>,
+    pub auto_route_enabled: Option<bool>,
     pub aspect_ratio: Option<String>,
     pub output_format: Option<String>,
     pub preferred_currency: Option<String>,
@@ -299,10 +309,14 @@ impl NexusRuntime {
         for err in errors {
             tracing::warn!(error = %crate::redact::redact(&err.to_string()), "skipped invalid agent file");
         }
-        Ok(reg
-            .list()
-            .map(|a| AgentSummary::from_agent(a, &self.config.config))
-            .collect())
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        reg.list()
+            .map(|a| {
+                let mut summary = AgentSummary::from_agent(a, &self.config.config);
+                summary.routing_vector_ready = crate::storage::agent_index::vector_ready(&db, a)?;
+                Ok(summary)
+            })
+            .collect()
     }
 
     pub fn save_agent(&self, input: SaveAgentInput) -> Result<AgentSummary, crate::NexusError> {
@@ -324,6 +338,8 @@ impl NexusRuntime {
 
         let is_external = archetype == Some(AgentArchetype::External) || input.adapter.is_some();
         let name = input.name.trim().to_string();
+        let (registry, _) = AgentRegistry::load_dir(&self.paths().agents_dir())?;
+        let previous = registry.get(&name).ok().map(|a| &a.meta);
         let agent = Agent {
             name: name.clone(),
             meta: AgentFrontmatter {
@@ -344,7 +360,25 @@ impl NexusRuntime {
                 category: clean_opt(input.category),
                 output_type: clean_opt(input.output_type),
                 capabilities: clean_vec(input.capabilities),
-                routing_examples: clean_vec(input.routing_examples),
+                routing_examples: input
+                    .routing_examples
+                    .map(clean_vec)
+                    .or_else(|| previous.map(|meta| meta.routing_examples.clone()))
+                    .unwrap_or_default(),
+                routing_tags: input
+                    .routing_tags
+                    .map(clean_vec)
+                    .or_else(|| previous.map(|meta| meta.routing_tags.clone()))
+                    .unwrap_or_default(),
+                anti_routing_examples: input
+                    .anti_routing_examples
+                    .map(clean_vec)
+                    .or_else(|| previous.map(|meta| meta.anti_routing_examples.clone()))
+                    .unwrap_or_default(),
+                auto_route_enabled: input
+                    .auto_route_enabled
+                    .or_else(|| previous.map(|meta| meta.auto_route_enabled))
+                    .unwrap_or(true),
                 aspect_ratio: clean_opt(input.aspect_ratio),
                 output_format: clean_opt(input.output_format),
                 preferred_currency: clean_opt(input.preferred_currency),
@@ -402,9 +436,13 @@ impl NexusRuntime {
         };
 
         let saved_path = AgentRegistry::save_agent(&self.config.paths.agents_dir(), &agent)?;
+        self.reconcile_agent_catalog()?;
         let raw = crate::storage::safe_fs::text(&self.config.paths.agents_dir(), &saved_path)?;
         let reloaded = crate::agents::parse_agent(&raw, &saved_path)?;
-        Ok(AgentSummary::from_agent(&reloaded, &self.config.config))
+        let mut summary = AgentSummary::from_agent(&reloaded, &self.config.config);
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        summary.routing_vector_ready = crate::storage::agent_index::vector_ready(&db, &reloaded)?;
+        Ok(summary)
     }
 
     pub fn list_memories(

@@ -49,12 +49,15 @@ impl NexusRuntime {
         agent: &str,
         project: &str,
         interrupted: bool,
+        stop_generation: u64,
     ) -> Result<Option<ApprovalRecord>> {
         let result = async {
             if interrupted {
                 return Ok(None);
             }
+            self.stop_controller.check_generation(stop_generation)?;
             let d = m.inspect_diff().await?;
+            self.stop_controller.check_generation(stop_generation)?;
             if d.files.is_empty() {
                 m.cleanup_worktree(true).await?;
                 self.db
@@ -70,7 +73,7 @@ impl NexusRuntime {
                 agent,
                 project,
                 &d,
-                self.stop_controller.current_generation(),
+                stop_generation,
             )?))
         }
         .await;

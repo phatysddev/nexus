@@ -34,6 +34,7 @@ import type {
 } from "../types/brain";
 import type {
   AgentRunOutput,
+  AutoRoutingSettings,
   ArtifactRecord,
   ChatInput,
   ChatOutput,
@@ -41,6 +42,7 @@ import type {
   GenerateVariantsOutput,
   RunAgentInput,
   RunGenerativeAgentInput,
+  RoutingDecision,
   UploadReferenceImageInput,
 } from "../types/chat";
 import type {
@@ -111,6 +113,7 @@ interface RuntimeEvents {
   "approval:resolved": ApprovalRecord;
   "activity:updated": null;
   "brain:index_updated": BrainIndexSyncReport;
+  "chat:agent_routed": { conversationId: string; routingDecision: RoutingDecision };
   "job:completed": JobRunRecord;
   "task:updated": TaskRecord;
   "task:log": TaskLogEvent;
@@ -146,6 +149,10 @@ interface Commands {
   reveal_artifact: Command<void, { path: string }>;
   list_agents: Command<AgentSummary[]>;
   save_agent: Command<AgentSummary, { input: SaveAgentInput }>;
+  preview_agent_route: Command<RoutingDecision, { prompt: string; localOnly?: boolean }>;
+  reindex_agent_routing: Command<{ documentsChanged: number; vectorsAdded: number }>;
+  get_auto_routing: Command<AutoRoutingSettings>;
+  update_auto_routing: Command<AutoRoutingSettings, { input: AutoRoutingSettings }>;
   upload_agent_reference_image: Command<
     ReferenceImageEntry,
     { input: UploadReferenceImageInput; selectionToken?: string | null }
@@ -364,6 +371,22 @@ export async function listAgents(): Promise<AgentSummary[]> {
 
 export async function saveAgent(input: SaveAgentInput): Promise<AgentSummary> {
   return invoke("save_agent", { input });
+}
+
+export function previewAgentRoute(prompt: string, localOnly?: boolean): Promise<RoutingDecision> {
+  return invoke("preview_agent_route", { prompt, localOnly });
+}
+
+export function reindexAgentRouting() {
+  return invoke("reindex_agent_routing");
+}
+
+export function getAutoRouting() {
+  return invoke("get_auto_routing");
+}
+
+export function updateAutoRouting(input: AutoRoutingSettings) {
+  return invoke("update_auto_routing", { input });
 }
 
 export async function uploadAgentReferenceImage(

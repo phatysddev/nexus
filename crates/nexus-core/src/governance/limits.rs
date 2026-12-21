@@ -297,13 +297,21 @@ fn terminate_pid(pid: u32) -> bool {
 }
 
 #[derive(Default)]
-pub struct StopSignal(AtomicBool);
+pub struct StopSignal {
+    stopped: AtomicBool,
+    cancellation: Option<CancellationToken>,
+}
 impl StopSignal {
+    pub(crate) fn from_fence(fence: &StopFence) -> Self {
+        Self { cancellation: Some(fence.token.clone()), ..Default::default() }
+    }
+
     pub fn stop(&self) {
-        self.0.store(true, Ordering::Release)
+        self.stopped.store(true, Ordering::Release)
     }
     pub fn stopped(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.stopped.load(Ordering::Acquire)
+            || self.cancellation.as_ref().is_some_and(CancellationToken::is_cancelled)
     }
 }
 /// Opt-in deadline for new callers. Legacy runs have no wall-clock cutoff.

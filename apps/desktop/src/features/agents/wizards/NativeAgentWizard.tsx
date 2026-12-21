@@ -2,6 +2,7 @@ import { Bot } from "lucide-react";
 import { Button, WizardLayout, WizardStepper } from "../../../components/ui";
 import { ConfigurationStep } from "../components/native/ConfigurationStep";
 import { IdentityStep } from "../components/native/IdentityStep";
+import { RoutingMetadataFields } from "../components/RoutingMetadataFields";
 import { PermissionSummary } from "../components/native/PermissionSummary";
 import { TestStep } from "../components/native/TestStep";
 import { ToolsStep } from "../components/native/ToolsStep";
@@ -49,7 +50,7 @@ export function NativeAgentWizard(props: NativeAgentWizardProps) {
         )}
 
         {step === 0 && (
-          <IdentityStep model={model} />
+          <><IdentityStep model={model} /><RoutingMetadataFields form={model.routingMetadata} /></>
         )}
 
         {step === 1 && (

@@ -13,6 +13,7 @@ use crate::scheduler::RuntimeEvent;
 use crate::storage::brain_index::{
     brain_root_has_markdown, get_brain_index_status, has_brain_index_entries, reindex_all_brain,
     search_brain as index_search_brain, search_brain_with_contents, sync_brain_index,
+    sync_brain_index_with_privacy,
 };
 use crate::storage::brain_watcher::BrainWatcherHandle;
 
@@ -192,13 +193,19 @@ impl NexusRuntime {
         Ok(())
     }
 
-    pub(super) async fn ensure_brain_indexed(&self) -> Result<(), crate::NexusError> {
+    async fn ensure_brain_indexed(&self, local_only: bool) -> Result<(), crate::NexusError> {
         let already_indexed = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
             has_brain_index_entries(&db)?
         };
         if !already_indexed && brain_root_has_markdown(self.brain.root()) {
-            let _ = self.sync_brain_index().await?;
+            let cfg = self.reload();
+            let router = self.router();
+            let running = self.brain_watcher_running.load(Ordering::Relaxed);
+            let report = sync_brain_index_with_privacy(
+                &self.brain, &self.db, &router, &cfg.config, running, local_only,
+            ).await?;
+            self.events.emit(RuntimeEvent::BrainIndexUpdated(&report));
         }
         Ok(())
     }
@@ -220,7 +227,7 @@ impl NexusRuntime {
 
         if cfg.config.memory.semantic_search_enabled
             && !query.trim().is_empty()
-            && self.ensure_brain_indexed().await.is_ok()
+            && self.ensure_brain_indexed(local_only).await.is_ok()
         {
             let router = self.router();
             match search_brain_with_contents(

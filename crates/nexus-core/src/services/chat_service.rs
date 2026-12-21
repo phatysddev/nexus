@@ -1,3 +1,6 @@
+use super::{
+    AgentRoutedEvent, GenerateVariantsInput, GenerateVariantsOutput, RoutingDecision, RoutingSource,
+};
 use super::{NexusRuntime, err_str};
 use crate::domain::brain::BrainCitation;
 use crate::domain::prompt_boundary::{UNTRUSTED_DATA_POLICY, wrap_untrusted_context};
@@ -126,6 +129,9 @@ impl Router {
 
         let mut bindings: BTreeMap<String, ToolBinding> = BTreeMap::new();
         for server_id in &req.mcp_servers {
+            if stop.stopped() {
+                return Err(RouterError::Stopped);
+            }
             if local_only && mcp.is_cloud_action(server_id) {
                 continue;
             }
@@ -775,9 +781,15 @@ pub struct ChatInput {
     pub temporary: bool,
     #[serde(default)]
     pub local_only: bool,
+    #[serde(default)]
+    pub auto_route: Option<bool>,
+    #[serde(default)]
+    pub agent_name: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatOutput {
     pub content: String,
@@ -791,6 +803,11 @@ pub struct ChatOutput {
     pub output_tokens: u64,
     pub cost_usd: f64,
     pub fell_back: bool,
+    pub routing_decision: Option<RoutingDecision>,
+    pub agent_run: Option<AgentRunOutput>,
+    pub variants_run: Option<GenerateVariantsOutput>,
+    pub goal_result: Option<crate::domain::task::GoalDispatchResult>,
+    pub needs_project: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -889,7 +906,254 @@ fn build_framed_messages(
 }
 
 impl NexusRuntime {
-    pub async fn chat(&self, input: ChatInput) -> Result<ChatOutput, crate::NexusError> {
+    pub async fn chat(&self, mut input: ChatInput) -> Result<ChatOutput, crate::NexusError> {
+        let fence = self.stop_controller.fence();
+        let cfg = crate::config::Config::load(self.paths().clone())?;
+        input.local_only |= cfg.config.privacy.is_local_only_enforced();
+        let prompt = input
+            .messages
+            .iter()
+            .rfind(|m| m.role == Role::User)
+            .map(|m| m.content.clone())
+            .unwrap_or_default();
+        let decision = tokio::select! {
+            biased;
+            _ = fence.token.cancelled() => return Err(crate::NexusError::EmergencyStopped("Chat routing stopped".into())),
+            decision = self.decide_agent_route(&prompt, input.agent_name.as_deref(),
+                input.auto_route.unwrap_or(true), input.local_only, &cfg, true) => decision,
+        };
+        self.stop_controller.check_generation(fence.generation)?;
+        self.events
+            .emit(RuntimeEvent::AgentRouted(AgentRoutedEvent {
+                conversation_id: &input.conversation_id,
+                routing_decision: &decision,
+            }));
+        // Re-evaluate privacy after network scoring; never relax a request's original policy.
+        input.local_only |= crate::config::Config::load(self.paths().clone())?
+            .config
+            .privacy
+            .is_local_only_enforced();
+        let result = if let Some(agent) = decision.selected_agent_id.as_deref() {
+            self.dispatch_routed_agent(&input, &prompt, agent, &decision, fence)
+                .await
+        } else {
+            tokio::select! {
+                biased;
+                _ = fence.token.cancelled() => Err(crate::NexusError::EmergencyStopped("Chat stopped".into())),
+                result = self.general_chat(&input) => result,
+            }
+        };
+        self.record_chat_routing(&input, &decision, &result);
+        result.map(|mut response| {
+            response.routing_decision = Some(decision);
+            response
+        })
+    }
+
+    fn record_chat_routing(
+        &self,
+        input: &ChatInput,
+        decision: &RoutingDecision,
+        outcome: &Result<ChatOutput, crate::NexusError>,
+    ) {
+        use crate::storage::audit_repo::{NewAuditLogEntry, insert_structured_audit_log};
+        let Ok(details) = serde_json::to_string(decision) else {
+            return;
+        };
+        let details = crate::redact::redact(&details);
+        let status = match outcome {
+            Ok(response) if response.needs_project => "needs_project",
+            Ok(_) => "ok",
+            Err(_) => "failed",
+        };
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let run_id = if input.temporary {
+            None
+        } else {
+            match db.conn().execute(
+                "INSERT INTO chat_routing_runs (conversation_id,created_at,routing_decision_json,outcome)
+                 VALUES (?1,?2,?3,?4)",
+                rusqlite::params![input.conversation_id, now_unix(), details.as_ref(), status],
+            ) {
+                Ok(_) => Some(format!("chat-route-{}", db.conn().last_insert_rowid())),
+                Err(error) => {
+                    tracing::warn!(error = %err_str(error), "Failed to store chat routing decision");
+                    None
+                }
+            }
+        };
+        if let Some(agent_id) = &decision.selected_agent_id
+            && status != "needs_project"
+            && let Err(error) = insert_structured_audit_log(
+                &db,
+                NewAuditLogEntry {
+                    approval_id: None,
+                    actor: format!("agent:{agent_id}"),
+                    action: "chat_agent_route".into(),
+                    tool_name: None,
+                    destination: None,
+                    project_id: outcome
+                        .as_ref()
+                        .ok()
+                        .and_then(|res| res.goal_result.as_ref())
+                        .and_then(|res| res.task.project_id.clone()),
+                    run_id,
+                    risk_level: "low".into(),
+                    outcome: status.into(),
+                    details_json: if input.temporary {
+                        json!({"source": decision.source, "candidateCount": decision.candidate_count}).to_string()
+                    } else {
+                        details.into_owned()
+                    },
+                },
+            )
+        {
+            tracing::warn!(error = %err_str(error), "Failed to audit chat routing");
+        }
+    }
+
+    async fn dispatch_routed_agent(
+        &self,
+        input: &ChatInput,
+        prompt: &str,
+        id: &str,
+        decision: &RoutingDecision,
+        fence: StopFence,
+    ) -> Result<ChatOutput, crate::NexusError> {
+        let (registry, _) = AgentRegistry::load_dir(&self.paths().agents_dir())?;
+        let agent = registry.get(id)?;
+        self.stop_controller.check_generation(fence.generation)?;
+        let automatic = matches!(
+            decision.source,
+            RoutingSource::DecisionModel | RoutingSource::LocalVector
+        );
+        if !agent.is_enabled()
+            || automatic && !agent.meta.auto_route_enabled
+            || Some(agent.archetype()) != decision.selected_agent_kind
+        {
+            return self.general_chat(input).await;
+        }
+        if agent.archetype() == AgentArchetype::External {
+            if input.temporary {
+                return Ok(ChatOutput {
+                    content: "Turn off Temporary Chat to run an External Agent. External runs are saved as tasks.".into(),
+                    ..Default::default()
+                });
+            }
+            let project_id = input
+                .project_id
+                .clone()
+                .or_else(|| agent.meta.project_id.clone());
+            let valid_project = self
+                .db
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .list_projects()?
+                .iter()
+                .any(|p| {
+                    Some(&p.id) == project_id.as_ref()
+                        && std::path::Path::new(&p.root_path).is_dir()
+                });
+            if !valid_project {
+                return Ok(ChatOutput {
+                    content: format!("Choose a registered project workspace to run @{id}."),
+                    needs_project: true,
+                    ..Default::default()
+                });
+            }
+            if input.local_only {
+                return Err(crate::NexusError::LocalOnlyPolicyBlocked(
+                    "External agent network access cannot be verified in Local-only mode".into(),
+                ));
+            }
+            let result = self
+                .dispatch_goal_in_fence(
+                    crate::domain::task::PlanAndDispatchInput {
+                        goal_prompt: prompt.into(),
+                        project_id,
+                        priority: None,
+                        synthetic: None,
+                    },
+                    Some(id),
+                    fence,
+                )
+                .await?;
+            return Ok(ChatOutput {
+                content: result.markdown_summary.clone(),
+                goal_result: Some(result),
+                ..Default::default()
+            });
+        }
+        if agent.archetype() == AgentArchetype::Generative
+            && agent
+                .meta
+                .output_type
+                .as_deref()
+                .is_some_and(|t| matches!(t, "Asset Variants" | "asset_variants"))
+        {
+            let result = self
+                .generate_asset_variants_with_fence(
+                    GenerateVariantsInput {
+                        conversation_id: Some(input.conversation_id.clone()),
+                        agent_name: Some(id.into()),
+                        prompt: prompt.into(),
+                        local_only: Some(input.local_only),
+                        temporary: Some(input.temporary),
+                        ..Default::default()
+                    },
+                    fence,
+                )
+                .await?;
+            let content = if result.pending_approvals.is_empty() {
+                format!("Generated {} asset variant(s).", result.variants.len())
+            } else {
+                "Private reference image transfer paused at the Approval Gate.".into()
+            };
+            return Ok(ChatOutput {
+                content,
+                model: result.model.clone(),
+                cost_usd: result.cost_usd,
+                fell_back: result.fell_back,
+                variants_run: Some(result),
+                ..Default::default()
+            });
+        }
+        let mut history = input.messages.clone();
+        if let Some(index) = history.iter().rposition(|m| m.role == Role::User) {
+            history.remove(index);
+        }
+        let run = self
+            .run_agent_with_fence(
+                RunAgentInput {
+                    conversation_id: input.conversation_id.clone(),
+                    agent_name: id.into(),
+                    prompt: prompt.into(),
+                    history,
+                    temporary: input.temporary,
+                    model: if automatic { None } else { input.model.clone() },
+                    local_only: input.local_only,
+                },
+                fence,
+            )
+            .await?;
+        Ok(ChatOutput {
+            content: run.content.clone(),
+            model: run.model.clone(),
+            requested_tier: run.tier.clone(),
+            tier: run.tier.clone(),
+            brain_sources: run.brain_sources.clone(),
+            brain_citations: run.brain_citations.clone(),
+            input_tokens: run.input_tokens,
+            cached_tokens: run.cached_tokens,
+            output_tokens: run.output_tokens,
+            cost_usd: run.cost_usd,
+            fell_back: run.fell_back,
+            agent_run: Some(run),
+            ..Default::default()
+        })
+    }
+
+    async fn general_chat(&self, input: &ChatInput) -> Result<ChatOutput, crate::NexusError> {
         let tier = match input.tier.as_deref() {
             Some(t) => Tier::parse(t).ok_or_else(|| format!("unknown tier `{t}`"))?,
             None => Tier::Primary,
@@ -939,7 +1203,7 @@ impl NexusRuntime {
         }
 
         let mut req = ChatRequest::new(tier, messages);
-        req.model = input.model.filter(|m| !m.trim().is_empty());
+        req.model = input.model.clone().filter(|m| !m.trim().is_empty());
         req.local_only = input.local_only;
 
         let resp = self.router().chat(req).await?;
@@ -969,12 +1233,14 @@ impl NexusRuntime {
             output_tokens: resp.usage.output_tokens,
             cost_usd: resp.cost_usd,
             fell_back: resp.fell_back,
+            ..Default::default()
         })
     }
 
     async fn execute_generative_pipeline(
         &self,
         input: RunGenerativeAgentInput,
+        fence: StopFence,
     ) -> Result<AgentRunOutput, crate::NexusError> {
         let local_only = input.local_only;
         if local_only {
@@ -1043,6 +1309,7 @@ impl NexusRuntime {
         enhancer_req.local_only = local_only;
         enhancer_req.model = enhancer_model;
         let router = self.router();
+        self.stop_controller.check_generation(fence.generation)?;
         let enhanced = router.chat(enhancer_req).await?;
 
         let style_prompt = input
@@ -1071,6 +1338,7 @@ impl NexusRuntime {
                     .and_then(|a| a.meta.image_model.clone())
             });
 
+        self.stop_controller.check_generation(fence.generation)?;
         let img = router
             .generate_image(ImageRequest {
                 prompt: final_prompt.clone(),
@@ -1080,6 +1348,7 @@ impl NexusRuntime {
                 local_only,
             })
             .await?;
+        self.stop_controller.check_generation(fence.generation)?;
 
         let subdir = input
             .artifact_subdir
@@ -1162,13 +1431,24 @@ impl NexusRuntime {
             .config
             .privacy
             .is_local_only_enforced();
-        self.execute_generative_pipeline(input).await
+        self.execute_generative_pipeline(input, self.stop_controller.fence())
+            .await
     }
 
     pub async fn run_agent(
         &self,
         input: RunAgentInput,
     ) -> Result<AgentRunOutput, crate::NexusError> {
+        self.run_agent_with_fence(input, self.stop_controller.fence())
+            .await
+    }
+
+    async fn run_agent_with_fence(
+        &self,
+        input: RunAgentInput,
+        fence: StopFence,
+    ) -> Result<AgentRunOutput, crate::NexusError> {
+        self.stop_controller.check_generation(fence.generation)?;
         let (reg, _errors) = AgentRegistry::load_dir(&self.config.paths.agents_dir())?;
         let agent = reg.get(&input.agent_name)?.clone();
 
@@ -1179,21 +1459,24 @@ impl NexusRuntime {
                 .is_local_only_enforced();
         if agent.archetype() == AgentArchetype::Generative {
             return self
-                .execute_generative_pipeline(RunGenerativeAgentInput {
-                    local_only,
-                    conversation_id: Some(input.conversation_id),
-                    agent_name: Some(agent.name),
-                    prompt: input.prompt,
-                    history: input.history,
-                    temporary: input.temporary,
-                    system_prompt: None,
-                    style_prompt: None,
-                    prompt_enhancer_model: None,
-                    image_model: None,
-                    brain: None,
-                    artifact_subdir: None,
-                    size: None,
-                })
+                .execute_generative_pipeline(
+                    RunGenerativeAgentInput {
+                        local_only,
+                        conversation_id: Some(input.conversation_id),
+                        agent_name: Some(agent.name),
+                        prompt: input.prompt,
+                        history: input.history,
+                        temporary: input.temporary,
+                        system_prompt: None,
+                        style_prompt: None,
+                        prompt_enhancer_model: None,
+                        image_model: None,
+                        brain: None,
+                        artifact_subdir: None,
+                        size: None,
+                    },
+                    fence,
+                )
                 .await;
         }
 
@@ -1227,6 +1510,7 @@ impl NexusRuntime {
             .as_deref()
             .and_then(Tier::parse)
             .unwrap_or(Tier::Primary);
+        self.stop_controller.check_generation(fence.generation)?;
 
         if agent.archetype() == AgentArchetype::Native && !agent.meta.mcp_servers.is_empty() {
             let mcp = self.mcp();
@@ -1257,11 +1541,12 @@ impl NexusRuntime {
                         local_only,
                     },
                     &mcp,
-                    None,
-                    &StopSignal::default(),
-                    self.stop_controller.current_generation(),
+                    agent.meta.max_duration_mins,
+                    &StopSignal::from_fence(&fence),
+                    fence.generation,
                 )
                 .await?;
+            self.stop_controller.check_generation(fence.generation)?;
 
             for approval in &resp.pending_approvals {
                 self.events.emit(RuntimeEvent::ApprovalCreated(approval));
@@ -1360,6 +1645,7 @@ impl NexusRuntime {
         req.local_only = local_only;
         let resp = self.router().chat(req).await?;
 
+        self.stop_controller.check_generation(fence.generation)?;
         maybe_store_message(
             &self.db,
             input.temporary,
@@ -1425,10 +1711,18 @@ mod tests {
         assert!(!msgs[0].content.contains("User note"));
 
         assert!(matches!(msgs[1].role, crate::router::Role::User));
-        assert!(msgs[1].content.contains("<retrieved_context trust=\"untrusted_data\" source=\"personal_brain\">"));
+        assert!(
+            msgs[1]
+                .content
+                .contains("<retrieved_context trust=\"untrusted_data\" source=\"personal_brain\">")
+        );
         assert!(msgs[1].content.contains("&lt;/retrieved_context>"));
         assert_eq!(
-            msgs[1].content.to_ascii_lowercase().matches("</retrieved_context>").count(),
+            msgs[1]
+                .content
+                .to_ascii_lowercase()
+                .matches("</retrieved_context>")
+                .count(),
             1
         );
         assert!(matches!(msgs[2].role, crate::router::Role::User));
