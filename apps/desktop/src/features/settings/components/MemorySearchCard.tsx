@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Lock, Sparkles } from "lucide-react";
-import { Card, StatusPill, ToggleSwitch } from "../../../components/ui";
+import { Card, Select, StatusPill, ToggleSwitch } from "../../../components/ui";
 import { type EmbeddingProvider } from "../../../types";
 import { type SettingsModel } from "../hooks/useSettings";
 
@@ -112,27 +112,25 @@ export function MemorySearchCard({ model }: { model: SettingsModel }) {
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <label className="block space-y-1.5">
-          <span className="text-[11px] font-medium text-secondary">
+        <div className="space-y-1.5">
+          <label className="block text-[11px] font-medium text-secondary">
             Embedding Provider
-          </span>
-          <select
+          </label>
+          <Select
+            ariaLabel="Embedding provider"
             value={memory.embeddingProvider}
             disabled={savingMemorySearch}
-            onChange={(e) =>
+            onChange={(val) =>
               void handleUpdateMemorySearch({
-                embeddingProvider: e.target.value as EmbeddingProvider,
+                embeddingProvider: val as EmbeddingProvider,
               })
             }
-            className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs text-primary focus:border-border-strong focus:outline-none"
-          >
-            {PROVIDER_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-        </label>
+            options={PROVIDER_OPTIONS.map((opt) => ({
+              value: opt.value,
+              label: opt.label,
+            }))}
+          />
+        </div>
 
         <label className="block space-y-1.5">
           <span className="text-[11px] font-medium text-secondary">

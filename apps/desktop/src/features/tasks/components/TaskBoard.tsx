@@ -1,5 +1,5 @@
 import { CheckCircle2, CheckSquare, Clock, Sparkles } from "lucide-react";
-import { EmptyState, SkeletonRows, StatusPill } from "../../../components/ui";
+import { EmptyState, Select, SkeletonRows, StatusPill } from "../../../components/ui";
 import { type TasksModel } from "../hooks/useTasks";
 import { BOARD_COLUMNS, priorityTone, STATUS_LABEL, statusTone } from "../tasks";
 import type { TaskRecord, TaskStatus } from "../../../types";
@@ -133,24 +133,24 @@ export function TaskBoard({ model }: { model: TasksModel }) {
                                 className="mt-2 flex items-center justify-between gap-1 border-t border-border-subtle pt-2"
                                 onClick={(e) => e.stopPropagation()}
                               >
-                                <select
-                                  aria-label={`Move ${task.title}`}
-                                  value={
-                                    task.status === "awaiting_approval"
-                                      ? "blocked"
-                                      : task.status
-                                  }
-                                  onChange={(e) =>
-                                    void handleMoveStatus(task.id, e.target.value as TaskStatus)
-                                  }
-                                  className="rounded border border-border-subtle bg-surface px-1.5 py-0.5 text-[10px] text-secondary focus:outline-none"
-                                >
-                                  {BOARD_COLUMNS.map((c) => (
-                                    <option key={c.id} value={c.id}>
-                                      {c.label}
-                                    </option>
-                                  ))}
-                                </select>
+                                <div className="min-w-0 flex-1">
+                                  <Select
+                                    ariaLabel={`Move ${task.title}`}
+                                    size="sm"
+                                    value={
+                                      task.status === "awaiting_approval"
+                                        ? "blocked"
+                                        : task.status
+                                    }
+                                    onChange={(val) =>
+                                      void handleMoveStatus(task.id, val as TaskStatus)
+                                    }
+                                    options={BOARD_COLUMNS.map((c) => ({
+                                      value: c.id,
+                                      label: c.label,
+                                    }))}
+                                  />
+                                </div>
                                 {task.status === "in_review" && (
                                   <button
                                     type="button"

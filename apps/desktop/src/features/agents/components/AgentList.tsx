@@ -1,5 +1,5 @@
 import { Bot, ImageIcon, Plus, RefreshCw, Search, Terminal } from "lucide-react";
-import { Button, EmptyState, StatusPill, Tabs } from "../../../components/ui";
+import { Button, EmptyState, Select, StatusPill, Tabs } from "../../../components/ui";
 import { type AgentArchetype } from "../../../types";
 import { TABS } from "../agents";
 import { type AgentsModel } from "../hooks/useAgents";
@@ -54,19 +54,19 @@ export function AgentList({ model }: { model: AgentsModel }) {
         <Tabs items={TABS} value={tab} onChange={setTab}>{(item) => item}</Tabs>
 
         <div className="flex items-center gap-2">
-          <select
-            aria-label="Filter by archetype"
+          <Select
+            ariaLabel="Filter by archetype"
+            size="sm"
+            className="w-32"
             value={typeFilter}
-            onChange={(e) =>
-              setTypeFilter(e.target.value as "all" | AgentArchetype)
-            }
-            className="rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5 text-xs text-secondary outline-none focus:border-border-strong"
-          >
-            <option value="all">All types</option>
-            <option value="generative">Generative</option>
-            <option value="native">Native</option>
-            <option value="external">External</option>
-          </select>
+            onChange={(val) => setTypeFilter(val as "all" | AgentArchetype)}
+            options={[
+              { value: "all", label: "All types" },
+              { value: "generative", label: "Generative" },
+              { value: "native", label: "Native" },
+              { value: "external", label: "External" },
+            ]}
+          />
 
           <div className="flex items-center gap-2 rounded-lg border border-border-subtle bg-surface px-3 py-1.5 focus-within:border-border-strong">
             <Search className="h-3.5 w-3.5 text-muted" strokeWidth={1.75} />

@@ -1,5 +1,5 @@
 import { Play, X } from "lucide-react";
-import { Button, Modal } from "../../../components/ui";
+import { Button, Checkbox, Modal, Select } from "../../../components/ui";
 import type { TaskPriority } from "../../../types";
 import { type TasksModel } from "../hooks/useTasks";
 
@@ -56,45 +56,39 @@ export function GoalModal({ model }: { model: TasksModel }) {
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            <div>
+            <div className="space-y-1.5">
               <label className="block font-medium text-secondary">Project</label>
-              <select
+              <Select
+                ariaLabel="Project"
                 value={projectId}
-                onChange={(e) => setProjectId(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs text-primary focus:border-border-strong focus:outline-none"
-              >
-                <option value="">Auto-detect from goal</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
+                onChange={setProjectId}
+                options={[
+                  { value: "", label: "Auto-detect from goal" },
+                  ...projects.map((p) => ({ value: p.id, label: p.name })),
+                ]}
+              />
             </div>
 
-            <div>
+            <div className="space-y-1.5">
               <label className="block font-medium text-secondary">Priority</label>
-              <select
+              <Select
+                ariaLabel="Priority"
                 value={priority}
-                onChange={(e) => setPriority(e.target.value as TaskPriority)}
-                className="mt-1.5 w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs text-primary focus:border-border-strong focus:outline-none"
-              >
-                <option value="high">High</option>
-                <option value="medium">Medium</option>
-                <option value="normal">Normal</option>
-              </select>
+                onChange={(val) => setPriority(val as TaskPriority)}
+                options={[
+                  { value: "high", label: "High", dot: "danger" },
+                  { value: "medium", label: "Medium", dot: "amber" },
+                  { value: "normal", label: "Normal", dot: "muted" },
+                ]}
+              />
             </div>
           </div>
 
-          <label className="flex items-center gap-2 text-secondary">
-            <input
-              type="checkbox"
-              checked={synthetic}
-              onChange={(e) => setSynthetic(e.target.checked)}
-              className="rounded border-border-strong bg-canvas"
-            />
-            <span>Run with synthetic External Agent fixtures (deterministic)</span>
-          </label>
+          <Checkbox
+            checked={synthetic}
+            onChange={setSynthetic}
+            label="Run with synthetic External Agent fixtures (deterministic)"
+          />
         </div>
 
         <div className="mt-5 flex justify-end gap-2 border-t border-border-subtle pt-4">

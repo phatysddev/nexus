@@ -29,6 +29,14 @@
   --overlay-scrim: rgba(0, 0, 0, 0.65);
   --focus-ring: var(--accent-mint);
 
+  --surface-glass: rgba(20, 25, 31, 0.86);
+  --surface-recessed: #0E1216;
+  --highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --accent-mint-glow: rgba(110, 231, 183, 0.20);
+  --shadow-popover: 0 18px 42px -10px rgba(0, 0, 0, 0.68), 0 4px 12px -2px rgba(0, 0, 0, 0.45);
+  --shadow-composer: 0 12px 30px -10px rgba(0, 0, 0, 0.62), 0 2px 6px rgba(0, 0, 0, 0.35);
+  --ease-tactile: cubic-bezier(0.22, 1, 0.36, 1);
+
   --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-code: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
@@ -65,6 +73,14 @@
 
   --overlay-scrim: rgba(15, 23, 42, 0.45);
   --focus-ring: var(--accent-mint);
+
+  --surface-glass: rgba(255, 255, 255, 0.88);
+  --surface-recessed: #EEF2F6;
+  --highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --accent-mint-glow: rgba(5, 150, 105, 0.18);
+  --shadow-popover: 0 16px 36px -8px rgba(15, 23, 42, 0.14), 0 4px 10px -2px rgba(15, 23, 42, 0.08);
+  --shadow-composer: 0 8px 24px -10px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
+  --ease-tactile: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 [data-density="compact"] {
@@ -81,6 +97,10 @@
   margin-top: 1rem;
 }
 
+[data-reduce-motion="true"] {
+  --ease-tactile: linear;
+}
+
 [data-reduce-motion="true"] *,
 [data-reduce-motion="true"] *::before,
 [data-reduce-motion="true"] *::after {
@@ -95,6 +115,8 @@
   --color-sidebar: var(--bg-sidebar);
   --color-surface: var(--bg-surface);
   --color-surface-elevated: var(--bg-surface-elevated);
+  --color-surface-glass: var(--surface-glass);
+  --color-surface-recessed: var(--surface-recessed);
 
   --color-border-subtle: var(--border-subtle);
   --color-border-strong: var(--border-strong);
@@ -106,6 +128,7 @@
   --color-mint: var(--accent-mint);
   --color-mint-text: var(--accent-mint-text);
   --color-mint-bg: var(--accent-mint-bg);
+  --color-mint-glow: var(--accent-mint-glow);
 
   --color-amber: var(--status-amber);
   --color-amber-text: var(--status-amber-text);
@@ -116,6 +139,10 @@
   --color-danger-bg: var(--status-danger-bg);
 
   --color-scrim: var(--overlay-scrim);
+
+  --shadow-popover: var(--shadow-popover);
+  --shadow-composer: var(--shadow-composer);
+  --ease-tactile: var(--ease-tactile);
 
   --font-sans: var(--font-ui);
   --font-mono: var(--font-code);

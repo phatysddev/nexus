@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ShieldCheck, X } from "lucide-react";
-import { Button, Card, Modal } from "../../../components/ui";
+import { Button, Card, Modal, Select } from "../../../components/ui";
 import { type ApprovalsModel } from "../hooks/useApprovals";
 
 type ExpiryOption = "24h" | "7d" | "30d" | "never";
@@ -94,19 +94,17 @@ export function ScopedApprovalModal({
             <dt className="text-muted">Tool</dt><dd>{activeItem.serverId}:{activeItem.toolName}</dd>
             <dt className="text-muted">Destination</dt><dd className="break-all">{activeItem.destination}</dd>
           </dl>
-          <div>
+          <div className="space-y-1">
             <label className="block text-[11px] text-muted">Expiration</label>
-            <select
+            <Select
+              ariaLabel="Expiration"
               value={expiry}
-              onChange={(e) => setExpiry(e.target.value as ExpiryOption)}
-              className="mt-1 w-full rounded-lg border border-border-subtle bg-canvas px-3 py-1.5 text-xs text-primary focus:border-border-strong focus:outline-none"
-            >
-              {(Object.keys(EXPIRY_LABELS) as ExpiryOption[]).map((key) => (
-                <option key={key} value={key}>
-                  {EXPIRY_LABELS[key]}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => setExpiry(val as ExpiryOption)}
+              options={(Object.keys(EXPIRY_LABELS) as ExpiryOption[]).map((key) => ({
+                value: key,
+                label: EXPIRY_LABELS[key],
+              }))}
+            />
           </div>
           <div>
             <label className="block text-[11px] text-muted">Max future uses</label>

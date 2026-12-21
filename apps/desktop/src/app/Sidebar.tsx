@@ -33,9 +33,9 @@ function SidebarNavRow({
     <button
       type="button"
       onClick={onClick}
-      className={`group flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[13px] transition-colors ${
+      className={`group relative flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[13px] transition-colors ${
         active
-          ? "bg-mint-bg font-medium text-primary"
+          ? "highlight-top bg-mint-bg font-medium text-primary before:absolute before:bottom-1.5 before:left-0 before:top-1.5 before:w-[2px] before:rounded-full before:bg-mint"
           : "text-secondary hover:bg-surface-elevated hover:text-primary"
       }`}
     >
@@ -72,8 +72,10 @@ export function Sidebar({
       {/* Header */}
       <div className="space-y-3 border-b border-border-subtle px-4 py-4">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 border-mint bg-mint-bg">
-            <span className="h-2.5 w-2.5 rounded-full bg-mint" />
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-mint/25 bg-surface-recessed highlight-top">
+            <span className="flex h-5 w-5 items-center justify-center rounded-full border border-mint/45 bg-mint-bg">
+              <span className="h-2 w-2 rounded-full bg-mint shadow-[0_0_8px_var(--accent-mint-glow)]" />
+            </span>
           </div>
           <div className="min-w-0">
             <div className="text-sm font-semibold tracking-tight text-primary">
@@ -134,9 +136,9 @@ export function Sidebar({
         <button
           type="button"
           onClick={() => onOpenSettings()}
-          className={`group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors ${
+          className={`group relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors ${
             activeRoute === "settings"
-              ? "bg-mint-bg font-medium text-primary"
+              ? "highlight-top bg-mint-bg font-medium text-primary before:absolute before:bottom-1.5 before:left-0 before:top-1.5 before:w-[2px] before:rounded-full before:bg-mint"
               : "text-secondary hover:bg-surface-elevated hover:text-primary"
           }`}
         >

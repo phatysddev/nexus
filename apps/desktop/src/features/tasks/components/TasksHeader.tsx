@@ -1,5 +1,5 @@
 import { Columns3, Layers, List, Milestone, Plus } from "lucide-react";
-import { Button } from "../../../components/ui";
+import { Button, SegmentedControl, Select } from "../../../components/ui";
 import { type TasksModel } from "../hooks/useTasks";
 import type { TasksViewMode } from "../tasks";
 
@@ -40,19 +40,17 @@ export function TasksHeader({ model }: { model: TasksModel }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-2xl font-semibold tracking-tight text-primary">Tasks</h1>
-          <select
-            aria-label="Project selector"
+          <Select
+            ariaLabel="Project selector"
+            size="sm"
+            className="w-44"
             value={activeProjectFilter}
-            onChange={(e) => setActiveProjectFilter(e.target.value)}
-            className="rounded-lg border border-border-subtle bg-surface px-3 py-1.5 text-xs font-medium text-primary focus:border-border-strong focus:outline-none"
-          >
-            <option value="all">All Projects</option>
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+            onChange={setActiveProjectFilter}
+            options={[
+              { value: "all", label: "All Projects" },
+              ...projects.map((p) => ({ value: p.id, label: p.name })),
+            ]}
+          />
         </div>
 
         <Button variant="primary" disabled={dispatching} onClick={() => setModalOpen(true)}>
@@ -62,62 +60,57 @@ export function TasksHeader({ model }: { model: TasksModel }) {
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-lg border border-border-subtle bg-surface p-0.5">
-          {VIEW_TABS.map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setViewMode(id)}
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-colors ${
-                viewMode === id
-                  ? "bg-surface-elevated text-primary"
-                  : "text-muted hover:text-primary"
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span>{label}</span>
-            </button>
-          ))}
-        </div>
+        <SegmentedControl<TasksViewMode>
+          ariaLabel="Task view mode"
+          value={viewMode}
+          onChange={setViewMode}
+          options={VIEW_TABS.map(({ id, label, icon: Icon }) => ({
+            value: id,
+            label,
+            icon: <Icon className="h-3.5 w-3.5" strokeWidth={1.75} />,
+          }))}
+        />
 
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Filter by assignee"
+          <Select
+            ariaLabel="Filter by assignee"
+            size="sm"
+            className="w-36"
             value={assigneeFilter}
-            onChange={(e) => setAssigneeFilter(e.target.value)}
-            className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1 text-[11px] text-secondary focus:border-border-strong focus:outline-none"
-          >
-            <option value="all">Assignee: All</option>
-            <option value="owner">Owner</option>
-            {assigneeOptions.map((ag) => (
-              <option key={ag} value={ag}>
-                @{ag}
-              </option>
-            ))}
-          </select>
+            onChange={setAssigneeFilter}
+            options={[
+              { value: "all", label: "Assignee: All" },
+              { value: "owner", label: "Owner" },
+              ...assigneeOptions.map((ag) => ({ value: ag, label: `@${ag}`, mono: true })),
+            ]}
+          />
 
-          <select
-            aria-label="Filter by priority"
+          <Select
+            ariaLabel="Filter by priority"
+            size="sm"
+            className="w-32"
             value={priorityFilter}
-            onChange={(e) => setPriorityFilter(e.target.value)}
-            className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1 text-[11px] text-secondary focus:border-border-strong focus:outline-none"
-          >
-            <option value="all">Priority: All</option>
-            <option value="high">High</option>
-            <option value="medium">Medium</option>
-            <option value="normal">Normal</option>
-          </select>
+            onChange={setPriorityFilter}
+            options={[
+              { value: "all", label: "Priority: All" },
+              { value: "high", label: "High", dot: "danger" },
+              { value: "medium", label: "Medium", dot: "amber" },
+              { value: "normal", label: "Normal", dot: "muted" },
+            ]}
+          />
 
-          <select
-            aria-label="Filter by due date"
+          <Select
+            ariaLabel="Filter by due date"
+            size="sm"
+            className="w-36"
             value={dueFilter}
-            onChange={(e) => setDueFilter(e.target.value)}
-            className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1 text-[11px] text-secondary focus:border-border-strong focus:outline-none"
-          >
-            <option value="all">Due date: All</option>
-            <option value="scheduled">Has due date</option>
-            <option value="unscheduled">No due date</option>
-          </select>
+            onChange={setDueFilter}
+            options={[
+              { value: "all", label: "Due date: All" },
+              { value: "scheduled", label: "Has due date" },
+              { value: "unscheduled", label: "No due date" },
+            ]}
+          />
 
           <div className="flex items-center gap-2 rounded-lg border border-border-subtle bg-surface px-3 py-1">
             <span className="text-[11px] font-medium text-primary">

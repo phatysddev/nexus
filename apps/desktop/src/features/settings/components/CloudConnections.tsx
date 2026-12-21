@@ -1,5 +1,5 @@
 import { Activity, KeyRound, Settings2 } from "lucide-react";
-import { StatusPill } from "../../../components/ui";
+import { Select, StatusPill } from "../../../components/ui";
 import { type McpServerMode } from "../../../types";
 import { type PluginsConnectionsModel } from "../hooks/usePluginsConnections";
 import {
@@ -116,22 +116,25 @@ export function CloudConnections({ model }: { model: PluginsConnectionsModel }) 
 
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
                   {isGoogle && (
-                    <select
-                      aria-label={`${server.label} mode`}
+                    <Select
+                      ariaLabel={`${server.label} mode`}
+                      size="sm"
+                      align="right"
+                      className="w-44"
                       value={server.mode}
                       disabled={switchingModeId === server.id}
-                      onChange={(e) =>
+                      onChange={(val) =>
                         void handleSetPluginMode(
                           server.id,
-                          e.target.value as McpServerMode,
+                          val as McpServerMode,
                         )
                       }
-                      className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-primary focus:border-border-strong focus:outline-none disabled:opacity-50"
-                    >
-                      <option value="live_native">Live (Google OAuth)</option>
-                      <option value="stdio">Custom MCP (stdio)</option>
-                      <option value="mock">Mock (Offline Test)</option>
-                    </select>
+                      options={[
+                        { value: "live_native", label: "Live (Google OAuth)", dot: "mint" },
+                        { value: "stdio", label: "Custom MCP (stdio)" },
+                        { value: "mock", label: "Mock (Offline Test)" },
+                      ]}
+                    />
                   )}
 
                   {needsReauth && (

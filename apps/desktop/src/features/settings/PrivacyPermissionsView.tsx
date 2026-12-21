@@ -1,5 +1,5 @@
 import { ShieldCheck } from "lucide-react";
-import { Card, PolicyBadge, StatusPill } from "../../components/ui";
+import { Card, PolicyBadge, Select, StatusPill } from "../../components/ui";
 import { AuditLogPanel } from "./components/AuditLogPanel";
 import { EmergencyStopCard } from "./components/EmergencyStopCard";
 import { GovernanceLimitsCard } from "./components/GovernanceLimitsCard";
@@ -140,21 +140,22 @@ export function PrivacyPermissionsView() {
                 </div>
                 <div className="flex items-center gap-2">
                   <PolicyBadge policy={policy} />
-                  <select
+                  <Select
+                    ariaLabel={`${cat.label} policy`}
+                    size="sm"
+                    align="right"
+                    className="w-28"
                     value={policy}
                     disabled={saving}
-                    onChange={(e) =>
-                      setActionPolicy(
-                        cat.key,
-                        e.target.value as "allow" | "ask" | "deny",
-                      )
+                    onChange={(val) =>
+                      setActionPolicy(cat.key, val as "allow" | "ask" | "deny")
                     }
-                    className="rounded-lg border border-border-subtle bg-surface px-2.5 py-1 text-xs text-primary focus:border-border-strong focus:outline-none"
-                  >
-                    <option value="allow">Allowed</option>
-                    <option value="ask">Ask</option>
-                    <option value="deny">Denied</option>
-                  </select>
+                    options={[
+                      { value: "allow", label: "Allowed", dot: "mint" },
+                      { value: "ask", label: "Ask", dot: "amber" },
+                      { value: "deny", label: "Denied", dot: "danger" },
+                    ]}
+                  />
                 </div>
               </div>
             );

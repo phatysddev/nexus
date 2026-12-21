@@ -1,5 +1,5 @@
 import { FolderOpen } from "lucide-react";
-import { Button, Card, StatusPill } from "../../../../components/ui";
+import { Button, Card, Select, StatusPill } from "../../../../components/ui";
 import type { SessionStrategy } from "../../../../types";
 import { type ExternalAgentWizardModel } from "../../hooks/useExternalAgentWizard";
 import { AdapterCheckCard } from "./AdapterCheckCard";
@@ -104,32 +104,43 @@ export function ConfigurationStep({
           />
         </div>
 
-        <label className="block text-xs text-secondary">Workspace access
-          <select value={workspaceAccess} onChange={e => model.setWorkspaceAccess(e.target.value as typeof workspaceAccess)}
-            className="my-2 block w-full rounded-lg border border-border-subtle bg-surface p-2 text-primary">
-            <option value="read_only">Read-only</option>
-            <option value="worktree">Isolated Worktree</option>
-            {workspaceAccess === "direct" && <option value="direct">Direct Write</option>}
-          </select>
-          Worktree edits stay separate from your main checkout until review.
-        </label>
+        <div className="space-y-1.5 text-xs text-secondary">
+          <label className="block">Workspace access</label>
+          <Select
+            ariaLabel="Workspace access"
+            value={workspaceAccess}
+            onChange={(val) =>
+              model.setWorkspaceAccess(val as typeof workspaceAccess)
+            }
+            options={[
+              { value: "read_only", label: "Read-only", dot: "mint" },
+              { value: "worktree", label: "Isolated Worktree", dot: "amber" },
+              ...(workspaceAccess === "direct"
+                ? [{ value: "direct", label: "Direct Write", dot: "danger" as const }]
+                : []),
+            ]}
+          />
+          <p className="text-[11px] text-muted">
+            Worktree edits stay separate from your main checkout until review.
+          </p>
+        </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
+          <div className="space-y-1">
             <label className="block text-[11px] text-muted">
               Linked Project (Library / Projects)
             </label>
-            <select
+            <Select
+              ariaLabel="Linked Project"
               value={projectId}
-              onChange={(e) => handleSelectProject(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-border-subtle bg-surface px-3 py-2 text-xs text-primary focus:border-border-strong focus:outline-none"
-            >
-              <option value="">Custom workspace path</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({p.defaultAccess})
-                </option>
-              ))}
-            </select>
+              onChange={handleSelectProject}
+              options={[
+                { value: "", label: "Custom workspace path" },
+                ...projects.map((p) => ({
+                  value: p.id,
+                  label: `${p.name} (${p.defaultAccess})`,
+                })),
+              ]}
+            />
           </div>
 
           <div>
@@ -182,20 +193,20 @@ export function ConfigurationStep({
             className="mt-1.5 w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-primary focus:border-border-strong focus:outline-none"
           />
         </div>
-        <div>
+        <div className="space-y-1.5">
           <label className="block text-xs font-medium text-secondary">
             Session Strategy
           </label>
-          <select
+          <Select
+            ariaLabel="Session Strategy"
+            mono
             value={sessionStrategy}
-            onChange={(e) =>
-              setSessionStrategy(e.target.value as SessionStrategy)
-            }
-            className="mt-1.5 w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs text-primary focus:border-border-strong focus:outline-none"
-          >
-            <option value="new_per_run">new_per_run (isolated)</option>
-            <option value="reuse_workspace">reuse_workspace</option>
-          </select>
+            onChange={(val) => setSessionStrategy(val as SessionStrategy)}
+            options={[
+              { value: "new_per_run", label: "new_per_run (isolated)", mono: true },
+              { value: "reuse_workspace", label: "reuse_workspace", mono: true },
+            ]}
+          />
         </div>
       </div>
 

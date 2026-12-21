@@ -1,5 +1,5 @@
 import { FolderOpen, X } from "lucide-react";
-import { Button, Modal } from "../../../components/ui";
+import { Button, Checkbox, Modal } from "../../../components/ui";
 import type { WorkspaceAccess } from "../../../types";
 import { type ProjectsModel } from "../hooks/useProjects";
 import { ACCESS_META } from "../projects";
@@ -142,15 +142,13 @@ export function ProjectModal({ model }: { model: ProjectsModel }) {
               ))}
             </datalist>
             {!editing && (
-              <label className="mt-2 flex items-center gap-2 text-secondary">
-                <input
-                  type="checkbox"
+              <div className="mt-2.5">
+                <Checkbox
                   checked={createBrainDoc}
-                  onChange={(e) => setCreateBrainDoc(e.target.checked)}
-                  className="rounded border-border-strong bg-canvas"
+                  onChange={setCreateBrainDoc}
+                  label="Create starter Markdown context under brain/projects/"
                 />
-                <span>Create starter Markdown context under brain/projects/</span>
-              </label>
+              </div>
             )}
           </div>
         </div>

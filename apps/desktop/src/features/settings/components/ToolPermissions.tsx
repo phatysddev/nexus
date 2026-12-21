@@ -1,4 +1,4 @@
-import { PolicyBadge } from "../../../components/ui";
+import { PolicyBadge, Select } from "../../../components/ui";
 import { type ToolPermission } from "../../../types";
 import { type PluginsConnectionsModel } from "../hooks/usePluginsConnections";
 
@@ -19,20 +19,24 @@ export function ToolPermissions({ model }: { model: PluginsConnectionsModel }) {
         </div>
         <div className="flex items-center gap-2 text-xs">
           <span className="text-muted">Default:</span>
-          <select
+          <Select
+            ariaLabel="Default tool permission"
+            size="sm"
+            align="right"
+            className="w-28"
             value={draft.defaultPermission}
-            onChange={(e) =>
+            onChange={(val) =>
               setDraft({
                 ...draft,
-                defaultPermission: e.target.value as ToolPermission,
+                defaultPermission: val as ToolPermission,
               })
             }
-            className="rounded-lg border border-border-subtle bg-surface px-2.5 py-1 text-xs text-primary focus:border-border-strong focus:outline-none"
-          >
-            <option value="allow">Allow</option>
-            <option value="ask">Ask</option>
-            <option value="deny">Deny</option>
-          </select>
+            options={[
+              { value: "allow", label: "Allow", dot: "mint" },
+              { value: "ask", label: "Ask", dot: "amber" },
+              { value: "deny", label: "Deny", dot: "danger" },
+            ]}
+          />
         </div>
       </div>
 

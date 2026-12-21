@@ -1,5 +1,5 @@
 import { Box, RefreshCw, Shield } from "lucide-react";
-import { Button, Card, StatusPill, ToggleSwitch } from "../../../components/ui";
+import { Button, Card, Select, StatusPill, ToggleSwitch } from "../../../components/ui";
 import type {
   ContainerEngine,
   SandboxConfig,
@@ -96,20 +96,22 @@ export function ContainerSandboxCard({
         </div>
 
         <div className="grid grid-cols-1 gap-3 border-t border-border-subtle pt-3 sm:grid-cols-3">
-          <label className="block text-[11px] text-muted">
-            Engine
-            <select
+          <div className="space-y-1">
+            <label className="block text-[11px] text-muted">Engine</label>
+            <Select
+              ariaLabel="Container engine"
+              size="sm"
               value={cfg.engine}
               disabled={saving}
-              onChange={(e) =>
-                onUpdate({ ...cfg, engine: e.target.value as ContainerEngine })
+              onChange={(val) =>
+                onUpdate({ ...cfg, engine: val as ContainerEngine })
               }
-              className="mt-1 w-full rounded-lg border border-border-subtle bg-surface px-3 py-1.5 text-xs text-primary focus:border-border-strong focus:outline-none"
-            >
-              <option value="docker">Docker</option>
-              <option value="podman">Podman</option>
-            </select>
-          </label>
+              options={[
+                { value: "docker", label: "Docker" },
+                { value: "podman", label: "Podman" },
+              ]}
+            />
+          </div>
 
           <label className="block text-[11px] text-muted">
             Default Image
@@ -128,23 +130,27 @@ export function ContainerSandboxCard({
             />
           </label>
 
-          <label className="block text-[11px] text-muted">
-            Network Isolation
-            <select
+          <div className="space-y-1">
+            <label className="block text-[11px] text-muted">
+              Network Isolation
+            </label>
+            <Select
+              ariaLabel="Network isolation"
+              size="sm"
               value={cfg.networkMode}
               disabled={saving}
-              onChange={(e) =>
+              onChange={(val) =>
                 onUpdate({
                   ...cfg,
-                  networkMode: e.target.value as SandboxNetworkMode,
+                  networkMode: val as SandboxNetworkMode,
                 })
               }
-              className="mt-1 w-full rounded-lg border border-border-subtle bg-surface px-3 py-1.5 text-xs text-primary focus:border-border-strong focus:outline-none"
-            >
-              <option value="none">No network (zero-egress)</option>
-              <option value="bridge">Bridge (outbound allowed)</option>
-            </select>
-          </label>
+              options={[
+                { value: "none", label: "No network (zero-egress)", dot: "mint" },
+                { value: "bridge", label: "Bridge (outbound allowed)", dot: "amber" },
+              ]}
+            />
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-3 border-t border-border-subtle pt-3 sm:grid-cols-3">

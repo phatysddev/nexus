@@ -1,5 +1,5 @@
 import { BookOpen, Plug, Shield } from "lucide-react";
-import { Card, PolicyBadge } from "../../../../components/ui";
+import { Card, PolicyBadge, Select } from "../../../../components/ui";
 import type { ToolPermission, WorkspaceAccess } from "../../../../types";
 import { DEFAULT_EXTERNAL_PERMISSIONS } from "../../external";
 import { type ExternalAgentWizardModel } from "../../hooks/useExternalAgentWizard";
@@ -110,19 +110,24 @@ export function ToolsTrustStep({ model }: { model: ExternalAgentWizardModel }) {
                   <p className="text-[11px] text-muted">{item.hint}</p>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2">
                   <PolicyBadge policy={current} />
-                  <select
-                    disabled={fixed} value={current}
-                    onChange={(e) =>
-                      setToolPolicy(item.key, e.target.value as ToolPermission)
+                  <Select
+                    ariaLabel={`${item.label} permission`}
+                    size="sm"
+                    align="right"
+                    className="w-28"
+                    disabled={fixed}
+                    value={current}
+                    onChange={(val) =>
+                      setToolPolicy(item.key, val as ToolPermission)
                     }
-                    className="rounded-lg border border-border-subtle bg-surface px-2 py-1 text-[11px] text-primary focus:border-border-strong focus:outline-none"
-                  >
-                    <option value="allow">Allowed</option>
-                    <option value="ask">Ask</option>
-                    <option value="deny">Denied</option>
-                  </select>
+                    options={[
+                      { value: "allow", label: "Allowed", dot: "mint" },
+                      { value: "ask", label: "Ask", dot: "amber" },
+                      { value: "deny", label: "Denied", dot: "danger" },
+                    ]}
+                  />
                 </div>
               </div>
             );

@@ -1,4 +1,4 @@
-import { Card } from "../../../../components/ui";
+import { Card, Select } from "../../../../components/ui";
 import { type GenerativeAgentWizardModel } from "../../hooks/useGenerativeAgentWizard";
 import { ReferenceImagesManager } from "./ReferenceImagesManager";
 
@@ -24,53 +24,41 @@ export function ConfigurationStep({ model }: { model: GenerativeAgentWizardModel
 
       <Card variant="form">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <label className="block space-y-1.5">
-            <span className="text-xs font-medium text-secondary">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-secondary">
               Image Model
-            </span>
-            <select
+            </label>
+            <Select
+              ariaLabel="Image Model"
+              mono
               value={imageModel}
-              onChange={(e) => setImageModel(e.target.value)}
-              className={`${inputClass} font-mono`}
-            >
-              <option value="openai/gpt-image-2.5-sunburst">
-                openai/gpt-image-2.5-sunburst
-              </option>
-              <option value="openai/gpt-image-2.5-flare">
-                openai/gpt-image-2.5-flare
-              </option>
-              <option value="openai/gpt-image-2.6-sunburst">
-                openai/gpt-image-2.6-sunburst
-              </option>
-              <option value="openai/gpt-image-1.5">
-                openai/gpt-image-1.5
-              </option>
-              <option value="openai/gpt-image-1-mini">
-                openai/gpt-image-1-mini
-              </option>
-              <option value="gemini/gemini-2.5-flash-image">
-                gemini/gemini-2.5-flash-image
-              </option>
-            </select>
-          </label>
+              onChange={setImageModel}
+              options={[
+                "openai/gpt-image-2.5-sunburst",
+                "openai/gpt-image-2.5-flare",
+                "openai/gpt-image-2.6-sunburst",
+                "openai/gpt-image-1.5",
+                "openai/gpt-image-1-mini",
+                "gemini/gemini-2.5-flash-image",
+              ].map((id) => ({ value: id, label: id, mono: true }))}
+            />
+          </div>
 
-          <label className="block space-y-1.5">
-            <span className="text-xs font-medium text-secondary">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-secondary">
               Prompt Enhancer Model
-            </span>
-            <select
+            </label>
+            <Select
+              ariaLabel="Prompt Enhancer Model"
+              mono
               value={enhancerModel}
-              onChange={(e) => setEnhancerModel(e.target.value)}
-              className={`${inputClass} font-mono`}
-            >
-              <option value="openai/gpt-6.1-terra">
-                openai/gpt-6.1-terra
-              </option>
-              <option value="gemini/gemini-3.8-flash">
-                gemini/gemini-3.8-flash
-              </option>
-            </select>
-          </label>
+              onChange={setEnhancerModel}
+              options={[
+                "openai/gpt-6.1-terra",
+                "gemini/gemini-3.8-flash",
+              ].map((id) => ({ value: id, label: id, mono: true }))}
+            />
+          </div>
         </div>
 
         <label className="block space-y-1.5">
@@ -98,55 +86,59 @@ export function ConfigurationStep({ model }: { model: GenerativeAgentWizardModel
         </label>
 
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <label className="block space-y-1">
-            <span className="text-[11px] text-muted">Aspect Ratio</span>
-            <select
+          <div className="space-y-1">
+            <label className="block text-[11px] text-muted">Aspect Ratio</label>
+            <Select
+              ariaLabel="Aspect Ratio"
               value={aspectRatio}
-              onChange={(e) => setAspectRatio(e.target.value)}
-              className={inputClass}
-            >
-              <option>1:1 (1024x1024)</option>
-              <option>16:9</option>
-              <option>9:16</option>
-            </select>
-          </label>
-          <label className="block space-y-1">
-            <span className="text-[11px] text-muted">Format</span>
-            <select
+              onChange={setAspectRatio}
+              options={[
+                { value: "1:1 (1024x1024)", label: "1:1 (1024x1024)" },
+                { value: "16:9", label: "16:9" },
+                { value: "9:16", label: "9:16" },
+              ]}
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="block text-[11px] text-muted">Format</label>
+            <Select
+              ariaLabel="Format"
               value={outputFormat}
-              onChange={(e) => setOutputFormat(e.target.value)}
-              className={inputClass}
-            >
-              <option>PNG</option>
-              <option>WEBP</option>
-            </select>
-          </label>
-          <label className="block space-y-1">
-            <span className="text-[11px] text-muted">Background</span>
-            <select
+              onChange={setOutputFormat}
+              options={[
+                { value: "PNG", label: "PNG" },
+                { value: "WEBP", label: "WEBP" },
+              ]}
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="block text-[11px] text-muted">Background</label>
+            <Select
+              ariaLabel="Background"
               value={backgroundMode}
-              onChange={(e) => setBackgroundMode(e.target.value)}
-              className={inputClass}
-            >
-              <option>Transparent</option>
-              <option>Solid Dark</option>
-              <option>Scene</option>
-            </select>
-          </label>
-          <label className="block space-y-1">
-            <span className="text-[11px] text-muted">
+              onChange={setBackgroundMode}
+              options={[
+                { value: "Transparent", label: "Transparent" },
+                { value: "Solid Dark", label: "Solid Dark" },
+                { value: "Scene", label: "Scene" },
+              ]}
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="block text-[11px] text-muted">
               Images / Run
-            </span>
-            <select
+            </label>
+            <Select
+              ariaLabel="Images per run"
               value={imagesPerRun}
-              onChange={(e) => setImagesPerRun(e.target.value)}
-              className={inputClass}
-            >
-              <option>1</option>
-              <option>2</option>
-              <option>4</option>
-            </select>
-          </label>
+              onChange={setImagesPerRun}
+              options={[
+                { value: "1", label: "1" },
+                { value: "2", label: "2" },
+                { value: "4", label: "4" },
+              ]}
+            />
+          </div>
         </div>
 
         <label className="block space-y-1.5">

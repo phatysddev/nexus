@@ -1,4 +1,4 @@
-import { Card, ToggleSwitch } from "../../../../components/ui";
+import { Card, Select, ToggleSwitch } from "../../../../components/ui";
 import { type NativeAgentWizardModel } from "../../hooks/useNativeAgentWizard";
 
 export function ConfigurationStep({ model }: { model: NativeAgentWizardModel }) {
@@ -22,18 +22,19 @@ export function ConfigurationStep({ model }: { model: NativeAgentWizardModel }) 
       </div>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <div>
+        <div className="space-y-1.5">
           <label className="block text-xs font-medium text-secondary">
             Provider
           </label>
-          <select
+          <Select
+            ariaLabel="Provider"
             value={provider}
-            onChange={(e) => handleProviderChange(e.target.value)}
-            className="mt-1.5 w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-[13px] text-primary focus:border-border-strong focus:outline-none"
-          >
-            <option value="openai">OpenAI</option>
-            <option value="gemini">Google Gemini</option>
-          </select>
+            onChange={handleProviderChange}
+            options={[
+              { value: "openai", label: "OpenAI" },
+              { value: "gemini", label: "Google Gemini" },
+            ]}
+          />
         </div>
 
         <div>
@@ -79,7 +80,7 @@ export function ConfigurationStep({ model }: { model: NativeAgentWizardModel }) 
           onChange={(e) =>
             setTemperature(Number.parseFloat(e.target.value))
           }
-          className="mt-2 w-full accent-emerald-400"
+          className="mt-2 w-full accent-[var(--accent-mint)]"
         />
       </div>
 
@@ -96,36 +97,36 @@ export function ConfigurationStep({ model }: { model: NativeAgentWizardModel }) 
       </div>
 
       <div className="grid grid-cols-1 gap-4 border-t border-border-subtle pt-4 sm:grid-cols-2">
-        <div>
+        <div className="space-y-1.5">
           <label className="block text-xs font-medium text-secondary">
             Preferred Currency
           </label>
-          <select
+          <Select
+            ariaLabel="Preferred Currency"
             value={preferredCurrency}
-            onChange={(e) => setPreferredCurrency(e.target.value)}
-            className="mt-1.5 w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-[13px] text-primary focus:border-border-strong focus:outline-none"
-          >
-            <option value="THB">THB (Thai Baht)</option>
-            <option value="USD">USD (US Dollar)</option>
-            <option value="EUR">EUR (Euro)</option>
-          </select>
+            onChange={setPreferredCurrency}
+            options={[
+              { value: "THB", label: "THB (Thai Baht)" },
+              { value: "USD", label: "USD (US Dollar)" },
+              { value: "EUR", label: "EUR (Euro)" },
+            ]}
+          />
         </div>
 
-        <div>
+        <div className="space-y-1.5">
           <label className="block text-xs font-medium text-secondary">
             Output Format
           </label>
-          <select
+          <Select
+            ariaLabel="Output Format"
             value={outputFormat}
-            onChange={(e) => setOutputFormat(e.target.value)}
-            className="mt-1.5 w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-[13px] text-primary focus:border-border-strong focus:outline-none"
-          >
-            <option value="Structured summary">
-              Structured summary
-            </option>
-            <option value="Executive brief">Executive brief</option>
-            <option value="JSON report">JSON report</option>
-          </select>
+            onChange={setOutputFormat}
+            options={[
+              { value: "Structured summary", label: "Structured summary" },
+              { value: "Executive brief", label: "Executive brief" },
+              { value: "JSON report", label: "JSON report" },
+            ]}
+          />
         </div>
       </div>
 

@@ -1,7 +1,28 @@
+import {
+  Activity,
+  CheckSquare,
+  CornerDownLeft,
+  Cpu,
+} from "lucide-react";
 import { redactSecrets } from "../../../lib/redact";
 import { useBriefing } from "../hooks/useBriefing";
 import type { ChatModel } from "../hooks/useChat";
 import { TimelineTime } from "./TimelineTime";
+
+const STARTER_PROMPTS = [
+  {
+    label: "Summarize recent workspace activity",
+    icon: Activity,
+  },
+  {
+    label: "Check pending tasks",
+    icon: CheckSquare,
+  },
+  {
+    label: "Inspect system status",
+    icon: Cpu,
+  },
+] as const;
 
 function DetailText({ text }: { text: string }) {
   return <>{redactSecrets(text).split(/(\s+)/).map((part, index) =>
@@ -49,24 +70,68 @@ export function CompanionBriefing({ model, runtimeOnline }: { model: ChatModel; 
     pending.length ? `${pending.length} approval${pending.length === 1 ? "" : "s"} waiting` : null,
     taskItems.length ? `${taskItems.length} task${taskItems.length === 1 ? "" : "s"} need attention` : null,
   ].filter(Boolean).join(" · ");
-  const linkClass = "underline decoration-border-strong underline-offset-4 hover:text-primary";
+  const statusDot = !runtimeOnline
+    ? "bg-danger"
+    : pending.length > 0 || taskItems.length > 0
+      ? "bg-amber"
+      : "bg-mint";
+  const linkClass = "underline decoration-border-strong underline-offset-4 transition-colors hover:text-primary";
 
   return (
-    <section aria-label="Workspace briefing" className="pb-8 pt-6">
+    <section aria-label="Workspace briefing" className="pb-8 pt-8">
       <div className="flex flex-col items-center text-center">
-        <div aria-hidden="true" className="flex h-11 w-11 items-center justify-center rounded-full border-2 border-mint bg-mint-bg">
-          <span className="h-3 w-3 rounded-full bg-mint" />
+        {/* Layered Obsidian-Mint NEXUS Orb */}
+        <div aria-hidden="true" className="relative flex h-14 w-14 items-center justify-center">
+          <span
+            className="nexus-orb-glow absolute inset-0 rounded-full"
+            style={{
+              background: "radial-gradient(circle, var(--accent-mint-glow) 0%, transparent 72%)",
+            }}
+          />
+          <span className="relative flex h-12 w-12 items-center justify-center rounded-full border border-mint/25 bg-surface-recessed/70 highlight-top">
+            <span className="flex h-8 w-8 items-center justify-center rounded-full border border-mint/45 bg-mint-bg">
+              <span className="h-3 w-3 rounded-full bg-mint shadow-[0_0_12px_var(--accent-mint-glow)]" />
+            </span>
+          </span>
         </div>
-        <h1 className="mt-3 text-sm font-medium text-primary">{trulyEmpty && runtimeOnline ? "NEXUS is ready" : "NEXUS"}</h1>
-        <p className="mt-1 text-xs text-muted">{status || (runtimeOnline ? "Local runtime ready" : "Local runtime offline")}</p>
+
+        <h1 className="mt-4 text-base font-semibold tracking-tight text-primary">
+          {trulyEmpty && runtimeOnline ? "NEXUS is ready" : "NEXUS"}
+        </h1>
+
+        <p className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-border-subtle bg-surface-recessed px-3 py-1 text-[11px] text-secondary">
+          <span className={`h-1.5 w-1.5 rounded-full ${statusDot}`} />
+          <span>{status || (runtimeOnline ? "Local runtime ready" : "Local runtime offline")}</span>
+        </p>
       </div>
+
       {trulyEmpty && (
-        <div className="mt-8 flex flex-col items-center gap-3 text-xs text-secondary">
-          {["Summarize recent workspace activity", "Check pending tasks", "Inspect system status"].map((prompt) => (
-            <button key={prompt} type="button" onClick={() => setDraft(prompt)} className={linkClass}>{prompt}</button>
+        <div className="mx-auto mt-8 w-full max-w-[420px] space-y-1.5">
+          {STARTER_PROMPTS.map(({ label, icon: Icon }) => (
+            <button
+              key={label}
+              type="button"
+              onClick={() => setDraft(label)}
+              className="group flex w-full items-center justify-between gap-3 rounded-xl border border-transparent px-3.5 py-2.5 text-left transition-all duration-150 ease-tactile hover:border-border-subtle hover:bg-surface hover:highlight-top"
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                <Icon
+                  className="h-4 w-4 shrink-0 text-muted transition-colors group-hover:text-mint"
+                  strokeWidth={1.75}
+                />
+                <span className="truncate text-[13px] text-secondary transition-colors group-hover:text-primary">
+                  {label}
+                </span>
+              </span>
+              <CornerDownLeft
+                className="h-3.5 w-3.5 shrink-0 text-muted opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+                strokeWidth={1.75}
+              />
+            </button>
           ))}
         </div>
       )}
+
       {hasItems && (
         <div className="mt-10 space-y-7 text-[13px] leading-relaxed text-secondary">
           {recent.map((item) => (

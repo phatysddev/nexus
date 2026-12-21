@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { MessageSquare, Palette } from "lucide-react";
-import { Card, ToggleSwitch } from "../../../components/ui";
+import { Card, SegmentedControl, ToggleSwitch } from "../../../components/ui";
 import { applyPreferencesToDocument, DEFAULT_PREFERENCES } from "../../../lib/preferences";
 import type { DensityPreference, PreferencesConfig, ThemePreference } from "../../../types";
 import { getPreferences, isTauriRuntime, updatePreferences } from "../api";
@@ -94,63 +94,41 @@ export function PreferencesView({
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div>
-            <label className="block text-[11px] font-medium text-muted">Theme</label>
-            <div className="mt-1.5 grid grid-cols-3 rounded-lg border border-border-subtle bg-canvas p-0.5">
-              {THEMES.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => void patch({ theme: t.id })}
-                  className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
-                    prefs.theme === t.id
-                      ? "bg-mint-bg text-mint"
-                      : "text-secondary hover:text-primary"
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
+            <label className="mb-1.5 block text-[11px] font-medium text-muted">Theme</label>
+            <SegmentedControl<ThemePreference>
+              ariaLabel="Theme"
+              value={prefs.theme}
+              onChange={(theme) => void patch({ theme })}
+              options={THEMES.map((t) => ({ value: t.id, label: t.label }))}
+            />
           </div>
 
           <div>
-            <label className="block text-[11px] font-medium text-muted">Interface density</label>
-            <div className="mt-1.5 grid grid-cols-2 rounded-lg border border-border-subtle bg-canvas p-0.5">
-              {DENSITIES.map((d) => (
-                <button
-                  key={d.id}
-                  type="button"
-                  onClick={() => void patch({ density: d.id })}
-                  className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
-                    prefs.density === d.id
-                      ? "bg-mint-bg text-mint"
-                      : "text-secondary hover:text-primary"
-                  }`}
-                >
-                  {d.label}
-                </button>
-              ))}
-            </div>
+            <label className="mb-1.5 block text-[11px] font-medium text-muted">Interface density</label>
+            <SegmentedControl<DensityPreference>
+              ariaLabel="Interface density"
+              value={prefs.density}
+              onChange={(density) => void patch({ density })}
+              options={DENSITIES.map((d) => ({ value: d.id, label: d.label }))}
+            />
           </div>
 
           <div>
-            <label className="block text-[11px] font-medium text-muted">Interface scale</label>
-            <div className="mt-1.5 grid grid-cols-3 rounded-lg border border-border-subtle bg-canvas p-0.5">
-              {SCALES.map((s) => (
-                <button
-                  key={s.value}
-                  type="button"
-                  onClick={() => void patch({ scale: s.value })}
-                  className={`rounded-md px-2 py-1.5 font-mono text-xs font-medium transition-colors ${
-                    Math.abs(prefs.scale - s.value) < 0.02
-                      ? "bg-mint-bg text-mint"
-                      : "text-secondary hover:text-primary"
-                  }`}
-                >
-                  {s.label}
-                </button>
-              ))}
-            </div>
+            <label className="mb-1.5 block text-[11px] font-medium text-muted">Interface scale</label>
+            <SegmentedControl<string>
+              ariaLabel="Interface scale"
+              value={
+                SCALES.find((s) => Math.abs(prefs.scale - s.value) < 0.02)
+                  ? String(SCALES.find((s) => Math.abs(prefs.scale - s.value) < 0.02)!.value)
+                  : "1"
+              }
+              onChange={(val) => void patch({ scale: Number(val) })}
+              options={SCALES.map((s) => ({
+                value: String(s.value),
+                label: s.label,
+                mono: true,
+              }))}
+            />
           </div>
         </div>
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { OctagonX, Send, ShieldAlert, Sparkles } from "lucide-react";
+import { Select } from "../../components/ui";
 import {
   emergencyStopAll,
   getPendingApprovalCount,
@@ -70,18 +71,22 @@ export function QuickBarWindow() {
             <Sparkles className="h-4 w-4" strokeWidth={1.75} />
           </div>
 
-          <select
+          <Select
+            ariaLabel="Target agent"
+            size="sm"
+            mono
+            className="w-32 shrink-0"
             value={selectedAgent}
-            onChange={(e) => setSelectedAgent(e.target.value)}
-            className="rounded-lg border border-border-subtle bg-canvas px-2 py-1.5 font-mono text-[11px] text-mint focus:border-border-strong focus:outline-none"
-          >
-            <option value="">@nexus</option>
-            {agents.map((a) => (
-              <option key={a.name} value={a.name}>
-                @{a.name}
-              </option>
-            ))}
-          </select>
+            onChange={setSelectedAgent}
+            options={[
+              { value: "", label: "@nexus", dot: "mint", mono: true },
+              ...agents.map((a) => ({
+                value: a.name,
+                label: `@${a.name}`,
+                mono: true,
+              })),
+            ]}
+          />
 
           <input
             ref={inputRef}

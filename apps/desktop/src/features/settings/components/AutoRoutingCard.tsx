@@ -1,4 +1,4 @@
-import { Button, Card, ToggleSwitch } from "../../../components/ui";
+import { Button, Card, Select, ToggleSwitch } from "../../../components/ui";
 import type { AutoRoutingSettings } from "../../../types/chat";
 import { useAutoRoutingSettings } from "../hooks/useAutoRoutingSettings";
 
@@ -20,17 +20,22 @@ export function AutoRoutingCard() {
         <form onSubmit={(event) => { event.preventDefault(); void save(); }} className="space-y-3">
           <ToggleSwitch checked={settings.enabled} onChange={(enabled) => update({ enabled })} label="Enabled" disabled={busy} />
           <fieldset disabled={busy} className="grid gap-3 sm:grid-cols-2">
-            <label className="text-xs text-secondary">
-              Decision provider
-              <select className={field} value={settings.decisionProvider ?? ""}
-                onChange={(event) => update({ decisionProvider: event.target.value || null })}>
-                <option value="">From model or triage tier</option>
-                <option value="gemini">Gemini</option>
-                <option value="openai">OpenAI</option>
-                <option value="anthropic">Anthropic</option>
-                <option value="ollama">Ollama</option>
-              </select>
-            </label>
+            <div className="space-y-1 text-xs text-secondary">
+              <label className="block">Decision provider</label>
+              <Select
+                ariaLabel="Decision provider"
+                disabled={busy}
+                value={settings.decisionProvider ?? ""}
+                onChange={(val) => update({ decisionProvider: val || null })}
+                options={[
+                  { value: "", label: "From model or triage tier" },
+                  { value: "gemini", label: "Gemini" },
+                  { value: "openai", label: "OpenAI" },
+                  { value: "anthropic", label: "Anthropic" },
+                  { value: "ollama", label: "Ollama" },
+                ]}
+              />
+            </div>
             <label className="text-xs text-secondary">
               Decision model
               <input className={field} placeholder="Configured model ID" value={settings.decisionModel ?? ""}
@@ -44,15 +49,24 @@ export function AutoRoutingCard() {
                   onChange={(event) => update({ [key]: event.target.valueAsNumber })} />
               </label>
             ))}
-            <label className="text-xs text-secondary">
-              Local fallback mode
-              <select className={field} value={settings.localFallbackMode}
-                onChange={(event) => update({ localFallbackMode: event.target.value as AutoRoutingSettings["localFallbackMode"] })}>
-                <option value="ollama_then_general">Ollama, then general chat</option>
-                <option value="vector_threshold">Ollama, then confident local match</option>
-                <option value="general_only">General chat only</option>
-              </select>
-            </label>
+            <div className="space-y-1 text-xs text-secondary">
+              <label className="block">Local fallback mode</label>
+              <Select
+                ariaLabel="Local fallback mode"
+                disabled={busy}
+                value={settings.localFallbackMode}
+                onChange={(val) =>
+                  update({
+                    localFallbackMode: val as AutoRoutingSettings["localFallbackMode"],
+                  })
+                }
+                options={[
+                  { value: "ollama_then_general", label: "Ollama, then general chat" },
+                  { value: "vector_threshold", label: "Ollama, then confident local match" },
+                  { value: "general_only", label: "General chat only" },
+                ]}
+              />
+            </div>
           </fieldset>
           <div className="flex flex-wrap items-center gap-2">
             <Button type="submit" variant="primarySmall" disabled={busy}>Save routing settings</Button>

@@ -1,5 +1,5 @@
 import { Box, Laptop, Server, Shield } from "lucide-react";
-import { StatusPill } from "../../../../components/ui";
+import { Select, StatusPill } from "../../../../components/ui";
 import type {
   ExecutionRuntime,
   RemoteRuntimeSummary,
@@ -124,22 +124,24 @@ export function RuntimeModeSelector({
               className="mt-1 w-full rounded-lg border border-border-subtle bg-surface px-3 py-1.5 font-mono text-xs text-primary placeholder:text-muted focus:border-border-strong focus:outline-none"
             />
           </label>
-          <label className="block text-[11px] text-muted">
-            Container Network Override
-            <select
+          <div className="space-y-1">
+            <label className="block text-[11px] text-muted">
+              Container Network Override
+            </label>
+            <Select
+              ariaLabel="Container Network Override"
+              size="sm"
               value={sandboxNetworkMode}
-              onChange={(e) =>
-                onChangeSandboxNetworkMode(
-                  e.target.value as SandboxNetworkMode | "",
-                )
+              onChange={(val) =>
+                onChangeSandboxNetworkMode(val as SandboxNetworkMode | "")
               }
-              className="mt-1 w-full rounded-lg border border-border-subtle bg-surface px-3 py-1.5 text-xs text-primary focus:border-border-strong focus:outline-none"
-            >
-              <option value="">Use Runtime default (none / isolated)</option>
-              <option value="none">Network isolated (none)</option>
-              <option value="bridge">Bridge (outbound allowed)</option>
-            </select>
-          </label>
+              options={[
+                { value: "", label: "Use Runtime default (none / isolated)" },
+                { value: "none", label: "Network isolated (none)", dot: "mint" },
+                { value: "bridge", label: "Bridge (outbound allowed)", dot: "amber" },
+              ]}
+            />
+          </div>
         </div>
       )}
 
@@ -151,21 +153,25 @@ export function RuntimeModeSelector({
               Remote diffs and external writes always pause at the local Approval Gate.
             </span>
           </div>
-          <label className="block text-[11px] text-muted">
-            Target NEXUS Server
-            <select
+          <div className="space-y-1">
+            <label className="block text-[11px] text-muted">
+              Target NEXUS Server
+            </label>
+            <Select
+              ariaLabel="Target NEXUS Server"
+              size="sm"
               value={remoteServerId}
-              onChange={(e) => onChangeRemoteServerId(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-border-subtle bg-surface px-3 py-1.5 text-xs text-primary focus:border-border-strong focus:outline-none"
-            >
-              <option value="">Select configured remote server…</option>
-              {remoteServers.map((srv) => (
-                <option key={srv.id} value={srv.id}>
-                  {srv.name} ({srv.url})
-                </option>
-              ))}
-            </select>
-          </label>
+              onChange={onChangeRemoteServerId}
+              options={[
+                { value: "", label: "Select configured remote server…" },
+                ...remoteServers.map((srv) => ({
+                  value: srv.id,
+                  label: srv.name,
+                  description: srv.url,
+                })),
+              ]}
+            />
+          </div>
         </div>
       )}
     </div>

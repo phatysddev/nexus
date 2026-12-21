@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Plus, Server, Trash2, Wifi } from "lucide-react";
-import { Button, Card, StatusPill } from "../../../components/ui";
+import { Button, Card, Checkbox, StatusPill } from "../../../components/ui";
 import type {
   RemoteRuntimeSummary,
   RemoteRuntimeTestResult,
@@ -141,22 +141,16 @@ export function RemoteRuntimesCard({
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs text-secondary">
             <div className="flex flex-wrap items-center gap-4">
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={tlsVerify}
-                  onChange={(e) => setTlsVerify(e.target.checked)}
-                />
-                <span>Verify TLS certificates</span>
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={allowLocalLan}
-                  onChange={(e) => setAllowLocalLan(e.target.checked)}
-                />
-                <span>Allow this private LAN IP in Local-only mode (RFC1918 only)</span>
-              </label>
+              <Checkbox
+                checked={tlsVerify}
+                onChange={setTlsVerify}
+                label="Verify TLS certificates"
+              />
+              <Checkbox
+                checked={allowLocalLan}
+                onChange={setAllowLocalLan}
+                label="Allow this private LAN IP in Local-only mode (RFC1918 only)"
+              />
             </div>
             <Button type="submit" variant="primarySmall" disabled={saving}>
               {saving ? "Saving…" : "Save server"}

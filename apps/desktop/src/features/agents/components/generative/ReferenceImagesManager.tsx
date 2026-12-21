@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Lock, Star, Trash2, Upload, Globe } from "lucide-react";
-import { StatusPill, ToggleSwitch } from "../../../../components/ui";
+import { Select, StatusPill, ToggleSwitch } from "../../../../components/ui";
 import type { VariantFidelity } from "../../../../types";
 import { type GenerativeAgentWizardModel } from "../../hooks/useGenerativeAgentWizard";
 
@@ -185,20 +185,19 @@ export function ReferenceImagesManager({
           />
         </label>
 
-        <label className="block space-y-1">
-          <span className="text-[11px] text-muted">Style Fidelity</span>
-          <select
+        <div className="space-y-1">
+          <label className="block text-[11px] text-muted">Style Fidelity</label>
+          <Select
+            ariaLabel="Style Fidelity"
             value={variantFidelity}
-            onChange={(e) =>
-              setVariantFidelity(e.target.value as VariantFidelity)
-            }
-            className={inputClass}
-          >
-            <option value="strict">Strict</option>
-            <option value="balanced">Balanced</option>
-            <option value="creative">Creative</option>
-          </select>
-        </label>
+            onChange={(val) => setVariantFidelity(val as VariantFidelity)}
+            options={[
+              { value: "strict", label: "Strict" },
+              { value: "balanced", label: "Balanced" },
+              { value: "creative", label: "Creative" },
+            ]}
+          />
+        </div>
 
         <div className="flex items-center justify-between gap-2 rounded-lg border border-border-subtle bg-canvas px-3 py-2">
           <span className="text-xs text-primary">Preserve palette</span>

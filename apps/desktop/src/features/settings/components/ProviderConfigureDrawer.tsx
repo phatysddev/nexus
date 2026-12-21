@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ShieldCheck, X } from "lucide-react";
-import { Button, Modal, ToggleSwitch } from "../../../components/ui";
+import { Button, Checkbox, Modal, ToggleSwitch } from "../../../components/ui";
 import { type SettingsModel } from "../hooks/useSettings";
 
 export function ProviderConfigureDrawer({ model }: { model: SettingsModel }) {
@@ -121,15 +121,11 @@ export function ProviderConfigureDrawer({ model }: { model: SettingsModel }) {
               </label>
 
               {configuringProvider.keySource === "auth.json" && (
-                <label className="flex items-center gap-2 text-xs text-secondary">
-                  <input
-                    type="checkbox"
-                    checked={clearApiKey}
-                    onChange={(e) => setClearApiKey(e.target.checked)}
-                    className="rounded border-border-strong bg-canvas"
-                  />
-                  <span>Remove stored key from auth.json</span>
-                </label>
+                <Checkbox
+                  checked={clearApiKey}
+                  onChange={setClearApiKey}
+                  label="Remove stored key from auth.json"
+                />
               )}
 
               <label className="block space-y-1.5">

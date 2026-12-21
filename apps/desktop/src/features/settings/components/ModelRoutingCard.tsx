@@ -1,5 +1,5 @@
 import { RefreshCw } from "lucide-react";
-import { Card, StatusPill } from "../../../components/ui";
+import { Card, Select, StatusPill } from "../../../components/ui";
 import { type SettingsModel } from "../hooks/useSettings";
 
 const PLANNING_OPTIONS = [
@@ -91,77 +91,74 @@ export function ModelRoutingCard({ model }: { model: SettingsModel }) {
       )}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <label className="block space-y-1.5">
-          <span className="text-xs font-medium text-primary">
+        <div className="space-y-1.5">
+          <label
+            htmlFor="planning-model-select"
+            className="block text-xs font-medium text-primary"
+          >
             Default intelligence model
-          </span>
-          <select
-            aria-label="Default intelligence model"
+          </label>
+          <Select
+            id="planning-model-select"
+            ariaLabel="Default intelligence model"
+            mono
             value={models?.planning ?? "openai/gpt-6.2-sol"}
             disabled={savingRouting || localOnlyActive}
-            onChange={(e) =>
-              void handleUpdatePrivacyRouting({ planningModel: e.target.value })
+            onChange={(val) =>
+              void handleUpdatePrivacyRouting({ planningModel: val })
             }
-            className="h-9 w-full rounded-lg border border-border-subtle bg-canvas px-3 font-mono text-xs text-primary outline-none focus:border-border-strong disabled:opacity-50"
-          >
-            {planningOptions.map((id) => (
-              <option key={id} value={id} className="bg-surface text-primary">
-                {id}
-              </option>
-            ))}
-          </select>
+            options={planningOptions.map((id) => ({ value: id, label: id, mono: true }))}
+          />
           <p className="text-[11px] text-muted">
             Used for planning tier &amp; multi-step synthesis.
           </p>
-        </label>
+        </div>
 
-        <label className="block space-y-1.5">
-          <span className="text-xs font-medium text-primary">
+        <div className="space-y-1.5">
+          <label
+            htmlFor="primary-model-select"
+            className="block text-xs font-medium text-primary"
+          >
             Default text model
-          </span>
-          <select
-            aria-label="Default text model"
+          </label>
+          <Select
+            id="primary-model-select"
+            ariaLabel="Default text model"
+            mono
             value={models?.primary ?? "openai/gpt-6.1-terra"}
             disabled={savingRouting || localOnlyActive}
-            onChange={(e) =>
-              void handleUpdatePrivacyRouting({ primaryModel: e.target.value })
+            onChange={(val) =>
+              void handleUpdatePrivacyRouting({ primaryModel: val })
             }
-            className="h-9 w-full rounded-lg border border-border-subtle bg-canvas px-3 font-mono text-xs text-primary outline-none focus:border-border-strong disabled:opacity-50"
-          >
-            {primaryOptions.map((id) => (
-              <option key={id} value={id} className="bg-surface text-primary">
-                {id}
-              </option>
-            ))}
-          </select>
+            options={primaryOptions.map((id) => ({ value: id, label: id, mono: true }))}
+          />
           <p className="text-[11px] text-muted">
             Primary chat, prompt enhancement, and tool calling.
           </p>
-        </label>
+        </div>
 
-        <label className="block space-y-1.5">
-          <span className="text-xs font-medium text-primary">
+        <div className="space-y-1.5">
+          <label
+            htmlFor="image-model-select"
+            className="block text-xs font-medium text-primary"
+          >
             Default image generation model
-          </span>
-          <select
-            aria-label="Default image generation model"
+          </label>
+          <Select
+            id="image-model-select"
+            ariaLabel="Default image generation model"
+            mono
             value={models?.imageGen ?? "openai/gpt-image-2.5-sunburst"}
             disabled={savingRouting || localOnlyActive}
-            onChange={(e) =>
-              void handleUpdatePrivacyRouting({ imageGenModel: e.target.value })
+            onChange={(val) =>
+              void handleUpdatePrivacyRouting({ imageGenModel: val })
             }
-            className="h-9 w-full rounded-lg border border-border-subtle bg-canvas px-3 font-mono text-xs text-primary outline-none focus:border-border-strong disabled:opacity-50"
-          >
-            {imageOptions.map((id) => (
-              <option key={id} value={id} className="bg-surface text-primary">
-                {id}
-              </option>
-            ))}
-          </select>
+            options={imageOptions.map((id) => ({ value: id, label: id, mono: true }))}
+          />
           <p className="text-[11px] text-muted">
             Fallback: <span className="font-mono">{models?.imageFallback ?? "gemini/gemini-2.5-flash-image"}</span>
           </p>
-        </label>
+        </div>
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
@@ -184,24 +181,19 @@ export function ModelRoutingCard({ model }: { model: SettingsModel }) {
               <span>{loadingOllama ? "Scanning…" : "Refresh Ollama"}</span>
             </button>
           </div>
-          <select
+          <Select
             id="local-inference-select"
-            aria-label="Local inference model"
+            ariaLabel="Local inference model"
+            mono
             value={routing?.localInference ?? "ollama/llama3.2"}
             disabled={savingRouting}
-            onChange={(e) =>
+            onChange={(val) =>
               void handleUpdatePrivacyRouting({
-                localInference: e.target.value,
+                localInference: val,
               })
             }
-            className="h-9 w-full rounded-lg border border-border-subtle bg-canvas px-3 font-mono text-xs text-primary outline-none focus:border-border-strong disabled:opacity-50"
-          >
-            {localOptions.map((id) => (
-              <option key={id} value={id} className="bg-surface text-primary">
-                {id}
-              </option>
-            ))}
-          </select>
+            options={localOptions.map((id) => ({ value: id, label: id, mono: true }))}
+          />
           <p className="text-[11px] text-muted">
             {ollamaModels?.available
               ? `${ollamaModels.models.length} local model(s) discovered via Ollama`

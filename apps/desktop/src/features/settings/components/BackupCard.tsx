@@ -1,5 +1,5 @@
 import { Archive, Download, RotateCcw } from "lucide-react";
-import { Button, Card, StatusPill, ToggleSwitch } from "../../../components/ui";
+import { Button, Card, Select, StatusPill, ToggleSwitch } from "../../../components/ui";
 import type { BackupConfig, BackupFrequency, BackupInfo } from "../../../types";
 
 function fmtBytes(bytes: number): string {
@@ -52,16 +52,17 @@ export function BackupCard({
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div>
-          <label className="block text-[11px] text-muted">Frequency</label>
-          <select
+          <label className="mb-1 block text-[11px] text-muted">Frequency</label>
+          <Select
+            ariaLabel="Backup frequency"
             value={config.frequency}
             disabled={!inTauri || busy}
-            onChange={(e) => onConfigChange({ frequency: e.target.value as BackupFrequency })}
-            className="mt-1 w-full rounded-lg border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-primary focus:outline-none"
-          >
-            <option value="daily">Daily (03:00)</option>
-            <option value="weekly">Weekly (Sun 03:00)</option>
-          </select>
+            onChange={(val) => onConfigChange({ frequency: val as BackupFrequency })}
+            options={[
+              { value: "daily", label: "Daily (03:00)" },
+              { value: "weekly", label: "Weekly (Sun 03:00)" },
+            ]}
+          />
         </div>
         <div>
           <label className="block text-[11px] text-muted">Retention count (1–30)</label>

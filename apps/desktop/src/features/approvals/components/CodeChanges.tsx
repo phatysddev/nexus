@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { InspectorPanel, StatusPill } from "../../../components/ui";
+import { InspectorPanel, Select, StatusPill } from "../../../components/ui";
 import { DiffPreview } from "../../../components/ui/DiffPreview";
 import type { ApprovalRecord, WorktreeDiff, WorktreeStrategy } from "../../../types";
 import type { ApprovalsModel } from "../hooks/useApprovals";
@@ -18,13 +18,19 @@ export function CodeChanges({ item, model }: { item: ApprovalRecord; model: Appr
     <InspectorPanel title="Code Changes Preview" footer={item.status === "pending" && (
       <div className="space-y-2 text-xs">
         {blocked && <p className="text-danger">Project file deletion is denied.</p>}
-        <label className="block text-secondary">Approval strategy
-          <select className="mt-1 w-full rounded-lg border border-border-subtle bg-surface p-2 text-primary" value={strategy}
-            onChange={e => setStrategy(e.target.value as WorktreeStrategy)}>
-            <option value="keep_branch">Keep as local branch (Recommended)</option>
-            <option value="apply_patch">Apply patch to working tree</option>
-          </select>
-        </label>
+        <div className="space-y-1">
+          <label className="block text-secondary">Approval strategy</label>
+          <Select
+            ariaLabel="Approval strategy"
+            size="sm"
+            value={strategy}
+            onChange={(val) => setStrategy(val as WorktreeStrategy)}
+            options={[
+              { value: "keep_branch", label: "Keep as local branch (Recommended)", dot: "mint" },
+              { value: "apply_patch", label: "Apply patch to working tree", dot: "amber" },
+            ]}
+          />
+        </div>
         <button disabled={model.resolving || blocked} className="w-full rounded-lg bg-amber p-2 font-semibold text-amber-text disabled:opacity-50"
           onClick={() => void model.handleDecision("approve_once", strategy)}>Approve once</button>
         <button disabled={model.resolving} className="w-full rounded-lg border border-danger/30 bg-danger-bg p-2 text-danger"

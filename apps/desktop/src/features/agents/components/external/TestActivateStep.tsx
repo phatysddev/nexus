@@ -1,5 +1,5 @@
 import { CheckCircle2, Play, ShieldAlert } from "lucide-react";
-import { Button, Card, StatusPill } from "../../../../components/ui";
+import { Button, Card, Checkbox, StatusPill } from "../../../../components/ui";
 import { EXTERNAL_ADAPTERS } from "../../external";
 import { type ExternalAgentWizardModel } from "../../hooks/useExternalAgentWizard";
 
@@ -37,15 +37,11 @@ export function TestActivateStep({
           </p>
         </div>
 
-        <label className="flex items-center gap-2 text-[11px] text-secondary">
-          <input
-            type="checkbox"
-            checked={syntheticMode}
-            onChange={(e) => setSyntheticMode(e.target.checked)}
-            className="rounded border-border-strong bg-canvas"
-          />
-          <span>Use synthetic adapter fixture</span>
-        </label>
+        <Checkbox
+          checked={syntheticMode}
+          onChange={setSyntheticMode}
+          label="Use synthetic adapter fixture"
+        />
       </div>
 
       <dl className="grid grid-cols-2 gap-3 rounded-xl border border-border-subtle bg-canvas p-4 text-xs sm:grid-cols-4">

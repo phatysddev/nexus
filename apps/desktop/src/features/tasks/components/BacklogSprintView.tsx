@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { CheckCircle2, Layers, Milestone, Plus } from "lucide-react";
-import { Button, Card, StatusPill } from "../../../components/ui";
+import { Button, Card, Select, StatusPill } from "../../../components/ui";
 import { type TasksModel } from "../hooks/useTasks";
 import { priorityTone, STATUS_LABEL, statusTone } from "../tasks";
 
@@ -90,21 +90,23 @@ export function BacklogSprintView({ model }: { model: TasksModel }) {
                 </button>
                 <div className="flex items-center gap-2">
                   <StatusPill tone={priorityTone(task.priority)} label={task.priority} dot={false} />
-                  <select
-                    aria-label={`Assign ${task.title} to sprint`}
+                  <Select
+                    ariaLabel={`Assign ${task.title} to sprint`}
+                    size="sm"
+                    align="right"
+                    className="w-40"
                     value={task.sprintId ?? ""}
-                    onChange={(e) =>
-                      void handleAssignSprint(task.id, e.target.value || null)
+                    onChange={(val) =>
+                      void handleAssignSprint(task.id, val || null)
                     }
-                    className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1 text-[11px] text-primary"
-                  >
-                    <option value="">Backlog</option>
-                    {sprints.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        Move to {s.name}
-                      </option>
-                    ))}
-                  </select>
+                    options={[
+                      { value: "", label: "Backlog" },
+                      ...sprints.map((s) => ({
+                        value: s.id,
+                        label: `Move to ${s.name}`,
+                      })),
+                    ]}
+                  />
                 </div>
               </div>
             ))}

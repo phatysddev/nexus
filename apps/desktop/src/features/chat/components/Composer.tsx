@@ -58,12 +58,12 @@ export function Composer({ model }: { model: ChatModel }) {
       <div className="relative mx-auto max-w-3xl">
         {mention && matches.length > 0 && (
           <div id="agent-mentions" role="listbox" aria-label="Mention an agent"
-            className="absolute bottom-full left-0 z-10 mb-2 max-h-48 w-64 max-w-full overflow-y-auto rounded-xl border border-border-subtle bg-surface-elevated p-1 shadow-xl">
+            className="popover-surface absolute bottom-full left-0 z-10 mb-2 max-h-48 w-64 max-w-full overflow-y-auto rounded-xl border border-border-subtle p-1">
             {matches.map((agent, index) => (
               <button key={agent.name} id={`mention-${index}`} role="option" aria-selected={index === mentionIndex}
                 type="button" onMouseDown={(event) => event.preventDefault()}
                 onClick={() => selectMention(agent.name)}
-                className={`block w-full rounded-lg px-3 py-2 text-left text-xs ${index === mentionIndex ? "bg-surface text-primary" : "text-secondary hover:bg-surface"}`}>
+                className={`block w-full rounded-lg px-3 py-2 text-left text-xs transition-colors ${index === mentionIndex ? "bg-mint-bg text-primary" : "text-secondary hover:bg-surface-elevated hover:text-primary"}`}>
                 @{agent.name} <span className="capitalize text-muted">· {agent.archetype}</span>
               </button>
             ))}
@@ -83,10 +83,10 @@ export function Composer({ model }: { model: ChatModel }) {
             ))}
           </div>
         )}
-        <div className={`flex min-h-[48px] items-end gap-2 border border-border-subtle bg-surface px-2 py-[7px] transition-[border-radius,border-color] focus-within:border-border-strong focus-within:ring-1 focus-within:ring-border-strong ${multiline ? "rounded-2xl" : "rounded-full"}`}>
+        <div className={`composer-surface flex min-h-[48px] items-end gap-2 border border-border-subtle bg-surface px-2 py-[7px] transition-[border-radius,border-color,box-shadow] duration-150 ease-tactile focus-within:border-mint/45 ${multiline ? "rounded-2xl" : "rounded-full"}`}>
           <button type="button" disabled={sending} onClick={() => fileInputRef.current?.click()}
             aria-label="Attach file" title="Attach local reference images (PNG, JPEG, WebP) for Asset Variants"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-secondary hover:bg-surface-elevated hover:text-primary disabled:opacity-50">
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-secondary transition-all duration-150 ease-tactile hover:bg-surface-elevated hover:text-primary active:scale-95 disabled:opacity-50">
             <Plus className="h-4 w-4" strokeWidth={1.75} />
           </button>
           <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp" multiple className="hidden"
@@ -128,7 +128,7 @@ export function Composer({ model }: { model: ChatModel }) {
           className="my-auto max-h-40 min-w-0 flex-1 resize-none bg-transparent py-1 text-[13px] leading-5 text-primary placeholder:text-muted focus:outline-none disabled:opacity-60" />
           <button type="button" onClick={() => void submitPrompt(draft)} disabled={sending || !draft.trim()}
             aria-label={sending ? "Running" : "Send message"}
-            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed ${!sending && draft.trim() ? "bg-mint text-mint-text hover:opacity-90" : "bg-surface-elevated text-muted"}`}>
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-all duration-150 ease-tactile disabled:cursor-not-allowed ${!sending && draft.trim() ? "bg-mint text-mint-text shadow-[0_0_12px_var(--accent-mint-glow)] hover:brightness-105 active:scale-95" : "border border-border-subtle bg-surface-recessed text-muted"}`}>
             <ArrowUp className="h-4 w-4" strokeWidth={1.75} />
           </button>
         </div>

@@ -1,4 +1,4 @@
-import { Card, PolicyBadge } from "../../../../components/ui";
+import { Card, Checkbox, PolicyBadge, Select } from "../../../../components/ui";
 import type { ToolPermission } from "../../../../types";
 import { type GenerativeAgentWizardModel } from "../../hooks/useGenerativeAgentWizard";
 
@@ -72,16 +72,18 @@ export function ToolsStep({ model }: { model: GenerativeAgentWizardModel }) {
                 Controls reading local style reference files
               </div>
             </div>
-            <select
+            <Select
+              ariaLabel="Reference image policy"
+              size="sm"
+              align="right"
+              className="w-28"
               value={refImagePolicy}
-              onChange={(e) =>
-                setRefImagePolicy(e.target.value as "allowed" | "ask")
-              }
-              className="rounded-lg border border-border-subtle bg-surface px-2.5 py-1 text-xs text-primary outline-none"
-            >
-              <option value="allowed">Allowed</option>
-              <option value="ask">Ask</option>
-            </select>
+              onChange={(val) => setRefImagePolicy(val as "allowed" | "ask")}
+              options={[
+                { value: "allowed", label: "Allowed", dot: "mint" },
+                { value: "ask", label: "Ask", dot: "amber" },
+              ]}
+            />
           </div>
 
           <div className="flex items-center justify-between gap-3 rounded-lg border border-border-subtle bg-canvas px-3.5 py-2.5">
@@ -93,17 +95,21 @@ export function ToolsStep({ model }: { model: GenerativeAgentWizardModel }) {
                 Gates uploading private local reference images (`Ask` triggers Approval Inbox)
               </div>
             </div>
-            <select
+            <Select
+              ariaLabel="Reference transfer policy"
+              size="sm"
+              align="right"
+              className="w-28"
               value={referenceTransferPolicy}
-              onChange={(e) =>
-                setReferenceTransferPolicy(e.target.value as ToolPermission)
+              onChange={(val) =>
+                setReferenceTransferPolicy(val as ToolPermission)
               }
-              className="rounded-lg border border-border-subtle bg-surface px-2.5 py-1 text-xs text-primary outline-none"
-            >
-              <option value="allow">Allowed</option>
-              <option value="ask">Ask</option>
-              <option value="deny">Denied</option>
-            </select>
+              options={[
+                { value: "allow", label: "Allowed", dot: "mint" },
+                { value: "ask", label: "Ask", dot: "amber" },
+                { value: "deny", label: "Denied", dot: "danger" },
+              ]}
+            />
           </div>
         </div>
 
@@ -118,20 +124,20 @@ export function ToolsStep({ model }: { model: GenerativeAgentWizardModel }) {
             ).map((docPath) => {
               const checked = selectedBrain.includes(docPath);
               return (
-                <label
+                <div
                   key={docPath}
-                  className="flex cursor-pointer items-center justify-between rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs hover:border-border-strong"
+                  onClick={() => toggleBrainDoc(docPath)}
+                  className="flex cursor-pointer items-center justify-between rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs transition-colors hover:border-border-strong"
                 >
-                  <span className="font-mono text-primary">
-                    {docPath}
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => toggleBrainDoc(docPath)}
-                    className="h-4 w-4 accent-mint"
-                  />
-                </label>
+                  <span className="font-mono text-primary">{docPath}</span>
+                  <div onClick={(e) => e.stopPropagation()}>
+                    <Checkbox
+                      checked={checked}
+                      ariaLabel={`Include ${docPath}`}
+                      onChange={() => toggleBrainDoc(docPath)}
+                    />
+                  </div>
+                </div>
               );
             })}
           </div>

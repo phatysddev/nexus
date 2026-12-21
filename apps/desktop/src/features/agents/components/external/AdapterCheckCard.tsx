@@ -1,5 +1,5 @@
 import { Radar, Save, Wifi } from "lucide-react";
-import { Button, StatusPill } from "../../../../components/ui";
+import { Button, Checkbox, StatusPill } from "../../../../components/ui";
 import type {
   AdapterConnectionTestResult,
   AdapterDetectionResult,
@@ -65,15 +65,11 @@ export function AdapterCheckCard({
         <div className="text-xs font-medium text-primary">
           Executable, Flags &amp; Pre-flight Auth Check
         </div>
-        <label className="flex items-center gap-2 text-[11px] text-secondary">
-          <input
-            type="checkbox"
-            checked={syntheticMode}
-            onChange={(e) => onSyntheticModeChange(e.target.checked)}
-            className="rounded border-border-strong bg-surface"
-          />
-          <span>Synthetic fixture mode</span>
-        </label>
+        <Checkbox
+          checked={syntheticMode}
+          onChange={onSyntheticModeChange}
+          label="Synthetic fixture mode"
+        />
       </div>
 
       <div className="flex flex-wrap gap-2">

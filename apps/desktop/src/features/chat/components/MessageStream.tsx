@@ -1,4 +1,5 @@
 import { Sparkles } from "lucide-react";
+import { Select } from "../../../components/ui";
 import { formatAgentDisplayName } from "../chat";
 import { type ChatModel } from "../hooks/useChat";
 import { ApprovalNotice } from "./ApprovalNotice";
@@ -95,17 +96,26 @@ export function MessageStream({ model, runtimeOnline }: { model: ChatModel; runt
                 <div className="px-1 py-2 text-[13px] leading-relaxed text-primary">
                   <MarkdownMessage content={msg.content} />
                   {msg.needsProject && model.projects.length > 0 && (
-                    <label className="mt-2 block text-xs text-secondary">
-                      Project workspace
-                      <select value="" disabled={sending}
-                        className="ml-2 rounded-lg border border-border-subtle bg-surface px-2 py-1 text-primary"
-                        onChange={(event) => void model.submitPrompt(msg.sourcePrompt ?? "", {
-                          agent: msg.agent, projectId: event.target.value,
-                        })}>
-                        <option value="" disabled>Choose a project</option>
-                        {model.projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-                      </select>
-                    </label>
+                    <div className="mt-2.5 flex max-w-xs items-center gap-2 text-xs text-secondary">
+                      <span className="shrink-0">Project workspace</span>
+                      <Select
+                        ariaLabel="Project workspace"
+                        size="sm"
+                        value=""
+                        placeholder="Choose a project"
+                        disabled={sending}
+                        onChange={(projectId) =>
+                          void model.submitPrompt(msg.sourcePrompt ?? "", {
+                            agent: msg.agent,
+                            projectId,
+                          })
+                        }
+                        options={model.projects.map((project) => ({
+                          value: project.id,
+                          label: project.name,
+                        }))}
+                      />
+                    </div>
                   )}
 
                   {/* Multi-Agent Goal Execution Plan Card */}

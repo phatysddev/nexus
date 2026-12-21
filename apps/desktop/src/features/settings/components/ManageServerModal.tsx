@@ -1,5 +1,5 @@
 import { Activity, KeyRound, X } from "lucide-react";
-import { Button, Modal, ToggleSwitch } from "../../../components/ui";
+import { Button, Modal, Select, ToggleSwitch } from "../../../components/ui";
 import { type McpServerMode } from "../../../types";
 import { type PluginsConnectionsModel } from "../hooks/usePluginsConnections";
 import { isGoogleWorkspaceServer, serverModeLabel } from "../plugins";
@@ -74,24 +74,23 @@ export function ManageServerModal({ model }: { model: PluginsConnectionsModel })
               />
             </div>
 
-            <div className="flex flex-col justify-center rounded-lg border border-border-subtle bg-canvas px-3.5 py-2.5">
+            <div className="flex flex-col justify-center gap-1 rounded-lg border border-border-subtle bg-canvas px-3.5 py-2.5">
               <label className="text-[11px] font-semibold uppercase tracking-wider text-muted">
                 Transport Mode
               </label>
-              <select
+              <Select
+                ariaLabel="Transport mode"
+                size="sm"
                 value={draft.mode}
-                onChange={(e) => {
-                  const mode = e.target.value as McpServerMode;
+                onChange={(val) => {
+                  const mode = val as McpServerMode;
                   setDraft({ ...draft, mode, synthetic: mode === "mock" });
                 }}
-                className="mt-1 w-full rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5 text-xs text-primary focus:border-border-strong focus:outline-none"
-              >
-                {availableModes.map((m) => (
-                  <option key={m} value={m}>
-                    {serverModeLabel(m)}
-                  </option>
-                ))}
-              </select>
+                options={availableModes.map((m) => ({
+                  value: m,
+                  label: serverModeLabel(m),
+                }))}
+              />
             </div>
           </div>
 

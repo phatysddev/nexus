@@ -1,5 +1,5 @@
 import { RefreshCw, Search, ShieldAlert } from "lucide-react";
-import { Button, EmptyState, PolicyBadge, SkeletonRows, StatusPill, Tabs } from "../../../components/ui";
+import { Button, EmptyState, PolicyBadge, Select, SkeletonRows, StatusPill, Tabs } from "../../../components/ui";
 import { type RiskLevel } from "../../../types";
 import { statusPillProps } from "../approvals";
 import { type ApprovalsModel } from "../hooks/useApprovals";
@@ -67,18 +67,18 @@ export function ApprovalList({ model }: { model: ApprovalsModel }) {
         </Tabs>
 
         <div className="flex items-center gap-2">
-          <select
-            aria-label="Filter by risk level"
+          <Select
+            ariaLabel="Filter by risk level"
+            size="sm"
+            className="w-36"
             value={riskFilter}
-            onChange={(e) =>
-              setRiskFilter(e.target.value as "all" | RiskLevel)
-            }
-            className="rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5 text-xs text-secondary outline-none focus:border-border-strong"
-          >
-            <option value="all">All risk levels</option>
-            <option value="high">High risk</option>
-            <option value="medium">Medium risk</option>
-          </select>
+            onChange={(val) => setRiskFilter(val as "all" | RiskLevel)}
+            options={[
+              { value: "all", label: "All risk levels" },
+              { value: "high", label: "High risk", dot: "danger" },
+              { value: "medium", label: "Medium risk", dot: "amber" },
+            ]}
+          />
 
           <div className="flex items-center gap-2 rounded-lg border border-border-subtle bg-surface px-3 py-1.5 focus-within:border-border-strong">
             <Search className="h-3.5 w-3.5 text-muted" strokeWidth={1.75} />

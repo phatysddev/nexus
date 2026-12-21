@@ -1,4 +1,5 @@
 import { X } from "lucide-react";
+import { Select } from "../../../components/ui";
 import { type BrainScope } from "../../../types";
 import { type KnowledgeModel } from "../hooks/useKnowledge";
 
@@ -27,16 +28,16 @@ export function MemoryEditor({ model }: { model: KnowledgeModel }) {
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <select
-          aria-label="Memory scope"
+        <Select
+          ariaLabel="Memory scope"
           value={newScope}
-          onChange={(e) => setNewScope(e.target.value as BrainScope)}
-          className="rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs text-primary outline-none"
-        >
-          <option value="personal">Personal</option>
-          <option value="agents">Agents</option>
-          <option value="projects">Projects</option>
-        </select>
+          onChange={(val) => setNewScope(val as BrainScope)}
+          options={[
+            { value: "personal", label: "Personal" },
+            { value: "agents", label: "Agents" },
+            { value: "projects", label: "Projects" },
+          ]}
+        />
         <input
           type="text"
           required

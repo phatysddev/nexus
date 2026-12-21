@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Download, FileSearch, RefreshCw } from "lucide-react";
-import { Button, Card, StatusPill } from "../../../components/ui";
+import { Button, Card, Select, StatusPill } from "../../../components/ui";
 import type { AuditLogEntry, AuditLogQuery } from "../../../types";
 import { exportAuditLog, isTauriRuntime, queryAuditLog } from "../api";
 
@@ -112,29 +112,35 @@ export function AuditLogPanel() {
               placeholder="Search actor, tool, action, destination…"
               className="min-w-[200px] flex-1 rounded-lg border border-border-subtle bg-canvas px-3 py-1.5 text-xs text-primary focus:border-border-strong focus:outline-none"
             />
-            <select
+            <Select
+              ariaLabel="Filter by risk"
+              size="sm"
+              className="w-32"
               value={riskFilter}
-              onChange={(e) => setRiskFilter(e.target.value)}
-              className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-primary focus:outline-none"
-            >
-              <option value="all">All risks</option>
-              <option value="low">Low</option>
-              <option value="medium">Medium</option>
-              <option value="high">High</option>
-            </select>
-            <select
+              onChange={setRiskFilter}
+              options={[
+                { value: "all", label: "All risks" },
+                { value: "low", label: "Low", dot: "muted" },
+                { value: "medium", label: "Medium", dot: "amber" },
+                { value: "high", label: "High", dot: "danger" },
+              ]}
+            />
+            <Select
+              ariaLabel="Filter by outcome"
+              size="sm"
+              className="w-40"
               value={outcomeFilter}
-              onChange={(e) => setOutcomeFilter(e.target.value)}
-              className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-primary focus:outline-none"
-            >
-              <option value="all">All outcomes</option>
-              <option value="approved_once">Approved once</option>
-              <option value="approved_scoped">Approved scoped</option>
-              <option value="denied">Denied</option>
-              <option value="revoked">Revoked</option>
-              <option value="blocked">Blocked</option>
-              <option value="emergency_stopped">Emergency stopped</option>
-            </select>
+              onChange={setOutcomeFilter}
+              options={[
+                { value: "all", label: "All outcomes" },
+                { value: "approved_once", label: "Approved once", dot: "mint" },
+                { value: "approved_scoped", label: "Approved scoped", dot: "mint" },
+                { value: "denied", label: "Denied", dot: "danger" },
+                { value: "revoked", label: "Revoked", dot: "danger" },
+                { value: "blocked", label: "Blocked", dot: "danger" },
+                { value: "emergency_stopped", label: "Emergency stopped", dot: "danger" },
+              ]}
+            />
             <button
               type="button"
               onClick={() => void load()}
