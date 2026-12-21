@@ -2,6 +2,14 @@ import { Sparkles } from "lucide-react";
 import type { RoutingDecision } from "../../../types/chat";
 import { formatAgentDisplayName } from "../chat";
 
+const INTENT_LABELS: Record<NonNullable<RoutingDecision["userIntent"]>, string> = {
+  informational_advice: "Informational advice",
+  generate_visual_asset: "Generate a visual asset",
+  execute_tool_workflow: "Execute a tool workflow",
+  code_workspace_task: "Code workspace task",
+  general_conversation: "General conversation",
+};
+
 export function RoutingBanner({
   decision, running, onGeneral,
 }: {
@@ -34,6 +42,8 @@ export function RoutingScores({ decision }: { decision: RoutingDecision }) {
     <div className="space-y-2 border-t border-border-subtle pt-2.5 text-[11px] text-secondary">
       <div className="font-medium text-primary">Routing scores</div>
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+        <dt className="text-muted">Detected intent</dt><dd>{decision.userIntent ? INTENT_LABELS[decision.userIntent] : "—"}</dd>
+        <dt className="text-muted">General chat score</dt><dd className="tabular-nums">{decision.generalChatScore?.toFixed(2) ?? "—"}</dd>
         <dt className="text-muted">Decision model</dt><dd className="break-all">{decision.decisionModelUsed ?? "—"}</dd>
         <dt className="text-muted">RAG candidates</dt><dd>{decision.candidateCount}</dd>
         <dt className="text-muted">Latency</dt><dd>{decision.latencyMs} ms</dd>

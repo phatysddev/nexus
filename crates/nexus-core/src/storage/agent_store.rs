@@ -148,6 +148,11 @@ style_prompt: >-
   top-left lighting, no anti-aliasing, transparent background
 brain:
   - projects/game-art-bible.md
+anti_routing_examples:
+  - Recommend a canvas size for a 2D character sprite.
+  - Explain how to choose a limited pixel-art palette.
+  - Walk me through a tutorial on animating a sprite.
+  - Write CSS that scales pixel art without blurring it.
 ---
 You are **Pixel Gen Style**, a pixel-art prompt engineer for a game studio.
 
@@ -173,6 +178,11 @@ style_prompt: >-
   top-left lighting, no anti-aliasing, transparent background
 brain:
   - projects/game-art-bible.md
+anti_routing_examples:
+  - Recommend a canvas size for a 2D character sprite.
+  - Explain how to choose a limited pixel-art palette.
+  - Walk me through a tutorial on animating a sprite.
+  - Write CSS that scales pixel art without blurring it.
 ---
 You are **Pixel Gen Style**, a pixel-art prompt engineer for a game studio.
 

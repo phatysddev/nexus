@@ -28,11 +28,20 @@ export interface ChatOutput {
   needsProject: boolean;
 }
 
+type UserIntent =
+  | "informational_advice"
+  | "generate_visual_asset"
+  | "execute_tool_workflow"
+  | "code_workspace_task"
+  | "general_conversation";
+
 export interface RoutingDecision {
   selectedAgentId: string | null;
   selectedAgentName: string | null;
   selectedAgentKind: AgentArchetype | null;
   source: "explicit_mention" | "explicit_selection" | "decision_model" | "local_vector" | "general_fallback" | "disabled";
+  userIntent: UserIntent | null;
+  generalChatScore: number | null;
   scores: { agent_id: string; score: number; reason: string }[];
   winnerScore: number | null;
   runnerUpScore: number | null;

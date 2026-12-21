@@ -29,12 +29,13 @@ async fn agents_route_json_reports_scores_and_winner_without_running_agent() {
         .and(body_partial_json(json!({"model": "test-decision"})))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "message": { "content": json!({
+                "user_intent": "execute_tool_workflow", "general_chat_score": 0.25,
                 "scores": [{"agent_id":"agent-1","score":0.1,"reason":"Unrelated"},
                            {"agent_id":"agent-2","score":0.8,"reason":"Clear fit"}],
                 "selected_agent_id": "agent-2", "no_match_reason": null,
             }).to_string() }
         })))
-        .expect(1).mount(&server).await;
+        .expect(2).mount(&server).await;
     let dir = tempfile::tempdir().unwrap();
     let paths = NexusPaths::from_root(dir.path());
     std::fs::create_dir_all(paths.agents_dir()).unwrap();
@@ -50,15 +51,25 @@ async fn agents_route_json_reports_scores_and_winner_without_running_agent() {
         "chat": {"autoRouting": {"decisionProvider": "ollama", "decisionModel": "test-decision"}},
         "memory": {"embeddingProvider": "disabled"}
     }).to_string()).unwrap();
-    let (ok, stdout, stderr) = tokio::task::spawn_blocking(move || run_nexus(
-        dir.path(), &["agents", "route", "Test routing", "--local-only", "--json"],
-    )).await.unwrap();
+    let (json_output, human_output) = tokio::task::spawn_blocking(move || {
+        (
+            run_nexus(dir.path(), &["agents", "route", "Test routing", "--local-only", "--json"]),
+            run_nexus(dir.path(), &["agents", "route", "Test routing", "--local-only"]),
+        )
+    }).await.unwrap();
+    let (ok, stdout, stderr) = json_output;
     assert!(ok, "stderr: {stderr}");
     let response: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(response["selectedAgentId"], "agent-2");
+    assert_eq!(response["userIntent"], "execute_tool_workflow");
+    assert_eq!(response["generalChatScore"], 0.25);
     assert_eq!(response["candidateCount"], 2);
     assert_eq!(response["scores"][0]["agent_id"], "agent-2");
     assert!((response["scores"][0]["score"].as_f64().unwrap() - 0.8).abs() < 0.000001);
+    let (ok, stdout, stderr) = human_output;
+    assert!(ok, "stderr: {stderr}");
+    assert!(stdout.contains("general_chat: 0.25 | agent-2: 0.80"), "{stdout}");
+    assert!(stdout.contains("intent: execute_tool_workflow → agent-2"), "{stdout}");
     let requests = server.received_requests().await.unwrap();
     let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!(body["format"]["properties"]["scores"]["type"], "array");

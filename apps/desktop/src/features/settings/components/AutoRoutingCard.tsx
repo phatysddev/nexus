@@ -64,7 +64,7 @@ export function AutoRoutingCard({ model }: { model: SettingsModel }) {
                 }
                 options={[
                   { value: "ollama_then_general", label: "Ollama, then general chat" },
-                  { value: "vector_threshold", label: "Ollama, then confident local match" },
+                  { value: "vector_threshold", label: "Ollama, then general chat with local scores" },
                   { value: "general_only", label: "General chat only" },
                 ]}
               />

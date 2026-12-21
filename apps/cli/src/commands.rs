@@ -63,10 +63,29 @@ pub async fn dispatch(
                     for candidate in &decision.candidates {
                         print_redacted(&format!("RAG {}: {:.2}", candidate.agent_id, candidate.retrieval_score));
                     }
-                    for entry in &decision.scores {
-                        print_redacted(&format!("{}: {:.2}", entry.agent_id, entry.score));
+                    let mut scores = Vec::new();
+                    if let Some(score) = decision.general_chat_score {
+                        scores.push(format!("general_chat: {score:.2}"));
                     }
-                    print_redacted(&format!("→ {} · {}", decision.selected_agent_id.as_deref().unwrap_or("general_chat"), decision.reason));
+                    scores.extend(
+                        decision.scores.iter().map(|entry| {
+                            format!("{}: {:.2}", entry.agent_id, entry.score)
+                        }),
+                    );
+                    let intent = json!(decision.user_intent);
+                    if let Some(intent) = intent.as_str() {
+                        scores.push(format!("intent: {intent}"));
+                    }
+                    let outcome = format!(
+                        "→ {} · {}",
+                        decision.selected_agent_id.as_deref().unwrap_or("general_chat"),
+                        decision.reason
+                    );
+                    if scores.is_empty() {
+                        print_redacted(&outcome);
+                    } else {
+                        print_redacted(&format!("{} {outcome}", scores.join(" | ")));
+                    }
                     Ok(())
                 }
             }
