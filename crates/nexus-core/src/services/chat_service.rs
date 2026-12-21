@@ -70,15 +70,32 @@ impl Router {
         max_duration_mins: Option<u32>,
         stop: &StopSignal,
     ) -> Result<AgenticChatResponse, RouterError> {
-        with_deadline(max_duration_mins, self.run_turns(req, mcp, stop))
+        self.chat_with_controls_in_generation(req, mcp, max_duration_mins, stop, 0)
             .await
-            .map_err(|_| RouterError::DeadlineExceeded(max_duration_mins.unwrap_or_default()))?
     }
+
+    pub(crate) async fn chat_with_controls_in_generation(
+        &self,
+        req: AgenticChatRequest,
+        mcp: &McpManager,
+        max_duration_mins: Option<u32>,
+        stop: &StopSignal,
+        stop_generation: u64,
+    ) -> Result<AgenticChatResponse, RouterError> {
+        with_deadline(
+            max_duration_mins,
+            self.run_turns(req, mcp, stop, stop_generation),
+        )
+        .await
+        .map_err(|_| RouterError::DeadlineExceeded(max_duration_mins.unwrap_or_default()))?
+    }
+
     async fn run_turns(
         &self,
         req: AgenticChatRequest,
         mcp: &McpManager,
         stop: &StopSignal,
+        stop_generation: u64,
     ) -> Result<AgenticChatResponse, RouterError> {
         if stop.stopped() {
             return Err(RouterError::Stopped);
@@ -525,7 +542,7 @@ impl Router {
                                     &binding.tool_name,
                                     &args,
                                 );
-                                let approval = ApprovalGate::queue(
+                                let approval = ApprovalGate::queue_in_generation(
                                     &self.db(),
                                     NewApproval {
                                         run_id: run_id.clone(),
@@ -541,6 +558,7 @@ impl Router {
                                     args,
                                     req.project_id.clone(),
                                     local_only,
+                                    stop_generation,
                                 )?;
                                 traces.push(ToolCallTrace {
                                     server_id: binding.server_id.clone(),
@@ -1199,7 +1217,7 @@ impl NexusRuntime {
             let router = self.router();
             let run_id = format!("Run #{:04}", now_unix() % 10000);
             let resp = router
-                .chat_with_mcp(
+                .chat_with_controls_in_generation(
                     AgenticChatRequest {
                         agent_id: Some(agent.name.clone()),
                         run_id: Some(run_id),
@@ -1223,6 +1241,9 @@ impl NexusRuntime {
                         local_only,
                     },
                     &mcp,
+                    None,
+                    &StopSignal::default(),
+                    self.stop_controller.current_generation(),
                 )
                 .await?;
 

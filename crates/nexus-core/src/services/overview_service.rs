@@ -82,7 +82,7 @@ impl NexusRuntime {
                 ];
                 let router = self.router();
                 match router
-                    .chat_with_mcp(
+                    .chat_with_controls_in_generation(
                         AgenticChatRequest {
                             agent_id: Some(ag.name.clone()),
                             run_id: Some(format!("Cron #{}", started_at % 10000)),
@@ -100,6 +100,9 @@ impl NexusRuntime {
                             local_only: false,
                         },
                         &mcp,
+                        None,
+                        &crate::governance::limits::StopSignal::default(),
+                        self.stop_controller.current_generation(),
                     )
                     .await
                 {

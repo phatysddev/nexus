@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{
     AuthStore, Config, ContainerEngine, DEFAULT_GRACEFUL_SHUTDOWN_SECS, DEFAULT_OLLAMA_BASE_URL,
-    NexusConfig, NexusPaths, UpdateConfig, update_update_settings_in_file,
+    NexusConfig, NexusPaths, UpdateConfig, scan_config_for_literal_secrets,
+    update_update_settings_in_file,
 };
 use crate::domain::agent::ExternalAdapterKind;
 use crate::orchestrator::adapter::{AdapterOptions, AdapterPreflightStatus, adapter_for};
@@ -653,12 +654,52 @@ async fn check_container_sandbox(cfg: Option<&NexusConfig>) -> DiagnosticCheck {
     }
 }
 
+fn check_config_secret_separation(paths: &NexusPaths) -> DiagnosticCheck {
+    let cfg_path = paths.config_file();
+    match scan_config_for_literal_secrets(&cfg_path) {
+        Ok(findings) if findings.is_empty() => DiagnosticCheck {
+            id: "config_secret_separation".into(),
+            category: "security".into(),
+            label: "config.jsonc Secret Separation".into(),
+            status: DiagnosticStatus::Pass,
+            detail: "No raw literal credentials detected in config.jsonc.".into(),
+            remediation_hint: None,
+            os_settings_target: None,
+        },
+        Ok(findings) => DiagnosticCheck {
+            id: "config_secret_separation".into(),
+            category: "security".into(),
+            label: "config.jsonc Secret Separation".into(),
+            status: DiagnosticStatus::Warn,
+            detail: format!(
+                "Legacy raw literal credential(s) found in config.jsonc: {}",
+                findings.join(", ")
+            ),
+            remediation_hint: Some(
+                "Move raw API keys and MCP secrets into auth.json (0600) or use `{env:VAR_NAME}` / `auth:<key>` references."
+                    .into(),
+            ),
+            os_settings_target: None,
+        },
+        Err(err) => DiagnosticCheck {
+            id: "config_secret_separation".into(),
+            category: "security".into(),
+            label: "config.jsonc Secret Separation".into(),
+            status: DiagnosticStatus::Warn,
+            detail: format!("Could not scan config.jsonc for raw secrets: {err}"),
+            remediation_hint: None,
+            os_settings_target: None,
+        },
+    }
+}
+
 /// Runs all UI-agnostic NEXUS core diagnostics against `paths`.
 pub async fn run_core_diagnostics(paths: &NexusPaths, bridge_addr: Option<&str>) -> DoctorReport {
     let xdg_check = check_xdg_config_dir(paths);
     // Check auth.json permissions before Config::load(), which auto-tightens loose modes.
     let auth_check = check_auth_json(paths);
     let (cfg_check, loaded_cfg) = check_config_jsonc(paths);
+    let secret_sep_check = check_config_secret_separation(paths);
     let sqlite_check = check_sqlite_vec(paths);
 
     let (git_check, ollama_check, bridge_check, adapters_check, sandbox_check) = tokio::join!(
@@ -672,6 +713,7 @@ pub async fn run_core_diagnostics(paths: &NexusPaths, bridge_addr: Option<&str>)
     DoctorReport::from_checks(vec![
         xdg_check,
         cfg_check,
+        secret_sep_check,
         auth_check,
         sqlite_check,
         git_check,

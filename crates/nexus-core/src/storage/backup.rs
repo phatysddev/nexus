@@ -105,6 +105,7 @@ fn write_dir_entries(
     zip: &mut zip::ZipWriter<&mut File>,
     options: SimpleFileOptions,
     manifest_files: &mut Vec<BackupManifestFile>,
+    redact_text: bool,
 ) -> std::io::Result<()> {
     let Some(meta) = safe::check(base, current)? else {
         return Ok(());
@@ -121,16 +122,24 @@ fn write_dir_entries(
     }
     if meta.is_dir() {
         for path in safe::entries(base, current)? {
-            write_dir_entries(base, &path, zip, options, manifest_files)?
+            write_dir_entries(base, &path, zip, options, manifest_files, redact_text)?
         }
         return Ok(());
     }
-    for secret in ["auth.json", "bridge.json"] {
+    for secret in ["auth.json", "bridge.json", "remote-token"] {
         if safe::same_file(current, &base.join(secret))? {
             return Err(safe::denied(current));
         }
     }
-    let bytes = bounded_file(base, current)?;
+    let raw_bytes = bounded_file(base, current)?;
+    let bytes = if redact_text {
+        match std::str::from_utf8(&raw_bytes) {
+            Ok(text) => redact(text).into_owned().into_bytes(),
+            Err(_) => raw_bytes,
+        }
+    } else {
+        raw_bytes
+    };
     zip.start_file(&name, options)
         .map_err(std::io::Error::other)?;
     zip.write_all(&bytes)?;
@@ -168,6 +177,7 @@ fn output(paths: &NexusPaths, target: &Path) -> std::io::Result<tempfile::NamedT
     for name in [
         "auth.json",
         "bridge.json",
+        "remote-token",
         "config.jsonc",
         "nexus.db",
         "nexus.db-wal",
@@ -197,6 +207,9 @@ fn build_backup_archive(
     let mut manifest_files: Vec<BackupManifestFile> = Vec::new();
 
     // 1. config.jsonc, brain/, agents/
+    // Full recovery backups preserve raw user-authored Markdown files and config.jsonc for
+    // exact lossless restore, while excluding auth.json, bridge.json, remote-token,
+    // worktrees/, cache/, and scrubbing internal approval execution_args_json from nexus.db.
     for target in [paths.config_file(), paths.brain_dir(), paths.agents_dir()] {
         write_dir_entries(
             paths.root(),
@@ -204,6 +217,7 @@ fn build_backup_archive(
             &mut zip,
             options,
             &mut manifest_files,
+            false,
         )?;
     }
 
@@ -247,8 +261,15 @@ fn build_backup_archive(
     })
 }
 
-/// Creates a verified local backup archive including `manifest.json` SHA-256 checksums
-/// and explicitly excluding `auth.json`, `worktrees/`, and `cache/`.
+/// Creates a verified local recovery backup archive including `manifest.json` SHA-256 checksums.
+///
+/// Full recovery backups retain raw user-authored Markdown files (`brain/`, `agents/`) and
+/// `config.jsonc` for exact lossless disaster recovery, while explicitly excluding `auth.json`,
+/// `bridge.json`, `remote-token`, `worktrees/`, `cache/`, and scrubbing internal executable
+/// approval arguments (`execution_args_json`) from the SQLite snapshot.
+///
+/// For shareable/redacted exports that mask accidental secrets in notes and config, use
+/// [`export_personal_data`].
 pub fn create_verified_backup(
     paths: &NexusPaths,
     db: &Database,
@@ -374,8 +395,12 @@ pub fn inspect_backup(archive_path: &Path) -> Result<BackupInspection, String> {
 
 pub use restore::{RestoreError, Rollback, restore_backup};
 
-/// Exports portable, human-readable user data (Markdown Brain, Agents, Projects,
-/// Tasks, Sprints, and redacted Audit Log) with zero credentials.
+/// Exports portable, human-readable user data (redacted `config.jsonc`, redacted Markdown Brain
+/// and Agents, Projects, Tasks, Sprints, and redacted Audit Log) with zero credentials.
+///
+/// Unlike full recovery backups ([`create_verified_backup`]), portable exports apply secret
+/// redaction across exported `config.jsonc`, Markdown files, and JSON tables, while explicitly
+/// excluding `auth.json`, `bridge.json`, `remote-token`, and internal executable approval args.
 pub fn export_personal_data(
     paths: &NexusPaths,
     db: &Database,
@@ -388,7 +413,7 @@ pub fn export_personal_data(
     let mut files_included = 0usize;
 
     let readme = format!(
-        "NEXUS v{} Personal Data Export\nCreated: {}\n\nContains Markdown Personal Brain, Agent definitions, Projects, Tasks, Sprints, and redacted Audit Log.\nCredentials (auth.json) are explicitly excluded.\n",
+        "NEXUS v{} Personal Data Export (Redacted Portable Archive)\nCreated: {}\n\nContains redacted config.jsonc, redacted Markdown Personal Brain and Agent definitions, Projects, Tasks, Sprints, and redacted Audit Log.\nCredentials (auth.json, bridge.json, remote-token) and internal executable approval arguments are explicitly excluded.\nNote: Full disaster-recovery backups (`nexus backup create`) retain raw user-authored Markdown files for lossless restore while still excluding credential files and internal approval execution args.\n",
         crate::VERSION,
         Utc::now().to_rfc3339()
     );
@@ -398,13 +423,14 @@ pub fn export_personal_data(
         .map_err(|e| e.to_string())?;
     files_included += 1;
 
-    for target in [paths.brain_dir(), paths.agents_dir()] {
+    for target in [paths.config_file(), paths.brain_dir(), paths.agents_dir()] {
         write_dir_entries(
             paths.root(),
             &target,
             &mut zip,
             options,
             &mut dummy_manifest,
+            true,
         )
         .map_err(|e| e.to_string())?;
     }
@@ -627,5 +653,54 @@ mod tests {
             .collect();
         assert_eq!(remaining.len(), 3);
         assert!(remaining.iter().any(|n| n.contains("20261207")));
+    }
+
+    #[test]
+    fn portable_export_redacts_embedded_secrets_in_markdown_and_config() {
+        let dir = TempDir::new().unwrap();
+        let paths = NexusPaths::from_root(dir.path().join("nexus"));
+        let db = seed_fixture(&paths);
+
+        fs::write(
+            paths.config_file(),
+            r#"{"providers":{"openai":{"apiKey":"sk-proj-secretInConfig123456"}},"preferences":{"theme":"dark"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            paths.brain_dir().join("notes.md"),
+            "# Secret Note\nMY_API_SECRET=superSecretNoteVal\nKey: AIzaSyEmbeddedNoteKey123456789\n",
+        )
+        .unwrap();
+        fs::write(
+            paths.agents_dir().join("helper.md"),
+            "---\nname: helper\n---\nNever leak Bearer tok.agent.secret999\n",
+        )
+        .unwrap();
+
+        let export_path = dir.path().join("portable-export.zip");
+        export_personal_data(&paths, &db, &export_path).unwrap();
+
+        let mut zip = ZipArchive::new(File::open(&export_path).unwrap()).unwrap();
+        let mut read_entry = |name: &str| -> String {
+            let mut s = String::new();
+            zip.by_name(name).unwrap().read_to_string(&mut s).unwrap();
+            s
+        };
+
+        let cfg_text = read_entry("config.jsonc");
+        assert!(!cfg_text.contains("sk-proj-secretInConfig123456"), "{cfg_text}");
+        assert!(cfg_text.contains("[REDACTED]"), "{cfg_text}");
+
+        let note_text = read_entry("brain/notes.md");
+        assert!(!note_text.contains("superSecretNoteVal"), "{note_text}");
+        assert!(!note_text.contains("AIzaSyEmbeddedNoteKey123456789"), "{note_text}");
+        assert!(note_text.contains("MY_API_SECRET=[REDACTED]"), "{note_text}");
+
+        let agent_text = read_entry("agents/helper.md");
+        assert!(!agent_text.contains("tok.agent.secret999"), "{agent_text}");
+        assert!(agent_text.contains("Bearer [REDACTED]"), "{agent_text}");
+
+        assert!(zip.by_name("auth.json").is_err());
+        assert!(zip.by_name("bridge.json").is_err());
     }
 }

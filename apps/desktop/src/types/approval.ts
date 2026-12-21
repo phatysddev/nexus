@@ -3,6 +3,7 @@ export type ApprovalStatus =
   | "pending"
   | "executing"
   | "failed"
+  | "emergency_stopped"
   | "approved_once"
   | "approved_scoped"
   | "denied";

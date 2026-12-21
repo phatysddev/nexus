@@ -408,6 +408,12 @@ impl Database {
             )?;
             tx.pragma_update(None, "user_version", 10)?;
         }
+        if version < 11 {
+            tx.execute_batch(
+                "ALTER TABLE approvals ADD COLUMN stop_generation INTEGER NOT NULL DEFAULT 0;",
+            )?;
+            tx.pragma_update(None, "user_version", 11)?;
+        }
         tx.commit()?;
         Ok(Self {
             conn,

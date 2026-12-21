@@ -338,6 +338,150 @@ pub fn validate_remote_token_ref(token_ref: &str) -> Result<()> {
     Ok(())
 }
 
+/// Returns `true` when an environment variable name is conventionally used for secrets.
+pub fn is_secret_env_key(key: &str) -> bool {
+    let upper = key.trim().to_ascii_uppercase();
+    if upper.is_empty() {
+        return false;
+    }
+    matches!(
+        upper.as_str(),
+        "API_KEY"
+            | "APIKEY"
+            | "TOKEN"
+            | "SECRET"
+            | "PASSWORD"
+            | "PASSWD"
+            | "AUTHORIZATION"
+            | "PRIVATE_KEY"
+            | "CLIENT_SECRET"
+            | "ACCESS_TOKEN"
+            | "REFRESH_TOKEN"
+            | "AUTH_TOKEN"
+            | "BEARER_TOKEN"
+            | "CREDENTIAL"
+            | "CREDENTIALS"
+    ) || [
+        "_KEY",
+        "_TOKEN",
+        "_SECRET",
+        "_PASSWORD",
+        "_PASSWD",
+        "_CREDENTIAL",
+        "_CREDENTIALS",
+        "_AUTH",
+        "_PRIVATE",
+    ]
+    .iter()
+    .any(|suffix| upper.ends_with(suffix))
+        || upper.contains("SECRET")
+        || upper.contains("PASSWORD")
+        || upper.contains("TOKEN")
+        || upper.contains("API_KEY")
+        || upper.contains("APIKEY")
+        || upper.contains("PRIVATE_KEY")
+}
+
+/// Returns `true` when `value` is empty or an approved indirect secret reference
+/// (`{env:VAR_NAME}`, `{google_oauth:access_token}`, or `auth:<entry>`).
+pub fn is_valid_secret_reference(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed == "{google_oauth:access_token}" {
+        return true;
+    }
+    if let Some(auth_key) = trimmed.strip_prefix("auth:") {
+        return !auth_key.trim().is_empty()
+            && !auth_key.chars().any(char::is_whitespace);
+    }
+    if trimmed.starts_with("{env:") && trimmed.ends_with('}') {
+        let inner = &trimmed[5..trimmed.len() - 1];
+        return !inner.is_empty()
+            && inner
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && inner
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    }
+    false
+}
+
+/// Returns `true` when an MCP env key/value pair appears to hold a raw literal secret
+/// rather than an indirect reference (`{env:VAR_NAME}`, `auth:<key>`, or `{google_oauth:access_token}`).
+pub fn mcp_env_value_is_literal_secret(key: &str, value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || is_valid_secret_reference(trimmed) {
+        return false;
+    }
+    if redact(trimmed).as_ref() != trimmed {
+        return true;
+    }
+    is_secret_env_key(key)
+}
+
+/// Rejects raw literal secrets in `mcpServers.<server_id>.env` before persisting to `config.jsonc`.
+pub fn validate_mcp_server_env(
+    server_id: &str,
+    env: &BTreeMap<String, String>,
+) -> Result<()> {
+    for (key, value) in env {
+        if mcp_env_value_is_literal_secret(key, value) {
+            return Err(ConfigError::parse(
+                Path::new(CONFIG_FILE),
+                format!(
+                    "MCP server `{server_id}` env variable `{key}` cannot persist a raw literal secret in config.jsonc; use `{{env:VAR_NAME}}`, `auth:<key>` in auth.json, or `{{google_oauth:access_token}}`"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Scans raw `config.jsonc` (without env interpolation) and returns field paths that contain
+/// legacy raw literal credentials (never returning secret values).
+pub fn scan_config_for_literal_secrets(path: &Path) -> Result<Vec<String>> {
+    let text = match safe_fs::text(path, path) {
+        Ok(t) if !t.trim().is_empty() => t,
+        Ok(_) => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(ConfigError::io(path, e)),
+    };
+    let value: serde_json::Value =
+        jsonc_parser::parse_to_serde_value(&text, &jsonc_parser::ParseOptions::default())
+            .map_err(|e| ConfigError::parse(path, e))?;
+
+    let mut findings = Vec::new();
+
+    if let Some(providers) = value.get("providers").and_then(|v| v.as_object()) {
+        for (provider_id, entry) in providers {
+            if let Some(raw_key) = entry.get("apiKey").and_then(|v| v.as_str()) {
+                let trimmed = raw_key.trim();
+                if !trimmed.is_empty() && !is_valid_secret_reference(trimmed) {
+                    findings.push(format!("providers.{provider_id}.apiKey"));
+                }
+            }
+        }
+    }
+
+    if let Some(servers) = value.get("mcpServers").and_then(|v| v.as_object()) {
+        for (server_id, entry) in servers {
+            if let Some(env_map) = entry.get("env").and_then(|v| v.as_object()) {
+                for (k, v) in env_map {
+                    if let Some(val) = v.as_str()
+                        && mcp_env_value_is_literal_secret(k, val)
+                    {
+                        findings.push(format!("mcpServers.{server_id}.env.{k}"));
+                    }
+                }
+            }
+        }
+    }
+
+    findings.sort();
+    Ok(findings)
+}
+
 /// Parses JSONC text into a [`NexusConfig`], applying `{env:...}` interpolation.
 pub fn parse_config(
     text: &str,
@@ -553,8 +697,10 @@ pub fn load_raw_mcp_servers(path: &Path) -> Result<BTreeMap<String, McpServerCon
         servers.entry(id).or_insert(default_cfg);
     }
     for server in servers.values_mut() {
-        for v in server.env.values_mut() {
-            if !v.contains("{env:") {
+        for (k, v) in server.env.iter_mut() {
+            if mcp_env_value_is_literal_secret(k, v) {
+                *v = crate::redact::REDACTED.to_string();
+            } else if !v.contains("{env:") {
                 let redacted = redact(v);
                 if redacted.as_ref() != v.as_str() {
                     *v = redacted.into_owned();
@@ -582,6 +728,7 @@ pub fn update_mcp_server_in_file_with_env(
     server: &McpServerConfig,
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<NexusConfig> {
+    validate_mcp_server_env(server_id, &server.env)?;
     let text = match safe_fs::text(path, path) {
         Ok(t) if !t.trim().is_empty() => t,
         Ok(_) => default_config_jsonc(),
@@ -635,6 +782,88 @@ pub fn update_mcp_server_in_file_with_env(
     .map_err(|e| ConfigError::io(path, e))?;
 
     parse_config(&json, path, env)
+}
+
+/// Updates only `mode` and `synthetic` for `mcpServers.<server_id>` in `config.jsonc`,
+/// preserving existing env entries intact.
+pub fn update_mcp_server_mode_in_file(
+    path: &Path,
+    server_id: &str,
+    mode: McpServerMode,
+) -> Result<NexusConfig> {
+    let text = match safe_fs::text(path, path) {
+        Ok(t) if !t.trim().is_empty() => t,
+        Ok(_) => default_config_jsonc(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => default_config_jsonc(),
+        Err(e) => return Err(ConfigError::io(path, e)),
+    };
+
+    let mut value: serde_json::Value =
+        jsonc_parser::parse_to_serde_value(&text, &jsonc_parser::ParseOptions::default())
+            .map_err(|e| ConfigError::parse(path, e))?;
+
+    let root = value.as_object_mut().ok_or_else(|| {
+        ConfigError::parse(path, "root value in config.jsonc must be a JSON object")
+    })?;
+
+    if !root.contains_key("mcpServers") || root.get("mcpServers").is_some_and(|v| v.is_null()) {
+        let defaults =
+            serde_json::to_value(default_mcp_servers()).map_err(|e| ConfigError::Serialize {
+                what: CONFIG_FILE,
+                message: e.to_string(),
+            })?;
+        root.insert("mcpServers".to_string(), defaults);
+    }
+
+    let servers_obj = root
+        .get_mut("mcpServers")
+        .and_then(|v| v.as_object_mut())
+        .ok_or_else(|| {
+            ConfigError::parse(path, "`mcpServers` in config.jsonc must be a JSON object")
+        })?;
+
+    if !servers_obj.contains_key(server_id)
+        && let Some(default_cfg) = default_mcp_servers().remove(server_id)
+    {
+        let def_val = serde_json::to_value(default_cfg).map_err(|e| ConfigError::Serialize {
+            what: CONFIG_FILE,
+            message: e.to_string(),
+        })?;
+        servers_obj.insert(server_id.to_string(), def_val);
+    }
+
+    let entry = servers_obj
+        .get_mut(server_id)
+        .and_then(|v| v.as_object_mut())
+        .ok_or_else(|| {
+            ConfigError::parse(path, format!("MCP server `{server_id}` not found in config.jsonc"))
+        })?;
+    let mode_val = serde_json::to_value(mode).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    entry.insert("mode".to_string(), mode_val);
+    entry.insert(
+        "synthetic".to_string(),
+        serde_json::Value::Bool(mode == McpServerMode::Mock),
+    );
+
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        safe_fs::mkdir(parent).map_err(|e| ConfigError::io(parent, e))?;
+    }
+    let mut json = serde_json::to_string_pretty(&value).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    json.push('\n');
+    safe_fs::write(
+        safe_fs::parent(path).map_err(|e| ConfigError::io(path, e))?,
+        path,
+        &json,
+    )
+    .map_err(|e| ConfigError::io(path, e))?;
+
+    parse_config(&json, path, &|k| std::env::var(k).ok())
 }
 
 /// Shared helper to update one or more top-level sections in `config.jsonc`
@@ -1055,6 +1284,14 @@ pub fn update_provider_in_file_with_env(
     if let Some(en) = enabled {
         provider_obj.insert("enabled".to_string(), serde_json::Value::Bool(en));
     }
+    // Never retain or echo raw literal provider credentials back into config.jsonc on save;
+    // keep only indirect `{env:...}` references (credentials belong in auth.json 0600 or env vars).
+    if let Some(raw_key) = provider_obj.get("apiKey").and_then(|v| v.as_str())
+        && !raw_key.trim().is_empty()
+        && !is_valid_secret_reference(raw_key)
+    {
+        provider_obj.remove("apiKey");
+    }
     if let Some(cap) = monthly_budget_usd {
         let sanitized = cap.max(0.0);
         provider_obj.insert("monthlyBudgetUsd".to_string(), serde_json::json!(sanitized));
@@ -1188,12 +1425,30 @@ impl Config {
 
     pub fn load_with_env(paths: NexusPaths, env: &impl Fn(&str) -> Option<String>) -> Result<Self> {
         let cfg_path = paths.config_file();
-        let config = match safe_fs::text(&cfg_path, &cfg_path) {
+        let mut config = match safe_fs::text(&cfg_path, &cfg_path) {
             Ok(text) => parse_config(&text, &cfg_path, env)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => NexusConfig::default(),
             Err(e) => return Err(ConfigError::io(&cfg_path, e)),
         };
         let auth = AuthStore::load(&paths.auth_file())?;
+        // Resolve `auth:<key>` indirect secret references in MCP server env maps from auth.json.
+        for server in config.mcp_servers.values_mut() {
+            for val in server.env.values_mut() {
+                if let Some(auth_key) = val.trim().strip_prefix("auth:")
+                    && !auth_key.trim().is_empty()
+                {
+                    if let Some(secret) = auth.api_key(auth_key.trim()) {
+                        *val = secret.to_string();
+                    } else {
+                        tracing::warn!(
+                            key = %redact(auth_key.trim()),
+                            "MCP env references missing auth.json credential"
+                        );
+                        val.clear();
+                    }
+                }
+            }
+        }
         Ok(Self {
             paths,
             config,
@@ -2188,5 +2443,117 @@ mod tests {
                 .as_deref(),
             Some("nxr_from_env_777")
         );
+    }
+
+    #[test]
+    fn mcp_env_rejects_raw_literal_secrets_and_allows_env_and_auth_references() {
+        let (_d, paths) = setup(Some(&default_config_jsonc()), None);
+        let cfg_path = paths.config_file();
+
+        // Raw literal secret in secret-named env key must be rejected.
+        let bad_secret_key = McpServerConfig {
+            enabled: true,
+            mode: Some(McpServerMode::Stdio),
+            synthetic: false,
+            command: Some("node".into()),
+            env: BTreeMap::from([("CUSTOM_API_TOKEN".into(), "raw-secret-literal-123".into())]),
+            ..Default::default()
+        };
+        let err = update_mcp_server_in_file_with_env(&cfg_path, "custom", &bad_secret_key, &env_from(&[]))
+            .unwrap_err();
+        assert!(err.to_string().contains("auth.json"), "{err}");
+
+        // Recognized secret pattern even under a non-secret key name must also be rejected.
+        let bad_pattern = McpServerConfig {
+            enabled: true,
+            mode: Some(McpServerMode::Stdio),
+            synthetic: false,
+            command: Some("node".into()),
+            env: BTreeMap::from([("SOME_OPTION".into(), "sk-proj-secret1234567890".into())]),
+            ..Default::default()
+        };
+        assert!(
+            update_mcp_server_in_file_with_env(&cfg_path, "custom", &bad_pattern, &env_from(&[]))
+                .is_err()
+        );
+
+        // Indirect references (`{env:...}`, `auth:...`, `{google_oauth:access_token}`) and non-secret options succeed.
+        let good = McpServerConfig {
+            enabled: true,
+            mode: Some(McpServerMode::Stdio),
+            synthetic: false,
+            command: Some("node".into()),
+            env: BTreeMap::from([
+                ("CUSTOM_API_TOKEN".into(), "{env:CUSTOM_MCP_TOKEN}".into()),
+                ("SERVICE_SECRET".into(), "auth:mcp:custom".into()),
+                ("GOOGLE_OAUTH_ACCESS_TOKEN".into(), "{google_oauth:access_token}".into()),
+                ("LOG_LEVEL".into(), "info".into()),
+            ]),
+            ..Default::default()
+        };
+        let mut auth = AuthStore::default();
+        auth.set_api_key("mcp:custom", "resolved-from-auth-json");
+        auth.save(&paths.auth_file()).unwrap();
+
+        update_mcp_server_in_file_with_env(
+            &cfg_path,
+            "custom",
+            &good,
+            &env_from(&[("CUSTOM_MCP_TOKEN", "resolved-from-env")]),
+        )
+        .unwrap();
+
+        let on_disk = fs::read_to_string(&cfg_path).unwrap();
+        assert!(on_disk.contains("{env:CUSTOM_MCP_TOKEN}"), "{on_disk}");
+        assert!(on_disk.contains("auth:mcp:custom"), "{on_disk}");
+        assert!(!on_disk.contains("resolved-from-env"), "{on_disk}");
+        assert!(!on_disk.contains("resolved-from-auth-json"), "{on_disk}");
+
+        // Loading resolves both {env:...} and auth:<key> references cleanly.
+        let loaded = Config::load_with_env(
+            paths.clone(),
+            &env_from(&[("CUSTOM_MCP_TOKEN", "resolved-from-env")]),
+        )
+        .unwrap();
+        assert_eq!(
+            loaded.config.mcp_servers["custom"].env.get("CUSTOM_API_TOKEN").map(String::as_str),
+            Some("resolved-from-env")
+        );
+        assert_eq!(
+            loaded.config.mcp_servers["custom"].env.get("SERVICE_SECRET").map(String::as_str),
+            Some("resolved-from-auth-json")
+        );
+
+        // Legacy literal secrets remain loadable for backward compatibility, are masked in raw view,
+        // and are flagged by scan_config_for_literal_secrets.
+        let (_d2, legacy_paths) = setup(
+            Some(
+                r#"{
+                    "providers": { "openai": { "apiKey": "sk-legacy-config-1234567890" } },
+                    "mcpServers": { "legacy": { "enabled": true, "env": { "LEGACY_TOKEN": "plain-legacy-secret" } } }
+                }"#,
+            ),
+            None,
+        );
+        let findings = scan_config_for_literal_secrets(&legacy_paths.config_file()).unwrap();
+        assert!(findings.contains(&"providers.openai.apiKey".to_string()), "{findings:?}");
+        assert!(findings.contains(&"mcpServers.legacy.env.LEGACY_TOKEN".to_string()), "{findings:?}");
+        let raw_servers = load_raw_mcp_servers(&legacy_paths.config_file()).unwrap();
+        assert_eq!(
+            raw_servers["legacy"].env.get("LEGACY_TOKEN").map(String::as_str),
+            Some(crate::redact::REDACTED)
+        );
+        // Provider save path strips legacy literal apiKey from config.jsonc so it is never echoed back.
+        update_provider_in_file_with_env(
+            &legacy_paths.config_file(),
+            "openai",
+            None,
+            Some(25.0),
+            Some(true),
+            &env_from(&[]),
+        )
+        .unwrap();
+        let updated_disk = fs::read_to_string(legacy_paths.config_file()).unwrap();
+        assert!(!updated_disk.contains("sk-legacy-config-1234567890"), "{updated_disk}");
     }
 }

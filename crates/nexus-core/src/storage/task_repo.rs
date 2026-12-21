@@ -527,6 +527,38 @@ impl Database {
         Ok((recovered_runs, recovered_tasks))
     }
 
+    /// Reconciles any `task_runs` still `in_progress` during `emergency_stop_all()`.
+    pub fn cancel_in_progress_runs_for_emergency_stop(&self, now: i64) -> Result<usize> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, log_lines FROM task_runs WHERE status = 'in_progress'",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut active_runs = Vec::new();
+        for row in rows {
+            active_runs.push(row?);
+        }
+        drop(stmt);
+
+        let mut cancelled = 0usize;
+        for (run_id, logs_raw) in active_runs {
+            let mut logs = parse_string_vec(&logs_raw);
+            logs.push("Interrupted by Global Emergency Stop.".to_string());
+            let logs_json = serde_json::to_string(&logs).unwrap_or_else(|_| "[]".into());
+            let changed = self.conn.execute(
+                "UPDATE task_runs
+                 SET status = 'emergency_stopped',
+                     completed_at = COALESCE(completed_at, ?2),
+                     log_lines = ?3
+                 WHERE id = ?1 AND status = 'in_progress'",
+                params![run_id, now, logs_json],
+            )?;
+            cancelled += changed;
+        }
+        Ok(cancelled)
+    }
+
     pub fn active_tasks_count(&self) -> Result<usize> {
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM tasks WHERE status = 'in_progress'",

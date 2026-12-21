@@ -64,8 +64,13 @@ impl NexusRuntime {
                 return Ok(None);
             }
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            Ok::<_, crate::NexusError>(Some(crate::approvals::queue_diff(
-                &db, run_id, agent, project, &d,
+            Ok::<_, crate::NexusError>(Some(crate::approvals::queue_diff_in_generation(
+                &db,
+                run_id,
+                agent,
+                project,
+                &d,
+                self.stop_controller.current_generation(),
             )?))
         }
         .await;
@@ -142,9 +147,48 @@ impl NexusRuntime {
         }
         let applied = decision == ApprovalDecision::ApproveOnce;
         let status = if applied { "applied" } else { "discarded" };
+        let expected_gen = item.stop_generation;
         if applied {
+            if let Err(err) = self.stop_controller.check_generation(expected_gen) {
+                let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                let updated =
+                    crate::approvals::mark_approval_emergency_stopped(&db, id, &err.to_string())?;
+                let _ = record_audit_log(
+                    &db,
+                    Some(id),
+                    &item.agent_id,
+                    "worktree:git_diff",
+                    "emergency_stopped",
+                    &err.to_string(),
+                );
+                let _ = crate::storage::audit_repo::insert_structured_audit_log(
+                    &db,
+                    crate::storage::audit_repo::NewAuditLogEntry {
+                        approval_id: Some(id),
+                        actor: "owner".into(),
+                        action: item.action_label.clone(),
+                        tool_name: Some("worktree:git_diff".into()),
+                        destination: Some(item.destination.clone()),
+                        project_id: Some(item.project_name.clone()),
+                        run_id: Some(item.run_id.clone()),
+                        risk_level: item.risk_level.as_str().into(),
+                        outcome: "emergency_stopped".into(),
+                        details_json: serde_json::json!({
+                            "approvalStopGeneration": expected_gen,
+                            "currentStopGeneration": self.stop_controller.current_generation(),
+                        })
+                        .to_string(),
+                    },
+                );
+                if let Some(ref ap) = updated {
+                    self.events.emit(RuntimeEvent::ApprovalResolved(ap));
+                }
+                return Err(err);
+            }
             let d: Diff =
                 serde_json::from_str(&item.payload_json).map_err(|_| "Invalid preview")?;
+            // Final stop-generation check immediately before mutating the user's checkout.
+            self.stop_controller.check_generation(expected_gen)?;
             r.manager
                 .apply_worktree(&d, strategy.ok_or("Choose a worktree strategy")?)
                 .await?;

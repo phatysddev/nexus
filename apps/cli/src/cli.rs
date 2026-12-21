@@ -170,9 +170,24 @@ pub struct ServeArgs {
     /// TCP port to listen on
     #[arg(long, default_value_t = 7420)]
     pub port: u16,
-    /// Optional explicit nxr_* bearer token (generates a one-time token if omitted)
+    /// Path to a private (0600 on Unix) file containing the nxr_* bearer token
+    #[arg(long)]
+    pub token_file: Option<String>,
+    /// Deprecated: explicit bearer token flag (prefer NEXUS_REMOTE_TOKEN or --token-file)
     #[arg(long)]
     pub token: Option<String>,
+    /// Path to PEM TLS certificate chain for native HTTPS (requires --tls-key)
+    #[arg(long)]
+    pub tls_cert: Option<String>,
+    /// Path to PEM TLS private key for native HTTPS (requires --tls-cert)
+    #[arg(long)]
+    pub tls_key: Option<String>,
+    /// Explicitly acknowledge binding a non-loopback interface without native TLS
+    #[arg(long)]
+    pub bind_non_loopback: bool,
+    /// Explicitly allow plaintext HTTP behind a TLS-terminating reverse proxy (requires --bind-non-loopback)
+    #[arg(long)]
+    pub allow_insecure_remote_behind_proxy: bool,
 }
 
 #[derive(Debug, Args)]

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
@@ -14,7 +14,7 @@ use crate::config::{
     SandboxConfig, SandboxNetworkMode,
 };
 use crate::domain::project::WorkspaceAccess;
-use crate::redact::{REDACTED, redact, sanitize_stream_line};
+use crate::redact::{REDACTED, StreamingRedactor, redact, sanitize_stream_line};
 
 use super::adapter::resolve_executable;
 use super::isolation::{OrchestratorError, WorkspaceIsolation};
@@ -562,20 +562,46 @@ async fn read_bounded_stream<R>(pipe: Option<R>, max_bytes: usize) -> String
 where
     R: tokio::io::AsyncRead + Unpin,
 {
-    let Some(reader) = pipe else {
+    let Some(mut reader) = pipe else {
         return String::new();
     };
-    let mut lines = BufReader::new(reader).lines();
+    let mut redactor = StreamingRedactor::new();
     let mut out = String::new();
-    while let Ok(Some(line)) = lines.next_line().await {
-        let clean = sanitize_stream_line(&line);
-        if out.len() + clean.len() + 1 > max_bytes {
-            break;
+    let mut buf = [0u8; 4096];
+
+    let mut append_segment = |segment: &str| -> bool {
+        for raw_line in segment.split('\n') {
+            let clean = raw_line.trim_end_matches('\r');
+            if clean.is_empty() {
+                continue;
+            }
+            if out.len() + clean.len() + 1 > max_bytes {
+                return false;
+            }
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(clean);
         }
-        if !out.is_empty() {
-            out.push('\n');
+        true
+    };
+
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                let chunk = String::from_utf8_lossy(&buf[..n]);
+                let ready = redactor.push_chunk(&chunk);
+                if !ready.is_empty() && !append_segment(&ready) {
+                    return out;
+                }
+            }
+            Err(_) => break,
         }
-        out.push_str(&clean);
+    }
+    let tail = redactor.finish();
+    if !tail.is_empty() {
+        let _ = append_segment(&tail);
     }
     out
 }

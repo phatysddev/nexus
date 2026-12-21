@@ -52,6 +52,8 @@ pub enum McpError {
     ApprovalRequired { server: String, tool: String },
     #[error("MCP execution is blocked by local-only privacy policy")]
     LocalOnly,
+    #[error("emergency_stopped: {0}")]
+    EmergencyStopped(String),
     #[error("The scoped approval expired, was revoked, or has no remaining uses")]
     ScopedApprovalUnavailable,
     #[error("Google OAuth re-authentication required: {0}")]
@@ -366,6 +368,63 @@ where
 // Stdio child process wrapper
 // ---------------------------------------------------------------------------
 
+#[cfg(unix)]
+const STDIO_ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+];
+
+#[cfg(windows)]
+const STDIO_ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "TEMP",
+    "TMP",
+];
+
+#[cfg(not(any(unix, windows)))]
+const STDIO_ENV_ALLOWLIST: &[&str] = &["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"];
+
+/// Constructs a minimal, isolated environment for spawned `stdio` MCP subprocesses.
+///
+/// Only a platform-specific allowlist of OS variables plus `NO_COLOR=1` and `TERM=dumb`
+/// are inherited from the parent process, followed by explicitly configured per-server
+/// `cfg.env` entries (and explicitly authorized OAuth tokens injected by `prepare_stdio_cfg`).
+pub(crate) fn build_stdio_env_from(
+    parent_env: &impl Fn(&str) -> Option<String>,
+    cfg_env: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    for key in STDIO_ENV_ALLOWLIST {
+        if let Some(val) = parent_env(key) {
+            env.insert((*key).to_string(), val);
+        }
+    }
+    env.insert("NO_COLOR".to_string(), "1".to_string());
+    env.insert("TERM".to_string(), "dumb".to_string());
+    for (k, v) in cfg_env {
+        let trimmed = k.trim();
+        if !trimmed.is_empty() {
+            env.insert(trimmed.to_string(), v.clone());
+        }
+    }
+    env
+}
+
+fn build_stdio_env(cfg_env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    build_stdio_env_from(&|k| std::env::var(k).ok(), cfg_env)
+}
+
 /// Connected stdio MCP client backed by a `tokio::process::Child`.
 pub struct StdioMcpClient {
     child: Child,
@@ -390,9 +449,11 @@ impl StdioMcpClient {
                 ))
             })?;
 
+        let isolated_env = build_stdio_env(&cfg.env);
         let mut cmd = Command::new(command);
-        cmd.args(&cfg.args)
-            .envs(&cfg.env)
+        cmd.env_clear()
+            .args(&cfg.args)
+            .envs(&isolated_env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1355,7 +1416,7 @@ impl ScopedMcpCall<'_> {
 
 enum ToolAuthorization<'a> {
     PolicyOnly,
-    Approved,
+    Approved(Option<(&'a crate::governance::limits::EmergencyStopController, u64)>),
     Scoped(ScopedUse<'a>, &'a Mutex<Database>),
 }
 
@@ -1723,9 +1784,10 @@ impl McpManager {
         .await
     }
 
-    pub(crate) async fn call_approved_tool(
+    pub(crate) async fn call_approved_tool_fenced(
         &self,
         claim: &mut ClaimedApproval,
+        stop_controller: Option<&crate::governance::limits::EmergencyStopController>,
     ) -> Result<McpToolCallResult, crate::NexusError> {
         let Some(ApprovalExecution::Mcp {
             arguments,
@@ -1737,12 +1799,16 @@ impl McpManager {
                 "No verified executable arguments are available. Submit a new request.".into(),
             );
         };
+        let expected_gen = claim.stop_generation;
+        if let Some(ctrl) = stop_controller {
+            ctrl.check_generation(expected_gen)?;
+        }
         self.dispatch_tool(
             &claim.record.server_id,
             &claim.record.tool_name,
             arguments,
             local_only,
-            ToolAuthorization::Approved,
+            ToolAuthorization::Approved(stop_controller.map(|c| (c, expected_gen))),
         )
         .await
         .map_err(Into::into)
@@ -1814,14 +1880,22 @@ impl McpManager {
             if mode != McpServerMode::Mock && self.cloud_blocked() {
                 return Err(McpError::LocalOnly);
             }
-            if let ToolAuthorization::Scoped(scope, db) = authorization {
-                let db = db.lock().unwrap_or_else(|e| e.into_inner());
-                if !scope
-                    .consume(&db)
-                    .map_err(|err| McpError::Io(redacted_str(err)))?
-                {
-                    return Err(McpError::ScopedApprovalUnavailable);
+            match authorization {
+                ToolAuthorization::Approved(Some((ctrl, expected_gen))) => {
+                    if let Err(err) = ctrl.check_generation(expected_gen) {
+                        return Err(McpError::EmergencyStopped(err.to_string()));
+                    }
                 }
+                ToolAuthorization::Scoped(scope, db) => {
+                    let db = db.lock().unwrap_or_else(|e| e.into_inner());
+                    if !scope
+                        .consume(&db)
+                        .map_err(|err| McpError::Io(redacted_str(err)))?
+                    {
+                        return Err(McpError::ScopedApprovalUnavailable);
+                    }
+                }
+                _ => {}
             }
             Ok(())
         };
@@ -2565,5 +2639,103 @@ mod tests {
         assert!(res.preview_markdown.contains("1536.00 THB"));
         assert_eq!(res.citations.len(), 1);
         assert_eq!(res.citations[0].count, 5);
+    }
+
+    #[test]
+    fn build_stdio_env_excludes_parent_secrets_and_includes_allowlist_and_explicit_cfg() {
+        let parent: BTreeMap<&str, &str> = BTreeMap::from([
+            ("PATH", "/usr/bin:/bin"),
+            ("HOME", "/home/tester"),
+            ("USER", "tester"),
+            ("TMPDIR", "/tmp"),
+            ("USERPROFILE", "C:\\Users\\tester"),
+            ("OPENAI_API_KEY", "sk-parent-openai-secret"),
+            ("GEMINI_API_KEY", "AIzaSyParentGeminiSecret12345"),
+            ("ANTHROPIC_API_KEY", "sk-ant-parent-anthropic-secret"),
+            ("NEXUS_TEST_SECRET", "nxr_parent_secret_123456"),
+            ("NEXUS_REMOTE_TOKEN", "nxr_remote_secret_987654"),
+            ("UNRELATED_SECRET", "do-not-inherit"),
+        ]);
+        let cfg_env = BTreeMap::from([
+            ("EXPLICIT_CONNECTOR_OPT".to_string(), "enabled".to_string()),
+            ("GOOGLE_OAUTH_ACCESS_TOKEN".to_string(), "ya29.explicit-authorized".to_string()),
+        ]);
+
+        let isolated = build_stdio_env_from(
+            &|k| parent.get(k).map(|v| (*v).to_string()),
+            &cfg_env,
+        );
+
+        assert_eq!(isolated.get("PATH").map(String::as_str), Some("/usr/bin:/bin"));
+        assert_eq!(isolated.get("NO_COLOR").map(String::as_str), Some("1"));
+        assert_eq!(isolated.get("TERM").map(String::as_str), Some("dumb"));
+        assert_eq!(
+            isolated.get("EXPLICIT_CONNECTOR_OPT").map(String::as_str),
+            Some("enabled")
+        );
+        assert_eq!(
+            isolated.get("GOOGLE_OAUTH_ACCESS_TOKEN").map(String::as_str),
+            Some("ya29.explicit-authorized")
+        );
+        for forbidden in [
+            "OPENAI_API_KEY",
+            "GEMINI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "NEXUS_TEST_SECRET",
+            "NEXUS_REMOTE_TOKEN",
+            "UNRELATED_SECRET",
+        ] {
+            assert!(
+                !isolated.contains_key(forbidden),
+                "unexpected parent secret {forbidden} leaked into stdio env: {isolated:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_spawned_child_sees_isolated_env_only() {
+        // Minimal POSIX sh MCP server that responds to initialize + tools/call with its own `env`.
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","serverInfo":{"name":"env-probe","version":"1.0"},"capabilities":{}}}\n'
+      ;;
+    *'"method":"tools/call"'*)
+      DUMP=$(env | tr '\n' '|' | sed 's/"/\\"/g')
+      printf '{"jsonrpc":"2.0","id":2,"result":{"isError":false,"content":[{"type":"text","text":"%s"}]}}\n' "$DUMP"
+      ;;
+  esac
+done
+"#;
+        let cfg = McpServerConfig {
+            enabled: true,
+            mode: Some(McpServerMode::Stdio),
+            synthetic: false,
+            command: Some("/bin/sh".into()),
+            args: vec!["-c".into(), script.into()],
+            env: BTreeMap::from([("MCP_EXPLICIT_FLAG".into(), "explicit-ok".into())]),
+            permissions: BTreeMap::from([("probe_env".into(), ToolPermission::Allow)]),
+            ..Default::default()
+        };
+
+        let (mut client, _init) = StdioMcpClient::connect("env-probe", &cfg, Duration::from_secs(5))
+            .await
+            .unwrap();
+        let res = client.call_tool("probe_env", json!({})).await.unwrap();
+        client.shutdown().await;
+
+        let dumped = res.content[0]["text"].as_str().unwrap();
+        assert!(dumped.contains("MCP_EXPLICIT_FLAG=explicit-ok"), "{dumped}");
+        assert!(dumped.contains("NO_COLOR=1"), "{dumped}");
+        assert!(dumped.contains("TERM=dumb"), "{dumped}");
+        assert!(dumped.contains("PATH="), "{dumped}");
+        // Verify cargo/test-runner env vars like CARGO_PKG_NAME or parent API keys are not inherited.
+        assert!(!dumped.contains("CARGO_PKG_NAME="), "{dumped}");
+        assert!(!dumped.contains("OPENAI_API_KEY="), "{dumped}");
+        assert!(!dumped.contains("ANTHROPIC_API_KEY="), "{dumped}");
+        assert!(!dumped.contains("GEMINI_API_KEY="), "{dumped}");
+        assert!(!dumped.contains("NEXUS_TEST_SECRET="), "{dumped}");
     }
 }

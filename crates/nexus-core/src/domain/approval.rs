@@ -29,6 +29,7 @@ pub enum ApprovalStatus {
     Pending,
     Executing,
     Failed,
+    EmergencyStopped,
     ApprovedOnce,
     ApprovedScoped,
     Denied,
@@ -40,6 +41,7 @@ impl ApprovalStatus {
             Self::Pending => "pending",
             Self::Executing => "executing",
             Self::Failed => "failed",
+            Self::EmergencyStopped => "emergency_stopped",
             Self::ApprovedOnce => "approved_once",
             Self::ApprovedScoped => "approved_scoped",
             Self::Denied => "denied",
@@ -50,6 +52,7 @@ impl ApprovalStatus {
         match raw.trim().to_ascii_lowercase().as_str() {
             "executing" => Self::Executing,
             "failed" => Self::Failed,
+            "emergency_stopped" => Self::EmergencyStopped,
             "approved_once" => Self::ApprovedOnce,
             "approved_scoped" => Self::ApprovedScoped,
             "denied" => Self::Denied,
@@ -104,6 +107,8 @@ pub struct ApprovalRecord {
     pub resolved_at: Option<i64>,
     #[serde(default)]
     pub execution_error: Option<String>,
+    #[serde(default)]
+    pub stop_generation: u64,
 }
 
 /// Parameters required to enqueue a new pending approval.

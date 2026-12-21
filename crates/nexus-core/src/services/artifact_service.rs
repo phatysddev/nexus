@@ -17,7 +17,8 @@ use crate::domain::approval::{
 };
 use crate::domain::chat::{ImageResponse, ImageVariantRequest, ModelRef, ReferenceImageInput};
 use crate::governance::approvals::{
-    ApprovalExecution, ClaimedApproval, get_approval, queue_execution, record_audit_log,
+    ApprovalExecution, ClaimedApproval, get_approval, mark_approval_emergency_stopped,
+    queue_execution_in_generation, record_audit_log,
 };
 use crate::providers::router::{Router, RouterError, save_image_artifact};
 use crate::redact::redact;
@@ -124,6 +125,7 @@ struct ImageTransferCapability {
     reference_hashes: Vec<String>,
     base_url: String,
     stop_generation: CancellationToken,
+    expected_generation: u64,
 }
 
 fn private_transfer_policy(config: &Config, agent: Option<&Agent>) -> ToolPermission {
@@ -553,7 +555,7 @@ impl NexusRuntime {
         };
         let variant_res = if private_transfer {
             let mut scope_dispatched = false;
-            let stop_generation = self.stop_controller.child_token();
+            let stop_fence = self.stop_controller.fence();
             router
                 .generate_private_image_variants(&model, request, |references| {
                     let blocked = |message: &str| RouterError::ImageTransferBlocked(message.into());
@@ -561,10 +563,11 @@ impl NexusRuntime {
                         blocked("Could not verify the current privacy configuration")
                     })?;
                     if latest.config.privacy.is_local_only_enforced()
-                        || stop_generation.is_cancelled()
+                        || stop_fence.is_cancelled()
+                        || !self.stop_controller.is_generation_current(stop_fence.generation)
                     {
                         return Err(blocked(
-                            "Local-only privacy is active or generation was stopped",
+                            "emergency_stopped: Local-only privacy is active or generation was stopped",
                         ));
                     }
                     if latest
@@ -595,6 +598,9 @@ impl NexusRuntime {
                     }
                     if let Some(capability) = &authorization {
                         if capability.stop_generation.is_cancelled()
+                            || !self
+                                .stop_controller
+                                .is_generation_current(capability.expected_generation)
                             || capability.run_id != run_id
                             || capability.agent_id != agent_name
                             || capability.destination != destination
@@ -887,7 +893,7 @@ impl NexusRuntime {
 
         let rec = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            let rec = queue_execution(
+            let rec = queue_execution_in_generation(
                 &db,
                 NewApproval {
                     run_id: run_id.to_string(),
@@ -905,6 +911,7 @@ impl NexusRuntime {
                     target_key: image_scope_target(model_spec, base_url),
                     project_id: project_id.map(str::to_string),
                 },
+                self.stop_controller.current_generation(),
             )?;
             let _ = record_activity(
                 &db,
@@ -931,14 +938,53 @@ impl NexusRuntime {
         decision: ApprovalDecision,
         scoped: Option<&ScopedApprovalConfigInput>,
     ) -> Result<ApprovalResolutionResult, crate::NexusError> {
-        let stop_generation = self.stop_controller.child_token();
+        let stop_fence = self.stop_controller.fence();
         let mut claim = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let record = get_approval(&db, id)?.ok_or_else(|| format!("approval #{id} not found"))?;
+            if decision != ApprovalDecision::Deny
+                && let Err(err) = self.stop_controller.check_generation(record.stop_generation)
+            {
+                let updated = mark_approval_emergency_stopped(&db, id, &err.to_string())?;
+                let _ = record_audit_log(
+                    &db,
+                    Some(id),
+                    &record.agent_id,
+                    "cloud_image_transfer:transfer_reference_images",
+                    "emergency_stopped",
+                    &err.to_string(),
+                );
+                let _ = crate::storage::audit_repo::insert_structured_audit_log(
+                    &db,
+                    crate::storage::audit_repo::NewAuditLogEntry {
+                        approval_id: Some(id),
+                        actor: "owner".into(),
+                        action: record.action_label.clone(),
+                        tool_name: Some("cloud_image_transfer:transfer_reference_images".into()),
+                        destination: Some(record.destination.clone()),
+                        project_id: Some(record.project_name.clone()),
+                        run_id: Some(record.run_id.clone()),
+                        risk_level: record.risk_level.as_str().into(),
+                        outcome: "emergency_stopped".into(),
+                        details_json: serde_json::json!({
+                            "approvalStopGeneration": record.stop_generation,
+                            "currentStopGeneration": self.stop_controller.current_generation(),
+                        })
+                        .to_string(),
+                    },
+                );
+                if let Some(ref ap) = updated {
+                    self.events.emit(RuntimeEvent::ApprovalResolved(ap));
+                }
+                return Err(err);
+            }
             ClaimedApproval::claim(&db, id, decision, scoped)?
         };
 
         let result = if decision == ApprovalDecision::Deny {
             Ok(None)
+        } else if let Err(err) = self.stop_controller.check_generation(claim.stop_generation) {
+            Err(err)
         } else if let Some(ApprovalExecution::ImageTransfer {
             arguments,
             project_id,
@@ -955,7 +1001,8 @@ impl NexusRuntime {
                         destination: claim.record.destination.clone(),
                         reference_hashes: args.reference_hashes,
                         base_url: args.base_url,
-                        stop_generation,
+                        stop_generation: stop_fence.token,
+                        expected_generation: claim.stop_generation,
                     };
                     self.generate_variants(args.input, Some(capability))
                         .await
@@ -967,13 +1014,25 @@ impl NexusRuntime {
             Err("No verified image transfer arguments are available. Submit a new request.".into())
         };
 
+        let emergency_stopped = matches!(&result, Err(crate::NexusError::EmergencyStopped(_)))
+            || !self
+                .stop_controller
+                .is_generation_current(claim.stop_generation);
         let error = result
             .as_ref()
             .err()
             .map(|err| redact(&err.to_string()).into_owned());
         let approval = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            let updated = claim.finish(&db, error.as_deref())?;
+            let updated = if emergency_stopped && error.is_some() {
+                claim.finish_with_status(
+                    &db,
+                    crate::domain::approval::ApprovalStatus::EmergencyStopped,
+                    error.as_deref(),
+                )?
+            } else {
+                claim.finish(&db, error.as_deref())?
+            };
             let detail = error.as_deref().unwrap_or(match decision {
                 ApprovalDecision::Deny => "User denied private reference image transfer.",
                 _ => "Approved private reference image transfer completed.",

@@ -276,6 +276,17 @@ pub(crate) fn queue_mcp_approval(
     project_id: Option<String>,
     local_only: bool,
 ) -> Result<ApprovalRecord, DbError> {
+    queue_mcp_approval_in_generation(db, input, arguments, project_id, local_only, 0)
+}
+
+pub(crate) fn queue_mcp_approval_in_generation(
+    db: &Database,
+    input: NewApproval,
+    arguments: Value,
+    project_id: Option<String>,
+    local_only: bool,
+    stop_generation: u64,
+) -> Result<ApprovalRecord, DbError> {
     if !arguments.is_object()
         || matches!(
             input.server_id.as_str(),
@@ -284,7 +295,7 @@ pub(crate) fn queue_mcp_approval(
     {
         return Err(DbError::InvalidApprovalArguments);
     }
-    queue_execution(
+    queue_execution_in_generation(
         db,
         input,
         ApprovalExecution::Mcp {
@@ -292,16 +303,18 @@ pub(crate) fn queue_mcp_approval(
             local_only,
             project_id,
         },
+        stop_generation,
     )
 }
 
-pub(crate) fn queue_execution(
+pub(crate) fn queue_execution_in_generation(
     db: &Database,
     input: NewApproval,
     args: ApprovalExecution,
+    stop_generation: u64,
 ) -> Result<ApprovalRecord, DbError> {
     let args = serde_json::to_value(args).map_err(|_| DbError::InvalidApprovalArguments)?;
-    create_executable_approval(db, input, &args)
+    create_executable_approval_in_generation(db, input, &args, stop_generation)
 }
 
 pub(crate) struct ClaimedApproval {
@@ -309,6 +322,7 @@ pub(crate) struct ClaimedApproval {
     key: String,
     decision: ApprovalDecision,
     scope_id: Option<String>,
+    pub(crate) stop_generation: u64,
     pub(crate) execution: Option<ApprovalExecution>,
 }
 
@@ -362,11 +376,13 @@ impl ClaimedApproval {
             None
         };
         tx.commit().map_err(DbError::from)?;
+        let stop_generation = record.stop_generation;
         Ok(Self {
             record,
             key,
             decision,
             scope_id,
+            stop_generation,
             execution,
         })
     }
@@ -376,18 +392,35 @@ impl ClaimedApproval {
         db: &Database,
         error: Option<&str>,
     ) -> Result<ApprovalRecord, DbError> {
-        let tx = db.conn().unchecked_transaction()?;
         let status = if error.is_some() {
             ApprovalStatus::Failed
         } else {
             self.decision.target_status()
         };
-        let record = finish_approval(db, self.record.id, &self.key, status, error)?;
+        self.finish_with_status(db, status, error)
+    }
+
+    pub(crate) fn finish_with_status(
+        self,
+        db: &Database,
+        status: ApprovalStatus,
+        error: Option<&str>,
+    ) -> Result<ApprovalRecord, DbError> {
+        let tx = db.conn().unchecked_transaction()?;
+        let record = match finish_approval(db, self.record.id, &self.key, status, error) {
+            Ok(rec) => rec,
+            Err(DbError::ApprovalConflict(_)) if status == ApprovalStatus::EmergencyStopped => {
+                // Emergency stop may have already reconciled this `executing` row to `emergency_stopped`.
+                get_approval(db, self.record.id)?
+                    .ok_or(DbError::ApprovalConflict(self.record.id))?
+            }
+            Err(err) => return Err(err),
+        };
         if let Some(scope_id) = self.scope_id {
             crate::storage::scoped_approval_repo::settle_scoped_approval(
                 db,
                 &scope_id,
-                error.is_none(),
+                error.is_none() && status != ApprovalStatus::EmergencyStopped,
             )?;
         }
         tx.commit()?;
@@ -401,7 +434,7 @@ pub async fn resolve_and_execute_approval(
     id: i64,
     decision: ApprovalDecision,
 ) -> Result<ApprovalResolutionResult, String> {
-    resolve_mcp_approval(db, mcp, id, decision, None, false)
+    resolve_mcp_approval(db, mcp, id, decision, None, false, None)
         .await
         .map_err(|err| err.to_string())
 }
@@ -413,6 +446,7 @@ pub(crate) async fn resolve_mcp_approval(
     decision: ApprovalDecision,
     scoped: Option<&ScopedApprovalConfigInput>,
     agent_denies: bool,
+    stop_controller: Option<&crate::governance::limits::EmergencyStopController>,
 ) -> Result<ApprovalResolutionResult, crate::NexusError> {
     let mut claim = {
         let db = db.lock().unwrap_or_else(|e| e.into_inner());
@@ -423,6 +457,41 @@ pub(crate) async fn resolve_mcp_approval(
         ) {
             return Err("This record requires its dedicated approval handler".into());
         }
+        if decision != ApprovalDecision::Deny
+            && let Some(ctrl) = stop_controller
+            && let Err(err) = ctrl.check_generation(record.stop_generation)
+        {
+            let _ = mark_approval_emergency_stopped(&db, id, &err.to_string());
+            let action = format!("{}:{}", record.server_id, record.tool_name);
+            let _ = record_audit_log(
+                &db,
+                Some(id),
+                &record.agent_id,
+                &action,
+                "emergency_stopped",
+                &err.to_string(),
+            );
+            let _ = crate::storage::audit_repo::insert_structured_audit_log(
+                &db,
+                crate::storage::audit_repo::NewAuditLogEntry {
+                    approval_id: Some(id),
+                    actor: "owner".into(),
+                    action: record.action_label.clone(),
+                    tool_name: Some(action),
+                    destination: Some(record.destination.clone()),
+                    project_id: Some(record.project_name.clone()),
+                    run_id: Some(record.run_id.clone()),
+                    risk_level: record.risk_level.as_str().into(),
+                    outcome: "emergency_stopped".into(),
+                    details_json: serde_json::json!({
+                        "approvalStopGeneration": record.stop_generation,
+                        "currentStopGeneration": ctrl.current_generation(),
+                    })
+                    .to_string(),
+                },
+            );
+            return Err(err);
+        }
         ClaimedApproval::claim(&db, id, decision, scoped)?
     };
     let result = if decision == ApprovalDecision::Deny {
@@ -430,19 +499,27 @@ pub(crate) async fn resolve_mcp_approval(
     } else if agent_denies {
         Err("Tool is denied by current agent policy".into())
     } else {
-        mcp.call_approved_tool(&mut claim).await.map(Some)
+        mcp.call_approved_tool_fenced(&mut claim, stop_controller)
+            .await
+            .map(Some)
     };
 
+    let emergency_stopped = matches!(&result, Err(crate::NexusError::EmergencyStopped(_)));
     let error = match &result {
         Ok(Some(res)) if res.is_error => Some("The MCP tool reported an execution error".into()),
         Err(err) => Some(redact(&err.to_string()).into_owned()),
         _ => None,
     };
     let db = db.lock().unwrap_or_else(|e| e.into_inner());
-    let updated = claim.finish(&db, error.as_deref())?;
+    let updated = if emergency_stopped {
+        claim.finish_with_status(&db, ApprovalStatus::EmergencyStopped, error.as_deref())?
+    } else {
+        claim.finish(&db, error.as_deref())?
+    };
     let action = format!("{}:{}", updated.server_id, updated.tool_name);
     let outcome = match updated.status {
         ApprovalStatus::Denied => "denied",
+        ApprovalStatus::EmergencyStopped => "emergency_stopped",
         ApprovalStatus::Failed => "execution_failed",
         _ => "executed",
     };
@@ -454,6 +531,27 @@ pub(crate) async fn resolve_mcp_approval(
         outcome,
         error.as_deref().unwrap_or(&updated.destination),
     )?;
+    if emergency_stopped {
+        let _ = crate::storage::audit_repo::insert_structured_audit_log(
+            &db,
+            crate::storage::audit_repo::NewAuditLogEntry {
+                approval_id: Some(id),
+                actor: "owner".into(),
+                action: updated.action_label.clone(),
+                tool_name: Some(action.clone()),
+                destination: Some(updated.destination.clone()),
+                project_id: Some(updated.project_name.clone()),
+                run_id: Some(updated.run_id.clone()),
+                risk_level: updated.risk_level.as_str().into(),
+                outcome: "emergency_stopped".into(),
+                details_json: serde_json::json!({
+                    "executed": false,
+                    "reason": error.as_deref().unwrap_or("emergency_stopped"),
+                })
+                .to_string(),
+            },
+        );
+    }
 
     let tool_result = result?;
     let executed = tool_result.is_some();
@@ -513,18 +611,36 @@ impl ApprovalGate {
         decision: ApprovalDecision,
         scoped: Option<&ScopedApprovalConfigInput>,
         agent_denies: bool,
+        stop_controller: Option<&crate::governance::limits::EmergencyStopController>,
     ) -> Result<ApprovalResolutionResult, crate::NexusError> {
-        resolve_mcp_approval(&self.0, mcp, id, decision, scoped, agent_denies).await
+        resolve_mcp_approval(
+            &self.0,
+            mcp,
+            id,
+            decision,
+            scoped,
+            agent_denies,
+            stop_controller,
+        )
+        .await
     }
 
-    pub(crate) fn queue(
+    pub(crate) fn queue_in_generation(
         db: &Database,
         input: NewApproval,
         arguments: Value,
         project_id: Option<String>,
         local_only: bool,
+        stop_generation: u64,
     ) -> Result<ApprovalRecord, DbError> {
-        let record = queue_mcp_approval(db, input, arguments, project_id, local_only)?;
+        let record = queue_mcp_approval_in_generation(
+            db,
+            input,
+            arguments,
+            project_id,
+            local_only,
+            stop_generation,
+        )?;
         let action = format!("{}:{}", record.server_id, record.tool_name);
         record_audit_log(
             db,
@@ -545,8 +661,19 @@ pub fn queue_diff(
     project: &str,
     d: &crate::orchestrator::worktree::Diff,
 ) -> Result<ApprovalRecord, DbError> {
+    queue_diff_in_generation(db, run, agent, project, d, 0)
+}
+
+pub(crate) fn queue_diff_in_generation(
+    db: &Database,
+    run: &str,
+    agent: &str,
+    project: &str,
+    d: &crate::orchestrator::worktree::Diff,
+    stop_generation: u64,
+) -> Result<ApprovalRecord, DbError> {
     let tx = db.conn().unchecked_transaction()?;
-    let item = create_approval(
+    let item = create_approval_in_generation(
         db,
         NewApproval {
             run_id: run.into(),
@@ -559,6 +686,7 @@ pub fn queue_diff(
             risk_level: RiskLevel::High,
             payload_json: json!(d).to_string(),
         },
+        stop_generation,
     )?;
     db.review_tree(run, d, item.id)?;
     tx.commit()?;

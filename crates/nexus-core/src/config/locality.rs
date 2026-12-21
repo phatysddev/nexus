@@ -1,5 +1,30 @@
-use std::net::ToSocketAddrs;
+use std::net::{IpAddr, ToSocketAddrs};
 use url::{Host, Url};
+
+/// Returns `true` strictly when a server bind `host` resolves only to loopback
+/// (`127.0.0.0/8`, `::1`, or `localhost` resolving solely to loopback addresses).
+pub fn is_loopback_bind_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(['\\', '/', '@', '\n', '\r', '\t', ' '])
+    {
+        return false;
+    }
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if let Ok(ip) = unbracketed.parse::<IpAddr>() {
+        return ip.is_loopback();
+    }
+    if unbracketed.eq_ignore_ascii_case("localhost") {
+        return ("localhost", 80).to_socket_addrs().is_ok_and(|mut ips| {
+            ips.next().is_some_and(|a| a.ip().is_loopback())
+                && ips.all(|a| a.ip().is_loopback())
+        });
+    }
+    false
+}
 
 pub(crate) fn permitted(raw: &str, restricted: bool, lan: bool) -> bool {
     let Ok(url) = Url::parse(raw) else {
@@ -62,6 +87,26 @@ mod tests {
         }
         assert!(!permitted("http://10.0.0.1", true, false));
         assert!(permitted("http://10.0.0.1", true, true));
+
+        for host in ["127.0.0.1", "127.0.0.2", "::1", "[::1]", "localhost"] {
+            assert!(is_loopback_bind_host(host), "expected loopback for {host}");
+        }
+        for host in [
+            "",
+            "0.0.0.0",
+            "::",
+            "[::]",
+            "192.168.1.50",
+            "10.0.0.5",
+            "8.8.8.8",
+            "example.com",
+            "user@127.0.0.1",
+        ] {
+            assert!(
+                !is_loopback_bind_host(host),
+                "expected non-loopback rejection for {host}"
+            );
+        }
     }
     #[tokio::test]
     async fn rejects_redirect_before_following() {

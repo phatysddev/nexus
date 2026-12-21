@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -15,19 +15,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
+use tower_http::timeout::TimeoutLayer;
 
 use crate::db::Database;
 use crate::domain::approval::{NewApproval, RiskLevel};
 use crate::domain::task::{TaskLogEvent, TaskStatus};
 use crate::governance::approvals::{
-    build_approval_payload, classify_tool_approval, queue_mcp_approval,
+    build_approval_payload, cancel_executing_approvals_for_emergency_stop, classify_tool_approval,
+    queue_mcp_approval,
 };
 use crate::governance::limits::EmergencyStopReport;
 use crate::redact::redact;
 use crate::scheduler::{EventEmitter, RuntimeEvent, record_activity};
+use crate::storage::safe_fs;
 use crate::storage::sqlite::now_unix;
 
 pub const BRIDGE_INFO_FILE: &str = "bridge.json";
+const BRIDGE_CONTROL_BODY_LIMIT: usize = 64 * 1024;
+const BRIDGE_PROGRESS_BODY_LIMIT: usize = 256 * 1024;
+const BRIDGE_ARTIFACT_BODY_LIMIT: usize = 2 * 1024 * 1024;
+const BRIDGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub type EmergencyStopHandler =
     Arc<dyn Fn() -> Result<EmergencyStopReport, crate::NexusError> + Send + Sync>;
@@ -122,7 +129,7 @@ fn authorize(headers: &HeaderMap, expected: &str) -> Result<(), Response> {
         .and_then(|s| s.strip_prefix("Bearer "))
         .map(str::trim);
 
-    if provided == Some(expected) {
+    if provided.is_some_and(|p| super::constant_time_bearer_eq(p, expected)) {
         Ok(())
     } else {
         Err((
@@ -319,6 +326,8 @@ async fn post_emergency_stop(
     let mut updated_tasks = Vec::new();
     {
         let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = db.cancel_in_progress_runs_for_emergency_stop(now);
+        let _ = cancel_executing_approvals_for_emergency_stop(&db, now);
         let _ = db.interrupt_trees();
         let tasks = db.list_tasks().map_err(|e| {
             (
@@ -379,30 +388,25 @@ struct BridgeConnectionInfo {
 pub fn write_bridge_info(config_dir: &FsPath, addr: &str, token: &str) {
     let path = config_dir.join(BRIDGE_INFO_FILE);
     let payload = json!({ "addr": addr, "token": token });
-    let Ok(bytes) = serde_json::to_vec_pretty(&payload) else {
+    let Ok(mut bytes) = serde_json::to_vec_pretty(&payload) else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
+    bytes.push(b'\n');
+    // Atomic 0600 writer: exclusive temp file (O_CREAT|O_EXCL, mode 0o600 on Unix) + fsync + atomic rename.
+    // Replaces any pre-existing loosely-permissioned file with a strict 0600 inode.
+    if let Err(err) = safe_fs::mkdir(config_dir).and_then(|()| safe_fs::write(config_dir, &path, &bytes))
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    if let Ok(mut file) = opts.open(&path) {
-        use std::io::Write;
-        let _ = file.write_all(&bytes);
+        tracing::warn!(
+            path = %redact(&path.display().to_string()),
+            error = %redact(&err.to_string()),
+            "failed to write bridge.json atomically with private permissions"
+        );
     }
 }
 
 pub fn remove_bridge_info(config_dir: &FsPath) {
     let path = config_dir.join(BRIDGE_INFO_FILE);
-    if path.exists() {
-        let _ = fs::remove_file(path);
-    }
+    let _ = safe_fs::remove(config_dir, &path);
 }
 
 /// Attempts to notify a running local Axum bridge (discovered via `<config_dir>/bridge.json`)
@@ -411,7 +415,7 @@ pub async fn notify_running_bridge_emergency_stop(
     config_dir: &FsPath,
 ) -> Option<EmergencyStopReport> {
     let path = config_dir.join(BRIDGE_INFO_FILE);
-    let raw = fs::read_to_string(path).ok()?;
+    let raw = safe_fs::text(config_dir, &path).ok()?;
     let info: BridgeConnectionInfo = serde_json::from_str(&raw).ok()?;
     if info.addr.trim().is_empty() || info.token.trim().is_empty() {
         return None;
@@ -434,12 +438,27 @@ pub async fn notify_running_bridge_emergency_stop(
 }
 
 pub fn build_bridge_router(state: BridgeState) -> Router {
-    Router::new()
+    let control_routes = Router::new()
         .route("/health", get(health))
         .route("/v1/tasks/assigned", get(assigned_tasks))
-        .route("/v1/tasks/{id}/progress", post(post_progress))
-        .route("/v1/tasks/{id}/artifacts", post(post_artifact))
         .route("/v1/emergency-stop", post(post_emergency_stop))
+        .layer(DefaultBodyLimit::max(BRIDGE_CONTROL_BODY_LIMIT));
+
+    let progress_routes = Router::new()
+        .route("/v1/tasks/{id}/progress", post(post_progress))
+        .layer(DefaultBodyLimit::max(BRIDGE_PROGRESS_BODY_LIMIT));
+
+    let artifact_routes = Router::new()
+        .route("/v1/tasks/{id}/artifacts", post(post_artifact))
+        .layer(DefaultBodyLimit::max(BRIDGE_ARTIFACT_BODY_LIMIT));
+
+    control_routes
+        .merge(progress_routes)
+        .merge(artifact_routes)
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            BRIDGE_REQUEST_TIMEOUT,
+        ))
         .with_state(state)
 }
 
@@ -589,6 +608,53 @@ mod tests {
         let report: EmergencyStopReport = ok_stop.json().await.unwrap();
         assert!(report.message.contains("Emergency Stop"));
 
+        // Oversized progress body rejected with 413 Payload Too Large.
+        let huge = json!({
+            "agentId": "antigravity",
+            "line": "x".repeat(BRIDGE_PROGRESS_BODY_LIMIT + 1024),
+        });
+        let too_big = client
+            .post(format!("{base}/v1/tasks/task-99/progress"))
+            .bearer_auth(&handle.token)
+            .json(&huge)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(too_big.status().as_u16(), 413);
+
         handle.shutdown();
+    }
+
+    #[test]
+    fn write_bridge_info_tightens_existing_loose_file_to_0600_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(BRIDGE_INFO_FILE);
+        fs::write(&path, "old-loose-content").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
+        }
+
+        write_bridge_info(dir.path(), "127.0.0.1:41234", "nxb_testtoken1234567890");
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("127.0.0.1:41234"));
+        assert!(saved.contains("nxb_testtoken1234567890"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn constant_time_bearer_eq_matches_exact_only() {
+        assert!(super::super::constant_time_bearer_eq("nxb_abc123", "nxb_abc123"));
+        assert!(!super::super::constant_time_bearer_eq("nxb_abc123", "nxb_abc124"));
+        assert!(!super::super::constant_time_bearer_eq("nxb_abc123", "nxb_abc1234"));
+        assert!(!super::super::constant_time_bearer_eq("", ""));
+        assert!(!super::super::constant_time_bearer_eq("abc", ""));
     }
 }

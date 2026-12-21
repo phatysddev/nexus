@@ -60,6 +60,8 @@ export function statusPillProps(status: ApprovalRecord["status"]): {
       return { tone: "amber", label: "Executing" };
     case "failed":
       return { tone: "danger", label: "Failed" };
+    case "emergency_stopped":
+      return { tone: "danger", label: "Emergency stopped" };
     case "approved_once":
       return { tone: "mint", label: "Approved once" };
     case "approved_scoped":

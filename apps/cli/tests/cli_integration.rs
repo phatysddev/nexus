@@ -232,8 +232,9 @@ fn cli_doctor_json_reports_checks_and_exits_nonzero_on_failure() {
     let report: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(report["failed"], 0);
     let checks = report["checks"].as_array().unwrap();
-    assert_eq!(checks.len(), 9);
+    assert_eq!(checks.len(), 10);
     assert!(checks.iter().any(|c| c["id"] == "container_sandbox"));
+    assert!(checks.iter().any(|c| c["id"] == "config_secret_separation"));
 
     // Corrupt config.jsonc and verify `nexus doctor --json` exits non-zero (1).
     let paths = NexusPaths::from_root(root);
@@ -307,4 +308,71 @@ fn cli_backup_create_list_and_export_json_work() {
     let exp_json: Value = serde_json::from_str(&stdout_exp).unwrap();
     assert!(exp_json["filesIncluded"].as_u64().unwrap() >= 5);
     assert!(export_out.is_file());
+}
+
+#[test]
+fn cli_serve_refuses_non_loopback_without_tls_and_never_prints_raw_nxr_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    // S-18: Non-loopback bind without TLS or explicit proxy flags fails closed immediately.
+    let (ok_bad, stdout_bad, stderr_bad) =
+        run_nexus(root, &["serve", "--host", "0.0.0.0", "--port", "0", "--json"]);
+    assert!(!ok_bad, "expected non-loopback serve to fail closed: {stdout_bad}");
+    assert!(
+        stderr_bad.contains("Refusing to bind plaintext HTTP")
+            || stdout_bad.contains("Refusing to bind plaintext HTTP"),
+        "stderr={stderr_bad} stdout={stdout_bad}"
+    );
+    assert!(!stdout_bad.contains("nxr_"), "{stdout_bad}");
+    assert!(!stderr_bad.contains("nxr_"), "{stderr_bad}");
+
+    // S-17: Loopback `nexus serve --json` saves auto-generated token to 0600 file and NEVER prints raw nxr_*.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nexus"))
+        .env("NEXUS_CONFIG_DIR", root)
+        .args(["serve", "--host", "127.0.0.1", "--port", "0", "--json"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn nexus serve");
+
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = std::io::BufReader::new(stdout);
+    let mut collected = String::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        let mut line = String::new();
+        let n = std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+        if n == 0 {
+            break;
+        }
+        collected.push_str(&line);
+        if line.trim() == "}" {
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let payload: Value = serde_json::from_str(&collected)
+        .unwrap_or_else(|e| panic!("invalid JSON from nexus serve ({e}): {collected}"));
+    assert_eq!(payload["status"], "listening");
+    assert_eq!(payload["tokenSource"], "generated_file");
+    assert!(payload.get("oneTimeToken").is_none(), "{collected}");
+    let token_file = payload["tokenFile"].as_str().unwrap();
+    let saved_token = std::fs::read_to_string(token_file).unwrap();
+    let saved_token = saved_token.trim();
+    assert!(saved_token.starts_with("nxr_"), "{saved_token}");
+    assert!(
+        !collected.contains(saved_token),
+        "raw nxr_* token leaked into stdout JSON: {collected}"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(token_file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 }

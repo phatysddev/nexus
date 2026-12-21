@@ -277,13 +277,17 @@ impl NexusRuntime {
             flags.clear();
         }
 
-        let killed_processes = self.stop_controller.trigger_emergency_stop();
+        let (killed_processes, stop_generation) =
+            self.stop_controller.trigger_emergency_stop_with_generation();
         let now = now_unix();
         let mut cancelled_tasks = 0usize;
         let mut updated_tasks = Vec::new();
 
         {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let cancelled_runs = db.cancel_in_progress_runs_for_emergency_stop(now)?;
+            let cancelled_approvals =
+                crate::approvals::cancel_executing_approvals_for_emergency_stop(&db, now)?;
             db.interrupt_trees()?;
             let tasks = db.list_tasks()?;
             for task in tasks {
@@ -300,7 +304,7 @@ impl NexusRuntime {
                 }
             }
             let detail = format!(
-                "Emergency Stop triggered: cancelled {cancelled_tasks} task(s), terminated {killed_processes} process(es)."
+                "Emergency Stop triggered (gen={stop_generation}): cancelled {cancelled_tasks} task(s), {cancelled_runs} run(s), {cancelled_approvals} executing approval(s), terminated {killed_processes} process(es)."
             );
             let _ = record_activity(
                 &db,
@@ -323,7 +327,10 @@ impl NexusRuntime {
                     risk_level: "high".into(),
                     outcome: "emergency_stopped".into(),
                     details_json: serde_json::json!({
+                        "stopGeneration": stop_generation,
                         "cancelledTasks": cancelled_tasks,
+                        "cancelledRuns": cancelled_runs,
+                        "cancelledApprovals": cancelled_approvals,
                         "killedProcesses": killed_processes,
                     })
                     .to_string(),
@@ -862,7 +869,12 @@ impl NexusRuntime {
     ) -> Result<ApprovalRecord, crate::NexusError> {
         let rec = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            crate::bridge::queue_remote_diff_approval(&db, server, diff)?
+            crate::bridge::remote::queue_remote_diff_approval_in_generation(
+                &db,
+                server,
+                diff,
+                self.stop_controller.current_generation(),
+            )?
         };
         self.events.emit(RuntimeEvent::ApprovalCreated(&rec));
         self.events.emit(RuntimeEvent::ActivityUpdated);
@@ -941,5 +953,201 @@ mod tests {
         // Fresh token issued after emergency stop is active and not pre-cancelled.
         let next_child = runtime.stop_controller.child_token();
         assert!(!next_child.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn emergency_stop_fences_approvals_reconciles_sqlite_and_stops_local_and_remote_registries() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        let runtime = Arc::new(NexusRuntime::at(paths, Arc::new(CaptureStop::default())).unwrap());
+        assert_eq!(runtime.current_stop_generation(), 0);
+
+        // 1. Seed active task_run (in_progress), pending approval (gen 0), and executing approval (gen 0).
+        let (pending_id, executing_id) = {
+            let db = runtime.db.lock().unwrap();
+            db.upsert_task(&TaskRecord {
+                id: "task-s14".into(),
+                title: "S14 Audit".into(),
+                project_id: None,
+                goal_prompt: "Audit".into(),
+                assigned_agent_id: None,
+                participating_agents: vec![],
+                status: TaskStatus::InProgress,
+                priority: TaskPriority::High,
+                scheduled_at: None,
+                started_at: Some(now_unix()),
+                completed_at: None,
+                output_artifact_path: None,
+                approval_id: None,
+                summary: None,
+                created_at: now_unix(),
+                updated_at: now_unix(),
+                sprint_id: None,
+                due_date: None,
+                assignee_type: crate::domain::task::AssigneeType::Owner,
+                assignee_id: None,
+                acceptance_status: crate::domain::task::AcceptanceStatus::Pending,
+                position: 0,
+            })
+            .unwrap();
+            db.upsert_task_run(&crate::domain::task::TaskRunRecord {
+                id: "run-s14-active".into(),
+                task_id: "task-s14".into(),
+                agent_id: "sec-audit-codex".into(),
+                adapter: None,
+                status: TaskStatus::InProgress,
+                focus_area: "security".into(),
+                started_at: now_unix(),
+                completed_at: None,
+                exit_code: None,
+                log_lines: vec!["running".into()],
+                log_path: None,
+                parse_warning: None,
+            })
+            .unwrap();
+
+            let pending = crate::governance::approvals::queue_mcp_approval_in_generation(
+                &db,
+                crate::domain::approval::NewApproval {
+                    run_id: "run-s14-active".into(),
+                    agent_id: "my-subscription".into(),
+                    project_name: "Test".into(),
+                    server_id: "google-sheets".into(),
+                    tool_name: "append_rows".into(),
+                    action_label: "Append rows".into(),
+                    destination: "Sheet1".into(),
+                    risk_level: crate::domain::approval::RiskLevel::High,
+                    payload_json: "{}".into(),
+                },
+                serde_json::json!({"spreadsheetId":"s1","range":"A1","values":[["x"]]}),
+                None,
+                false,
+                0,
+            )
+            .unwrap();
+
+            let exec_rec = crate::governance::approvals::queue_mcp_approval_in_generation(
+                &db,
+                crate::domain::approval::NewApproval {
+                    run_id: "run-s14-active".into(),
+                    agent_id: "my-subscription".into(),
+                    project_name: "Test".into(),
+                    server_id: "google-sheets".into(),
+                    tool_name: "append_rows".into(),
+                    action_label: "Append rows executing".into(),
+                    destination: "Sheet2".into(),
+                    risk_level: crate::domain::approval::RiskLevel::High,
+                    payload_json: "{}".into(),
+                },
+                serde_json::json!({"spreadsheetId":"s2","range":"A1","values":[["y"]]}),
+                None,
+                false,
+                0,
+            )
+            .unwrap();
+            // Simulate claimed/executing approval in flight.
+            let _claim = crate::governance::approvals::ClaimedApproval::claim(
+                &db,
+                exec_rec.id,
+                crate::domain::approval::ApprovalDecision::ApproveOnce,
+                None,
+            )
+            .unwrap();
+            (pending.id, exec_rec.id)
+        };
+
+        // 2. Attach both a local/extra ContainerRegistry and a RemoteWorkerState unified on the same controller.
+        let extra_reg = Arc::new(crate::orchestrator::sandbox::ContainerRegistry::new());
+        runtime
+            .stop_controller()
+            .register_container_registry(&extra_reg);
+        let worker_state = crate::bridge::RemoteWorkerState::new(
+            crate::bridge::generate_remote_token(),
+            Arc::clone(&runtime),
+        );
+        assert!(Arc::ptr_eq(
+            &worker_state.container_registry,
+            runtime.stop_controller().container_registry()
+        ));
+
+        // 3. Trigger global emergency_stop_all().
+        let _report = runtime.emergency_stop_all().unwrap();
+        assert_eq!(runtime.current_stop_generation(), 1);
+
+        // 4. Verify SQLite reconciliation of in_progress task_run & executing approval.
+        {
+            let db = runtime.db.lock().unwrap();
+            let raw_run_status: String = db
+                .conn()
+                .query_row(
+                    "SELECT status FROM task_runs WHERE id = 'run-s14-active'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(raw_run_status, "emergency_stopped");
+
+            let exec_row = crate::approvals::get_approval(&db, executing_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                exec_row.status,
+                crate::domain::approval::ApprovalStatus::EmergencyStopped
+            );
+        }
+
+        // 5. Resolving the pending approval created in generation 0 must be rejected with EmergencyStopped
+        // and recorded in audit_log with outcome = "emergency_stopped".
+        let err = runtime
+            .resolve_approval(pending_id, "approve_once".into())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, crate::NexusError::EmergencyStopped(_)),
+            "expected EmergencyStopped, got {err:?}"
+        );
+        assert!(err.to_string().contains("emergency_stopped"), "{err}");
+
+        {
+            let db = runtime.db.lock().unwrap();
+            let ap = crate::approvals::get_approval(&db, pending_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                ap.status,
+                crate::domain::approval::ApprovalStatus::EmergencyStopped
+            );
+            let logs = crate::approvals::recent_audit_logs(&db, 20).unwrap();
+            assert!(
+                logs.iter()
+                    .any(|e| e.approval_id == Some(pending_id) && e.outcome == "emergency_stopped"),
+                "expected emergency_stopped audit entry: {logs:?}"
+            );
+        }
+
+        // 6. Service-level S-27 check: update_mcp_server_config rejects literal secret in env.
+        let mcp_err = runtime
+            .update_mcp_server_config(crate::services::UpdateMcpServerInput {
+                server_id: "custom-s27".into(),
+                label: Some("Custom".into()),
+                description: None,
+                enabled: true,
+                mode: Some(crate::config::McpServerMode::Stdio),
+                synthetic: false,
+                command: Some("node".into()),
+                args: vec![],
+                env: std::collections::BTreeMap::from([(
+                    "SERVICE_API_KEY".into(),
+                    "raw-literal-secret-value".into(),
+                )]),
+                permissions: Default::default(),
+                default_permission: crate::config::ToolPermission::Ask,
+            })
+            .unwrap_err();
+        assert!(
+            mcp_err.to_string().contains("auth.json")
+                || mcp_err.to_string().contains("raw literal secret"),
+            "{mcp_err}"
+        );
     }
 }

@@ -6,6 +6,7 @@ use serde_json::Value;
 fn row_to_approval(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalRecord> {
     let risk_raw: String = row.get(8)?;
     let status_raw: String = row.get(9)?;
+    let stop_generation: i64 = row.get(14)?;
     Ok(ApprovalRecord {
         id: row.get(0)?,
         run_id: row.get(1)?,
@@ -21,35 +22,46 @@ fn row_to_approval(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalRecord> 
         created_at: row.get(11)?,
         resolved_at: row.get(12)?,
         execution_error: row.get(13)?,
+        stop_generation: stop_generation.max(0) as u64,
     })
 }
 
 /// Inserts a new `pending` approval row, redacting any secret patterns in text/payload fields.
 pub fn create_approval(db: &Database, input: NewApproval) -> Result<ApprovalRecord, DbError> {
-    insert_approval(db, input, None)
+    insert_approval(db, input, None, 0)
 }
 
-pub(crate) fn create_executable_approval(
+pub(crate) fn create_approval_in_generation(
+    db: &Database,
+    input: NewApproval,
+    stop_generation: u64,
+) -> Result<ApprovalRecord, DbError> {
+    insert_approval(db, input, None, stop_generation)
+}
+
+pub(crate) fn create_executable_approval_in_generation(
     db: &Database,
     input: NewApproval,
     execution_args: &Value,
+    stop_generation: u64,
 ) -> Result<ApprovalRecord, DbError> {
     if !execution_args.is_object() {
         return Err(DbError::InvalidApprovalArguments);
     }
-    insert_approval(db, input, Some(execution_args.to_string()))
+    insert_approval(db, input, Some(execution_args.to_string()), stop_generation)
 }
 
 fn insert_approval(
     db: &Database,
     input: NewApproval,
     execution_args_json: Option<String>,
+    stop_generation: u64,
 ) -> Result<ApprovalRecord, DbError> {
     db.conn().execute(
         "INSERT INTO approvals
             (run_id, agent_id, project_name, server_id, tool_name, action_label, destination,
-             risk_level, status, preview_payload_json, created_at, execution_args_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, ?10, ?11)",
+             risk_level, status, preview_payload_json, created_at, execution_args_json, stop_generation)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, ?10, ?11, ?12)",
         params![
             input.run_id,
             input.agent_id,
@@ -62,6 +74,7 @@ fn insert_approval(
             redact(&input.payload_json),
             now_unix(),
             execution_args_json,
+            stop_generation.min(i64::MAX as u64) as i64,
         ],
     )?;
     get_required_approval(db, db.conn().last_insert_rowid())
@@ -125,19 +138,19 @@ pub fn list_approvals(
 ) -> Result<Vec<ApprovalRecord>, DbError> {
     let sql = match status_filter.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("pending") => {
-            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, preview_payload_json, created_at, resolved_at, execution_error
+            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, preview_payload_json, created_at, resolved_at, execution_error, stop_generation
              FROM approvals
              WHERE status = 'pending'
              ORDER BY created_at DESC, id DESC"
         }
         Some("history") => {
-            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, preview_payload_json, created_at, resolved_at, execution_error
+            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, preview_payload_json, created_at, resolved_at, execution_error, stop_generation
              FROM approvals
              WHERE status != 'pending'
              ORDER BY COALESCE(resolved_at, created_at) DESC, id DESC"
         }
         _ => {
-            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, preview_payload_json, created_at, resolved_at, execution_error
+            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, preview_payload_json, created_at, resolved_at, execution_error, stop_generation
              FROM approvals
              ORDER BY created_at DESC, id DESC"
         }
@@ -153,13 +166,51 @@ pub fn list_approvals(
 pub fn get_approval(db: &Database, id: i64) -> Result<Option<ApprovalRecord>, DbError> {
     db.conn()
         .query_row(
-            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, preview_payload_json, created_at, resolved_at, execution_error
+            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, preview_payload_json, created_at, resolved_at, execution_error, stop_generation
              FROM approvals WHERE id = ?1",
             params![id],
             row_to_approval,
         )
         .optional()
         .map_err(DbError::from)
+}
+
+/// Reconciles all `executing` approvals in SQLite during `emergency_stop_all()`.
+pub fn cancel_executing_approvals_for_emergency_stop(
+    db: &Database,
+    now: i64,
+) -> Result<usize, DbError> {
+    let changed = db.conn().execute(
+        "UPDATE approvals
+         SET status = 'emergency_stopped',
+             resolved_at = COALESCE(resolved_at, ?1),
+             execution_error = 'emergency_stopped',
+             execution_args_json = NULL
+         WHERE status = 'executing'",
+        params![now],
+    )?;
+    Ok(changed)
+}
+
+/// Marks a `pending` or `executing` approval as `emergency_stopped` and wipes its executable args.
+pub fn mark_approval_emergency_stopped(
+    db: &Database,
+    id: i64,
+    reason: &str,
+) -> Result<Option<ApprovalRecord>, DbError> {
+    let changed = db.conn().execute(
+        "UPDATE approvals
+         SET status = 'emergency_stopped',
+             resolved_at = COALESCE(resolved_at, ?2),
+             execution_error = ?3,
+             execution_args_json = NULL
+         WHERE id = ?1 AND status IN ('pending', 'executing')",
+        params![id, now_unix(), redact(reason)],
+    )?;
+    if changed == 0 {
+        return get_approval(db, id);
+    }
+    get_approval(db, id)
 }
 
 pub fn pending_approval_count(db: &Database) -> Result<usize, DbError> {

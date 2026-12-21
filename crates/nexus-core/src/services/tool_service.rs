@@ -1,7 +1,7 @@
 use super::NexusRuntime;
 use crate::config::{
     McpServerConfig, McpServerMode, ToolPermission, load_raw_mcp_servers,
-    update_mcp_server_in_file,
+    update_mcp_server_in_file, update_mcp_server_mode_in_file, validate_mcp_server_env,
 };
 use crate::governance::approvals::{
     ApprovalDecision, ApprovalRecord, ApprovalResolutionResult,
@@ -86,6 +86,7 @@ impl NexusRuntime {
                 (!key.is_empty()).then_some((key, v))
             })
             .collect();
+        validate_mcp_server_env(&server_id, &clean_env)?;
 
         let resolved_mode = input.mode.unwrap_or(if input.synthetic {
             McpServerMode::Mock
@@ -203,13 +204,11 @@ impl NexusRuntime {
             return Err("MCP server id cannot be empty".into());
         }
         let config_path = self.config.paths.config_file();
-        let mut servers = load_raw_mcp_servers(&config_path)?;
-        let mut cfg = servers
-            .remove(&server_id)
-            .ok_or_else(|| crate::mcp::McpError::ServerNotFound(server_id.clone()))?;
-        cfg.mode = Some(mode);
-        cfg.synthetic = mode == McpServerMode::Mock;
-        let updated_cfg = update_mcp_server_in_file(&config_path, &server_id, &cfg)?;
+        let servers = load_raw_mcp_servers(&config_path)?;
+        if !servers.contains_key(&server_id) {
+            return Err(crate::mcp::McpError::ServerNotFound(server_id).into());
+        }
+        let updated_cfg = update_mcp_server_mode_in_file(&config_path, &server_id, mode)?;
         let raw =
             load_raw_mcp_servers(&config_path).unwrap_or_else(|_| updated_cfg.mcp_servers.clone());
         let mgr = McpManager::with_raw_servers(&updated_cfg, raw)
@@ -306,13 +305,25 @@ impl NexusRuntime {
             };
             let result = self
                 .gate
-                .resolve_with_options(&mcp, id, parsed, scoped_config.as_ref(), agent_denies)
+                .resolve_with_options(
+                    &mcp,
+                    id,
+                    parsed,
+                    scoped_config.as_ref(),
+                    agent_denies,
+                    Some(&self.stop_controller),
+                )
                 .await;
             if result.is_err() {
                 let failed = {
                     let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-                    crate::approvals::get_approval(&db, id)?
-                        .filter(|item| item.status == crate::approvals::ApprovalStatus::Failed)
+                    crate::approvals::get_approval(&db, id)?.filter(|item| {
+                        matches!(
+                            item.status,
+                            crate::approvals::ApprovalStatus::Failed
+                                | crate::approvals::ApprovalStatus::EmergencyStopped
+                        )
+                    })
                 };
                 if let Some(failed) = failed.as_ref() {
                     self.events.emit(RuntimeEvent::ApprovalResolved(failed));

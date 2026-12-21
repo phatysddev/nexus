@@ -42,7 +42,7 @@ impl TaskStatus {
             "awaiting_approval" => Self::AwaitingApproval,
             "done" => Self::Done,
             "failed" => Self::Failed,
-            "cancelled" => Self::Cancelled,
+            "cancelled" | "emergency_stopped" => Self::Cancelled,
             _ => Self::Todo,
         }
     }

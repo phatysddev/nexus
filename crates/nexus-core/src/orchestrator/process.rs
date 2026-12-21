@@ -98,10 +98,15 @@ mod win_job {
             }
         }
 
-        pub fn terminate(&self) {
-            unsafe {
-                TerminateJobObject(self.0 as Handle, 1);
+        pub fn terminate(&self) -> std::io::Result<()> {
+            if self.0 == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "invalid Win32 Job Object handle",
+                ));
             }
+            let rc = unsafe { TerminateJobObject(self.0 as Handle, 1) };
+            super::check_terminate_job_result(rc, std::io::Error::last_os_error)
         }
     }
 
@@ -115,6 +120,51 @@ mod win_job {
             }
         }
     }
+}
+
+/// Verifies a Win32 `TerminateJobObject` return code (`0` indicates failure).
+#[allow(dead_code)]
+pub(crate) fn check_terminate_job_result(
+    rc: i32,
+    os_error: impl FnOnce() -> std::io::Error,
+) -> std::io::Result<()> {
+    if rc == 0 {
+        Err(os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Fail-closed guard for Windows Job Object creation/assignment: if supervision
+/// cannot be attached, terminates the spawned child immediately and returns an error.
+#[allow(dead_code)]
+pub(crate) fn check_win_job_assignment<T>(
+    assigned: std::io::Result<T>,
+    kill_child: impl FnOnce(),
+) -> std::io::Result<T> {
+    match assigned {
+        Ok(job) => Ok(job),
+        Err(err) => {
+            kill_child();
+            Err(std::io::Error::new(
+                err.kind(),
+                format!(
+                    "failed to attach child process to Win32 Job Object; terminated unsupervised child: {}",
+                    redact(&err.to_string())
+                ),
+            ))
+        }
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn is_safe_target_pgid(pgid: libc::pid_t, current_pgid: libc::pid_t) -> bool {
+    pgid > 1 && pgid != current_pgid
+}
+
+#[cfg(unix)]
+fn current_process_pgid() -> libc::pid_t {
+    unsafe { libc::getpgrp() }
 }
 
 /// Cross-platform handle to a spawned process tree (PGID on Unix, Job Object on Windows).
@@ -141,7 +191,12 @@ impl ProcessHandle {
 
     #[cfg(unix)]
     fn send_signal(&self, sig: libc::c_int) -> bool {
-        if self.pgid <= 0 {
+        if !is_safe_target_pgid(self.pgid, current_process_pgid()) {
+            tracing::warn!(
+                run_id = %self.run_id,
+                pgid = self.pgid,
+                "refused to signal unsafe process group id"
+            );
             return false;
         }
         // Negative PGID targets the entire process group (parent + grandchildren).
@@ -151,7 +206,7 @@ impl ProcessHandle {
 
     #[cfg(unix)]
     fn is_group_alive(&self) -> bool {
-        if self.pgid <= 0 {
+        if !is_safe_target_pgid(self.pgid, current_process_pgid()) {
             return false;
         }
         let rc = unsafe { libc::kill(-self.pgid, 0) };
@@ -191,7 +246,13 @@ impl ProcessHandle {
         {
             let mut guard = self.job.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(job) = guard.take() {
-                job.terminate();
+                if let Err(err) = job.terminate() {
+                    tracing::warn!(
+                        run_id = %self.run_id,
+                        error = %redact(&err.to_string()),
+                        "TerminateJobObject failed during async shutdown"
+                    );
+                }
                 drop(job);
             }
             first
@@ -237,9 +298,19 @@ impl ProcessHandle {
         {
             let mut guard = self.job.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(job) = guard.take() {
-                job.terminate();
+                let terminated_ok = match job.terminate() {
+                    Ok(()) => true,
+                    Err(err) => {
+                        tracing::warn!(
+                            run_id = %self.run_id,
+                            error = %redact(&err.to_string()),
+                            "TerminateJobObject failed during non-blocking shutdown"
+                        );
+                        false
+                    }
+                };
                 drop(job);
-                return first;
+                return first && terminated_ok;
             }
             false
         }
@@ -268,7 +339,13 @@ impl ProcessHandle {
         {
             let mut guard = self.job.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(job) = guard.take() {
-                job.terminate();
+                if let Err(err) = job.terminate() {
+                    tracing::warn!(
+                        run_id = %self.run_id,
+                        error = %redact(&err.to_string()),
+                        "TerminateJobObject failed during force kill"
+                    );
+                }
                 drop(job);
             }
         }
@@ -374,23 +451,35 @@ impl ManagedProcess {
             cmd.process_group(0);
         }
 
-        let child = cmd.spawn()?;
+        #[allow(unused_mut)]
+        let mut child = cmd.spawn()?;
         let pid = child.id().unwrap_or(0);
 
+        #[cfg(unix)]
+        let pgid = {
+            let candidate = pid as libc::pid_t;
+            if !is_safe_target_pgid(candidate, current_process_pgid()) {
+                let _ = child.start_kill();
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("spawned child produced unsafe process group id {candidate}"),
+                ));
+            }
+            candidate
+        };
+
         #[cfg(windows)]
-        let job = match child.raw_handle() {
-            Some(raw) => match win_job::WinJobHandle::create_and_assign(raw) {
-                Ok(j) => Some(j),
-                Err(err) => {
-                    tracing::warn!(
-                        run_id = %run_id,
-                        error = %redact(&err.to_string()),
-                        "failed to attach child process to Win32 Job Object"
-                    );
-                    None
-                }
-            },
-            None => None,
+        let job = {
+            let assigned = match child.raw_handle() {
+                Some(raw) => win_job::WinJobHandle::create_and_assign(raw),
+                None => Err(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "spawned Windows child process handle unavailable for Job Object supervision",
+                )),
+            };
+            Some(check_win_job_assignment(assigned, || {
+                let _ = child.start_kill();
+            })?)
         };
 
         let handle = Arc::new(ProcessHandle {
@@ -400,7 +489,7 @@ impl ManagedProcess {
             terminated: AtomicBool::new(false),
             reaped: AtomicBool::new(false),
             #[cfg(unix)]
-            pgid: pid as libc::pid_t,
+            pgid,
             #[cfg(windows)]
             job: Mutex::new(job),
         });
@@ -614,5 +703,63 @@ mod tests {
         assert_eq!(registry.active_count(), 1);
         let _ = proc.terminate_and_wait().await.unwrap();
         assert_eq!(registry.active_count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_signal_guard_rejects_unsafe_pgids_and_self_pgrp() {
+        let self_pgid = current_process_pgid();
+        assert!(!is_safe_target_pgid(0, self_pgid));
+        assert!(!is_safe_target_pgid(1, self_pgid));
+        assert!(!is_safe_target_pgid(-1, self_pgid));
+        assert!(!is_safe_target_pgid(-42, self_pgid));
+        assert!(!is_safe_target_pgid(self_pgid, self_pgid));
+        let safe_candidate = if self_pgid == 999_999 { 999_998 } else { 999_999 };
+        assert!(is_safe_target_pgid(safe_candidate, self_pgid));
+
+        for unsafe_pgid in [0, 1, -1, self_pgid] {
+            let handle = ProcessHandle {
+                run_id: "unsafe-test".into(),
+                pid: 0,
+                graceful_shutdown: Duration::from_millis(10),
+                terminated: AtomicBool::new(false),
+                reaped: AtomicBool::new(false),
+                pgid: unsafe_pgid,
+            };
+            assert!(!handle.send_signal(libc::SIGTERM), "must refuse pgid={unsafe_pgid}");
+            assert!(!handle.is_group_alive(), "must refuse probe pgid={unsafe_pgid}");
+        }
+    }
+
+    #[test]
+    fn windows_job_object_helpers_check_terminate_result_and_fail_closed() {
+        assert!(check_terminate_job_result(1, || std::io::Error::other("unused")).is_ok());
+        let err = check_terminate_job_result(0, || {
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "access denied")
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
+        let killed = AtomicBool::new(false);
+        let res: std::io::Result<i32> = check_win_job_assignment(
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "AssignProcessToJobObject denied",
+            )),
+            || killed.store(true, Ordering::SeqCst),
+        );
+        assert!(res.is_err());
+        assert!(
+            killed.load(Ordering::SeqCst),
+            "child must be killed immediately when Job Object assignment fails"
+        );
+
+        let killed_ok = AtomicBool::new(false);
+        let ok_res = check_win_job_assignment(Ok(42usize), || {
+            killed_ok.store(true, Ordering::SeqCst);
+        })
+        .unwrap();
+        assert_eq!(ok_res, 42);
+        assert!(!killed_ok.load(Ordering::SeqCst));
     }
 }

@@ -21,6 +21,8 @@ pub enum NexusError {
     Router(crate::router::RouterError),
     #[error("{}", redact(.0))]
     LocalOnlyPolicyBlocked(String),
+    #[error("emergency_stopped: {}", redact(.0))]
+    EmergencyStopped(String),
     #[error("Google OAuth re-authentication required: {}", redact(.0))]
     ReauthRequired(String),
     #[error("{}", redact(&.0.to_string()))]
@@ -56,6 +58,7 @@ impl From<crate::mcp::McpError> for NexusError {
             crate::mcp::McpError::LocalOnly => {
                 Self::LocalOnlyPolicyBlocked("Cloud MCP blocked by Local-only mode".into())
             }
+            crate::mcp::McpError::EmergencyStopped(msg) => Self::EmergencyStopped(msg),
             crate::mcp::McpError::ReauthRequired(msg) => Self::ReauthRequired(msg),
             other => Self::Mcp(other),
         }

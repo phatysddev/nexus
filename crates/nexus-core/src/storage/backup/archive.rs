@@ -16,6 +16,7 @@ pub(super) fn excluded(name: &str) -> bool {
             s.to_ascii_lowercase().as_str(),
             "auth.json"
                 | "bridge.json"
+                | "remote-token"
                 | ".nexus-root"
                 | "worktrees"
                 | "cache"

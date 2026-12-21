@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use nexus_core::NexusRuntime;
 use nexus_core::bridge::{
-    generate_remote_token, notify_running_bridge_emergency_stop, start_remote_worker_server,
+    RemoteServeOptions, RemoteTlsConfig, generate_remote_token, is_loopback_bind_host,
+    notify_running_bridge_emergency_stop, read_remote_token_file, remote_token_fingerprint,
+    start_remote_worker_server_with_options, write_remote_token_file,
 };
 use nexus_core::config::NexusPaths;
 use nexus_core::domain::agent::VariantFidelity;
@@ -781,40 +783,111 @@ async fn run_serve(
     args: ServeArgs,
     as_json: bool,
 ) -> Result<(), String> {
-    let (token, generated) = match args
+    let tls = match (
+        args.tls_cert.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        args.tls_key.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        (Some(cert), Some(key)) => Some(RemoteTlsConfig {
+            cert_path: std::path::PathBuf::from(cert),
+            key_path: std::path::PathBuf::from(key),
+        }),
+        (None, None) => None,
+        _ => {
+            return Err("Both --tls-cert and --tls-key must be provided together.".into());
+        }
+    };
+
+    let options = RemoteServeOptions {
+        tls: tls.clone(),
+        bind_non_loopback: args.bind_non_loopback,
+        allow_insecure_remote_behind_proxy: args.allow_insecure_remote_behind_proxy,
+    };
+
+    // Validate bind transport policy before generating or touching credential files.
+    nexus_core::bridge::validate_remote_bind_policy(&args.host, &options)
+        .map_err(|e| e.to_string())?;
+
+    if !is_loopback_bind_host(&args.host) && tls.is_none() {
+        eprintln!(
+            "WARNING: Binding plaintext HTTP on non-loopback host `{}` because both --bind-non-loopback and --allow-insecure-remote-behind-proxy were set. Ensure TLS termination is enforced by a trusted reverse proxy.",
+            args.host
+        );
+    }
+
+    let (token, token_source, token_file_path) = if let Some(path) = args
+        .token_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let p = std::path::PathBuf::from(path);
+        let tok = read_remote_token_file(&p).map_err(|e| e.to_string())?;
+        (tok, "token_file", Some(p.display().to_string()))
+    } else if let Ok(env_tok) = std::env::var("NEXUS_REMOTE_TOKEN")
+        && !env_tok.trim().is_empty()
+    {
+        let tok = nexus_core::bridge::remote::validate_remote_worker_token(&env_tok)
+            .map_err(|e| e.to_string())?;
+        (tok, "env", None)
+    } else if let Some(flag_tok) = args
         .token
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(t) => (t.to_string(), false),
-        None => (generate_remote_token(), true),
+        eprintln!(
+            "WARNING: Passing --token via CLI arguments exposes secrets in process listings; prefer NEXUS_REMOTE_TOKEN or --token-file."
+        );
+        let tok = nexus_core::bridge::remote::validate_remote_worker_token(flag_tok)
+            .map_err(|e| e.to_string())?;
+        (tok, "flag", None)
+    } else {
+        let tok = generate_remote_token();
+        let saved = write_remote_token_file(runtime.paths().root(), &tok)
+            .map_err(|e| e.to_string())?;
+        (tok, "generated_file", Some(saved.display().to_string()))
     };
 
-    let handle = start_remote_worker_server(&args.host, args.port, token.clone(), Arc::clone(runtime))
-        .await
-        .map_err(|e| e.to_string())?;
+    let fingerprint = remote_token_fingerprint(&token);
+    let handle = start_remote_worker_server_with_options(
+        &args.host,
+        args.port,
+        token,
+        Arc::clone(runtime),
+        options,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
 
+    let scheme = if handle.tls { "https" } else { "http" };
     if as_json {
         let mut payload = json!({
             "status": "listening",
             "service": "nexus-server",
+            "scheme": scheme,
+            "tls": handle.tls,
             "addr": handle.addr.to_string(),
             "maskedToken": handle.masked_token(),
+            "tokenFingerprint": fingerprint,
+            "tokenSource": token_source,
         });
-        if generated && let Some(obj) = payload.as_object_mut() {
-            obj.insert("oneTimeToken".into(), Value::String(token));
+        if let Some(ref file) = token_file_path
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("tokenFile".into(), Value::String(file.clone()));
         }
-        let raw = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
-        println!("{raw}");
+        print_json(&payload)?;
     } else {
         print_redacted(&format!(
-            "NEXUS Server listening on http://{} (token={})",
+            "NEXUS Server listening on {}://{} (token={} fingerprint={} source={})",
+            scheme,
             handle.addr,
-            handle.masked_token()
+            handle.masked_token(),
+            fingerprint,
+            token_source
         ));
-        if generated {
-            println!("One-time worker token (shown once; save securely): {token}");
+        if let Some(ref file) = token_file_path {
+            print_redacted(&format!("Worker bearer token file (0600): {file}"));
         }
         print_redacted("Press Ctrl-C to stop the worker and terminate active containers.");
     }

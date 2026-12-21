@@ -146,6 +146,12 @@ impl NexusRuntime {
     pub fn paths(&self) -> &NexusPaths {
         &self.config.paths
     }
+    pub fn stop_controller(&self) -> &Arc<EmergencyStopController> {
+        &self.stop_controller
+    }
+    pub fn current_stop_generation(&self) -> u64 {
+        self.stop_controller.current_generation()
+    }
     pub fn artifact_path(&self, path: String) -> Result<std::path::PathBuf, crate::NexusError> {
         let artifacts_root = self.config.paths.artifacts_dir().canonicalize()?;
         let target = Path::new(&path).canonicalize()?;

@@ -9,14 +9,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{DEFAULT_GRACEFUL_SHUTDOWN_SECS, DEFAULT_MAX_LOG_BYTES_PER_RUN};
 use crate::domain::agent::ExternalAdapterKind;
 use crate::domain::project::WorkspaceAccess;
 use crate::domain::task::TaskLogEvent;
-use crate::redact::{redact, sanitize_stream_line};
+use crate::redact::{StreamingRedactor, redact, sanitize_stream_line};
 use crate::scheduler::{EventEmitter, RuntimeEvent};
 use crate::storage::sqlite::now_unix;
 
@@ -850,7 +850,7 @@ fn build_cli_args(
 }
 
 async fn pump_stream<R>(
-    reader: R,
+    mut reader: R,
     stream_name: &'static str,
     max_bytes: usize,
     writer: Arc<Mutex<BoundedLogWriter>>,
@@ -859,37 +859,59 @@ async fn pump_stream<R>(
 where
     R: tokio::io::AsyncRead + Unpin,
 {
-    let mut lines = BufReader::new(reader).lines();
+    let mut redactor = StreamingRedactor::new();
     let mut collected = String::new();
-    while let Ok(Some(raw)) = lines.next_line().await {
-        let clean = sanitize_stream_line(&raw);
-        if clean.trim().is_empty() {
-            continue;
-        }
-        push_bounded_mem(&mut collected, &clean, max_bytes);
-        {
-            let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
-            guard.write_line(stream_name, &clean);
-        }
-        if let Some(ref ctx) = live_ctx {
-            ctx.streamed.store(true, Ordering::Release);
-            {
-                let mut ring = ctx.ring_buffer.lock().unwrap_or_else(|e| e.into_inner());
-                if ring.len() >= MAX_RING_LINES {
-                    ring.pop_front();
-                }
-                ring.push_back(clean.clone());
+    let mut buf = [0u8; 4096];
+
+    let mut emit_segment = |segment: &str| {
+        for raw_line in segment.split('\n') {
+            let clean = raw_line.trim_end_matches('\r');
+            if clean.trim().is_empty() {
+                continue;
             }
-            let ev = TaskLogEvent {
-                task_id: ctx.task_id.clone(),
-                run_id: ctx.run_id.clone(),
-                agent_id: ctx.agent_id.clone(),
-                stream: stream_name.to_string(),
-                line: clean,
-                ts: now_unix(),
-            };
-            ctx.events.emit(RuntimeEvent::TaskLog(&ev));
+            push_bounded_mem(&mut collected, clean, max_bytes);
+            {
+                let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
+                guard.write_line(stream_name, clean);
+            }
+            if let Some(ref ctx) = live_ctx {
+                ctx.streamed.store(true, Ordering::Release);
+                {
+                    let mut ring = ctx.ring_buffer.lock().unwrap_or_else(|e| e.into_inner());
+                    if ring.len() >= MAX_RING_LINES {
+                        ring.pop_front();
+                    }
+                    ring.push_back(clean.to_string());
+                }
+                let ev = TaskLogEvent {
+                    task_id: ctx.task_id.clone(),
+                    run_id: ctx.run_id.clone(),
+                    agent_id: ctx.agent_id.clone(),
+                    stream: stream_name.to_string(),
+                    line: clean.to_string(),
+                    ts: now_unix(),
+                };
+                ctx.events.emit(RuntimeEvent::TaskLog(&ev));
+            }
         }
+    };
+
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                let chunk = String::from_utf8_lossy(&buf[..n]);
+                let ready = redactor.push_chunk(&chunk);
+                if !ready.is_empty() {
+                    emit_segment(&ready);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let tail = redactor.finish();
+    if !tail.is_empty() {
+        emit_segment(&tail);
     }
     collected
 }
