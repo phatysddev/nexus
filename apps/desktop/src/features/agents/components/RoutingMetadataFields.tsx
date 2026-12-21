@@ -1,9 +1,5 @@
-import { useState } from "react";
 import { Button, ToggleSwitch } from "../../../components/ui";
-import { redactSecrets } from "../../../lib/redact";
-import type { RoutingDecision } from "../../../types/chat";
-import { RoutingScores } from "../../chat/components/RoutingDetails";
-import { isTauriRuntime, previewAgentRoute } from "../api";
+import { RoutingTestForm } from "./RoutingTestForm";
 import type { RoutingMetadataForm } from "../hooks/useRoutingMetadata";
 
 const field = "w-full rounded-lg border border-border-subtle bg-surface px-3 py-2 text-xs text-primary";
@@ -40,7 +36,10 @@ export function RoutingMetadataFields({ form }: { form: RoutingMetadataForm }) {
           value={form.negativeExamples} onChange={(event) => form.setNegativeExamples(event.target.value)} />
       </label>
       <ToggleSwitch checked={form.autoRouteEnabled} onChange={form.setAutoRouteEnabled} label="Allow automatic routing" />
-      <RoutingTest />
+      <details className="border-t border-border-subtle pt-2">
+        <summary className="cursor-pointer text-xs text-primary">Test routing</summary>
+        <div className="mt-2"><RoutingTestForm /></div>
+      </details>
     </section>
   );
 }
@@ -53,41 +52,5 @@ export function RoutingMetadataPreview({ form }: { form: RoutingMetadataForm }) 
       </span></p>
       <p className="break-words">Routing Tags: {form.metadata.routingTags.join(" · ") || "—"}</p>
     </div>
-  );
-}
-
-function RoutingTest() {
-  const [prompt, setPrompt] = useState("");
-  const [decision, setDecision] = useState<RoutingDecision | null>(null);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  async function test() {
-    setBusy(true);
-    setDecision(null);
-    setError("");
-    try {
-      setDecision(await previewAgentRoute(prompt.trim()));
-    } catch (reason) {
-      setError(redactSecrets(String(reason)));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <details className="border-t border-border-subtle pt-2 text-xs text-secondary">
-      <summary className="cursor-pointer text-primary">Test routing</summary>
-      <p className="my-2 text-[11px] text-muted">Tests the saved agent catalog with the configured decision model.</p>
-      <div className="flex gap-2">
-        <input className={field} aria-label="Routing test prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} />
-        <Button variant="draft" disabled={busy || !prompt.trim() || !isTauriRuntime()} onClick={() => void test()}>
-          {busy ? "Testing…" : "Test"}
-        </Button>
-      </div>
-      {error && <p className="mt-2 text-danger">{error}</p>}
-      {decision && <div className="mt-2 space-y-2">
-        <p>Result: {decision.selectedAgentName ?? "General chat"}</p>
-        <RoutingScores decision={decision} />
-      </div>}
-    </details>
   );
 }

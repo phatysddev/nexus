@@ -1,167 +1,39 @@
-import { Bot, ImageIcon, Plus, RefreshCw, Search, Terminal } from "lucide-react";
-import { Button, EmptyState, Select, StatusPill, Tabs } from "../../../components/ui";
-import { type AgentArchetype } from "../../../types";
-import { TABS } from "../agents";
-import { type AgentsModel } from "../hooks/useAgents";
+import { Bot } from "lucide-react";
+import { useRef } from "react";
+import { EmptyState, SkeletonRows } from "../../../components/ui";
+import type { AgentHistory } from "../hooks/useAgentHistory";
+import type { AgentsModel } from "../hooks/useAgents";
+import { AgentCard } from "./AgentCard";
+import { AgentHistoryPane } from "./AgentHistoryPane";
 
-export function AgentList({ model }: { model: AgentsModel }) {
-  const {
-    onRefreshAgents, setTab, tab, search,
-    setSearch, typeFilter, setTypeFilter, setSelectedName,
-    error, activeSelection, filteredAgents, openCreateWizard,
-  } = model;
+export function AgentList({ model, history }: { model: AgentsModel; history: AgentHistory }) {
+  const { tab, filteredAgents, activeSelection, reloading, setSelectedName, onChatWithAgent, openCreateWizard } = model;
+  const pane = useRef<HTMLDivElement>(null);
+
+  function selectAgent(name: string) {
+    setSelectedName(name);
+    if (pane.current && getComputedStyle(pane.current).overflowY === "visible") {
+      document.getElementById("agents-inspector")?.scrollIntoView({ block: "start" });
+    }
+  }
+
   return (
-    <div className="flex min-w-0 flex-1 flex-col overflow-y-auto px-6 py-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-primary">
-            Agents
-          </h1>
-          <p className="mt-1 text-[13px] text-secondary">
-            File-based agent registry in{" "}
-            <code className="font-mono text-primary">
-              ~/.config/nexus/agents/*.md
-            </code>
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <Button
-            onClick={() => void onRefreshAgents()}
-            variant="secondary"
-         >
-            <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} />
-            Reload
-          </Button>
-          <Button
-            onClick={openCreateWizard}
-            variant="primary"
-         >
-            <Plus className="h-4 w-4" strokeWidth={1.75} />
-            <span>Create agent</span>
-          </Button>
-        </div>
-      </div>
-
-      {error && (
-        <div className="mt-4 rounded-lg border border-danger/30 bg-danger-bg px-3.5 py-2 text-xs text-danger">
-          {error}
-        </div>
-      )}
-
-      {/* Tabs & Filters */}
-      <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle pb-3">
-        <Tabs items={TABS} value={tab} onChange={setTab}>{(item) => item}</Tabs>
-
-        <div className="flex items-center gap-2">
-          <Select
-            ariaLabel="Filter by archetype"
-            size="sm"
-            className="w-32"
-            value={typeFilter}
-            onChange={(val) => setTypeFilter(val as "all" | AgentArchetype)}
-            options={[
-              { value: "all", label: "All types" },
-              { value: "generative", label: "Generative" },
-              { value: "native", label: "Native" },
-              { value: "external", label: "External" },
-            ]}
-          />
-
-          <div className="flex items-center gap-2 rounded-lg border border-border-subtle bg-surface px-3 py-1.5 focus-within:border-border-strong">
-            <Search className="h-3.5 w-3.5 text-muted" strokeWidth={1.75} />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search agents..."
-              className="w-40 bg-transparent text-[13px] text-primary placeholder:text-muted focus:outline-none"
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* Content */}
+    <div ref={pane} className="agents-list-pane min-w-0 p-4">
       {tab !== "My Agents" ? (
-        <div className="mt-5 rounded-xl border border-border-subtle bg-surface p-6 text-center">
-          <p className="text-sm font-medium text-primary">{tab}</p>
-          <p className="mt-1 text-[13px] text-secondary">
-            Execution run history and live timeline telemetry expand in
-            Milestones 2–3.
-          </p>
-        </div>
-      ) : filteredAgents.length === 0 ? (
-        <div className="mt-5">
-          <EmptyState
-            icon={Bot}
-            title="No matching agents"
-            description="Create a Native, Generative, or External agent with the wizard, or reload your agents directory."
-            action={{ label: "Create agent", onClick: openCreateWizard }}
-          />
-        </div>
+        <AgentHistoryPane tab={tab} history={history} />
+      ) : reloading && !filteredAgents.length ? (
+        <SkeletonRows rows={3} />
+      ) : filteredAgents.length ? (
+        <ul aria-label="My agents" className="space-y-2.5">
+          {filteredAgents.map((agent) => (
+            <AgentCard key={agent.name} agent={agent} selected={activeSelection?.name === agent.name}
+              onSelect={() => selectAgent(agent.name)} onChat={() => onChatWithAgent(agent.name)} />
+          ))}
+        </ul>
       ) : (
-        <div className="mt-4 divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-surface">
-          {filteredAgents.map((agent) => {
-            const selected = activeSelection?.name === agent.name;
-            const Icon =
-              agent.archetype === "generative"
-                ? ImageIcon
-                : agent.archetype === "external"
-                  ? Terminal
-                  : Bot;
-
-            return (
-              <button
-                key={agent.name}
-                type="button"
-                onClick={() => setSelectedName(agent.name)}
-                className={`flex w-full items-center justify-between gap-4 border-l-2 px-4 py-3.5 text-left transition-colors ${
-                  selected
-                    ? "border-l-mint bg-surface-elevated"
-                    : "border-l-transparent hover:bg-surface-elevated/60"
-                }`}
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  <div
-                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
-                      selected
-                        ? "border-mint/40 bg-mint-bg text-mint"
-                        : "border-border-subtle bg-canvas text-secondary"
-                    }`}
-                  >
-                    <Icon className="h-4 w-4" strokeWidth={1.75} />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate font-mono text-[13px] font-medium text-primary">
-                        @{agent.name}
-                      </span>
-                      <span className="rounded-full border border-border-subtle bg-canvas px-2 py-0.5 text-[11px] capitalize text-secondary">
-                        {agent.archetype}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 truncate text-xs text-secondary">
-                      {agent.description || "No description"}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-2">
-                  {agent.imageModel && (
-                    <span className="hidden font-mono text-[11px] text-muted sm:inline">
-                      {agent.imageModel}
-                    </span>
-                  )}
-                  <StatusPill
-                    tone={agent.enabled ? "mint" : "neutral"}
-                    dot
-                    label={agent.enabled ? "Enabled" : "Disabled"}
-                  />
-                </div>
-              </button>
-            );
-          })}
-        </div>
+        <EmptyState icon={Bot} title={model.agentCount ? "No matching agents" : "No agents yet"}
+          description={model.agentCount ? "Try another name, @id, tag, or type." : "Create a Native, External, or Generative agent to get started."}
+          action={model.agentCount ? undefined : { label: "Create agent", onClick: openCreateWizard }} />
       )}
     </div>
   );

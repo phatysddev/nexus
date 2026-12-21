@@ -1,5 +1,8 @@
 import { useState } from "react";
 import { type AgentArchetype, type AgentSummary } from "../../../types";
+import { useToast } from "../../../app/ToastProvider";
+import { redactSecrets } from "../../../lib/redact";
+import { formatAgentDisplayName } from "../../chat/chat";
 import { type AgentsViewProps, TABS } from "../agents";
 import { isTauriRuntime, saveAgent } from "../api";
 
@@ -13,6 +16,7 @@ export function useAgents({
   onChatWithAgent,
   onWizardModeChange,
 }: AgentsViewProps) {
+  const toast = useToast();
   const [tab, setTab] = useState<(typeof TABS)[number]>("My Agents");
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<"all" | AgentArchetype>("all");
@@ -27,20 +31,46 @@ export function useAgents({
     | null
   >(null);
   const [toggling, setToggling] = useState(false);
+  const [reloading, setReloading] = useState(false);
+  const [refreshVersion, setRefreshVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
-  const activeSelection =
-    agents.find((a) => a.name === selectedName) ?? agents[0] ?? null;
-
+  const query = search.trim().toLocaleLowerCase();
+  const nameQuery = query.replace(/^@/, "") || query;
   const filteredAgents = agents.filter((a) => {
     if (typeFilter !== "all" && a.archetype !== typeFilter) return false;
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
+    if (!query) return true;
     return (
-      a.name.toLowerCase().includes(q) ||
-      a.description.toLowerCase().includes(q)
+      a.name.toLocaleLowerCase().includes(nameQuery) ||
+      [formatAgentDisplayName(a.name), a.description, ...a.routingTags, ...a.capabilities]
+        .some((field) => field.toLocaleLowerCase().includes(query))
     );
   });
+  const selectionPool = tab === "My Agents" ? filteredAgents : agents;
+  const activeSelection =
+    selectionPool.find((agent) => agent.name === selectedName) ?? selectionPool[0] ?? null;
+
+  async function reload() {
+    setReloading(true);
+    setError(null);
+    try {
+      await onRefreshAgents();
+      setRefreshVersion((version) => version + 1);
+    } catch (reason) {
+      setError(redactSecrets(String(reason)));
+    } finally {
+      setReloading(false);
+    }
+  }
+
+  async function copy(text: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(`${label} copied`);
+    } catch {
+      toast.error(`Could not copy ${label.toLowerCase()}`);
+    }
+  }
 
   function openCreateWizard() {
     setWizardMode({ kind: "choose" });
@@ -88,6 +118,9 @@ export function useAgents({
         outputType: agent.outputType,
         capabilities: agent.capabilities,
         routingExamples: agent.routingExamples,
+        routingTags: agent.routingTags,
+        antiRoutingExamples: agent.antiRoutingExamples,
+        autoRouteEnabled: agent.autoRouteEnabled,
         aspectRatio: agent.aspectRatio,
         outputFormat: agent.outputFormat,
         preferredCurrency: agent.preferredCurrency,
@@ -104,8 +137,14 @@ export function useAgents({
         outputDestination: agent.outputDestination,
         referenceImagePolicy: agent.referenceImagePolicy,
         generationBudgetCap: agent.generationBudgetCap,
+        referenceImages: agent.referenceImages,
+        variantDefaults: agent.variantDefaults,
+        referenceTransferPolicy: agent.referenceTransferPolicy,
         adapter: agent.adapter,
         executionRuntime: agent.executionRuntime,
+        remoteServerId: agent.remoteServerId,
+        sandboxImage: agent.sandboxImage,
+        sandboxNetworkMode: agent.sandboxNetworkMode,
         projectId: agent.projectId,
         workspacePath: agent.workspacePath,
         workspaceAccess: agent.workspaceAccess,
@@ -116,7 +155,7 @@ export function useAgents({
       });
       await onRefreshAgents();
     } catch (e) {
-      setError(String(e));
+      setError(redactSecrets(String(e)));
     } finally {
       setToggling(false);
     }
@@ -128,7 +167,9 @@ export function useAgents({
     setSearch, typeFilter, setTypeFilter, setSelectedName,
     setWizardMode, wizardMode, toggling, error,
     activeSelection, filteredAgents, openCreateWizard, openEditWizard,
-    closeWizard, handleToggleEnabled,
+    closeWizard, handleToggleEnabled, reload, reloading, refreshVersion, copy,
+    agentCount: agents.length,
+    activeCount: agents.filter((agent) => agent.enabled).length,
   };
 }
 

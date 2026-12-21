@@ -1,7 +1,5 @@
-import { MasterDetailLayout } from "../../components/ui";
 import { type AgentsViewProps } from "./agents";
-import { AgentInspector } from "./components/AgentInspector";
-import { AgentList } from "./components/AgentList";
+import { AgentsWorkspace } from "./components/AgentsWorkspace";
 import { AgentTypeSelector } from "./components/AgentTypeSelector";
 import { useAgents } from "./hooks/useAgents";
 import { ExternalAgentWizard } from "./wizards/ExternalAgentWizard";
@@ -71,13 +69,5 @@ export function AgentsView(props: AgentsViewProps) {
     );
   }
 
-  return (
-    <MasterDetailLayout>
-      {/* Center List */}
-      <AgentList model={model} />
-
-      {/* Right Inspector */}
-      <AgentInspector model={model} />
-    </MasterDetailLayout>
-  );
+  return <AgentsWorkspace model={model} />;
 }
