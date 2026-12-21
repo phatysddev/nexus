@@ -7,7 +7,10 @@ import type {
   ToolPermission,
 } from "../../types";
 
+import type { AgentTemplateDraft } from "./templates";
+
 export interface ExternalAgentWizardProps {
+  templateDraft?: AgentTemplateDraft;
   initialAgent: AgentSummary | null;
   memories: MemoryEntry[];
   projects: Project[];

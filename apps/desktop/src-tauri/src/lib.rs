@@ -82,6 +82,7 @@ pub fn run() {
             commands::reveal_artifact,
             commands::list_agents,
             commands::save_agent,
+            commands::delete_agent,
             commands::preview_agent_route,
             commands::reindex_agent_routing,
             commands::get_auto_routing,

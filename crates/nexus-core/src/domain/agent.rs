@@ -212,6 +212,8 @@ pub struct AgentFrontmatter {
     pub name: Option<String>,
     #[serde(default)]
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     /// Agent archetype (`native`, `external`, `generative`). Accepts `kind` or `type` alias.
     #[serde(
         default,
@@ -378,6 +380,7 @@ impl Default for AgentFrontmatter {
         Self {
             name: None,
             description: String::new(),
+            icon: None,
             archetype: None,
             provider: None,
             tier: None,

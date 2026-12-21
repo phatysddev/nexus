@@ -23,6 +23,7 @@ export function AgentsView(props: AgentsViewProps) {
     return (
       <NativeAgentWizard
         initialAgent={wizardMode.agent}
+        templateDraft={wizardMode.templateDraft}
         memories={memories}
         onCancel={closeWizard}
         onSaved={async (saved) => {
@@ -38,6 +39,7 @@ export function AgentsView(props: AgentsViewProps) {
     return (
       <ExternalAgentWizard
         initialAgent={wizardMode.agent}
+        templateDraft={wizardMode.templateDraft}
         memories={memories}
         projects={projects}
         onCancel={closeWizard}
@@ -57,6 +59,7 @@ export function AgentsView(props: AgentsViewProps) {
     return (
       <GenerativeAgentWizard
         initialAgent={wizardMode.agent}
+        templateDraft={wizardMode.templateDraft}
         memories={memories}
         onCancel={closeWizard}
         onAfterTest={onRefreshTelemetry}

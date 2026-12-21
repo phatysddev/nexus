@@ -4,7 +4,8 @@ import { useToast } from "../../../app/ToastProvider";
 import { redactSecrets } from "../../../lib/redact";
 import { formatAgentDisplayName } from "../../chat/chat";
 import { type AgentsViewProps, TABS } from "../agents";
-import { isTauriRuntime, saveAgent } from "../api";
+import { deleteAgent, isTauriRuntime, saveAgent } from "../api";
+import type { AgentTemplate, AgentTemplateDraft } from "../templates";
 
 export function useAgents({
   agents,
@@ -25,12 +26,11 @@ export function useAgents({
   );
   const [wizardMode, setWizardMode] = useState<
     | { kind: "choose" }
-    | { kind: "native"; agent: AgentSummary | null }
-    | { kind: "external"; agent: AgentSummary | null }
-    | { kind: "generative"; agent: AgentSummary | null }
+    | { kind: AgentArchetype; agent: AgentSummary | null; templateDraft?: AgentTemplateDraft }
     | null
   >(null);
   const [toggling, setToggling] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -77,6 +77,20 @@ export function useAgents({
     onWizardModeChange("Create agent");
   }
 
+  function openTemplateWizard(template: AgentTemplate) {
+    const takenNames = new Set(agents.map((agent) => agent.name));
+    let name = template.id;
+    for (let suffix = 2; takenNames.has(name); suffix += 1) {
+      name = `${template.id}-${suffix}`;
+    }
+    setWizardMode({
+      kind: template.archetype,
+      agent: null,
+      templateDraft: { ...template.preset, name, icon: template.icon, description: template.description },
+    });
+    onWizardModeChange("Create agent");
+  }
+
   function openEditWizard(agent: AgentSummary) {
     if (agent.archetype === "generative" || Boolean(agent.imageModel)) {
       setWizardMode({ kind: "generative", agent });
@@ -101,6 +115,7 @@ export function useAgents({
       await saveAgent({
         name: agent.name,
         description: agent.description,
+        icon: agent.icon,
         archetype: agent.archetype,
         provider: agent.provider,
         tier: agent.tier,
@@ -161,13 +176,29 @@ export function useAgents({
     }
   }
 
+  async function handleDelete(agent: AgentSummary) {
+    if (!isTauriRuntime() || deleting || toggling) return false;
+    setError(null);
+    setDeleting(true);
+    try {
+      await deleteAgent(agent.name);
+      await onRefreshAgents();
+      return true;
+    } catch (reason) {
+      setError(redactSecrets(String(reason)));
+      return false;
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   return {
     memories, projects, onRefreshAgents, onRefreshProjects, onRefreshTelemetry,
     onChatWithAgent, onWizardModeChange, setTab, tab, search,
     setSearch, typeFilter, setTypeFilter, setSelectedName,
     setWizardMode, wizardMode, toggling, error,
     activeSelection, filteredAgents, openCreateWizard, openEditWizard,
-    closeWizard, handleToggleEnabled, reload, reloading, refreshVersion, copy,
+    closeWizard, openTemplateWizard, handleToggleEnabled, handleDelete, deleting, reload, reloading, refreshVersion, copy,
     agentCount: agents.length,
     activeCount: agents.filter((agent) => agent.enabled).length,
   };

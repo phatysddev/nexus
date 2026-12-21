@@ -76,6 +76,7 @@ fn build_memory_entry(brain: &Brain, doc: BrainDoc) -> Result<MemoryEntry, crate
 pub struct AgentSummary {
     pub name: String,
     pub description: String,
+    pub icon: Option<String>,
     pub archetype: String,
     pub enabled: bool,
     pub provider: Option<String>,
@@ -161,6 +162,7 @@ impl AgentSummary {
         Self {
             name: a.name.clone(),
             description: a.meta.description.clone(),
+            icon: a.meta.icon.clone(),
             archetype: archetype_str(a.archetype()).to_string(),
             enabled: a.is_enabled(),
             provider: a.meta.provider.clone(),
@@ -224,6 +226,8 @@ pub struct SaveAgentInput {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub icon: Option<String>,
     pub archetype: Option<String>,
     pub provider: Option<String>,
     pub tier: Option<String>,
@@ -345,6 +349,7 @@ impl NexusRuntime {
             meta: AgentFrontmatter {
                 name: Some(name),
                 description: input.description.trim().to_string(),
+                icon: clean_opt(input.icon).or_else(|| previous.and_then(|meta| meta.icon.clone())),
                 archetype,
                 provider: clean_opt(input.provider),
                 tier: clean_opt(input.tier),
@@ -443,6 +448,15 @@ impl NexusRuntime {
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         summary.routing_vector_ready = crate::storage::agent_index::vector_ready(&db, &reloaded)?;
         Ok(summary)
+    }
+
+    pub fn delete_agent(&self, name: &str) -> Result<(), crate::NexusError> {
+        let dir = self.paths().agents_dir();
+        let (registry, _) = AgentRegistry::load_dir(&dir)?;
+        let agent = registry.get(name)?;
+        crate::storage::safe_fs::remove(&dir, &agent.source)?;
+        self.reconcile_agent_catalog()?;
+        Ok(())
     }
 
     pub fn list_memories(

@@ -1,10 +1,12 @@
 import { useState } from "react";
 import type { AgentSummary } from "../../../types";
 
-export function useRoutingMetadata(agent: AgentSummary | null | undefined) {
-  const [routingTags, setRoutingTags] = useState(agent?.routingTags ?? []);
+import type { AgentTemplateDraft } from "../templates";
+
+export function useRoutingMetadata(agent: AgentSummary | null | undefined, draft?: AgentTemplateDraft) {
+  const [routingTags, setRoutingTags] = useState(agent?.routingTags ?? draft?.routingTags ?? []);
   const [tagInput, setTagInput] = useState("");
-  const [negativeExamples, setNegativeExamples] = useState(agent?.antiRoutingExamples?.join("\n") ?? "");
+  const [negativeExamples, setNegativeExamples] = useState((agent?.antiRoutingExamples ?? draft?.antiRoutingExamples)?.join("\n") ?? "");
   const [autoRouteEnabled, setAutoRouteEnabled] = useState(agent?.autoRouteEnabled ?? true);
   const tags = [...new Set([...routingTags, ...tagInput.split(",").map((tag) => tag.trim()).filter(Boolean)])];
   const metadata = {

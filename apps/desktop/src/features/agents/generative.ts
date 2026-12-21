@@ -1,6 +1,9 @@
 import { type AgentSummary, type MemoryEntry } from "../../types";
 
+import type { AgentTemplateDraft } from "./templates";
+
 export interface GenerativeAgentWizardProps {
+  templateDraft?: AgentTemplateDraft;
   initialAgent?: AgentSummary | null;
   memories: MemoryEntry[];
   onCancel: () => void;

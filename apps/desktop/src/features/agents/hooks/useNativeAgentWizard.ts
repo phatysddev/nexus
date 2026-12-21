@@ -6,7 +6,7 @@ import { useRoutingMetadata } from "./useRoutingMetadata";
 
 export function useNativeAgentWizard(props: NativeAgentWizardProps) {
   const form = useNativeForm(props);
-  const routingMetadata = useRoutingMetadata(props.initialAgent);
+  const routingMetadata = useRoutingMetadata(props.initialAgent, props.templateDraft);
   const {
     onSaved, inTauri, name, category,
     description, capabilities, routingExample, setProvider,
@@ -130,6 +130,7 @@ export function useNativeAgentWizard(props: NativeAgentWizardProps) {
         ...routingMetadata.metadata,
         name: name.trim(),
         description: description.trim(),
+        icon: props.initialAgent?.icon ?? props.templateDraft?.icon,
         archetype: "native",
         provider,
         tier: "primary",

@@ -149,6 +149,7 @@ interface Commands {
   reveal_artifact: Command<void, { path: string }>;
   list_agents: Command<AgentSummary[]>;
   save_agent: Command<AgentSummary, { input: SaveAgentInput }>;
+  delete_agent: Command<void, { name: string }>;
   preview_agent_route: Command<RoutingDecision, { prompt: string; localOnly?: boolean }>;
   reindex_agent_routing: Command<{ documentsChanged: number; vectorsAdded: number }>;
   get_auto_routing: Command<AutoRoutingSettings>;
@@ -369,6 +370,10 @@ export async function revealArtifact(path: string): Promise<void> {
 
 export async function listAgents(): Promise<AgentSummary[]> {
   return invoke("list_agents");
+}
+
+export async function deleteAgent(name: string): Promise<void> {
+  return invoke("delete_agent", { name });
 }
 
 export async function saveAgent(input: SaveAgentInput): Promise<AgentSummary> {

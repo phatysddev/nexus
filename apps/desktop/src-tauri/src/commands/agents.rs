@@ -58,6 +58,11 @@ pub fn save_agent(
 }
 
 #[tauri::command]
+pub fn delete_agent(state: State<'_, AppState>, name: String) -> Result<(), String> {
+    state.0.delete_agent(&name).map_err(ipc_error)
+}
+
+#[tauri::command]
 pub async fn detect_external_adapter(
     state: State<'_, AppState>,
     adapter: ExternalAdapterKind,

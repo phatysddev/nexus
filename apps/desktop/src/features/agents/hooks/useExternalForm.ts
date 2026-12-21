@@ -14,9 +14,12 @@ import type {
 import { isTauriRuntime, listMcpServers, listRemoteRuntimes } from "../api";
 import { EXTERNAL_ADAPTERS, initialExternalPermissions } from "../external";
 
+import type { AgentTemplateDraft } from "../templates";
+
 export function useExternalForm(
   initialAgent: AgentSummary | null,
   projects: Project[],
+  templateDraft?: AgentTemplateDraft,
 ) {
   const isEditing = Boolean(initialAgent);
   const initialAdapter: ExternalAdapterKind = initialAgent?.adapter ?? "codex";
@@ -25,15 +28,15 @@ export function useExternalForm(
     EXTERNAL_ADAPTERS[0];
 
   const [adapter, setAdapter] = useState<ExternalAdapterKind>(initialAdapter);
-  const [name, setName] = useState(initialAgent?.name ?? initialMeta.defaultSlug);
+  const [name, setName] = useState(initialAgent?.name ?? templateDraft?.name ?? initialMeta.defaultSlug);
   const [category, setCategory] = useState(
-    initialAgent?.category ?? "Security Audit",
+    initialAgent?.category ?? templateDraft?.category ?? "Security Audit",
   );
   const [description, setDescription] = useState(
-    initialAgent?.description ?? initialMeta.defaultDescription,
+    initialAgent?.description ?? templateDraft?.description ?? initialMeta.defaultDescription,
   );
   const [capabilitiesInput, setCapabilitiesInput] = useState(
-    initialAgent?.capabilities.join(", ") || "static-analysis, read-only-audit",
+    (initialAgent?.capabilities ?? templateDraft?.capabilities)?.join(", ") || "static-analysis, read-only-audit",
   );
   const initialRuntime = initialAgent?.executionRuntime;
   const normalizedRuntime: ExecutionRuntime =
@@ -58,10 +61,10 @@ export function useExternalForm(
     initialAgent?.executablePath ?? "",
   );
   const [projectId, setProjectId] = useState(
-    initialAgent?.projectId ?? projects[0]?.id ?? "",
+    initialAgent?.projectId ?? (templateDraft ? "" : projects[0]?.id ?? ""),
   );
   const [workspacePath, setWorkspacePath] = useState(
-    initialAgent?.workspacePath ?? projects[0]?.rootPath ?? "",
+    initialAgent?.workspacePath ?? (templateDraft ? "" : projects[0]?.rootPath ?? ""),
   );
   const [workspaceAccess, changeWorkspaceAccess] = useState<WorkspaceAccess>(
     initialAgent?.workspaceAccess ?? "read_only",
@@ -76,7 +79,7 @@ export function useExternalForm(
     initialAgent?.sessionStrategy ?? "new_per_run",
   );
   const [systemPrompt, setSystemPrompt] = useState(
-    initialAgent?.systemPrompt ?? initialMeta.defaultInstructions,
+    initialAgent?.systemPrompt ?? templateDraft?.systemPrompt ?? initialMeta.defaultInstructions,
   );
   const [toolPermissions, setToolPermissions] = useState<
     Record<string, ToolPermission>
@@ -87,7 +90,7 @@ export function useExternalForm(
   );
   const [mcpServers, setMcpServers] = useState<McpServerSummary[]>([]);
   const [selectedMcp, setSelectedMcp] = useState<string[]>(
-    initialAgent?.mcpServers ?? ["google-sheets"],
+    initialAgent?.mcpServers ?? (templateDraft ? [] : ["google-sheets"]),
   );
   const [selectedBrain, setSelectedBrain] = useState<string[]>(
     initialAgent?.brain ?? [],

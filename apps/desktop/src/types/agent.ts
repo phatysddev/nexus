@@ -94,6 +94,7 @@ export interface SandboxValidationResult {
 
 export interface AgentSummary {
   name: string;
+  icon?: string | null;
   description: string;
   archetype: AgentArchetype;
   enabled: boolean;
@@ -152,6 +153,7 @@ export interface AgentSummary {
 
 export interface SaveAgentInput {
   name: string;
+  icon?: string | null;
   description: string;
   archetype?: AgentArchetype;
   provider?: string | null;

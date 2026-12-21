@@ -1,6 +1,9 @@
 import { type AgentSummary, type McpServerSummary, type MemoryEntry, type ToolPermission } from "../../types";
 
+import type { AgentTemplateDraft } from "./templates";
+
 export interface NativeAgentWizardProps {
+  templateDraft?: AgentTemplateDraft;
   initialAgent?: AgentSummary | null;
   memories: MemoryEntry[];
   onCancel: () => void;

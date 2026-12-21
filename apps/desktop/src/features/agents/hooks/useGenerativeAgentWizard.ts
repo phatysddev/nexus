@@ -24,34 +24,35 @@ import { useRoutingMetadata } from "./useRoutingMetadata";
 
 export function useGenerativeAgentWizard({
   initialAgent,
+  templateDraft,
   memories,
   onCancel,
   onSaved,
   onAfterTest,
 }: GenerativeAgentWizardProps) {
   const isEditing = Boolean(initialAgent);
-  const routingMetadata = useRoutingMetadata(initialAgent);
+  const routingMetadata = useRoutingMetadata(initialAgent, templateDraft);
   const [step, setStep] = useState(0);
 
   // Step 1: Identity
-  const [name, setName] = useState(initialAgent?.name ?? "pixel-gen-style");
+  const [name, setName] = useState(initialAgent?.name ?? templateDraft?.name ?? "pixel-gen-style");
   const [category, setCategory] = useState(
-    initialAgent?.category ?? "Game Assets",
+    initialAgent?.category ?? templateDraft?.category ?? "Game Assets",
   );
   const [description, setDescription] = useState(
-    initialAgent?.description ??
+    initialAgent?.description ?? templateDraft?.description ??
       "Generates consistent pixel-art game assets that follow the project's Art Bible.",
   );
   const [outputType, setOutputType] = useState(
-    initialAgent?.outputType ?? "Image Generation",
+    initialAgent?.outputType ?? templateDraft?.outputType ?? "Image Generation",
   );
   const [capabilities, setCapabilities] = useState(
-    initialAgent?.capabilities.length
+    templateDraft ? templateDraft.capabilities.join(", ") : initialAgent?.capabilities.length
       ? initialAgent.capabilities.join(", ")
       : "sprites, character-art, palette-lock, transparent-bg",
   );
   const [routingExample, setRoutingExample] = useState(
-    initialAgent?.routingExamples.join("\n") ??
+    (initialAgent?.routingExamples ?? templateDraft?.routingExamples)?.join("\n") ??
       "Create a Pixel Art mage character for my game",
   );
 
@@ -67,10 +68,10 @@ export function useGenerativeAgentWizard({
     initialAgent?.promptEnhancerModel ?? "openai/gpt-6.1-terra",
   );
   const [systemPrompt, setSystemPrompt] = useState(
-    initialAgent?.systemPrompt || DEFAULT_SYSTEM_PROMPT,
+    (initialAgent?.systemPrompt || templateDraft?.systemPrompt) ?? DEFAULT_SYSTEM_PROMPT,
   );
   const [stylePrompt, setStylePrompt] = useState(
-    initialAgent?.stylePrompt ?? DEFAULT_STYLE_PROMPT,
+    initialAgent?.stylePrompt ?? templateDraft?.stylePrompt ?? DEFAULT_STYLE_PROMPT,
   );
   const [aspectRatio, setAspectRatio] = useState(
     initialAgent?.aspectRatio ?? "1:1 (1024x1024)",
@@ -119,7 +120,7 @@ export function useGenerativeAgentWizard({
   const [selectedBrain, setSelectedBrain] = useState<string[]>(
     initialAgent?.brain.length
       ? initialAgent.brain
-      : ["projects/game-art-bible.md"],
+      : templateDraft ? [] : ["projects/game-art-bible.md"],
   );
   const [genBudgetCap, setGenBudgetCap] = useState(
     initialAgent?.generationBudgetCap ?? "$10.00 / month",
@@ -127,7 +128,7 @@ export function useGenerativeAgentWizard({
 
   // Step 4: Test & Activate
   const [testPrompt, setTestPrompt] = useState(
-    "Create a Pixel Art mage character holding a glowing emerald staff",
+    templateDraft?.routingExamples[0] ?? "Create a Pixel Art mage character holding a glowing emerald staff",
   );
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<AgentRunOutput | null>(null);
@@ -280,6 +281,7 @@ export function useGenerativeAgentWizard({
         ...routingMetadata.metadata,
         name: normalizedSlug,
         description: description.trim(),
+        icon: initialAgent?.icon ?? templateDraft?.icon,
         archetype: "generative",
         tier: "imageGen",
         promptEnhancerModel: enhancerModel.trim() || null,

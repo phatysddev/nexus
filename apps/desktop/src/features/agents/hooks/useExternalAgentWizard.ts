@@ -25,12 +25,13 @@ import { useRoutingMetadata } from "./useRoutingMetadata";
 
 export function useExternalAgentWizard({
   initialAgent,
+  templateDraft,
   memories,
   projects,
   onSaved,
 }: ExternalAgentWizardProps) {
-  const form = useExternalForm(initialAgent, projects);
-  const routingMetadata = useRoutingMetadata(initialAgent);
+  const form = useExternalForm(initialAgent, projects, templateDraft);
+  const routingMetadata = useRoutingMetadata(initialAgent, templateDraft);
   const [step, setStep] = useState(0);
   const [syntheticMode, setSyntheticMode] = useState(false);
   const [extraArgsInput, setExtraArgsInput] = useState("");
@@ -51,7 +52,7 @@ export function useExternalAgentWizard({
     setDetection(null);
     setConnectionTest(null);
     setValidationResult(null);
-    if (!form.isEditing) {
+    if (!form.isEditing && !templateDraft) {
       const meta = EXTERNAL_ADAPTERS.find((a) => a.id === next);
       if (meta) {
         form.setName(meta.defaultSlug);
@@ -206,7 +207,12 @@ export function useExternalAgentWizard({
     setSaving(true);
     setError(null);
     try {
-      const saved = await saveAgent({ ...buildExternalSaveInput(form, enabled), ...routingMetadata.metadata });
+      const saved = await saveAgent({
+        ...buildExternalSaveInput(form, enabled),
+        ...routingMetadata.metadata,
+        icon: initialAgent?.icon ?? templateDraft?.icon,
+        routingExamples: templateDraft?.routingExamples,
+      });
       await onSaved(saved);
     } catch (e) {
       setError(String(e));

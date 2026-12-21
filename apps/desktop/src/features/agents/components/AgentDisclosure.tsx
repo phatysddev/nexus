@@ -21,6 +21,7 @@ export function AgentDisclosure({ label, trigger, className, children }: {
       }}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !disclosure.current?.open) return;
+        event.preventDefault();
         event.stopPropagation();
         close();
       }}>

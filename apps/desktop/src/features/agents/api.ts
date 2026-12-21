@@ -1,4 +1,5 @@
 export {
+  deleteAgent,
   deleteAgentReferenceImage,
   detectExternalAdapter,
   getSandboxStatus,

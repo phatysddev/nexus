@@ -5,6 +5,7 @@ import { type NativeAgentWizardProps, DEFAULT_SYSTEM_PROMPT, DEFAULT_TOOL_PERMIS
 
 export function useNativeForm({
   initialAgent,
+  templateDraft,
   memories,
   onCancel,
   onSaved,
@@ -14,21 +15,21 @@ export function useNativeForm({
   const [step, setStep] = useState(0);
 
   // Step 1: Identity
-  const [name, setName] = useState(initialAgent?.name ?? "my-subscription");
+  const [name, setName] = useState(initialAgent?.name ?? templateDraft?.name ?? "my-subscription");
   const [category, setCategory] = useState(
-    initialAgent?.category ?? "Personal Finance",
+    initialAgent?.category ?? templateDraft?.category ?? "Personal Finance",
   );
   const [description, setDescription] = useState(
-    initialAgent?.description ??
+    initialAgent?.description ?? templateDraft?.description ??
       "Tracks recurring online subscriptions from authorized Gmail receipts and summarizes monthly spend in THB.",
   );
   const [capabilities, setCapabilities] = useState(
-    initialAgent?.capabilities.length
+    templateDraft ? templateDraft.capabilities.join(", ") : initialAgent?.capabilities.length
       ? initialAgent.capabilities.join(", ")
       : "subscription-audit, receipt-filtering, thb-conversion",
   );
   const [routingExample, setRoutingExample] = useState(
-    initialAgent?.routingExamples.join("\n") ??
+    (initialAgent?.routingExamples ?? templateDraft?.routingExamples)?.join("\n") ??
       "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?",
   );
 
@@ -44,7 +45,7 @@ export function useNativeForm({
     initialAgent?.temperature ?? 0.2,
   );
   const [systemPrompt, setSystemPrompt] = useState(
-    initialAgent?.systemPrompt || DEFAULT_SYSTEM_PROMPT,
+    (initialAgent?.systemPrompt || templateDraft?.systemPrompt) ?? DEFAULT_SYSTEM_PROMPT,
   );
   const [preferredCurrency, setPreferredCurrency] = useState(
     initialAgent?.preferredCurrency ?? "THB",
@@ -69,7 +70,7 @@ export function useNativeForm({
   const [selectedMcpServers, setSelectedMcpServers] = useState<string[]>(
     initialAgent?.mcpServers.length
       ? initialAgent.mcpServers
-      : ["gmail", "google-sheets"],
+      : templateDraft ? [] : ["gmail", "google-sheets"],
   );
   const [toolPermissions, setToolPermissions] = useState<
     Record<string, ToolPermission>
@@ -79,7 +80,7 @@ export function useNativeForm({
       : { ...DEFAULT_TOOL_PERMISSIONS },
   );
   const [selectedBrain, setSelectedBrain] = useState<string[]>(
-    initialAgent?.brain.length ? initialAgent.brain : ["profile.md"],
+    initialAgent?.brain.length ? initialAgent.brain : templateDraft ? [] : ["profile.md"],
   );
   const [maxToolCalls, setMaxToolCalls] = useState(
     String(initialAgent?.maxToolCalls ?? 8),
@@ -93,7 +94,7 @@ export function useNativeForm({
 
   // Step 4: Test & Activate
   const [testPrompt, setTestPrompt] = useState(
-    initialAgent?.routingExamples[0] ??
+    (initialAgent?.routingExamples ?? templateDraft?.routingExamples)?.[0] ??
       "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?",
   );
   const [testing, setTesting] = useState(false);

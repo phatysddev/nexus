@@ -8,7 +8,8 @@ import { useAgentHistory } from "../hooks/useAgentHistory";
 import type { AgentsModel } from "../hooks/useAgents";
 import { AgentDisclosure } from "./AgentDisclosure";
 import { AgentInspector } from "./AgentInspector";
-import { AgentList } from "./AgentList";
+import { AgentHistoryPane } from "./AgentHistoryPane";
+import { MyAgents } from "./MyAgents";
 import { RoutingTestForm } from "./RoutingTestForm";
 import "../workspace.css";
 
@@ -33,7 +34,7 @@ export function AgentsWorkspace({ model }: { model: AgentsModel }) {
     if (tab !== "My Agents") return;
     function focusSearch(event: KeyboardEvent) {
       if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented || event.isComposing) return;
-      if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable], details[open]")) return;
+      if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable], details[open], dialog[open]")) return;
       event.preventDefault();
       searchInput.current?.focus();
     }
@@ -109,10 +110,16 @@ export function AgentsWorkspace({ model }: { model: AgentsModel }) {
           {model.error}
         </p>}
       </div>
-      <div className="agents-split grid min-h-0 flex-1">
-        <AgentList model={model} history={history} />
-        <AgentInspector model={model} />
-      </div>
+      {tab === "My Agents" ? (
+        <MyAgents model={model} />
+      ) : (
+        <div className="agents-split grid min-h-0 flex-1">
+          <div className="agents-list-pane min-w-0 p-4">
+            <AgentHistoryPane tab={tab} history={history} />
+          </div>
+          <AgentInspector model={model} />
+        </div>
+      )}
     </div>
   );
 }
