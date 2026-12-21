@@ -207,30 +207,23 @@ fn build_backup_archive(
     }
 
     // 2. Consistent SQLite online backup snapshot (captures WAL cleanly)
-    let snap_ok = db.backup_to_path(&tmp_db).is_ok();
-    if snap_ok && tmp_db.is_file() {
-        let db_bytes = fs::read(&tmp_db)?;
+    if let Err(error) = db.backup_to_path(&tmp_db) {
         let _ = fs::remove_file(&tmp_db);
-        zip.start_file("nexus.db", options)
-            .map_err(std::io::Error::other)?;
-        zip.write_all(&db_bytes)?;
-        manifest_files.push(BackupManifestFile {
-            path: "nexus.db".into(),
-            size_bytes: db_bytes.len() as u64,
-            sha256: sha256_hex(&db_bytes),
-        });
-    } else if paths.database_file().is_file() {
-        let _ = fs::remove_file(&tmp_db);
-        let db_bytes = fs::read(paths.database_file())?;
-        zip.start_file("nexus.db", options)
-            .map_err(std::io::Error::other)?;
-        zip.write_all(&db_bytes)?;
-        manifest_files.push(BackupManifestFile {
-            path: "nexus.db".into(),
-            size_bytes: db_bytes.len() as u64,
-            sha256: sha256_hex(&db_bytes),
-        });
+        drop(zip);
+        let _ = fs::remove_file(&tmp_archive);
+        return Err(std::io::Error::other(error));
     }
+    let db_bytes = fs::read(&tmp_db);
+    let _ = fs::remove_file(&tmp_db);
+    let db_bytes = db_bytes?;
+    zip.start_file("nexus.db", options)
+        .map_err(std::io::Error::other)?;
+    zip.write_all(&db_bytes)?;
+    manifest_files.push(BackupManifestFile {
+        path: "nexus.db".into(),
+        size_bytes: db_bytes.len() as u64,
+        sha256: sha256_hex(&db_bytes),
+    });
 
     // 3. Manifest with SHA-256 checksums
     let manifest = BackupManifest {
@@ -373,7 +366,11 @@ pub fn list_backups(paths: &NexusPaths, backup_cfg: &BackupConfig) -> std::io::R
             files_included,
         });
     }
-    items.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.filename.cmp(&a.filename)));
+    items.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.filename.cmp(&a.filename))
+    });
     Ok(items)
 }
 

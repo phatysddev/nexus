@@ -24,9 +24,13 @@ pub(crate) fn ensure_sqlite_vec_registered() {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
+    #[error("approval #{0} is already resolved or executing")]
+    ApprovalConflict(i64),
+    #[error("invalid approval execution arguments")]
+    InvalidApprovalArguments,
     #[error("database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
-    #[error("could not create database directory {path}: {source}")]
+    #[error("could not access database path {path}: {source}")]
     Io {
         path: PathBuf,
         #[source]
@@ -53,6 +57,25 @@ CREATE TABLE IF NOT EXISTS worktrees (
     created_at     INTEGER NOT NULL,
     cleaned_at     INTEGER
 );
+"#;
+
+const LEGACY_APPROVALS_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS approvals (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id       TEXT    NOT NULL,
+    agent_id     TEXT    NOT NULL,
+    project_name TEXT    NOT NULL DEFAULT 'Personal Workspace',
+    server_id    TEXT    NOT NULL,
+    tool_name    TEXT    NOT NULL,
+    action_label TEXT    NOT NULL,
+    destination  TEXT    NOT NULL,
+    risk_level   TEXT    NOT NULL,
+    status       TEXT    NOT NULL DEFAULT 'pending',
+    payload_json TEXT    NOT NULL DEFAULT '{}',
+    created_at   INTEGER NOT NULL,
+    resolved_at  INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_approvals_status_created ON approvals(status, created_at DESC);
 "#;
 
 const SCHEMA: &str = r#"
@@ -82,23 +105,6 @@ CREATE TABLE IF NOT EXISTS messages (
     cost_usd        REAL    NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
-
-CREATE TABLE IF NOT EXISTS approvals (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    run_id       TEXT    NOT NULL,
-    agent_id     TEXT    NOT NULL,
-    project_name TEXT    NOT NULL DEFAULT 'Personal Workspace',
-    server_id    TEXT    NOT NULL,
-    tool_name    TEXT    NOT NULL,
-    action_label TEXT    NOT NULL,
-    destination  TEXT    NOT NULL,
-    risk_level   TEXT    NOT NULL,
-    status       TEXT    NOT NULL DEFAULT 'pending',
-    payload_json TEXT    NOT NULL DEFAULT '{}',
-    created_at   INTEGER NOT NULL,
-    resolved_at  INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_approvals_status_created ON approvals(status, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS audit_log (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -330,7 +336,7 @@ impl Database {
                 source,
             })?;
         }
-        Self::init(Connection::open(path)?)
+        Self::init(open_private_database(path)?)
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -380,6 +386,24 @@ impl Database {
             ensure_round3_audit_and_task_columns(&tx)?;
             tx.pragma_update(None, "user_version", 9)?;
         }
+        if version < 10 {
+            tx.execute_batch(LEGACY_APPROVALS_SCHEMA)?;
+            tx.execute_batch(
+                "ALTER TABLE approvals RENAME COLUMN payload_json TO preview_payload_json;
+                 ALTER TABLE approvals ADD COLUMN execution_args_json TEXT;
+                 ALTER TABLE approvals ADD COLUMN idempotency_key TEXT;
+                 ALTER TABLE approvals ADD COLUMN execution_error TEXT;
+                 CREATE UNIQUE INDEX idx_approvals_idempotency_key ON approvals(idempotency_key);
+                 ALTER TABLE scoped_approvals ADD COLUMN target_key TEXT;
+                 UPDATE approvals
+                 SET preview_payload_json = json_remove(preview_payload_json, '$.resumeInput')
+                 WHERE server_id = 'cloud_image_transfer' AND json_valid(preview_payload_json);
+                 UPDATE scoped_approvals
+                 SET active = 0, revoked_at = COALESCE(revoked_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                 WHERE active = 1;",
+            )?;
+            tx.pragma_update(None, "user_version", 10)?;
+        }
         tx.commit()?;
         Ok(Self {
             conn,
@@ -408,9 +432,19 @@ impl Database {
                 source,
             })?;
         }
-        let mut dst_conn = Connection::open(dest)?;
-        let backup = rusqlite::backup::Backup::new(&self.conn, &mut dst_conn)?;
-        backup.step(-1)?;
+        let mut dst_conn = open_private_database(dest)?;
+        {
+            let backup = rusqlite::backup::Backup::new(&self.conn, &mut dst_conn)?;
+            backup.step(-1)?;
+        }
+        dst_conn.pragma_update(None, "journal_mode", "DELETE")?;
+        dst_conn.execute_batch(
+            "UPDATE approvals SET execution_args_json = NULL, status = 'failed',
+                 execution_error = 'Execution arguments are excluded from backups. Submit a new request.',
+                 resolved_at = unixepoch()
+             WHERE execution_args_json IS NOT NULL OR status = 'executing';
+             VACUUM;",
+        )?;
         Ok(())
     }
 
@@ -432,11 +466,46 @@ impl Database {
                 source,
             })?;
         }
-        let reopened = Self::init(Connection::open(path)?)?;
+        let reopened = Self::init(open_private_database(path)?)?;
         self.conn = reopened.conn;
         Ok(())
     }
 }
+fn open_private_database(path: &Path) -> Result<Connection> {
+    #[cfg(unix)]
+    {
+        use std::fs::{OpenOptions, Permissions};
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+        let io_error = |source| DbError::Io {
+            path: path.into(),
+            source,
+        };
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)
+            .map_err(io_error)?;
+        file.set_permissions(Permissions::from_mode(0o600))
+            .map_err(io_error)?;
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            if let Err(source) = std::fs::set_permissions(&sidecar, Permissions::from_mode(0o600))
+                && source.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(DbError::Io {
+                    path: sidecar.into(),
+                    source,
+                });
+            }
+        }
+    }
+    Ok(Connection::open(path)?)
+}
+
 fn ensure_cached_tokens_column(conn: &Connection) -> Result<()> {
     let mut stmt = conn.prepare("PRAGMA table_info(api_usage)")?;
     let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
@@ -561,6 +630,96 @@ mod tests {
             output_tokens: 0,
             images: 0,
             cost_usd: cost,
+        }
+    }
+
+    #[test]
+    fn upgrades_legacy_approvals_without_trusting_preview_or_scope() {
+        use crate::approvals::{ApprovalStatus, get_approval};
+        use crate::storage::scoped_approval_repo::list_scoped_approvals;
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("legacy.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(LEGACY_APPROVALS_SCHEMA).unwrap();
+        conn.execute_batch(ROUND3_SCHEMA).unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO approvals
+                 (id, run_id, agent_id, server_id, tool_name, action_label, destination,
+                  risk_level, payload_json, created_at)
+             VALUES (1, 'run', 'agent', 'cloud_image_transfer', 'transfer_reference_images',
+                 'Image Transfer', 'openai/model', 'medium',
+                 '{"kind":"cloud_image_transfer","resumeInput":{"prompt":"legacy"}}', 1000);
+             INSERT INTO scoped_approvals (id, agent_id, tool_name, action_kind,
+                 destination_pattern, created_at)
+             VALUES ('old', '*', '*', '*', '*', '2020-01-01T00:00:00Z');
+             PRAGMA user_version = 9;"#,
+        )
+        .unwrap();
+        drop(conn);
+
+        let db = Database::open(&path).unwrap();
+        let migrated = get_approval(&db, 1).unwrap().unwrap();
+        assert_eq!(migrated.status, ApprovalStatus::Pending);
+        assert_eq!(migrated.payload_json, r#"{"kind":"cloud_image_transfer"}"#);
+        let claim = crate::approvals::ClaimedApproval::claim(
+            &db,
+            1,
+            crate::approvals::ApprovalDecision::ApproveOnce,
+            None,
+        )
+        .unwrap();
+        assert!(claim.execution.is_none());
+        assert!(list_scoped_approvals(&db, false).unwrap().is_empty());
+        assert_eq!(list_scoped_approvals(&db, true).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn backup_excludes_internal_execution_arguments_from_database_bytes() {
+        use crate::approvals::{
+            ApprovalStatus, NewApproval, RiskLevel, get_approval, queue_mcp_approval,
+        };
+
+        let dir = TempDir::new().unwrap();
+        let db = Database::open(&dir.path().join("local.db")).unwrap();
+        let approval = queue_mcp_approval(
+            &db,
+            NewApproval {
+                run_id: "run".into(),
+                agent_id: "agent".into(),
+                project_name: "project".into(),
+                server_id: "google-sheets".into(),
+                tool_name: "append_rows".into(),
+                action_label: "Append rows".into(),
+                destination: "sheet-123".into(),
+                risk_level: RiskLevel::High,
+                payload_json: r#"{"previewRows":[["[REDACTED]"]]}"#.into(),
+            },
+            serde_json::json!({"values": [["sk-private-executable-args"]]}),
+            None,
+            false,
+        )
+        .unwrap();
+
+        let backup = dir.path().join("backup.db");
+        db.backup_to_path(&backup).unwrap();
+        let backup_bytes = std::fs::read(&backup).unwrap();
+        assert!(!String::from_utf8_lossy(&backup_bytes).contains("sk-private-executable-args"));
+        let restored = Database::open(&backup).unwrap();
+        let restored_approval = get_approval(&restored, approval.id).unwrap().unwrap();
+        assert_eq!(restored_approval.status, ApprovalStatus::Failed);
+        assert_eq!(restored_approval.payload_json, approval.payload_json);
+        assert_eq!(
+            get_approval(&db, approval.id).unwrap().unwrap().status,
+            ApprovalStatus::Pending
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(backup).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
     }
 

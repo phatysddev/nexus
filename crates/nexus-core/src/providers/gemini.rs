@@ -171,6 +171,7 @@ impl Router {
         &self,
         model: &ModelRef,
         req: &ImageVariantRequest,
+        before_upload: &mut super::router::BeforeImageUpload<'_>,
     ) -> Result<ImageVariantResponse, RouterError> {
         use base64::Engine;
 
@@ -200,7 +201,10 @@ impl Router {
         let mut images = Vec::with_capacity(count);
 
         while images.len() < count {
-            let v = self.post_json(model, url.clone(), auth.clone(), &body).await?;
+            before_upload(&req.references)?;
+            let v = self
+                .post_json(model, url.clone(), auth.clone(), &body)
+                .await?;
             let resp_parts = v["candidates"][0]["content"]["parts"]
                 .as_array()
                 .cloned()

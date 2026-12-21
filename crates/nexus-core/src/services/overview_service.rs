@@ -87,6 +87,7 @@ impl NexusRuntime {
                             agent_id: Some(ag.name.clone()),
                             run_id: Some(format!("Cron #{}", started_at % 10000)),
                             project_name: Some("Scheduled Jobs".into()),
+                            project_id: ag.meta.project_id.clone(),
                             tier,
                             model: ag.meta.model.clone(),
                             temperature: ag.meta.temperature,
@@ -211,7 +212,7 @@ impl NexusRuntime {
         }
         let Ok(res) = snapshot
             .mcp
-            .call_tool("google-calendar", "list_events", json!({ "maxResults": 5 }), false)
+            .call_tool("google-calendar", "list_events", json!({ "maxResults": 5 }))
             .await
         else {
             return Vec::new();

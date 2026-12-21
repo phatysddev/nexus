@@ -19,7 +19,9 @@ use tokio_util::sync::CancellationToken;
 use crate::db::Database;
 use crate::domain::approval::{NewApproval, RiskLevel};
 use crate::domain::task::{TaskLogEvent, TaskStatus};
-use crate::governance::approvals::{build_approval_payload, create_approval};
+use crate::governance::approvals::{
+    build_approval_payload, classify_tool_approval, queue_mcp_approval,
+};
 use crate::governance::limits::EmergencyStopReport;
 use crate::redact::redact;
 use crate::scheduler::{EventEmitter, RuntimeEvent, record_activity};
@@ -244,11 +246,22 @@ async fn post_artifact(
 
     let mut approval_id = None;
     if let Some(ext) = body.external_write {
-        let payload_json =
-            build_approval_payload(&ext.server_id, &ext.tool_name, &ext.arguments);
+        let payload_json = build_approval_payload(&ext.server_id, &ext.tool_name, &ext.arguments);
+        let (action_label, destination, _) =
+            classify_tool_approval(&ext.server_id, &ext.tool_name, &ext.arguments);
         let rec = {
             let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-            create_approval(
+            let project_id = db
+                .get_task(&task_id)
+                .map_err(|err| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": redact(&err.to_string()) })),
+                    )
+                        .into_response()
+                })?
+                .and_then(|task| task.project_id);
+            queue_mcp_approval(
                 &db,
                 NewApproval {
                     run_id: task_id,
@@ -256,11 +269,14 @@ async fn post_artifact(
                     project_name: "Axum Bridge".into(),
                     server_id: ext.server_id,
                     tool_name: ext.tool_name,
-                    action_label: ext.action_label,
-                    destination: ext.destination,
+                    action_label,
+                    destination,
                     risk_level: RiskLevel::High,
                     payload_json,
                 },
+                ext.arguments,
+                project_id,
+                false,
             )
             .map_err(|e| {
                 (

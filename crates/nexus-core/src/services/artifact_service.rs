@@ -3,22 +3,23 @@ use std::path::{Path, PathBuf};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use super::NexusRuntime;
-use super::image_sanitizer::{resolve_safe_asset_path, validate_and_sanitize_image};
-use crate::config::{ToolPermission, update_privacy_settings_in_file};
+use super::image_sanitizer::{resolve_safe_asset_path, sha256_hex, validate_and_sanitize_image};
+use crate::config::{Config, ToolPermission, resolve_model_id};
 use crate::domain::agent::{
     Agent, AgentArchetype, ReferenceImageEntry, ReferencePrivacyTier, VariantFidelity,
 };
 use crate::domain::approval::{
-    ApprovalDecision, ApprovalRecord, ApprovalResolutionResult, ApprovalStatus, NewApproval,
-    RiskLevel,
+    ApprovalDecision, ApprovalRecord, ApprovalResolutionResult, NewApproval, RiskLevel,
+    ScopedApprovalConfigInput,
 };
-use crate::domain::chat::{ImageResponse, ImageVariantRequest, ReferenceImageInput};
+use crate::domain::chat::{ImageResponse, ImageVariantRequest, ModelRef, ReferenceImageInput};
 use crate::governance::approvals::{
-    create_approval, get_approval, mark_approval_resolved, record_audit_log,
+    ApprovalExecution, ClaimedApproval, get_approval, queue_execution, record_audit_log,
 };
-use crate::providers::router::save_image_artifact;
+use crate::providers::router::{Router, RouterError, save_image_artifact};
 use crate::redact::redact;
 use crate::scheduler::{RuntimeEvent, record_activity};
 use crate::storage::agent_store::AgentRegistry;
@@ -61,8 +62,6 @@ pub struct GenerateVariantsInput {
     pub parent_artifact_id: Option<String>,
     pub local_only: Option<bool>,
     pub temporary: Option<bool>,
-    #[serde(default)]
-    pub bypass_approval: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -96,11 +95,54 @@ struct PreparedReference {
     id: String,
     filename: String,
     preview_path: PathBuf,
+    staged: bool,
     bytes: Vec<u8>,
     mime_type: String,
     width: u32,
     height: u32,
     privacy_tier: ReferencePrivacyTier,
+}
+
+const IMAGE_TRANSFER_SERVER: &str = "cloud_image_transfer";
+const IMAGE_TRANSFER_TOOL: &str = "transfer_reference_images";
+const IMAGE_TRANSFER_PROJECT: &str = "Generative Assets";
+const IMAGE_TRANSFER_ACTION: &str = "Cloud Image Transfer";
+
+#[derive(Serialize, Deserialize)]
+struct ImageTransferArgs {
+    input: GenerateVariantsInput,
+    reference_hashes: Vec<String>,
+    base_url: String,
+}
+
+struct ImageTransferCapability {
+    approval_id: i64,
+    run_id: String,
+    agent_id: String,
+    project_id: Option<String>,
+    destination: String,
+    reference_hashes: Vec<String>,
+    base_url: String,
+    stop_generation: CancellationToken,
+}
+
+fn private_transfer_policy(config: &Config, agent: Option<&Agent>) -> ToolPermission {
+    let global = config
+        .config
+        .governance
+        .action_matrix
+        .get("transferPrivateReferenceImages")
+        .copied();
+    let agent = agent.and_then(|agent| agent.meta.reference_transfer_policy);
+    if global == Some(ToolPermission::Deny) || agent == Some(ToolPermission::Deny) {
+        ToolPermission::Deny
+    } else {
+        agent.or(global).unwrap_or(ToolPermission::Ask)
+    }
+}
+
+fn image_scope_target(model: &str, base_url: &str) -> String {
+    sha256_hex(json!([model, base_url]).to_string().as_bytes())
 }
 
 fn decode_base64_payload(raw: &str) -> Result<Vec<u8>, crate::NexusError> {
@@ -253,7 +295,12 @@ impl NexusRuntime {
             .reference_images
             .iter()
             .position(|r| r.id == ref_id.trim())
-            .ok_or_else(|| format!("Reference image `{}` not found on agent `{}`.", ref_id, agent_id))?;
+            .ok_or_else(|| {
+                format!(
+                    "Reference image `{}` not found on agent `{}`.",
+                    ref_id, agent_id
+                )
+            })?;
 
         let removed = agent.meta.reference_images.remove(idx);
         if let Ok(path) = resolve_safe_asset_path(&cfg.paths.assets_dir(), &removed.relative_path)
@@ -327,12 +374,20 @@ impl NexusRuntime {
         &self,
         input: GenerateVariantsInput,
     ) -> Result<GenerateVariantsOutput, crate::NexusError> {
+        self.generate_variants(input, None).await
+    }
+
+    async fn generate_variants(
+        &self,
+        input: GenerateVariantsInput,
+        authorization: Option<ImageTransferCapability>,
+    ) -> Result<GenerateVariantsOutput, crate::NexusError> {
         let prompt_trimmed = input.prompt.trim().to_string();
         if prompt_trimmed.is_empty() {
             return Err("Prompt cannot be empty.".into());
         }
 
-        let cfg = self.reload();
+        let cfg = Config::load(self.config.paths.clone())?;
         let local_only =
             input.local_only.unwrap_or(false) || cfg.config.privacy.is_local_only_enforced();
         if local_only {
@@ -390,123 +445,197 @@ impl NexusRuntime {
             .or_else(|| agent.as_ref().and_then(|a| a.meta.image_model.clone()))
             .unwrap_or_else(|| cfg.config.effective_image_gen().to_string());
 
-        let mut prepared = self.prepare_reference_inputs(&cfg, agent.as_ref(), &input)?;
-        let any_private = prepared
-            .iter()
-            .any(|r| r.privacy_tier == ReferencePrivacyTier::Private);
+        let run_id = authorization.as_ref().map_or_else(
+            || format!("var-{}-{:016x}", now_unix(), rand::random::<u64>()),
+            |capability| capability.run_id.clone(),
+        );
+        let prepared = self.prepare_reference_inputs(&cfg, agent.as_ref(), &input, &run_id)?;
+        let private_transfer = authorization.is_some()
+            || prepared
+                .iter()
+                .any(|reference| reference.privacy_tier == ReferencePrivacyTier::Private);
         let any_exif_stripped = cfg.config.generative.strip_exif_on_upload;
+        let router = if private_transfer {
+            Router::for_private_images(&cfg, self.db.clone())?
+        } else {
+            Router::from_config(&cfg, self.db.clone())?
+        };
+        let model = ModelRef::parse(resolve_model_id(&cfg.config, &model_override))?;
+        let destination = model.to_string();
+        let base_url = router.base_url(&model.provider)?;
+        let policy = private_transfer_policy(&cfg, agent.as_ref());
+        let project_id = agent
+            .as_ref()
+            .and_then(|agent| agent.meta.project_id.as_deref());
+        let mut scoped_use = None;
 
-        if any_private && !input.bypass_approval.unwrap_or(false) {
-            let policy = agent
-                .as_ref()
-                .and_then(|a| a.meta.reference_transfer_policy)
-                .or_else(|| {
-                    cfg.config
-                        .governance
-                        .action_matrix
-                        .get("transferPrivateReferenceImages")
-                        .copied()
-                })
-                .unwrap_or(ToolPermission::Ask);
-
-            match policy {
-                ToolPermission::Deny => {
-                    let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = record_activity(
-                        &db,
-                        "cloud_image_transfer",
+        if private_transfer {
+            if policy == ToolPermission::Deny {
+                return Err(
+                    "Transfer of private reference images to cloud models is denied by policy."
+                        .into(),
+                );
+            }
+            if policy == ToolPermission::Ask && authorization.is_none() {
+                let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                scoped_use = crate::governance::scoped::evaluate_scoped_approval(
+                    &db,
+                    crate::governance::scoped::ScopedEvalRequest {
+                        agent_id: &agent_name,
+                        project_id,
+                        server_id: IMAGE_TRANSFER_SERVER,
+                        tool_name: IMAGE_TRANSFER_TOOL,
+                        action_label: IMAGE_TRANSFER_ACTION,
+                        destination: &destination,
+                        risk_level: RiskLevel::Medium,
+                        effective_policy: policy,
+                        local_only,
+                        is_cloud_action: true,
+                        run_id: Some(&run_id),
+                    },
+                    &image_scope_target(&destination, &base_url),
+                )?;
+                drop(db);
+                if scoped_use.is_none() {
+                    let rec = self.create_image_transfer_approval(
+                        &run_id,
                         &agent_name,
-                        "Blocked private reference image transfer",
-                        "Policy is set to deny cloud transfer of private reference images.",
-                        "denied",
-                    );
-                    self.events.emit(RuntimeEvent::ActivityUpdated);
-                    return Err(
-                        "Transfer of private reference images to cloud models is denied by policy."
-                            .into(),
-                    );
+                        project_id,
+                        &destination,
+                        &base_url,
+                        count,
+                        any_exif_stripped,
+                        &prepared,
+                        &input,
+                    )?;
+                    return Ok(GenerateVariantsOutput {
+                        run_id,
+                        agent: agent_name,
+                        model: destination,
+                        prompt_used: prompt_trimmed,
+                        cost_usd: 0.0,
+                        fell_back: false,
+                        exif_stripped: any_exif_stripped,
+                        variants: Vec::new(),
+                        pending_approvals: vec![rec],
+                        status_message: Some(
+                            "Paused at Cloud Image Transfer Privacy Gate for user approval.".into(),
+                        ),
+                    });
                 }
-                ToolPermission::Ask => {
-                    let run_id = format!("var-{}", now_unix());
-                    let scope_matched = {
-                        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-                        matches!(
-                            crate::governance::scoped::evaluate_and_consume_scoped_approval(
-                                &db,
-                                &crate::governance::scoped::ScopedEvalRequest {
-                                    agent_id: &agent_name,
-                                    project_id: None,
-                                    server_id: "cloud_image_transfer",
-                                    tool_name: "transfer_reference_images",
-                                    action_label: "Cloud Image Transfer",
-                                    destination: &model_override,
-                                    risk_level: RiskLevel::Medium,
-                                    effective_policy: ToolPermission::Ask,
-                                    local_only: cfg.config.privacy.local_only_requests,
-                                    is_cloud_action: true,
-                                    run_id: Some(&run_id),
-                                },
-                            ),
-                            Ok(crate::governance::scoped::ScopedEvalOutcome::Matched(_))
-                        )
-                    };
-                    if !scope_matched {
-                        let rec = self.create_image_transfer_approval(
-                            &run_id,
-                            &agent_name,
-                            &model_override,
-                            count,
-                            any_exif_stripped,
-                            &prepared,
-                            &input,
-                        )?;
-                        return Ok(GenerateVariantsOutput {
-                            run_id,
-                            agent: agent_name,
-                            model: model_override,
-                            prompt_used: prompt_trimmed,
-                            cost_usd: 0.0,
-                            fell_back: false,
-                            exif_stripped: any_exif_stripped,
-                            variants: Vec::new(),
-                            pending_approvals: vec![rec],
-                            status_message: Some(
-                                "Paused at Cloud Image Transfer Privacy Gate for user approval."
-                                    .into(),
-                            ),
-                        });
-                    }
-                }
-                ToolPermission::Allow => {}
             }
         }
 
         let prompt_used =
             build_variant_prompt(&prompt_trimmed, agent.as_ref(), fidelity, preserve_palette);
-        let run_id = format!("var-{}", now_unix());
-        let ref_ids: Vec<String> = prepared.iter().map(|r| r.id.clone()).collect();
-        let ref_ids_json = serde_json::to_string(&ref_ids).unwrap_or_else(|_| "[]".into());
-        let ref_inputs: Vec<ReferenceImageInput> = prepared
-            .drain(..)
+        let ref_ids: Vec<&str> = prepared.iter().map(|r| r.id.as_str()).collect();
+        let ref_ids_json = json!(ref_ids).to_string();
+        let references = prepared
+            .into_iter()
             .map(|r| ReferenceImageInput {
                 bytes: r.bytes,
                 mime_type: r.mime_type,
                 filename: r.filename,
             })
             .collect();
-
-        let router = self.router();
-        let variant_res = router
-            .generate_image_variants(ImageVariantRequest {
-                prompt: prompt_used.clone(),
-                model: Some(model_override),
-                size: Some(size),
-                count,
-                references: ref_inputs,
-                background: false,
-                local_only,
-            })
-            .await?;
+        let request = ImageVariantRequest {
+            prompt: prompt_used.clone(),
+            model: Some(if private_transfer {
+                destination.clone()
+            } else {
+                model_override
+            }),
+            size: Some(size),
+            count,
+            references,
+            background: false,
+            local_only,
+        };
+        let variant_res = if private_transfer {
+            let mut scope_dispatched = false;
+            let stop_generation = self.stop_controller.child_token();
+            router
+                .generate_private_image_variants(&model, request, |references| {
+                    let blocked = |message: &str| RouterError::ImageTransferBlocked(message.into());
+                    let latest = Config::load(cfg.paths.clone()).map_err(|_| {
+                        blocked("Could not verify the current privacy configuration")
+                    })?;
+                    if latest.config.privacy.is_local_only_enforced()
+                        || stop_generation.is_cancelled()
+                    {
+                        return Err(blocked(
+                            "Local-only privacy is active or generation was stopped",
+                        ));
+                    }
+                    if latest
+                        .config
+                        .provider_base_url(&model.provider)
+                        .map(|url| url.trim_end_matches('/'))
+                        != Some(base_url.as_str())
+                    {
+                        return Err(blocked("The provider endpoint has changed"));
+                    }
+                    let current_agent = if agent.is_some() {
+                        let (registry, _) = AgentRegistry::load_dir(&cfg.paths.agents_dir())
+                            .map_err(|_| blocked("Could not verify current agent policy"))?;
+                        Some(
+                            registry
+                                .get(&agent_name)
+                                .map_err(|_| blocked("Could not verify the requesting agent"))?
+                                .clone(),
+                        )
+                    } else {
+                        None
+                    };
+                    let latest_policy = private_transfer_policy(&latest, current_agent.as_ref());
+                    if latest_policy == ToolPermission::Deny {
+                        return Err(blocked(
+                            "Current policy denies private reference image transfer",
+                        ));
+                    }
+                    if let Some(capability) = &authorization {
+                        if capability.stop_generation.is_cancelled()
+                            || capability.run_id != run_id
+                            || capability.agent_id != agent_name
+                            || capability.destination != destination
+                            || capability.base_url != base_url
+                            || capability.project_id.as_deref()
+                                != current_agent
+                                    .as_ref()
+                                    .and_then(|a| a.meta.project_id.as_deref())
+                            || !references
+                                .iter()
+                                .map(|image| sha256_hex(&image.bytes))
+                                .eq(capability.reference_hashes.iter().cloned())
+                        {
+                            return Err(blocked(
+                                "The approved references, destination, or run have changed",
+                            ));
+                        }
+                        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                        if !get_approval(&db, capability.approval_id)?.is_some_and(|approval| {
+                            approval.status == crate::domain::approval::ApprovalStatus::Executing
+                                && approval.run_id == run_id
+                        }) {
+                            return Err(blocked(
+                                "The image transfer approval is no longer executing",
+                            ));
+                        }
+                    } else if let Some(scope) = scoped_use.take() {
+                        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                        if !scope.consume(&db)? {
+                            return Err(blocked("The scoped approval is no longer available"));
+                        }
+                        scope_dispatched = true;
+                    } else if latest_policy == ToolPermission::Ask && !scope_dispatched {
+                        return Err(blocked("Current policy requires approval"));
+                    }
+                    Ok(())
+                })
+                .await?
+        } else {
+            router.generate_image_variants(request).await?
+        };
 
         let subdir = agent
             .as_ref()
@@ -604,6 +733,7 @@ impl NexusRuntime {
         cfg: &crate::config::Config,
         agent: Option<&Agent>,
         input: &GenerateVariantsInput,
+        run_id: &str,
     ) -> Result<Vec<PreparedReference>, crate::NexusError> {
         let mut out = Vec::new();
         let max_bytes = cfg.config.generative.max_reference_image_bytes;
@@ -623,6 +753,7 @@ impl NexusRuntime {
                     id: entry.id.clone(),
                     filename: entry.filename.clone(),
                     preview_path: path,
+                    staged: false,
                     bytes: sanitized.bytes,
                     mime_type: sanitized.mime_type,
                     width: sanitized.width,
@@ -647,7 +778,7 @@ impl NexusRuntime {
                 src_path.file_name().and_then(|s| s.to_str()).unwrap_or("ref"),
                 sanitized.extension,
             );
-            let id = format!("adhoc-{}-{idx}", now_unix());
+            let id = format!("adhoc-{run_id}-{idx}");
             let rel = format!("references/_adhoc/{id}-{filename}");
             let preview_path = resolve_safe_asset_path(&cfg.paths.assets_dir(), &rel)?;
             std::fs::write(&preview_path, &sanitized.bytes)?;
@@ -655,6 +786,7 @@ impl NexusRuntime {
                 id,
                 filename,
                 preview_path,
+                staged: true,
                 bytes: sanitized.bytes,
                 mime_type: sanitized.mime_type,
                 width: sanitized.width,
@@ -667,7 +799,7 @@ impl NexusRuntime {
             let raw = decode_base64_payload(&up.data_base64)?;
             let sanitized = validate_and_sanitize_image(&raw, max_bytes, strip_exif)?;
             let filename = sanitize_filename(&up.filename, sanitized.extension);
-            let id = format!("upload-{}-{idx}", now_unix());
+            let id = format!("upload-{run_id}-{idx}");
             let rel = format!("references/_adhoc/{id}-{filename}");
             let preview_path = resolve_safe_asset_path(&cfg.paths.assets_dir(), &rel)?;
             std::fs::write(&preview_path, &sanitized.bytes)?;
@@ -675,6 +807,7 @@ impl NexusRuntime {
                 id,
                 filename,
                 preview_path,
+                staged: true,
                 bytes: sanitized.bytes,
                 mime_type: sanitized.mime_type,
                 width: sanitized.width,
@@ -691,7 +824,9 @@ impl NexusRuntime {
         &self,
         run_id: &str,
         agent_name: &str,
+        project_id: Option<&str>,
         model_spec: &str,
+        base_url: &str,
         count: u8,
         exif_stripped: bool,
         prepared: &[PreparedReference],
@@ -722,18 +857,20 @@ impl NexusRuntime {
             .collect();
 
         let mut resume_input = input.clone();
-        // Store staged preview paths so approval resolution never depends on ephemeral uploads.
-        let mut staged_paths: Vec<String> = input.reference_paths.clone();
-        for r in prepared {
-            if (r.id.starts_with("adhoc-") || r.id.starts_with("upload-"))
-                && !staged_paths.contains(&r.preview_path.display().to_string())
-            {
-                staged_paths.push(r.preview_path.display().to_string());
-            }
-        }
-        resume_input.reference_paths = staged_paths;
+        resume_input.image_model = Some(model_spec.to_string());
+        resume_input.count = Some(count);
+        resume_input.reference_paths = prepared
+            .iter()
+            .filter(|r| r.staged)
+            .map(|r| r.preview_path.display().to_string())
+            .collect();
         resume_input.reference_uploads.clear();
-        resume_input.bypass_approval = Some(true);
+        let arguments = serde_json::to_value(ImageTransferArgs {
+            input: resume_input,
+            reference_hashes: prepared.iter().map(|r| sha256_hex(&r.bytes)).collect(),
+            base_url: base_url.to_string(),
+        })
+        .map_err(|_| "Could not prepare image transfer approval")?;
 
         let provider = model_spec.split('/').next().unwrap_or("cloud");
         let payload_json = serde_json::to_string_pretty(&json!({
@@ -745,28 +882,28 @@ impl NexusRuntime {
             "exifStripped": exif_stripped,
             "images": image_meta,
             "excludedSecrets": ["API keys", "EXIF metadata", "GPS coordinates"],
-            "resumeInput": resume_input,
         }))
         .unwrap_or_else(|_| "{}".into());
 
         let rec = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            let rec = create_approval(
+            let rec = queue_execution(
                 &db,
                 NewApproval {
                     run_id: run_id.to_string(),
                     agent_id: agent_name.to_string(),
-                    project_name: "Generative Assets".into(),
-                    server_id: "cloud_image_transfer".into(),
-                    tool_name: "transfer_reference_images".into(),
-                    action_label: format!(
-                        "Transfer {} private reference image(s) to {}",
-                        private_images.len(),
-                        model_spec
-                    ),
+                    project_name: IMAGE_TRANSFER_PROJECT.into(),
+                    server_id: IMAGE_TRANSFER_SERVER.into(),
+                    tool_name: IMAGE_TRANSFER_TOOL.into(),
+                    action_label: IMAGE_TRANSFER_ACTION.into(),
                     destination: model_spec.to_string(),
                     risk_level: RiskLevel::Medium,
                     payload_json,
+                },
+                ApprovalExecution::ImageTransfer {
+                    arguments,
+                    target_key: image_scope_target(model_spec, base_url),
+                    project_id: project_id.map(str::to_string),
                 },
             )?;
             let _ = record_activity(
@@ -792,116 +929,84 @@ impl NexusRuntime {
         &self,
         id: i64,
         decision: ApprovalDecision,
+        scoped: Option<&ScopedApprovalConfigInput>,
     ) -> Result<ApprovalResolutionResult, crate::NexusError> {
+        let stop_generation = self.stop_controller.child_token();
+        let mut claim = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            ClaimedApproval::claim(&db, id, decision, scoped)?
+        };
+
+        let result = if decision == ApprovalDecision::Deny {
+            Ok(None)
+        } else if let Some(ApprovalExecution::ImageTransfer {
+            arguments,
+            project_id,
+            ..
+        }) = claim.execution.take()
+        {
+            match serde_json::from_value::<ImageTransferArgs>(arguments) {
+                Ok(args) => {
+                    let capability = ImageTransferCapability {
+                        approval_id: claim.record.id,
+                        agent_id: claim.record.agent_id.clone(),
+                        project_id,
+                        run_id: claim.record.run_id.clone(),
+                        destination: claim.record.destination.clone(),
+                        reference_hashes: args.reference_hashes,
+                        base_url: args.base_url,
+                        stop_generation,
+                    };
+                    self.generate_variants(args.input, Some(capability))
+                        .await
+                        .map(Some)
+                }
+                Err(_) => Err("Invalid image transfer execution arguments".into()),
+            }
+        } else {
+            Err("No verified image transfer arguments are available. Submit a new request.".into())
+        };
+
+        let error = result
+            .as_ref()
+            .err()
+            .map(|err| redact(&err.to_string()).into_owned());
         let approval = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            get_approval(&db, id)?
-                .ok_or_else(|| format!("approval `{id}` not found"))?
-        };
-        if approval.status != ApprovalStatus::Pending {
-            return Err(format!("approval `{id}` has already been resolved").into());
-        }
-
-        if decision == ApprovalDecision::Deny {
-            let updated = {
-                let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-                let rec = mark_approval_resolved(&db, id, ApprovalStatus::Denied)?;
-                let _ = record_audit_log(
-                    &db,
-                    Some(id),
-                    &rec.agent_id,
-                    "cloud_image_transfer:transfer_reference_images",
-                    "denied",
-                    "User denied transfer of private reference images to cloud model.",
-                );
-                let _ = record_activity(
-                    &db,
-                    "cloud_image_transfer",
-                    &rec.agent_id,
-                    "Denied Cloud Image Transfer",
-                    "User denied private reference image transfer.",
-                    "denied",
-                );
-                rec
-            };
-            self.events.emit(RuntimeEvent::ApprovalResolved(&updated));
-            self.events.emit(RuntimeEvent::ActivityUpdated);
-            return Ok(ApprovalResolutionResult {
-                approval: updated,
-                executed: false,
-                execution_outcome: "Cancelled cloud image transfer.".into(),
-                tool_result: None,
+            let updated = claim.finish(&db, error.as_deref())?;
+            let detail = error.as_deref().unwrap_or(match decision {
+                ApprovalDecision::Deny => "User denied private reference image transfer.",
+                _ => "Approved private reference image transfer completed.",
             });
-        }
-
-        if decision == ApprovalDecision::ApproveScoped {
-            let agents_dir = self.config.paths.agents_dir();
-            let mut updated_agent_flag = false;
-            if let Ok((reg, _)) = AgentRegistry::load_dir(&agents_dir)
-                && let Ok(agent) = reg.get(&approval.agent_id)
-            {
-                let mut next_agent = agent.clone();
-                next_agent.meta.reference_transfer_policy = Some(ToolPermission::Allow);
-                if AgentRegistry::save_agent(&agents_dir, &next_agent).is_ok() {
-                    updated_agent_flag = true;
-                }
-            }
-            if !updated_agent_flag {
-                let cfg = self.reload();
-                let mut gov = cfg.config.governance;
-                gov.action_matrix
-                    .insert("transferPrivateReferenceImages".into(), ToolPermission::Allow);
-                let _ = update_privacy_settings_in_file(
-                    &self.config.paths.config_file(),
-                    &gov,
-                    &cfg.config.budget,
-                );
-                let _ = self.refresh();
-            }
-        }
-
-        let payload_val: Value =
-            serde_json::from_str(&approval.payload_json).unwrap_or_else(|_| json!({}));
-        let mut resume_input: GenerateVariantsInput = serde_json::from_value(
-            payload_val.get("resumeInput").cloned().unwrap_or(Value::Null),
-        )
-        .map_err(|e| format!("Invalid cloud image transfer resume payload: {e}"))?;
-        resume_input.bypass_approval = Some(true);
-
-        let gen_out = self.generate_asset_variants(resume_input).await?;
-        let summary = format!(
-            "Generated {} asset variant(s) via {} (${:.4})",
-            gen_out.variants.len(),
-            gen_out.model,
-            gen_out.cost_usd
-        );
-        let outcome_payload = serde_json::to_string(&gen_out).unwrap_or_else(|_| summary.clone());
-
-        let updated = {
-            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            let rec = mark_approval_resolved(&db, id, decision.target_status())?;
-            let outcome = if decision == ApprovalDecision::ApproveScoped {
-                "approved_scoped"
-            } else {
-                "approved_once"
-            };
-            let _ = record_audit_log(
+            record_audit_log(
                 &db,
                 Some(id),
-                &rec.agent_id,
+                &updated.agent_id,
                 "cloud_image_transfer:transfer_reference_images",
-                outcome,
-                &redact(&summary),
-            );
-            rec
+                updated.status.as_str(),
+                detail,
+            )?;
+            updated
         };
-        self.events.emit(RuntimeEvent::ApprovalResolved(&updated));
+        if error.is_some() {
+            self.events.emit(RuntimeEvent::ApprovalResolved(&approval));
+        }
+        let generated = result?;
+        let executed = generated.is_some();
+        let execution_outcome = match generated {
+            Some(mut generated) => {
+                generated.prompt_used = redact(&generated.prompt_used).into_owned();
+                serde_json::to_string(&generated)
+                    .map_err(|_| "Could not serialize image generation output")?
+            }
+            None => "Cancelled cloud image transfer.".into(),
+        };
         self.events.emit(RuntimeEvent::ActivityUpdated);
 
         Ok(ApprovalResolutionResult {
-            approval: updated,
-            executed: true,
-            execution_outcome: outcome_payload,
+            approval,
+            executed,
+            execution_outcome,
             tool_result: None,
         })
     }
@@ -910,10 +1015,11 @@ impl NexusRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use crate::config::NexusPaths;
+    use crate::domain::approval::ApprovalStatus;
     use crate::scheduler::EventEmitter;
     use crate::services::image_sanitizer::tests::minimal_png;
+    use std::sync::Arc;
     use tempfile::TempDir;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -947,6 +1053,151 @@ mod tests {
         )
         .unwrap();
         NexusRuntime::at(paths, Arc::new(NoopEvents)).unwrap()
+    }
+
+    fn private_request() -> GenerateVariantsInput {
+        serde_json::from_value(json!({
+            "bypass_approval": true,
+            "bypassApproval": true,
+            "agentName": "pixel-gen-style",
+            "prompt": "Private variants",
+            "count": 1,
+            "referenceUploads": [{
+                "filename": "private.png",
+                "dataBase64": base64::engine::general_purpose::STANDARD.encode(minimal_png(24, 24, false)),
+            }]
+        })).unwrap()
+    }
+
+    #[tokio::test]
+    async fn approval_flags_cannot_bypass_ask_or_current_deny() {
+        let dir = TempDir::new().unwrap();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let rt = setup_runtime(&dir, &server.uri(), false);
+        let paused = rt.generate_asset_variants(private_request()).await.unwrap();
+        let approval = &paused.pending_approvals[0];
+        assert!(paused.variants.is_empty());
+        assert!(!approval.payload_json.contains("resumeInput"));
+
+        let path = rt.config.paths.config_file();
+        let mut config: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        config["governance"] = json!({"actionMatrix": {"transferPrivateReferenceImages": "deny"}});
+        std::fs::write(path, config.to_string()).unwrap();
+        assert!(
+            rt.generate_asset_variants(private_request())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("denied")
+        );
+        assert!(
+            rt.resolve_approval(approval.id, "approve_once".into())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("denied")
+        );
+        let failed = get_approval(&rt.db.lock().unwrap(), approval.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(failed.status, ApprovalStatus::Failed);
+        assert!(
+            rt.resolve_approval(approval.id, "approve_once".into())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("already resolved or executing")
+        );
+    }
+
+    #[tokio::test]
+    async fn approved_reference_mutation_fails_before_upload() {
+        let dir = TempDir::new().unwrap();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let rt = setup_runtime(&dir, &server.uri(), false);
+        let paused = rt.generate_asset_variants(private_request()).await.unwrap();
+        let approval = &paused.pending_approvals[0];
+        let preview: Value = serde_json::from_str(&approval.payload_json).unwrap();
+        let staged = preview["images"][0]["previewPath"].as_str().unwrap();
+        std::fs::write(staged, minimal_png(33, 33, false)).unwrap();
+
+        let error = rt
+            .resolve_approval(approval.id, "approve_once".into())
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("approved references, destination, or run have changed")
+        );
+        assert_eq!(
+            get_approval(&rt.db.lock().unwrap(), approval.id)
+                .unwrap()
+                .unwrap()
+                .status,
+            ApprovalStatus::Failed
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_image_transfer_keeps_permissions_and_pauses_after_last_use() {
+        let dir = TempDir::new().unwrap();
+        let server = MockServer::start().await;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(minimal_png(24, 24, false));
+        Mock::given(method("POST"))
+            .and(path("/images/edits"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"data": [{"b64_json": b64}]})),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+        let rt = setup_runtime(&dir, &server.uri(), false);
+        let path = rt.config.paths.config_file();
+        let agent_path = rt.config.paths.agents_dir().join("pixel-gen-style.md");
+        let config_before = std::fs::read(&path).unwrap();
+        let agent_before = std::fs::read(&agent_path).unwrap();
+
+        let paused = rt.generate_asset_variants(private_request()).await.unwrap();
+        let outcome = rt
+            .resolve_approval_with_options(
+                paused.pending_approvals[0].id,
+                "approve_scoped".into(),
+                None,
+                Some(ScopedApprovalConfigInput {
+                    max_uses: Some(1),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.approval.status, ApprovalStatus::ApprovedScoped);
+        assert_eq!(
+            rt.generate_asset_variants(private_request())
+                .await
+                .unwrap()
+                .variants
+                .len(),
+            1
+        );
+        let paused_again = rt.generate_asset_variants(private_request()).await.unwrap();
+        assert_eq!(paused_again.pending_approvals.len(), 1);
+        let rules = rt.list_scoped_approvals(true).unwrap();
+        assert_eq!(rules[0].uses_count, 1);
+        assert!(!rules[0].active);
+        assert_eq!(std::fs::read(path).unwrap(), config_before);
+        assert_eq!(std::fs::read(agent_path).unwrap(), agent_before);
     }
 
     #[tokio::test]

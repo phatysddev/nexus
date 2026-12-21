@@ -6,6 +6,7 @@ use nexus_core::bridge::{
 };
 use nexus_core::config::NexusPaths;
 use nexus_core::domain::agent::VariantFidelity;
+use nexus_core::domain::approval::ScopedApprovalConfigInput;
 use nexus_core::domain::brain::BrainScope;
 use nexus_core::domain::usage::BudgetLevel;
 use nexus_core::mcp::StartGoogleOAuthInput;
@@ -52,7 +53,16 @@ pub async fn dispatch(
                 id,
                 strategy,
                 scoped,
-            } => run_approvals_approve(runtime, id, strategy, scoped, as_json).await,
+                max_uses,
+                expires_at,
+            } => {
+                let scope = scoped.then_some(ScopedApprovalConfigInput {
+                    max_uses,
+                    expires_at,
+                    ..Default::default()
+                });
+                run_approvals_approve(runtime, id, strategy, scope, as_json).await
+            }
             ApprovalsCommand::Deny { id } => run_approvals_deny(runtime, id, as_json).await,
             ApprovalsCommand::Scopes(scopes) => match scopes.command {
                 ScopesCommand::List { all } => run_scopes_list(runtime, all, as_json),
@@ -176,7 +186,9 @@ async fn run_status(runtime: &NexusRuntime, as_json: bool) -> Result<(), String>
     for p in &providers.providers {
         if p.id == "ollama" {
             let detail = match &ollama {
-                Some(o) if o.available => format!("online ({} models at {})", o.models.len(), o.base_url),
+                Some(o) if o.available => {
+                    format!("online ({} models at {})", o.models.len(), o.base_url)
+                }
                 Some(o) => format!("offline ({})", o.message),
                 None => p.status.clone(),
             };
@@ -561,7 +573,11 @@ fn run_approvals_show(runtime: &NexusRuntime, id: i64, as_json: bool) -> Result<
             if let Some(cols) = row.as_array() {
                 let cells: Vec<String> = cols
                     .iter()
-                    .map(|c| c.as_str().map(str::to_string).unwrap_or_else(|| c.to_string()))
+                    .map(|c| {
+                        c.as_str()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| c.to_string())
+                    })
                     .collect();
                 print_redacted(&format!("  {}", cells.join(" | ")));
             } else {
@@ -578,10 +594,10 @@ async fn run_approvals_approve(
     runtime: &NexusRuntime,
     id: i64,
     strategy: Option<WorktreeStrategyArg>,
-    scoped: bool,
+    scoped: Option<ScopedApprovalConfigInput>,
     as_json: bool,
 ) -> Result<(), String> {
-    let decision = if scoped {
+    let decision = if scoped.is_some() {
         "approve_scoped"
     } else {
         "approve_once"
@@ -591,7 +607,7 @@ async fn run_approvals_approve(
         WorktreeStrategyArg::ApplyPatch => Strategy::ApplyPatch,
     });
     let res = runtime
-        .resolve_approval_with_strategy(id, decision.to_string(), mapped_strategy)
+        .resolve_approval_with_options(id, decision.to_string(), mapped_strategy, scoped)
         .await
         .map_err(|e| e.to_string())?;
 

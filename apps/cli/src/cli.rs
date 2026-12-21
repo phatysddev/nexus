@@ -287,9 +287,15 @@ pub enum ApprovalsCommand {
         /// Git worktree strategy when approving a local code diff
         #[arg(long, value_enum)]
         strategy: Option<WorktreeStrategyArg>,
-        /// Approve and allow this server:tool for future runs (`approve_scoped`)
+        /// Create a scoped approval for the exact action and destination
         #[arg(long)]
         scoped: bool,
+        /// Maximum number of future uses for this scoped approval
+        #[arg(long, requires = "scoped")]
+        max_uses: Option<i64>,
+        /// Future RFC3339 expiration for this scoped approval
+        #[arg(long, requires = "scoped")]
+        expires_at: Option<String>,
     },
     /// Deny a pending approval without executing it
     Deny {

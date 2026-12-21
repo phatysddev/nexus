@@ -98,15 +98,19 @@ export function useApprovals({ onResolved, onOpenOverview }: ApprovalsViewProps)
       );
       setScopedModalOpen(false);
       setFeedback(res);
-      toast.success(
-        decision === "deny" ? "Action denied" : "Action approved",
-      );
+      if (res.approval.status === "failed") {
+        toast.error(res.approval.executionError ?? "Execution failed");
+      } else {
+        toast.success(decision === "deny" ? "Action denied" : "Action approved");
+      }
       await loadList();
       await onResolved();
     } catch (e) {
       const message = String(e);
       setError(message);
       toast.error(message);
+      await loadList();
+      await onResolved();
     } finally {
       setResolving(false);
     }

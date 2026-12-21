@@ -1,6 +1,8 @@
 export type RiskLevel = "high" | "medium";
 export type ApprovalStatus =
   | "pending"
+  | "executing"
+  | "failed"
   | "approved_once"
   | "approved_scoped"
   | "denied";
@@ -20,6 +22,7 @@ export interface ApprovalRecord {
   payloadJson: string;
   createdAt: number;
   resolvedAt: number | null;
+  executionError?: string | null;
 }
 
 export interface ApprovalResolutionResult {
@@ -46,11 +49,6 @@ export interface ScopedApprovalRule {
 }
 
 export interface ScopedApprovalConfigInput {
-  agentId?: string | null;
-  projectId?: string | null;
-  toolName?: string | null;
-  actionKind?: string | null;
-  destinationPattern?: string | null;
   maxUses?: number | null;
   expiresAt?: string | null;
 }

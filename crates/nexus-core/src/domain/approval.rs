@@ -27,6 +27,8 @@ impl RiskLevel {
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalStatus {
     Pending,
+    Executing,
+    Failed,
     ApprovedOnce,
     ApprovedScoped,
     Denied,
@@ -36,6 +38,8 @@ impl ApprovalStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
+            Self::Executing => "executing",
+            Self::Failed => "failed",
             Self::ApprovedOnce => "approved_once",
             Self::ApprovedScoped => "approved_scoped",
             Self::Denied => "denied",
@@ -44,6 +48,8 @@ impl ApprovalStatus {
 
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "executing" => Self::Executing,
+            "failed" => Self::Failed,
             "approved_once" => Self::ApprovedOnce,
             "approved_scoped" => Self::ApprovedScoped,
             "denied" => Self::Denied,
@@ -96,6 +102,8 @@ pub struct ApprovalRecord {
     pub payload_json: String,
     pub created_at: i64,
     pub resolved_at: Option<i64>,
+    #[serde(default)]
+    pub execution_error: Option<String>,
 }
 
 /// Parameters required to enqueue a new pending approval.
@@ -156,7 +164,7 @@ pub struct ScopedApprovalRule {
 
 /// Optional scope configuration sent when resolving an approval as `approve_scoped`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScopedApprovalConfigInput {
     pub agent_id: Option<String>,
     pub project_id: Option<String>,
@@ -164,7 +172,7 @@ pub struct ScopedApprovalConfigInput {
     pub action_kind: Option<String>,
     pub destination_pattern: Option<String>,
     pub max_uses: Option<i64>,
-    /// ISO-8601 RFC3339 expiration timestamp, or `None` for until-revoked.
+    /// ISO-8601 RFC3339 expiration timestamp, required if no maximum use count is supplied.
     pub expires_at: Option<String>,
 }
 

@@ -20,6 +20,7 @@ pub struct AgenticChatRequest {
     pub agent_id: Option<String>,
     pub run_id: Option<String>,
     pub project_name: Option<String>,
+    pub project_id: Option<String>,
     pub tier: Tier,
     pub model: Option<String>,
     pub temperature: Option<f32>,
@@ -107,6 +108,9 @@ impl Router {
 
         let mut bindings: BTreeMap<String, ToolBinding> = BTreeMap::new();
         for server_id in &req.mcp_servers {
+            if local_only && mcp.is_cloud_action(server_id) {
+                continue;
+            }
             let tools = match mcp.list_tools(server_id).await {
                 Ok(t) => t,
                 Err(err) => {
@@ -115,11 +119,16 @@ impl Router {
                 }
             };
             for tool in tools {
-                let permission = crate::mcp::policy::effective_permission(
+                let agent_permission = crate::mcp::policy::effective_permission(
                     &req.tool_permissions,
                     server_id,
                     &tool,
                 );
+                let permission = match (tool.permission, agent_permission) {
+                    (ToolPermission::Deny, _) | (_, ToolPermission::Deny) => ToolPermission::Deny,
+                    (ToolPermission::Ask, _) | (_, ToolPermission::Ask) => ToolPermission::Ask,
+                    _ => ToolPermission::Allow,
+                };
                 let fn_name = format!(
                     "{}__{}",
                     server_id.replace('-', "_"),
@@ -454,37 +463,26 @@ impl Router {
                                 &binding.tool_name,
                                 &args,
                             );
-                            let matched_scope = {
-                                let db = self.db();
-                                crate::governance::scoped::evaluate_and_consume_scoped_approval(
-                                    &db,
-                                    &crate::governance::scoped::ScopedEvalRequest {
-                                        agent_id: &agent_id,
-                                        project_id: Some(&project_name),
-                                        server_id: &binding.server_id,
-                                        tool_name: &binding.tool_name,
-                                        action_label: &action_label,
-                                        destination: &destination,
-                                        risk_level,
-                                        effective_policy: ToolPermission::Ask,
-                                        local_only: req.local_only,
-                                        is_cloud_action: false,
-                                        run_id: Some(&run_id),
-                                    },
-                                )
-                                .ok()
-                                .and_then(|o| match o {
-                                    crate::governance::scoped::ScopedEvalOutcome::Matched(r) => {
-                                        Some(r)
-                                    }
-                                    _ => None,
-                                })
-                            };
-                            if let Some(scope_rule) = matched_scope {
-                                match mcp
-                                    .call_tool(&binding.server_id, &binding.tool_name, args, false)
-                                    .await
-                                {
+                            let scoped_call = mcp.authorize_scoped(
+                                &self.db(),
+                                crate::governance::scoped::ScopedEvalRequest {
+                                    agent_id: &agent_id,
+                                    project_id: req.project_id.as_deref(),
+                                    server_id: &binding.server_id,
+                                    tool_name: &binding.tool_name,
+                                    action_label: &action_label,
+                                    destination: &destination,
+                                    risk_level,
+                                    effective_policy: ToolPermission::Ask,
+                                    local_only,
+                                    is_cloud_action: mcp.is_cloud_action(&binding.server_id),
+                                    run_id: Some(&run_id),
+                                },
+                                &args,
+                            )?;
+                            if let Some(call) = scoped_call {
+                                let rule_id = call.rule_id().to_string();
+                                match mcp.call_scoped_tool(call, &self.db).await {
                                     Ok(res) => {
                                         let count = res
                                             .structured
@@ -503,7 +501,7 @@ impl Router {
                                             source_count: count,
                                             summary: format!(
                                                 "Auto-approved by scoped rule {}",
-                                                scope_rule.id
+                                                rule_id
                                             ),
                                         });
                                         res.structured
@@ -540,6 +538,9 @@ impl Router {
                                         risk_level,
                                         payload_json,
                                     },
+                                    args,
+                                    req.project_id.clone(),
+                                    local_only,
                                 )?;
                                 traces.push(ToolCallTrace {
                                     server_id: binding.server_id.clone(),
@@ -557,7 +558,12 @@ impl Router {
                         }
                         ToolPermission::Allow => {
                             match mcp
-                                .call_tool(&binding.server_id, &binding.tool_name, args, false)
+                                .call_tool_with_privacy(
+                                    &binding.server_id,
+                                    &binding.tool_name,
+                                    args,
+                                    local_only,
+                                )
                                 .await
                             {
                                 Ok(res) => {
@@ -1180,6 +1186,7 @@ impl NexusRuntime {
                         agent_id: Some(agent.name.clone()),
                         run_id: Some(run_id),
                         project_name: None,
+                        project_id: agent.meta.project_id.clone(),
                         tier,
                         model: input
                             .model

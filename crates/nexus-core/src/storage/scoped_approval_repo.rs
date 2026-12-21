@@ -34,7 +34,11 @@ fn row_to_rule(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScopedApprovalRule> 
     })
 }
 
-pub fn insert_scoped_approval(db: &Database, rule: &ScopedApprovalRule) -> Result<ScopedApprovalRule> {
+pub(crate) fn insert_scoped_approval(
+    db: &Database,
+    rule: &ScopedApprovalRule,
+    target_key: &str,
+) -> Result<ScopedApprovalRule> {
     let clean_dest = redact(&rule.destination_pattern).into_owned();
     let created_at = if rule.created_at.trim().is_empty() {
         now_iso_utc()
@@ -44,8 +48,8 @@ pub fn insert_scoped_approval(db: &Database, rule: &ScopedApprovalRule) -> Resul
     db.conn().execute(
         "INSERT INTO scoped_approvals (
             id, agent_id, project_id, tool_name, action_kind, destination_pattern,
-            max_uses, uses_count, expires_at, active, created_at, revoked_at, created_from_approval_id
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            max_uses, uses_count, expires_at, active, created_at, revoked_at, created_from_approval_id, target_key
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             rule.id,
             rule.agent_id,
@@ -60,6 +64,7 @@ pub fn insert_scoped_approval(db: &Database, rule: &ScopedApprovalRule) -> Resul
             created_at,
             rule.revoked_at,
             rule.created_from_approval_id,
+            target_key,
         ],
     )?;
     get_scoped_approval(db, &rule.id)?
@@ -83,6 +88,12 @@ pub fn list_scoped_approvals(
     db: &Database,
     include_inactive: bool,
 ) -> Result<Vec<ScopedApprovalRule>> {
+    db.conn().execute(
+        "UPDATE scoped_approvals SET active = 0
+         WHERE active = 1 AND expires_at IS NOT NULL
+           AND NOT COALESCE(julianday(expires_at) > julianday('now'), 0)",
+        [],
+    )?;
     let sql = if include_inactive {
         "SELECT id, agent_id, project_id, tool_name, action_kind, destination_pattern,
                 max_uses, uses_count, expires_at, active, created_at, revoked_at, created_from_approval_id
@@ -106,18 +117,21 @@ pub fn find_active_candidates(
     db: &Database,
     agent_id: &str,
     tool_name: &str,
+    target_key: &str,
 ) -> Result<Vec<ScopedApprovalRule>> {
     let mut stmt = db.conn().prepare(
         "SELECT id, agent_id, project_id, tool_name, action_kind, destination_pattern,
                 max_uses, uses_count, expires_at, active, created_at, revoked_at, created_from_approval_id
          FROM scoped_approvals
          WHERE active = 1
-           AND (agent_id = ?1 OR agent_id = '*')
-           AND (tool_name = ?2 OR tool_name = '*')
+           AND agent_id = ?1 AND tool_name = ?2 AND target_key = ?3
+           AND (max_uses IS NULL OR (max_uses > 0 AND uses_count < max_uses))
+           AND (max_uses IS NOT NULL OR expires_at IS NOT NULL)
+           AND (expires_at IS NULL OR julianday(expires_at) > julianday('now'))
          ORDER BY created_at ASC",
     )?;
     let rows = stmt
-        .query_map(params![agent_id, tool_name], row_to_rule)?
+        .query_map(params![agent_id, tool_name, target_key], row_to_rule)?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(rows)
 }
@@ -134,7 +148,9 @@ pub fn consume_scoped_approval_use(db: &Database, id: &str) -> Result<Option<Sco
              END
          WHERE id = ?1
            AND active = 1
-           AND (max_uses IS NULL OR uses_count < max_uses)",
+           AND (max_uses IS NULL OR (max_uses > 0 AND uses_count < max_uses))
+           AND (max_uses IS NOT NULL OR expires_at IS NOT NULL)
+           AND (expires_at IS NULL OR julianday(expires_at) > julianday('now'))",
         params![id],
     )?;
     if affected == 0 {
@@ -148,7 +164,7 @@ pub fn revoke_scoped_approval_row(db: &Database, id: &str) -> Result<Option<Scop
     let affected = db.conn().execute(
         "UPDATE scoped_approvals
          SET active = 0, revoked_at = COALESCE(revoked_at, ?2)
-         WHERE id = ?1 AND active = 1",
+         WHERE id = ?1 AND revoked_at IS NULL",
         params![id, now],
     )?;
     if affected == 0 {
@@ -162,8 +178,25 @@ pub fn revoke_all_scoped_approvals_rows(db: &Database) -> Result<usize> {
     let affected = db.conn().execute(
         "UPDATE scoped_approvals
          SET active = 0, revoked_at = COALESCE(revoked_at, ?1)
-         WHERE active = 1",
+         WHERE revoked_at IS NULL AND (active = 1 OR created_from_approval_id IN (
+            SELECT id FROM approvals WHERE status = 'executing'
+         ))",
         params![now],
     )?;
     Ok(affected)
+}
+
+/// A new grant is staged while the initiating approval executes.
+pub(crate) fn settle_scoped_approval(db: &Database, id: &str, succeeded: bool) -> Result<()> {
+    if succeeded {
+        db.conn().execute(
+            "UPDATE scoped_approvals SET active = 1 WHERE id = ?1 AND revoked_at IS NULL
+             AND (expires_at IS NULL OR julianday(expires_at) > julianday('now'))",
+            params![id],
+        )?;
+    } else {
+        db.conn()
+            .execute("DELETE FROM scoped_approvals WHERE id = ?1", params![id])?;
+    }
+    Ok(())
 }

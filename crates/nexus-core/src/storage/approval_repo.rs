@@ -2,6 +2,7 @@ use crate::db::{Database, DbError, now_unix};
 use crate::domain::approval::*;
 use crate::redact::redact;
 use rusqlite::{OptionalExtension, params};
+use serde_json::Value;
 fn row_to_approval(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalRecord> {
     let risk_raw: String = row.get(8)?;
     let status_raw: String = row.get(9)?;
@@ -19,50 +20,102 @@ fn row_to_approval(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalRecord> 
         payload_json: row.get(10)?,
         created_at: row.get(11)?,
         resolved_at: row.get(12)?,
+        execution_error: row.get(13)?,
     })
 }
 
 /// Inserts a new `pending` approval row, redacting any secret patterns in text/payload fields.
 pub fn create_approval(db: &Database, input: NewApproval) -> Result<ApprovalRecord, DbError> {
-    let now = now_unix();
-    let action_label = redact(&input.action_label).into_owned();
-    let destination = redact(&input.destination).into_owned();
-    let payload_json = redact(&input.payload_json).into_owned();
+    insert_approval(db, input, None)
+}
 
+pub(crate) fn create_executable_approval(
+    db: &Database,
+    input: NewApproval,
+    execution_args: &Value,
+) -> Result<ApprovalRecord, DbError> {
+    if !execution_args.is_object() {
+        return Err(DbError::InvalidApprovalArguments);
+    }
+    insert_approval(db, input, Some(execution_args.to_string()))
+}
+
+fn insert_approval(
+    db: &Database,
+    input: NewApproval,
+    execution_args_json: Option<String>,
+) -> Result<ApprovalRecord, DbError> {
     db.conn().execute(
         "INSERT INTO approvals
-            (run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, payload_json, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, ?10)",
+            (run_id, agent_id, project_name, server_id, tool_name, action_label, destination,
+             risk_level, status, preview_payload_json, created_at, execution_args_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, ?10, ?11)",
         params![
             input.run_id,
             input.agent_id,
             input.project_name,
             input.server_id,
             input.tool_name,
-            action_label,
-            destination,
+            redact(&input.action_label),
+            redact(&input.destination),
             input.risk_level.as_str(),
-            payload_json,
-            now,
+            redact(&input.payload_json),
+            now_unix(),
+            execution_args_json,
         ],
     )?;
+    get_required_approval(db, db.conn().last_insert_rowid())
+}
 
-    let id = db.conn().last_insert_rowid();
-    Ok(ApprovalRecord {
-        id,
-        run_id: input.run_id,
-        agent_id: input.agent_id,
-        project_name: input.project_name,
-        server_id: input.server_id,
-        tool_name: input.tool_name,
-        action_label,
-        destination,
-        risk_level: input.risk_level,
-        status: ApprovalStatus::Pending,
-        payload_json,
-        created_at: now,
-        resolved_at: None,
-    })
+fn get_required_approval(db: &Database, id: i64) -> Result<ApprovalRecord, DbError> {
+    get_approval(db, id)?.ok_or_else(|| DbError::Sqlite(rusqlite::Error::QueryReturnedNoRows))
+}
+
+/// Returns only the executable payload associated with the claim acquired by this resolver.
+pub(crate) fn claimed_execution_args(
+    db: &Database,
+    id: i64,
+    key: &str,
+) -> Result<Option<Value>, DbError> {
+    let raw: Option<String> = db.conn().query_row(
+        "SELECT execution_args_json FROM approvals
+         WHERE id = ?1 AND status = 'executing' AND idempotency_key = ?2",
+        params![id, key],
+        |row| row.get(0),
+    )?;
+    raw.map(|raw| serde_json::from_str(&raw).map_err(|_| DbError::InvalidApprovalArguments))
+        .transpose()
+}
+
+pub(crate) fn claim_approval(db: &Database, id: i64, key: &str) -> Result<(), DbError> {
+    let affected = db.conn().execute(
+        "UPDATE approvals SET status = 'executing', idempotency_key = ?2
+         WHERE id = ?1 AND status = 'pending'",
+        params![id, key],
+    )?;
+    if affected == 0 {
+        return Err(DbError::ApprovalConflict(id));
+    }
+    Ok(())
+}
+
+pub(crate) fn finish_approval(
+    db: &Database,
+    id: i64,
+    key: &str,
+    status: ApprovalStatus,
+    error: Option<&str>,
+) -> Result<ApprovalRecord, DbError> {
+    let changed = db.conn().execute(
+        "UPDATE approvals SET status = ?3, resolved_at = ?4, execution_error = ?5,
+             execution_args_json = NULL
+         WHERE id = ?1 AND status = 'executing' AND idempotency_key = ?2",
+        params![id, key, status.as_str(), now_unix(), error.map(redact)],
+    )?;
+    if changed == 0 {
+        return Err(DbError::ApprovalConflict(id));
+    }
+    get_required_approval(db, id)
 }
 
 /// Lists approval records filtered by `"pending"`, `"history"`, or `"all"` / `None`.
@@ -72,19 +125,19 @@ pub fn list_approvals(
 ) -> Result<Vec<ApprovalRecord>, DbError> {
     let sql = match status_filter.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("pending") => {
-            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, payload_json, created_at, resolved_at
+            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, preview_payload_json, created_at, resolved_at, execution_error
              FROM approvals
              WHERE status = 'pending'
              ORDER BY created_at DESC, id DESC"
         }
         Some("history") => {
-            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, payload_json, created_at, resolved_at
+            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, preview_payload_json, created_at, resolved_at, execution_error
              FROM approvals
              WHERE status != 'pending'
              ORDER BY COALESCE(resolved_at, created_at) DESC, id DESC"
         }
         _ => {
-            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, payload_json, created_at, resolved_at
+            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, preview_payload_json, created_at, resolved_at, execution_error
              FROM approvals
              ORDER BY created_at DESC, id DESC"
         }
@@ -100,7 +153,7 @@ pub fn list_approvals(
 pub fn get_approval(db: &Database, id: i64) -> Result<Option<ApprovalRecord>, DbError> {
     db.conn()
         .query_row(
-            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, payload_json, created_at, resolved_at
+            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, preview_payload_json, created_at, resolved_at, execution_error
              FROM approvals WHERE id = ?1",
             params![id],
             row_to_approval,
@@ -123,12 +176,15 @@ pub fn mark_approval_resolved(
     id: i64,
     status: ApprovalStatus,
 ) -> Result<ApprovalRecord, DbError> {
-    let resolved_at = now_unix();
-    db.conn().execute(
-        "UPDATE approvals SET status = ?1, resolved_at = ?2 WHERE id = ?3",
-        params![status.as_str(), resolved_at, id],
+    let changed = db.conn().execute(
+        "UPDATE approvals SET status = ?1, resolved_at = ?2, execution_args_json = NULL
+         WHERE id = ?3 AND status = 'pending'",
+        params![status.as_str(), now_unix(), id],
     )?;
-    get_approval(db, id)?.ok_or_else(|| DbError::Sqlite(rusqlite::Error::QueryReturnedNoRows))
+    if changed == 0 {
+        return Err(DbError::ApprovalConflict(id));
+    }
+    get_required_approval(db, id)
 }
 
 /// Writes an entry to `audit_log` (always redacting `detail`).

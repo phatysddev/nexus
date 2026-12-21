@@ -26,7 +26,9 @@ use crate::config::{PrivacyConfig, RemoteRuntimeConfig, SandboxNetworkMode};
 use crate::db::Database;
 use crate::domain::approval::{ApprovalRecord, NewApproval, RiskLevel};
 use crate::domain::project::WorkspaceAccess;
-use crate::governance::approvals::{build_approval_payload, create_approval};
+use crate::governance::approvals::{
+    build_approval_payload, classify_tool_approval, create_approval, queue_mcp_approval,
+};
 use crate::orchestrator::sandbox::{
     ContainerRegistry, ContainerSandboxRunner, SandboxRunSpec, detect_container_engine,
 };
@@ -1074,13 +1076,14 @@ pub fn queue_remote_diff_approval(
                 obj.insert("remoteRunId".into(), Value::String(diff.run_id.clone()));
                 obj.insert("diffPreview".into(), Value::String(safe_preview));
             }
+            let (action_label, destination, _) =
+                classify_tool_approval(&ext.server_id, &ext.tool_name, &ext.arguments);
             (
                 ext.server_id.clone(),
                 ext.tool_name.clone(),
-                redact(&ext.action_label).into_owned(),
-                redact(&ext.destination).into_owned(),
-                serde_json::to_string_pretty(&payload_val)
-                    .unwrap_or_else(|_| "{}".into()),
+                action_label,
+                destination,
+                serde_json::to_string_pretty(&payload_val).unwrap_or_else(|_| "{}".into()),
             )
         } else {
             let payload = json!({
@@ -1100,21 +1103,22 @@ pub fn queue_remote_diff_approval(
             )
         };
 
-    let rec = create_approval(
-        db,
-        NewApproval {
-            run_id: diff.run_id.clone(),
-            agent_id: diff.agent_id.clone(),
-            project_name: format!("Remote · {}", server.name),
-            server_id,
-            tool_name,
-            action_label,
-            destination,
-            risk_level: RiskLevel::High,
-            payload_json,
-        },
-    )?;
-    Ok(rec)
+    let input = NewApproval {
+        run_id: diff.run_id.clone(),
+        agent_id: diff.agent_id.clone(),
+        project_name: format!("Remote · {}", server.name),
+        server_id,
+        tool_name,
+        action_label,
+        destination,
+        risk_level: RiskLevel::High,
+        payload_json,
+    };
+    let record = match &diff.external_write {
+        Some(ext) => queue_mcp_approval(db, input, ext.arguments.clone(), None, false)?,
+        None => create_approval(db, input)?,
+    };
+    Ok(record)
 }
 
 #[cfg(test)]

@@ -50,6 +50,10 @@ pub enum McpError {
     PermissionDenied { server: String, tool: String },
     #[error("tool `{tool}` on MCP server `{server}` requires explicit user approval")]
     ApprovalRequired { server: String, tool: String },
+    #[error("MCP execution is blocked by local-only privacy policy")]
+    LocalOnly,
+    #[error("The scoped approval expired, was revoked, or has no remaining uses")]
+    ScopedApprovalUnavailable,
     #[error("Google OAuth re-authentication required: {0}")]
     ReauthRequired(String),
     #[error("Google OAuth error: {0}")]
@@ -1328,11 +1332,39 @@ fn call_synthetic_tool(
 // McpManager
 // ---------------------------------------------------------------------------
 
+use crate::db::Database;
+use crate::governance::approvals::{ApprovalExecution, ClaimedApproval};
+use crate::governance::scoped::{
+    ScopedEvalRequest, ScopedUse, evaluate_scoped_approval, mcp_scope_target,
+};
+use std::sync::Mutex;
+
+pub(crate) struct ScopedMcpCall<'a> {
+    server_id: &'a str,
+    tool_name: &'a str,
+    arguments: Value,
+    local_only: bool,
+    scope: ScopedUse<'a>,
+}
+
+impl ScopedMcpCall<'_> {
+    pub(crate) fn rule_id(&self) -> &str {
+        self.scope.id()
+    }
+}
+
+enum ToolAuthorization<'a> {
+    PolicyOnly,
+    Approved,
+    Scoped(ScopedUse<'a>, &'a Mutex<Database>),
+}
+
 /// High-level manager over configured MCP servers (`mock`, `live_native`, and `stdio`).
 #[derive(Debug, Clone)]
 pub struct McpManager {
     servers: BTreeMap<String, McpServerConfig>,
     raw_servers: Option<BTreeMap<String, McpServerConfig>>,
+    local_only: bool,
     timeout: Duration,
     google_auth: Option<std::sync::Arc<GoogleAuthManager>>,
     google_live: Option<GoogleLiveClient>,
@@ -1342,6 +1374,7 @@ impl McpManager {
     pub fn from_config(config: &NexusConfig) -> Self {
         Self {
             servers: config.mcp_servers.clone(),
+            local_only: config.privacy.is_local_only_enforced(),
             raw_servers: None,
             timeout: DEFAULT_MCP_TIMEOUT,
             google_auth: None,
@@ -1355,6 +1388,7 @@ impl McpManager {
     ) -> Self {
         Self {
             servers: config.mcp_servers.clone(),
+            local_only: config.privacy.is_local_only_enforced(),
             raw_servers: Some(raw_servers),
             timeout: DEFAULT_MCP_TIMEOUT,
             google_auth: None,
@@ -1626,19 +1660,123 @@ impl McpManager {
         res
     }
 
-    /// Calls `tool_name` on `server_id`, enforcing `allow` / `ask` / `deny` permissions.
+    pub(crate) fn is_cloud_action(&self, server_id: &str) -> bool {
+        // A stdio executable may make network requests.
+        self.server(server_id)
+            .map_or(true, |cfg| cfg.effective_mode() != McpServerMode::Mock)
+    }
+
+    pub(crate) fn authorize_scoped<'a>(
+        &self,
+        db: &Database,
+        mut req: ScopedEvalRequest<'a>,
+        arguments: &Value,
+    ) -> Result<Option<ScopedMcpCall<'a>>, crate::db::DbError> {
+        req.local_only |= self.local_only;
+        req.is_cloud_action = self.is_cloud_action(req.server_id);
+        let server_id = req.server_id;
+        let tool_name = req.tool_name;
+        let local_only = req.local_only;
+        let key = mcp_scope_target(server_id, tool_name, arguments);
+        Ok(
+            evaluate_scoped_approval(db, req, &key)?.map(|scope| ScopedMcpCall {
+                server_id,
+                tool_name,
+                arguments: arguments.clone(),
+                local_only,
+                scope,
+            }),
+        )
+    }
+
+    pub(crate) async fn call_scoped_tool(
+        &self,
+        call: ScopedMcpCall<'_>,
+        db: &Mutex<Database>,
+    ) -> Result<McpToolCallResult, McpError> {
+        self.dispatch_tool(
+            call.server_id,
+            call.tool_name,
+            call.arguments,
+            call.local_only,
+            ToolAuthorization::Scoped(call.scope, db),
+        )
+        .await
+    }
+
+    pub(crate) async fn call_approved_tool(
+        &self,
+        claim: &mut ClaimedApproval,
+    ) -> Result<McpToolCallResult, crate::NexusError> {
+        let Some(ApprovalExecution::Mcp {
+            arguments,
+            local_only,
+            ..
+        }) = claim.execution.take()
+        else {
+            return Err(
+                "No verified executable arguments are available. Submit a new request.".into(),
+            );
+        };
+        self.dispatch_tool(
+            &claim.record.server_id,
+            &claim.record.tool_name,
+            arguments,
+            local_only,
+            ToolAuthorization::Approved,
+        )
+        .await
+        .map_err(Into::into)
+    }
+
+    /// Dispatches a tool that is allowed by policy.
     pub async fn call_tool(
         &self,
         server_id: &str,
         tool_name: &str,
         arguments: Value,
-        approved: bool,
+    ) -> Result<McpToolCallResult, McpError> {
+        self.call_tool_with_privacy(server_id, tool_name, arguments, false)
+            .await
+    }
+
+    pub(crate) async fn call_tool_with_privacy(
+        &self,
+        server_id: &str,
+        tool_name: &str,
+        arguments: Value,
+        local_only: bool,
+    ) -> Result<McpToolCallResult, McpError> {
+        self.dispatch_tool(
+            server_id,
+            tool_name,
+            arguments,
+            local_only,
+            ToolAuthorization::PolicyOnly,
+        )
+        .await
+    }
+
+    async fn dispatch_tool(
+        &self,
+        server_id: &str,
+        tool_name: &str,
+        arguments: Value,
+        local_only: bool,
+        authorization: ToolAuthorization<'_>,
     ) -> Result<McpToolCallResult, McpError> {
         let cfg = self.server(server_id)?;
         if !cfg.enabled {
             return Err(McpError::ServerDisabled(server_id.to_string()));
         }
-
+        let mode = cfg.effective_mode();
+        if (local_only || self.local_only) && mode != McpServerMode::Mock {
+            return Err(McpError::LocalOnly);
+        }
+        let needs_approval = || McpError::ApprovalRequired {
+            server: server_id.to_string(),
+            tool: tool_name.to_string(),
+        };
         match cfg.permission_for(tool_name) {
             ToolPermission::Deny => {
                 return Err(McpError::PermissionDenied {
@@ -1646,22 +1784,43 @@ impl McpManager {
                     tool: tool_name.to_string(),
                 });
             }
-            ToolPermission::Ask if !approved => {
-                return Err(McpError::ApprovalRequired {
-                    server: server_id.to_string(),
-                    tool: tool_name.to_string(),
-                });
+            ToolPermission::Ask if matches!(authorization, ToolAuthorization::PolicyOnly) => {
+                return Err(needs_approval());
             }
             ToolPermission::Allow | ToolPermission::Ask => {}
         }
 
-        match cfg.effective_mode() {
-            McpServerMode::Mock => return call_synthetic_tool(server_id, tool_name, &arguments),
+        let on_dispatch = move || {
+            if let ToolAuthorization::Scoped(scope, db) = authorization {
+                let db = db.lock().unwrap_or_else(|e| e.into_inner());
+                if !scope
+                    .consume(&db)
+                    .map_err(|err| McpError::Io(redacted_str(err)))?
+                {
+                    return Err(McpError::ScopedApprovalUnavailable);
+                }
+            }
+            Ok(())
+        };
+
+        match mode {
+            McpServerMode::Mock => {
+                if !synthetic_tools(server_id, cfg)
+                    .iter()
+                    .any(|tool| tool.name == tool_name)
+                {
+                    return Err(McpError::InvalidConfig("Unknown synthetic tool".into()));
+                }
+                on_dispatch()?;
+                return call_synthetic_tool(server_id, tool_name, &arguments);
+            }
             McpServerMode::LiveNative => {
                 let live = self.google_live.as_ref().ok_or_else(|| {
                     McpError::Auth("Google OAuth manager is not initialized in this runtime".into())
                 })?;
-                return live.call_tool(server_id, tool_name, &arguments).await;
+                return live
+                    .call_tool_with_dispatch(server_id, tool_name, &arguments, on_dispatch)
+                    .await;
             }
             McpServerMode::Stdio => {}
         }
@@ -1669,7 +1828,10 @@ impl McpManager {
         let resolved_cfg = self.prepare_stdio_cfg(cfg).await?;
         let (mut client, _init) =
             StdioMcpClient::connect(server_id, &resolved_cfg, self.timeout).await?;
-        let res = client.call_tool(tool_name, arguments).await;
+        let res = match on_dispatch() {
+            Ok(()) => client.call_tool(tool_name, arguments).await,
+            Err(err) => Err(err),
+        };
         client.shutdown().await;
         res
     }
@@ -1749,12 +1911,7 @@ pub async fn run_native_synthetic_test(
         });
     } else {
         match mgr
-            .call_tool(
-                "gmail",
-                "search_messages",
-                json!({ "query": "receipt" }),
-                false,
-            )
+            .call_tool("gmail", "search_messages", json!({ "query": "receipt" }))
             .await
         {
             Ok(res) => {
@@ -1822,7 +1979,6 @@ pub async fn run_native_synthetic_test(
                 "google-sheets",
                 "append_rows",
                 json!({ "spreadsheetId": "synth", "range": "A1", "values": [] }),
-                false,
             )
             .await;
         let gated_ok = match sheets_perm {
@@ -1848,7 +2004,6 @@ pub async fn run_native_synthetic_test(
                 "gmail",
                 "send_email",
                 json!({ "to": "test@example.com", "subject": "x", "body": "x" }),
-                true,
             )
             .await;
         let deny_ok = match send_perm {
@@ -2016,7 +2171,6 @@ mod tests {
                 "google-drive",
                 "search_files",
                 json!({ "query": "Architecture Spec" }),
-                false,
             )
             .await
             .unwrap();
@@ -2027,7 +2181,6 @@ mod tests {
                 "google-drive",
                 "read_file_metadata",
                 json!({ "fileId": "drv_002" }),
-                false,
             )
             .await
             .unwrap();
@@ -2037,7 +2190,11 @@ mod tests {
         );
 
         let export_res = mgr
-            .call_tool("google-drive", "export_text", json!({ "fileId": "drv_001" }), false)
+            .call_tool(
+                "google-drive",
+                "export_text",
+                json!({ "fileId": "drv_001" }),
+            )
             .await
             .unwrap();
         assert!(
@@ -2051,23 +2208,26 @@ mod tests {
             mgr.call_tool(
                 "google-drive",
                 "upload_file",
-                json!({ "name": "notes.md", "content": "hi" }),
-                false
+                json!({ "name": "notes.md", "content": "hi" })
             )
             .await
             .unwrap_err(),
             McpError::ApprovalRequired { .. }
         ));
         assert!(matches!(
-            mgr.call_tool("google-drive", "delete_file", json!({ "fileId": "drv_001" }), true)
-                .await
-                .unwrap_err(),
+            mgr.call_tool(
+                "google-drive",
+                "delete_file",
+                json!({ "fileId": "drv_001" })
+            )
+            .await
+            .unwrap_err(),
             McpError::PermissionDenied { .. }
         ));
 
         // Calendar read tools succeed; create_event requires approval; delete_event is denied.
         let events_res = mgr
-            .call_tool("google-calendar", "list_events", json!({ "maxResults": 5 }), false)
+            .call_tool("google-calendar", "list_events", json!({ "maxResults": 5 }))
             .await
             .unwrap();
         assert_eq!(events_res.structured.unwrap()["count"], 3);
@@ -2077,7 +2237,6 @@ mod tests {
                 "google-calendar",
                 "find_free_slots",
                 json!({ "date": "2026-12-19", "durationMins": 30 }),
-                false,
             )
             .await
             .unwrap();
@@ -2094,17 +2253,20 @@ mod tests {
                     "title": "Demo",
                     "start": "2026-12-20T14:00:00+07:00",
                     "end": "2026-12-20T14:30:00+07:00"
-                }),
-                false
+                })
             )
             .await
             .unwrap_err(),
             McpError::ApprovalRequired { .. }
         ));
         assert!(matches!(
-            mgr.call_tool("google-calendar", "delete_event", json!({ "eventId": "evt_001" }), true)
-                .await
-                .unwrap_err(),
+            mgr.call_tool(
+                "google-calendar",
+                "delete_event",
+                json!({ "eventId": "evt_001" })
+            )
+            .await
+            .unwrap_err(),
             McpError::PermissionDenied { .. }
         ));
     }
@@ -2116,12 +2278,7 @@ mod tests {
 
         // Allow: succeeds without explicit approval
         let res = mgr
-            .call_tool(
-                "gmail",
-                "search_messages",
-                json!({ "query": "receipt" }),
-                false,
-            )
+            .call_tool("gmail", "search_messages", json!({ "query": "receipt" }))
             .await
             .unwrap();
         assert!(!res.is_error);
@@ -2134,30 +2291,17 @@ mod tests {
                 "google-sheets",
                 "append_rows",
                 json!({ "spreadsheetId": "s1", "range": "A1", "values": [["Netflix", 419]] }),
-                false,
             )
             .await
             .unwrap_err();
         assert!(matches!(err, McpError::ApprovalRequired { .. }));
 
-        let ok = mgr
-            .call_tool(
-                "google-sheets",
-                "append_rows",
-                json!({ "spreadsheetId": "s1", "range": "A1", "values": [["Netflix", 419]] }),
-                true,
-            )
-            .await
-            .unwrap();
-        assert_eq!(ok.structured.unwrap()["updatedRows"], 1);
-
-        // Deny: always fails even with approved = true
+        // Denied tools fail before dispatch.
         let denied = mgr
             .call_tool(
                 "gmail",
                 "send_email",
                 json!({ "to": "a@b.com", "subject": "hi", "body": "x" }),
-                true,
             )
             .await
             .unwrap_err();

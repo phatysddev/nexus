@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::config::ToolPermission;
 use crate::domain::approval::{
@@ -7,8 +7,7 @@ use crate::domain::approval::{
 };
 use crate::storage::audit_repo::{NewAuditLogEntry, insert_structured_audit_log};
 use crate::storage::scoped_approval_repo::{
-    consume_scoped_approval_use, find_active_candidates, generate_rule_id, insert_scoped_approval,
-    now_iso_utc,
+    consume_scoped_approval_use, find_active_candidates, generate_rule_id, now_iso_utc,
 };
 use crate::storage::sqlite::{Database, DbError};
 
@@ -26,14 +25,6 @@ pub struct ScopedEvalRequest<'a> {
     pub local_only: bool,
     pub is_cloud_action: bool,
     pub run_id: Option<&'a str>,
-}
-
-/// Result of evaluating a pending `ask` action against scoped approval rules.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ScopedEvalOutcome {
-    Matched(Box<ScopedApprovalRule>),
-    NoMatch,
-    BlockedByGuardrail(&'static str),
 }
 
 const FORBIDDEN_SCOPED_TOKENS: &[&str] = &[
@@ -80,319 +71,445 @@ pub fn scoped_guardrail_reason(
     None
 }
 
-/// Matches a destination string against a scoped rule pattern (`*`, exact, or prefix `foo*`).
+/// Destination identifiers are case-sensitive and must match in full.
 pub fn destination_matches(pattern: &str, actual: &str) -> bool {
-    let p = pattern.trim().to_ascii_lowercase();
-    let a = actual.trim().to_ascii_lowercase();
-    if p.is_empty() || p == "*" {
-        return true;
-    }
-    if let Some(prefix) = p.strip_suffix('*') {
-        return a.starts_with(prefix);
-    }
-    a == p || a.contains(&p)
+    !pattern.trim().is_empty() && !pattern.contains(['*', '?']) && pattern == actual
 }
 
-fn is_expired(expires_at: Option<&str>, now: DateTime<Utc>) -> bool {
-    let Some(raw) = expires_at.map(str::trim).filter(|s| !s.is_empty()) else {
-        return false;
-    };
-    DateTime::parse_from_rfc3339(raw)
-        .map(|dt| dt.with_timezone(&Utc) <= now)
-        .unwrap_or(true)
+/// Bind the human-readable destination to structured MCP arguments. Sheets permits
+/// new cell values at the same spreadsheet and range. Other tools require exact args.
+pub(crate) fn mcp_scope_target(server: &str, tool: &str, args: &Value) -> String {
+    let mut target = args.clone();
+    if server == "google-sheets"
+        && matches!(tool, "append_rows" | "update_sheet")
+        && let Some(object) = target.as_object_mut()
+    {
+        object.remove("values");
+    }
+    // Canonicalize object keys, including nested arguments, before computing the identity.
+    target.sort_all_objects();
+    crate::storage::brain_index::sha256_hex(&target.to_string())
 }
 
-fn matches_project(rule_project: Option<&str>, req_project: Option<&str>) -> bool {
-    match rule_project.map(str::trim).filter(|s| !s.is_empty()) {
-        None | Some("*") => true,
-        Some(want) => req_project
-            .map(|p| p.trim().eq_ignore_ascii_case(want))
-            .unwrap_or(false),
+pub(crate) struct ScopedUse<'a> {
+    rule_id: String,
+    request: ScopedEvalRequest<'a>,
+}
+
+impl ScopedUse<'_> {
+    pub(crate) fn id(&self) -> &str {
+        &self.rule_id
+    }
+
+    /// Called after policy and transport preflight, at the dispatch boundary.
+    pub(crate) fn consume(self, db: &Database) -> Result<bool, DbError> {
+        let Some(rule) = consume_scoped_approval_use(db, &self.rule_id)? else {
+            return Ok(false);
+        };
+        let req = self.request;
+        let _ = insert_structured_audit_log(
+            db,
+            NewAuditLogEntry {
+                approval_id: rule.created_from_approval_id,
+                actor: format!("scoped_rule:{}", rule.id),
+                action: req.action_label.to_string(),
+                tool_name: Some(rule.tool_name),
+                destination: Some(req.destination.to_string()),
+                project_id: req.project_id.map(str::to_string),
+                run_id: req.run_id.map(str::to_string),
+                risk_level: req.risk_level.as_str().to_string(),
+                outcome: "approved_scoped".into(),
+                details_json: json!({
+                    "scopedApprovalId": rule.id,
+                    "agentId": req.agent_id,
+                    "usesCount": rule.uses_count,
+                    "maxUses": rule.max_uses,
+                    "stillActive": rule.active,
+                })
+                .to_string(),
+            },
+        );
+        Ok(true)
     }
 }
 
-/// Checks active, non-expired scoped rules with remaining uses and atomically consumes one use
-/// if a matching rule is found. Records an `approved_scoped` audit log entry on match.
-pub fn evaluate_and_consume_scoped_approval(
+pub(crate) fn evaluate_scoped_approval<'a>(
     db: &Database,
-    req: &ScopedEvalRequest<'_>,
-) -> Result<ScopedEvalOutcome, DbError> {
-    if let Some(reason) = scoped_guardrail_reason(
+    req: ScopedEvalRequest<'a>,
+    target_key: &str,
+) -> Result<Option<ScopedUse<'a>>, DbError> {
+    if scoped_guardrail_reason(
         req.effective_policy,
         req.server_id,
         req.tool_name,
         req.action_label,
         req.local_only,
         req.is_cloud_action,
-    ) {
-        return Ok(ScopedEvalOutcome::BlockedByGuardrail(reason));
+    )
+    .is_some()
+    {
+        return Ok(None);
     }
-
-    let now = Utc::now();
-    let scoped_tool = format!("{}:{}", req.server_id, req.tool_name);
-    let mut candidates = find_active_candidates(db, req.agent_id, &scoped_tool)?;
-    if scoped_tool != req.tool_name {
-        candidates.extend(find_active_candidates(db, req.agent_id, req.tool_name)?);
-    }
-
-    for rule in candidates {
-        if !rule.active || is_expired(rule.expires_at.as_deref(), now) {
-            continue;
-        }
-        if !matches_project(rule.project_id.as_deref(), req.project_id) {
-            continue;
-        }
-        if !destination_matches(&rule.destination_pattern, req.destination) {
-            continue;
-        }
-        if let Some(updated) = consume_scoped_approval_use(db, &rule.id)? {
-            let _ = insert_structured_audit_log(
-                db,
-                NewAuditLogEntry {
-                    approval_id: rule.created_from_approval_id,
-                    actor: format!("scoped_rule:{}", updated.id),
-                    action: req.action_label.to_string(),
-                    tool_name: Some(scoped_tool),
-                    destination: Some(req.destination.to_string()),
-                    project_id: req.project_id.map(str::to_string),
-                    run_id: req.run_id.map(str::to_string),
-                    risk_level: req.risk_level.as_str().to_string(),
-                    outcome: "approved_scoped".to_string(),
-                    details_json: json!({
-                        "scopedApprovalId": updated.id,
-                        "agentId": req.agent_id,
-                        "usesCount": updated.uses_count,
-                        "maxUses": updated.max_uses,
-                        "stillActive": updated.active,
-                    })
-                    .to_string(),
-                },
-            );
-            return Ok(ScopedEvalOutcome::Matched(Box::new(updated)));
-        }
-    }
-
-    Ok(ScopedEvalOutcome::NoMatch)
+    let tool = format!("{}:{}", req.server_id, req.tool_name);
+    let matched = find_active_candidates(db, req.agent_id, &tool, target_key)?
+        .into_iter()
+        .find(|rule| {
+            rule.project_id.as_deref() == req.project_id
+                && rule.action_kind == req.action_label
+                && destination_matches(&rule.destination_pattern, req.destination)
+        });
+    Ok(matched.map(|rule| ScopedUse {
+        rule_id: rule.id,
+        request: req,
+    }))
 }
 
-/// Validates guardrails and persists a new `scoped_approvals` rule created from a pending approval.
-pub fn create_scoped_rule_from_approval(
-    db: &Database,
+pub(crate) fn build_scoped_rule(
     approval: &ApprovalRecord,
+    project_id: Option<&str>,
     config: Option<&ScopedApprovalConfigInput>,
-    local_only: bool,
 ) -> Result<ScopedApprovalRule, String> {
-    let is_cloud = approval.server_id == "cloud_image_transfer";
+    if approval.server_id == "worktree" {
+        return Err("Worktree approvals require an individual decision".into());
+    }
     if let Some(reason) = scoped_guardrail_reason(
         ToolPermission::Ask,
         &approval.server_id,
         &approval.tool_name,
         &approval.action_label,
-        local_only,
-        is_cloud,
+        false,
+        false,
     ) {
-        return Err(reason.to_string());
+        return Err(reason.into());
     }
 
-    let agent_id = config
-        .and_then(|c| c.agent_id.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&approval.agent_id)
-        .to_string();
-    let project_id = config
-        .and_then(|c| c.project_id.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let default_tool = format!("{}:{}", approval.server_id, approval.tool_name);
-    let tool_name = config
-        .and_then(|c| c.tool_name.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&default_tool)
-        .to_string();
-    let action_kind = config
-        .and_then(|c| c.action_kind.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&approval.action_label)
-        .to_string();
-    let destination_pattern = config
-        .and_then(|c| c.destination_pattern.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&approval.destination)
-        .to_string();
-    let max_uses = config.and_then(|c| c.max_uses).filter(|&n| n > 0);
+    let tool_name = format!("{}:{}", approval.server_id, approval.tool_name);
+    let config =
+        config.ok_or("A scoped approval requires a positive maxUses or future expiresAt")?;
+    for (field, requested, actual) in [
+        (
+            "agentId",
+            config.agent_id.as_deref(),
+            Some(approval.agent_id.as_str()),
+        ),
+        ("projectId", config.project_id.as_deref(), project_id),
+        (
+            "toolName",
+            config.tool_name.as_deref(),
+            Some(tool_name.as_str()),
+        ),
+        (
+            "actionKind",
+            config.action_kind.as_deref(),
+            Some(approval.action_label.as_str()),
+        ),
+        (
+            "destinationPattern",
+            config.destination_pattern.as_deref(),
+            Some(approval.destination.as_str()),
+        ),
+    ] {
+        if requested.is_some() && requested != actual {
+            return Err(format!(
+                "Scoped approval {field} must match the pending approval"
+            ));
+        }
+    }
+    if !destination_matches(&approval.destination, &approval.destination) {
+        return Err("A scoped approval requires a nonempty exact destination".into());
+    }
+    if config.max_uses.is_some_and(|count| count <= 0) {
+        return Err("Scoped approval maxUses must be positive".into());
+    }
     let expires_at = config
-        .and_then(|c| c.expires_at.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+        .expires_at
+        .as_deref()
+        .map(|raw| {
+            let expires = DateTime::parse_from_rfc3339(raw)
+                .map_err(|_| "Scoped approval expiresAt must be an RFC3339 timestamp")?
+                .with_timezone(&Utc);
+            if expires <= Utc::now() {
+                return Err("Scoped approval expiresAt must be in the future");
+            }
+            Ok(expires.to_rfc3339())
+        })
+        .transpose()?;
+    if config.max_uses.is_none() && expires_at.is_none() {
+        return Err("A scoped approval requires a positive maxUses or future expiresAt".into());
+    }
 
-    let rule = ScopedApprovalRule {
+    Ok(ScopedApprovalRule {
         id: generate_rule_id(),
-        agent_id,
-        project_id,
+        agent_id: approval.agent_id.clone(),
+        project_id: project_id.map(str::to_string),
         tool_name,
-        action_kind,
-        destination_pattern,
-        max_uses,
+        action_kind: approval.action_label.clone(),
+        destination_pattern: approval.destination.clone(),
+        max_uses: config.max_uses,
         uses_count: 0,
         expires_at,
-        active: true,
+        active: false,
         created_at: now_iso_utc(),
         revoked_at: None,
         created_from_approval_id: Some(approval.id),
-    };
-
-    insert_scoped_approval(db, &rule).map_err(|e| e.to_string())
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::audit_repo::query_audit_log;
-    use crate::storage::scoped_approval_repo::revoke_scoped_approval_row;
-    use crate::domain::approval::AuditLogQuery;
-    use chrono::Duration;
+    use crate::approvals::{
+        ApprovalDecision, ApprovalStatus, ClaimedApproval, NewApproval, get_approval,
+        queue_mcp_approval,
+    };
+    use crate::storage::scoped_approval_repo::{get_scoped_approval, list_scoped_approvals};
+    use tempfile::TempDir;
 
-    fn sample_rule(id: &str, max_uses: Option<i64>, expires_at: Option<String>) -> ScopedApprovalRule {
-        ScopedApprovalRule {
-            id: id.into(),
-            agent_id: "sec-audit-codex".into(),
-            project_id: Some("proovexa".into()),
-            tool_name: "google-sheets:append_rows".into(),
-            action_kind: "Export findings".into(),
-            destination_pattern: "sheet-proovexa-*".into(),
-            max_uses,
-            uses_count: 0,
-            expires_at,
-            active: true,
-            created_at: now_iso_utc(),
-            revoked_at: None,
-            created_from_approval_id: Some(42),
-        }
+    fn pending(db: &Database) -> ApprovalRecord {
+        let args = json!({"spreadsheetId": "sheet-123", "range": "A1", "values": [["first"]]});
+        queue_mcp_approval(
+            db,
+            NewApproval {
+                agent_id: "audit-agent".into(),
+                project_name: "audit".into(),
+                run_id: "run-1".into(),
+                server_id: "google-sheets".into(),
+                tool_name: "append_rows".into(),
+                action_label: "Append rows".into(),
+                destination: "sheet-123".into(),
+                risk_level: RiskLevel::High,
+                payload_json: "{}".into(),
+            },
+            args,
+            Some("audit".into()),
+            false,
+        )
+        .unwrap()
     }
 
-    fn sample_req<'a>(destination: &'a str) -> ScopedEvalRequest<'a> {
+    fn request(destination: &str) -> ScopedEvalRequest<'_> {
         ScopedEvalRequest {
-            agent_id: "sec-audit-codex",
-            project_id: Some("proovexa"),
+            agent_id: "audit-agent",
+            project_id: Some("audit"),
             server_id: "google-sheets",
             tool_name: "append_rows",
-            action_label: "Export findings to Google Sheets",
+            action_label: "Append rows",
             destination,
-            risk_level: RiskLevel::Medium,
+            risk_level: RiskLevel::High,
             effective_policy: ToolPermission::Ask,
             local_only: false,
-            is_cloud_action: false,
-            run_id: Some("run-1"),
+            is_cloud_action: true,
+            run_id: Some("run-2"),
         }
     }
 
     #[test]
-    fn matches_decrements_max_uses_and_auto_deactivates() {
-        let db = Database::open_in_memory().unwrap();
-        insert_scoped_approval(&db, &sample_rule("s1", Some(2), None)).unwrap();
-
-        let first = evaluate_and_consume_scoped_approval(&db, &sample_req("sheet-proovexa-01")).unwrap();
-        match first {
-            ScopedEvalOutcome::Matched(r) => {
-                assert_eq!(r.uses_count, 1);
-                assert!(r.active);
-            }
-            other => panic!("expected Matched, got {other:?}"),
-        }
-
-        let second = evaluate_and_consume_scoped_approval(&db, &sample_req("sheet-proovexa-02")).unwrap();
-        match second {
-            ScopedEvalOutcome::Matched(r) => {
-                assert_eq!(r.uses_count, 2);
-                assert!(!r.active, "should auto-deactivate at max_uses");
-            }
-            other => panic!("expected Matched, got {other:?}"),
-        }
-
-        let third = evaluate_and_consume_scoped_approval(&db, &sample_req("sheet-proovexa-03")).unwrap();
-        assert_eq!(third, ScopedEvalOutcome::NoMatch);
-
-        let logs = query_audit_log(
-            &db,
-            &AuditLogQuery {
-                outcome: Some("approved_scoped".into()),
-                ..Default::default()
+    fn scope_rejects_unbounded_requests_and_overrides_without_persisting_a_grant() {
+        let dir = TempDir::new().unwrap();
+        let db = Database::open(&dir.path().join("scope.sqlite")).unwrap();
+        let approval = pending(&db);
+        let bounded = ScopedApprovalConfigInput {
+            max_uses: Some(1),
+            ..Default::default()
+        };
+        for input in [
+            ScopedApprovalConfigInput::default(),
+            ScopedApprovalConfigInput {
+                max_uses: Some(0),
+                ..bounded.clone()
             },
-        )
-        .unwrap();
-        assert_eq!(logs.total, 2);
-        assert!(logs.entries[0].details_json.contains("s1"));
-    }
-
-    #[test]
-    fn expired_and_revoked_rules_do_not_match() {
-        let db = Database::open_in_memory().unwrap();
-        let past = (Utc::now() - Duration::hours(2)).to_rfc3339();
-        insert_scoped_approval(&db, &sample_rule("expired", None, Some(past))).unwrap();
-        assert_eq!(
-            evaluate_and_consume_scoped_approval(&db, &sample_req("sheet-proovexa-01")).unwrap(),
-            ScopedEvalOutcome::NoMatch
-        );
-
-        let future = (Utc::now() + Duration::days(7)).to_rfc3339();
-        insert_scoped_approval(&db, &sample_rule("active-rule", None, Some(future))).unwrap();
-        assert!(matches!(
-            evaluate_and_consume_scoped_approval(&db, &sample_req("sheet-proovexa-01")).unwrap(),
-            ScopedEvalOutcome::Matched(_)
-        ));
-        revoke_scoped_approval_row(&db, "active-rule").unwrap();
-        assert_eq!(
-            evaluate_and_consume_scoped_approval(&db, &sample_req("sheet-proovexa-01")).unwrap(),
-            ScopedEvalOutcome::NoMatch
-        );
-    }
-
-    #[test]
-    fn guardrails_block_deny_forbidden_actions_and_local_only() {
-        let db = Database::open_in_memory().unwrap();
-        let mut wildcard = sample_rule("wild", None, None);
-        wildcard.tool_name = "*".into();
-        wildcard.destination_pattern = "*".into();
-        insert_scoped_approval(&db, &wildcard).unwrap();
-
-        let mut deny_req = sample_req("sheet-proovexa-01");
-        deny_req.effective_policy = ToolPermission::Deny;
-        assert!(matches!(
-            evaluate_and_consume_scoped_approval(&db, &deny_req).unwrap(),
-            ScopedEvalOutcome::BlockedByGuardrail(_)
-        ));
-
-        let mut local_only_req = sample_req("openai/gpt-image-1");
-        local_only_req.local_only = true;
-        local_only_req.is_cloud_action = true;
-        assert!(matches!(
-            evaluate_and_consume_scoped_approval(&db, &local_only_req).unwrap(),
-            ScopedEvalOutcome::BlockedByGuardrail(_)
-        ));
-
-        for (srv, tool, label) in [
-            ("fs", "delete_file", "Delete project files"),
-            ("gmail", "send_email", "Send email"),
-            ("gmail", "delete_email", "Delete email"),
-            ("git", "push", "Run git push origin main"),
+            ScopedApprovalConfigInput {
+                max_uses: Some(-1),
+                ..bounded.clone()
+            },
+            ScopedApprovalConfigInput {
+                agent_id: Some("other".into()),
+                ..bounded.clone()
+            },
+            ScopedApprovalConfigInput {
+                project_id: Some("*".into()),
+                ..bounded.clone()
+            },
+            ScopedApprovalConfigInput {
+                tool_name: Some("google-sheets:update_sheet".into()),
+                ..bounded.clone()
+            },
+            ScopedApprovalConfigInput {
+                action_kind: Some("other".into()),
+                ..bounded.clone()
+            },
+            ScopedApprovalConfigInput {
+                destination_pattern: Some("sheet-1234".into()),
+                ..bounded.clone()
+            },
+            ScopedApprovalConfigInput {
+                destination_pattern: Some("sheet-*".into()),
+                ..bounded.clone()
+            },
+            ScopedApprovalConfigInput {
+                destination_pattern: Some("*".into()),
+                ..bounded.clone()
+            },
+            ScopedApprovalConfigInput {
+                destination_pattern: Some("".into()),
+                ..bounded.clone()
+            },
+            ScopedApprovalConfigInput {
+                expires_at: Some("2000-01-01T00:00:00Z".into()),
+                ..bounded.clone()
+            },
+            ScopedApprovalConfigInput {
+                expires_at: Some("invalid".into()),
+                ..bounded.clone()
+            },
         ] {
-            let mut req = sample_req("dest");
-            req.server_id = srv;
-            req.tool_name = tool;
-            req.action_label = label;
             assert!(
-                matches!(
-                    evaluate_and_consume_scoped_approval(&db, &req).unwrap(),
-                    ScopedEvalOutcome::BlockedByGuardrail(_)
-                ),
-                "expected guardrail block for {label}"
+                ClaimedApproval::claim(
+                    &db,
+                    approval.id,
+                    ApprovalDecision::ApproveScoped,
+                    Some(&input)
+                )
+                .is_err()
+            );
+            assert!(list_scoped_approvals(&db, true).unwrap().is_empty());
+            assert_eq!(
+                get_approval(&db, approval.id).unwrap().unwrap().status,
+                ApprovalStatus::Pending
             );
         }
+
+        let claim = ClaimedApproval::claim(
+            &db,
+            approval.id,
+            ApprovalDecision::ApproveScoped,
+            Some(&bounded),
+        )
+        .unwrap();
+        assert!(list_scoped_approvals(&db, false).unwrap().is_empty());
+        assert!(
+            ClaimedApproval::claim(
+                &db,
+                approval.id,
+                ApprovalDecision::ApproveScoped,
+                Some(&bounded)
+            )
+            .is_err()
+        );
+        assert_eq!(list_scoped_approvals(&db, true).unwrap().len(), 1);
+        claim
+            .finish(&db, Some("Provider failed with sk-sensitive-placeholder"))
+            .unwrap();
+        assert!(list_scoped_approvals(&db, true).unwrap().is_empty());
+        let failed = get_approval(&db, approval.id).unwrap().unwrap();
+        assert_eq!(failed.status, ApprovalStatus::Failed);
+        assert_eq!(
+            failed.execution_error.as_deref(),
+            Some("Provider failed with [REDACTED]")
+        );
+        assert!(
+            ClaimedApproval::claim(
+                &db,
+                approval.id,
+                ApprovalDecision::ApproveScoped,
+                Some(&bounded)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn exact_scope_and_atomic_expiration_recheck() {
+        let dir = TempDir::new().unwrap();
+        let db = Database::open(&dir.path().join("scope.sqlite")).unwrap();
+        let approval = pending(&db);
+        let scope = ScopedApprovalConfigInput {
+            expires_at: Some((Utc::now() + chrono::Duration::days(1)).to_rfc3339()),
+            ..Default::default()
+        };
+        ClaimedApproval::claim(
+            &db,
+            approval.id,
+            ApprovalDecision::ApproveScoped,
+            Some(&scope),
+        )
+        .unwrap()
+        .finish(&db, None)
+        .unwrap();
+
+        let target = mcp_scope_target(
+            "google-sheets",
+            "append_rows",
+            &json!({
+                "range": "A1", "spreadsheetId": "sheet-123", "values": [["second"]]
+            }),
+        );
+        for destination in ["sheet-1234", "Sheet-123", "", "*"] {
+            assert!(
+                evaluate_scoped_approval(&db, request(destination), &target)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        for req in [
+            ScopedEvalRequest {
+                project_id: None,
+                ..request("sheet-123")
+            },
+            ScopedEvalRequest {
+                agent_id: "other",
+                ..request("sheet-123")
+            },
+            ScopedEvalRequest {
+                tool_name: "update_sheet",
+                ..request("sheet-123")
+            },
+            ScopedEvalRequest {
+                effective_policy: ToolPermission::Deny,
+                ..request("sheet-123")
+            },
+            ScopedEvalRequest {
+                local_only: true,
+                ..request("sheet-123")
+            },
+        ] {
+            assert!(
+                evaluate_scoped_approval(&db, req, &target)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        for (server, tool) in [
+            ("gmail", "send_email"),
+            ("gmail", "delete_email"),
+            ("git", "push"),
+            ("filesystem", "delete_file"),
+        ] {
+            assert!(
+                scoped_guardrail_reason(ToolPermission::Ask, server, tool, "", false, false)
+                    .is_some()
+            );
+        }
+        let handle = evaluate_scoped_approval(&db, request("sheet-123"), &target)
+            .unwrap()
+            .unwrap();
+        let id = handle.id().to_string();
+        db.conn()
+            .execute(
+                "UPDATE scoped_approvals SET expires_at = '2000-01-01T00:00:00Z' WHERE id = ?1",
+                [&id],
+            )
+            .unwrap();
+        assert!(!handle.consume(&db).unwrap());
+        assert_eq!(
+            get_scoped_approval(&db, &id).unwrap().unwrap().uses_count,
+            0
+        );
+        assert!(list_scoped_approvals(&db, false).unwrap().is_empty());
+        assert!(
+            evaluate_scoped_approval(&db, request("sheet-123"), &target)
+                .unwrap()
+                .is_none()
+        );
     }
 }

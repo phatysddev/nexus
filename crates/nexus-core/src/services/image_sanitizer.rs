@@ -74,9 +74,12 @@ pub fn resolve_safe_asset_path(base_dir: &Path, relative_path: &str) -> Result<P
     }
     let rel = Path::new(trimmed);
     if rel.is_absolute()
-        || rel
-            .components()
-            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
     {
         return Err(format!("Path traversal denied for asset `{trimmed}`.").into());
     }
@@ -115,7 +118,7 @@ pub fn resolve_safe_asset_path(base_dir: &Path, relative_path: &str) -> Result<P
     Ok(resolved)
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     let digest = hasher.finalize();

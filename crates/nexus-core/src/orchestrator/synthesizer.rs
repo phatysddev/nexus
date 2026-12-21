@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::db::{Database, DbError};
 use crate::domain::approval::{ApprovalRecord, NewApproval, RiskLevel};
 use crate::domain::task::{AuditFinding, ExecutionPlan};
-use crate::governance::approvals::{build_approval_payload, create_approval};
+use crate::governance::approvals::{build_approval_payload, queue_mcp_approval};
 use crate::redact::{redact, strip_ansi};
 
 use super::isolation::OrchestratorError;
@@ -460,7 +460,7 @@ pub fn queue_sheets_export_approval(
     let payload_json = build_approval_payload("google-sheets", "append_rows", &args);
 
     let guard = db.lock().unwrap_or_else(|e| e.into_inner());
-    create_approval(
+    queue_mcp_approval(
         &guard,
         NewApproval {
             run_id: task_id.to_string(),
@@ -468,11 +468,14 @@ pub fn queue_sheets_export_approval(
             project_name: project_name.to_string(),
             server_id: "google-sheets".to_string(),
             tool_name: "append_rows".to_string(),
-            action_label: "Export Security Audit Findings to Google Sheets".to_string(),
+            action_label: "Append rows to Google Sheets".to_string(),
             destination: format!("Google Sheets · {spreadsheet} (Audit Findings!A1)"),
             risk_level: RiskLevel::High,
             payload_json,
         },
+        args,
+        guard.get_task(task_id)?.and_then(|task| task.project_id),
+        false,
     )
 }
 

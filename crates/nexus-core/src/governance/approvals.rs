@@ -6,6 +6,7 @@
 
 use std::sync::Mutex;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::db::{Database, DbError};
@@ -158,6 +159,20 @@ fn is_sensitive_arg_key(key: &str) -> bool {
     )
 }
 
+fn preview_arguments(args: &Value) -> Value {
+    match args {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .filter(|(key, _)| !is_sensitive_arg_key(key))
+                .map(|(key, val)| (key.clone(), preview_arguments(val)))
+                .collect(),
+        ),
+        Value::Array(values) => Value::Array(values.iter().map(preview_arguments).collect()),
+        val => val.clone(),
+    }
+}
+
 fn format_preview_value(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -170,9 +185,9 @@ fn format_preview_value(v: &Value) -> String {
     }
 }
 
-/// Builds a redacted JSON payload storing the raw `arguments` for execution and
-/// structured preview rows/fields for the Approvals inspector table.
+/// Builds display-only arguments and rows for the Approvals inspector.
 pub fn build_approval_payload(server_id: &str, tool_name: &str, args: &Value) -> String {
+    let args = preview_arguments(args);
     let preview_rows: Vec<Value> = match (server_id, tool_name) {
         ("google-calendar", "create_event" | "update_event") => {
             let fields = [
@@ -229,138 +244,255 @@ pub fn build_approval_payload(server_id: &str, tool_name: &str, args: &Value) ->
         }
     };
 
-    let sanitized_args = if let Some(obj) = args.as_object() {
-        let filtered: serde_json::Map<String, Value> = obj
-            .iter()
-            .filter(|(k, _)| !is_sensitive_arg_key(k))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        Value::Object(filtered)
-    } else {
-        args.clone()
-    };
-
     let payload = json!({
         "serverId": server_id,
         "toolName": tool_name,
-        "arguments": sanitized_args,
         "previewRows": preview_rows,
         "excludedSecrets": ["API keys", "OAuth tokens", "auth.json"],
     });
     redact(&payload.to_string()).into_owned()
 }
 
-/// Resolves an approval record in SQLite, executes the queued MCP tool if approved,
-/// and logs the outcome to `audit_log`.
+/// Executable approval payloads are internal and never serialized into approval DTOs.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
+pub(crate) enum ApprovalExecution {
+    Mcp {
+        arguments: Value,
+        local_only: bool,
+        project_id: Option<String>,
+    },
+    ImageTransfer {
+        arguments: Value,
+        target_key: String,
+        project_id: Option<String>,
+    },
+}
+
+pub(crate) fn queue_mcp_approval(
+    db: &Database,
+    input: NewApproval,
+    arguments: Value,
+    project_id: Option<String>,
+    local_only: bool,
+) -> Result<ApprovalRecord, DbError> {
+    if !arguments.is_object()
+        || matches!(
+            input.server_id.as_str(),
+            "worktree" | "cloud_image_transfer"
+        )
+    {
+        return Err(DbError::InvalidApprovalArguments);
+    }
+    queue_execution(
+        db,
+        input,
+        ApprovalExecution::Mcp {
+            arguments,
+            local_only,
+            project_id,
+        },
+    )
+}
+
+pub(crate) fn queue_execution(
+    db: &Database,
+    input: NewApproval,
+    args: ApprovalExecution,
+) -> Result<ApprovalRecord, DbError> {
+    let args = serde_json::to_value(args).map_err(|_| DbError::InvalidApprovalArguments)?;
+    create_executable_approval(db, input, &args)
+}
+
+pub(crate) struct ClaimedApproval {
+    pub(crate) record: ApprovalRecord,
+    key: String,
+    decision: ApprovalDecision,
+    scope_id: Option<String>,
+    pub(crate) execution: Option<ApprovalExecution>,
+}
+
+impl ClaimedApproval {
+    pub(crate) fn claim(
+        db: &Database,
+        id: i64,
+        decision: ApprovalDecision,
+        config: Option<&ScopedApprovalConfigInput>,
+    ) -> Result<Self, crate::NexusError> {
+        // The conditional UPDATE is the first statement to acquire the write lock,
+        // including when another runtime has opened the same database.
+        let tx = db.conn().unchecked_transaction().map_err(DbError::from)?;
+        let key = format!("{:032x}", rand::random::<u128>());
+        claim_approval(db, id, &key)?;
+        let record = get_approval(db, id)?.ok_or("Unknown approval")?;
+        let execution = if decision == ApprovalDecision::Deny {
+            None
+        } else {
+            claimed_execution_args(db, id, &key)?
+                .map(|args| {
+                    serde_json::from_value(args).map_err(|_| DbError::InvalidApprovalArguments)
+                })
+                .transpose()?
+        };
+        let scope_id = if decision == ApprovalDecision::ApproveScoped {
+            let (project_id, target_key) = match execution.as_ref() {
+                Some(ApprovalExecution::Mcp {
+                    arguments,
+                    project_id,
+                    ..
+                }) => (
+                    project_id.as_deref(),
+                    super::scoped::mcp_scope_target(
+                        &record.server_id,
+                        &record.tool_name,
+                        arguments,
+                    ),
+                ),
+                Some(ApprovalExecution::ImageTransfer {
+                    target_key,
+                    project_id,
+                    ..
+                }) => (project_id.as_deref(), target_key.clone()),
+                None => return Err("Submit a new request to create a scoped approval".into()),
+            };
+            let rule = super::scoped::build_scoped_rule(&record, project_id, config)?;
+            crate::storage::scoped_approval_repo::insert_scoped_approval(db, &rule, &target_key)?;
+            Some(rule.id)
+        } else {
+            None
+        };
+        tx.commit().map_err(DbError::from)?;
+        Ok(Self {
+            record,
+            key,
+            decision,
+            scope_id,
+            execution,
+        })
+    }
+
+    pub(crate) fn finish(
+        self,
+        db: &Database,
+        error: Option<&str>,
+    ) -> Result<ApprovalRecord, DbError> {
+        let tx = db.conn().unchecked_transaction()?;
+        let status = if error.is_some() {
+            ApprovalStatus::Failed
+        } else {
+            self.decision.target_status()
+        };
+        let record = finish_approval(db, self.record.id, &self.key, status, error)?;
+        if let Some(scope_id) = self.scope_id {
+            crate::storage::scoped_approval_repo::settle_scoped_approval(
+                db,
+                &scope_id,
+                error.is_none(),
+            )?;
+        }
+        tx.commit()?;
+        Ok(record)
+    }
+}
+
 pub async fn resolve_and_execute_approval(
     db: &Mutex<Database>,
     mcp: &McpManager,
     id: i64,
     decision: ApprovalDecision,
 ) -> Result<ApprovalResolutionResult, String> {
-    let record = {
-        let guard = db.lock().unwrap_or_else(|e| e.into_inner());
-        get_approval(&guard, id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("approval #{id} not found"))?
+    resolve_mcp_approval(db, mcp, id, decision, None, false)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) async fn resolve_mcp_approval(
+    db: &Mutex<Database>,
+    mcp: &McpManager,
+    id: i64,
+    decision: ApprovalDecision,
+    scoped: Option<&ScopedApprovalConfigInput>,
+    agent_denies: bool,
+) -> Result<ApprovalResolutionResult, crate::NexusError> {
+    let mut claim = {
+        let db = db.lock().unwrap_or_else(|e| e.into_inner());
+        let record = get_approval(&db, id)?.ok_or_else(|| format!("approval #{id} not found"))?;
+        if matches!(
+            record.server_id.as_str(),
+            "worktree" | "cloud_image_transfer"
+        ) {
+            return Err("This record requires its dedicated approval handler".into());
+        }
+        ClaimedApproval::claim(&db, id, decision, scoped)?
+    };
+    let result = if decision == ApprovalDecision::Deny {
+        Ok(None)
+    } else if agent_denies {
+        Err("Tool is denied by current agent policy".into())
+    } else {
+        mcp.call_approved_tool(&mut claim).await.map(Some)
     };
 
-    if record.server_id == "worktree" && record.tool_name == "git_diff" {
-        return Err("Worktree decisions require the local Git approval handler".into());
-    }
-    if record.status != ApprovalStatus::Pending {
-        return Err(format!(
-            "approval #{id} is already resolved ({})",
-            record.status.as_str()
-        ));
-    }
+    let error = match &result {
+        Ok(Some(res)) if res.is_error => Some("The MCP tool reported an execution error".into()),
+        Err(err) => Some(redact(&err.to_string()).into_owned()),
+        _ => None,
+    };
+    let db = db.lock().unwrap_or_else(|e| e.into_inner());
+    let updated = claim.finish(&db, error.as_deref())?;
+    let action = format!("{}:{}", updated.server_id, updated.tool_name);
+    let outcome = match updated.status {
+        ApprovalStatus::Denied => "denied",
+        ApprovalStatus::Failed => "execution_failed",
+        _ => "executed",
+    };
+    record_audit_log(
+        &db,
+        Some(id),
+        &updated.agent_id,
+        &action,
+        outcome,
+        error.as_deref().unwrap_or(&updated.destination),
+    )?;
 
-    if decision == ApprovalDecision::Deny {
-        let guard = db.lock().unwrap_or_else(|e| e.into_inner());
-        let updated = mark_approval_resolved(&guard, id, ApprovalStatus::Denied)
-            .map_err(|e| e.to_string())?;
-        let action = format!("{}:{}", record.server_id, record.tool_name);
-        let detail = format!("Denied approval #{id} for {}", record.destination);
-        record_audit_log(
-            &guard,
-            Some(id),
-            &record.agent_id,
-            &action,
-            "denied",
-            &detail,
-        )
-        .map_err(|e| e.to_string())?;
-        return Ok(ApprovalResolutionResult {
-            approval: updated,
-            executed: false,
-            execution_outcome: "Denied by user; tool was not executed.".into(),
-            tool_result: None,
-        });
-    }
-
-    let parsed_payload: Value =
-        serde_json::from_str(&record.payload_json).unwrap_or_else(|_| json!({}));
-    let arguments = parsed_payload
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-
-    let call_res = mcp
-        .call_tool(&record.server_id, &record.tool_name, arguments, true)
-        .await;
-
-    let guard = db.lock().unwrap_or_else(|e| e.into_inner());
-    let updated =
-        mark_approval_resolved(&guard, id, decision.target_status()).map_err(|e| e.to_string())?;
-    let action = format!("{}:{}", record.server_id, record.tool_name);
-
-    match call_res {
-        Ok(res) => {
-            let outcome = if res.is_error {
-                "tool_error"
+    let tool_result = result?;
+    let executed = tool_result.is_some();
+    // Tool responses can echo arguments. Return the status only when a response
+    // contains an error. Successful responses still receive recursive redaction.
+    let tool_result = tool_result.filter(|res| !res.is_error).map(|mut res| {
+        res.content = res.content.iter().map(redact_tool_result).collect();
+        res.structured = res.structured.as_ref().map(redact_tool_result);
+        res
+    });
+    Ok(ApprovalResolutionResult {
+        approval: updated,
+        executed,
+        execution_outcome: error.unwrap_or_else(|| {
+            if executed {
+                format!("Approved and executed {action}.")
             } else {
-                "executed"
-            };
-            let detail = format!(
-                "{} -> {} ({})",
-                decision.target_status().as_str(),
-                record.destination,
-                outcome
-            );
-            record_audit_log(
-                &guard,
-                Some(id),
-                &record.agent_id,
-                &action,
-                outcome,
-                &detail,
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(ApprovalResolutionResult {
-                approval: updated,
-                executed: true,
-                execution_outcome: format!(
-                    "Approved ({}) and executed {}.",
-                    decision.target_status().as_str(),
-                    action
-                ),
-                tool_result: Some(res),
-            })
-        }
-        Err(err) => {
-            let detail = redact(&err.to_string()).into_owned();
-            record_audit_log(
-                &guard,
-                Some(id),
-                &record.agent_id,
-                &action,
-                "execution_failed",
-                &detail,
-            )
-            .map_err(|e| e.to_string())?;
-            Err(detail)
+                "Denied by user; tool was not executed.".into()
+            }
+        }),
+        tool_result,
+    })
+}
+
+fn redact_tool_result(value: &Value) -> Value {
+    fn redact_values(value: Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(redact(&text).into_owned()),
+            Value::Array(items) => Value::Array(items.into_iter().map(redact_values).collect()),
+            Value::Object(fields) => Value::Object(
+                fields
+                    .into_iter()
+                    .map(|(key, val)| (redact(&key).into_owned(), redact_values(val)))
+                    .collect(),
+            ),
+            value => value,
         }
     }
+    redact_values(preview_arguments(value))
 }
 
 pub struct ApprovalGate(pub(crate) std::sync::Arc<Mutex<Database>>);
@@ -373,18 +505,36 @@ impl ApprovalGate {
     ) -> Result<ApprovalResolutionResult, String> {
         resolve_and_execute_approval(&self.0, mcp, id, decision).await
     }
-    pub(crate) fn queue(db: &Database, input: NewApproval) -> Result<ApprovalRecord, DbError> {
-        let rec = create_approval(db, input)?;
-        let action_key = format!("{}:{}", rec.server_id, rec.tool_name);
+
+    pub(crate) async fn resolve_with_options(
+        &self,
+        mcp: &McpManager,
+        id: i64,
+        decision: ApprovalDecision,
+        scoped: Option<&ScopedApprovalConfigInput>,
+        agent_denies: bool,
+    ) -> Result<ApprovalResolutionResult, crate::NexusError> {
+        resolve_mcp_approval(&self.0, mcp, id, decision, scoped, agent_denies).await
+    }
+
+    pub(crate) fn queue(
+        db: &Database,
+        input: NewApproval,
+        arguments: Value,
+        project_id: Option<String>,
+        local_only: bool,
+    ) -> Result<ApprovalRecord, DbError> {
+        let record = queue_mcp_approval(db, input, arguments, project_id, local_only)?;
+        let action = format!("{}:{}", record.server_id, record.tool_name);
         record_audit_log(
             db,
-            Some(rec.id),
-            &rec.agent_id,
-            &action_key,
+            Some(record.id),
+            &record.agent_id,
+            &action,
             "awaiting_approval",
-            &format!("Queued approval #{} for {}", rec.id, rec.destination),
+            &format!("Queued approval #{} for {}", record.id, record.destination),
         )?;
-        Ok(rec)
+        Ok(record)
     }
 }
 
@@ -454,7 +604,12 @@ mod tests {
         let db = Mutex::new(Database::open_in_memory().unwrap());
         let created = {
             let guard = db.lock().unwrap();
-            create_approval(
+            let args = json!({
+                "spreadsheetId": "sub_tracker",
+                "range": "Sheet1!A1",
+                "values": [["Netflix", "419.00 THB"]]
+            });
+            queue_mcp_approval(
                 &guard,
                 NewApproval {
                     run_id: "Run #0043".into(),
@@ -465,16 +620,11 @@ mod tests {
                     action_label: "Append rows to Google Sheets".into(),
                     destination: "Google Sheets · Subscriptions".into(),
                     risk_level: RiskLevel::High,
-                    payload_json: build_approval_payload(
-                        "google-sheets",
-                        "append_rows",
-                        &json!({
-                            "spreadsheetId": "sub_tracker",
-                            "range": "Sheet1!A1",
-                            "values": [["Netflix", "419.00 THB"]]
-                        }),
-                    ),
+                    payload_json: build_approval_payload("google-sheets", "append_rows", &args),
                 },
+                args,
+                None,
+                false,
             )
             .unwrap()
         };
@@ -554,18 +704,15 @@ mod tests {
         assert!(cal_dest.contains("v0.4 Release Review"));
         assert_eq!(cal_risk, RiskLevel::Medium);
 
-        let cal_payload = build_approval_payload(
-            "google-calendar",
-            "create_event",
-            &json!({
-                "title": "v0.4 Release Review",
-                "start": "2026-12-20T14:00:00+07:00",
-                "end": "2026-12-20T14:30:00+07:00",
-                "attendees": ["alex@nexus.local", "maya@nexus.local"],
-                "accessToken": "ya29.secret_oauth_token",
-                "apiKey": "sk-secret123456789"
-            }),
-        );
+        let cal_args = json!({
+            "title": "v0.4 Release Review",
+            "start": "2026-12-20T14:00:00+07:00",
+            "end": "2026-12-20T14:30:00+07:00",
+            "attendees": ["alex@nexus.local", "maya@nexus.local"],
+            "accessToken": "ya29.secret_oauth_token",
+            "apiKey": "sk-secret123456789"
+        });
+        let cal_payload = build_approval_payload("google-calendar", "create_event", &cal_args);
         assert!(!cal_payload.contains("ya29.secret"));
         assert!(!cal_payload.contains("sk-secret"));
         let cal_json: Value = serde_json::from_str(&cal_payload).unwrap();
@@ -606,7 +753,7 @@ mod tests {
         let db = Mutex::new(Database::open_in_memory().unwrap());
         let created = {
             let guard = db.lock().unwrap();
-            create_approval(
+            queue_mcp_approval(
                 &guard,
                 NewApproval {
                     run_id: "Run #0099".into(),
@@ -619,6 +766,9 @@ mod tests {
                     risk_level: cal_risk,
                     payload_json: cal_payload,
                 },
+                cal_args,
+                None,
+                false,
             )
             .unwrap()
         };

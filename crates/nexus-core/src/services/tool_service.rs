@@ -268,74 +268,62 @@ impl NexusRuntime {
         scoped_config: Option<crate::domain::approval::ScopedApprovalConfigInput>,
     ) -> Result<ApprovalResolutionResult, crate::NexusError> {
         let parsed = ApprovalDecision::parse(&decision)?;
-        let (approval_opt, is_worktree, is_cloud_image_transfer) = {
+        let approval = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            let item = crate::approvals::get_approval(&db, id)?;
-            let wt = item
-                .as_ref()
-                .is_some_and(|a| a.server_id == "worktree" && a.tool_name == "git_diff");
-            let cit = item.as_ref().is_some_and(|a| {
-                a.server_id == "cloud_image_transfer"
-                    && a.tool_name == "transfer_reference_images"
-            });
-            (item, wt, cit)
+            crate::approvals::get_approval(&db, id)?
+                .ok_or_else(|| format!("approval #{id} not found"))?
         };
 
-        let local_only = self.current_config().privacy.local_only_requests;
-        let created_scope_rule = if parsed == ApprovalDecision::ApproveScoped {
-            if let Some(ref approval) = approval_opt {
-                let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-                let rule = crate::governance::scoped::create_scoped_rule_from_approval(
-                    &db,
-                    approval,
-                    scoped_config.as_ref(),
-                    local_only,
-                )?;
-                let _ = crate::storage::audit_repo::insert_structured_audit_log(
-                    &db,
-                    crate::storage::audit_repo::NewAuditLogEntry {
-                        approval_id: Some(approval.id),
-                        actor: "owner".into(),
-                        action: "create_scoped_approval".into(),
-                        tool_name: Some(rule.tool_name.clone()),
-                        destination: Some(rule.destination_pattern.clone()),
-                        project_id: rule.project_id.clone(),
-                        run_id: Some(approval.run_id.clone()),
-                        risk_level: approval.risk_level.as_str().into(),
-                        outcome: "approved_scoped".into(),
-                        details_json: serde_json::json!({
-                            "scopedApprovalId": rule.id,
-                            "maxUses": rule.max_uses,
-                            "expiresAt": rule.expires_at,
-                        })
-                        .to_string(),
-                    },
-                );
-                Some(rule)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        let res = if is_worktree {
+        let res = if approval.server_id == "worktree" && approval.tool_name == "git_diff" {
             let _guard = self.tree_lock.lock().await;
             self.resolve_tree(id, parsed, strategy).await?
-        } else if is_cloud_image_transfer {
-            self.resolve_cloud_image_transfer_approval(id, parsed).await?
+        } else if approval.server_id == "cloud_image_transfer"
+            && approval.tool_name == "transfer_reference_images"
+        {
+            self.resolve_cloud_image_transfer_approval(id, parsed, scoped_config.as_ref())
+                .await?
         } else {
-            let mcp = self.mcp();
-            self.gate.resolve(&mcp, id, parsed).await?
+            let (agents, _) = AgentRegistry::load_dir(&self.config.paths.agents_dir())?;
+            let agent_denies = agents.get(&approval.agent_id).is_ok_and(|agent| {
+                let key = format!("{}:{}", approval.server_id, approval.tool_name);
+                agent
+                    .meta
+                    .tool_permissions
+                    .get(&key)
+                    .or_else(|| agent.meta.tool_permissions.get(&approval.tool_name))
+                    == Some(&ToolPermission::Deny)
+            });
+            // Approval execution needs a fresh policy snapshot and must fail closed on load errors.
+            let mcp = if parsed == ApprovalDecision::Deny {
+                self.mcp()
+            } else {
+                let cfg = crate::config::Config::load(self.config.paths.clone())?;
+                std::sync::Arc::new(
+                    McpManager::with_raw_servers(
+                        &cfg.config,
+                        load_raw_mcp_servers(&cfg.paths.config_file())?,
+                    )
+                    .with_google_auth(self.google_auth.clone()),
+                )
+            };
+            let result = self
+                .gate
+                .resolve_with_options(&mcp, id, parsed, scoped_config.as_ref(), agent_denies)
+                .await;
+            if result.is_err() {
+                let failed = {
+                    let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                    crate::approvals::get_approval(&db, id)?
+                        .filter(|item| item.status == crate::approvals::ApprovalStatus::Failed)
+                };
+                if let Some(failed) = failed.as_ref() {
+                    self.events.emit(RuntimeEvent::ApprovalResolved(failed));
+                }
+            }
+            result?
         };
 
-        // Write structured audit entry for one-shot approvals and denials.
-        if parsed != ApprovalDecision::ApproveScoped {
-            let outcome = match parsed {
-                ApprovalDecision::ApproveOnce => "approved_once",
-                ApprovalDecision::Deny => "denied",
-                ApprovalDecision::ApproveScoped => "approved_scoped",
-            };
+        {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
             let _ = crate::storage::audit_repo::insert_structured_audit_log(
                 &db,
@@ -348,49 +336,18 @@ impl NexusRuntime {
                     project_id: Some(res.approval.project_name.clone()),
                     run_id: Some(res.approval.run_id.clone()),
                     risk_level: res.approval.risk_level.as_str().into(),
-                    outcome: outcome.into(),
-                    details_json: serde_json::json!({
-                        "executed": res.executed,
-                        "executionOutcome": res.execution_outcome,
-                    })
-                    .to_string(),
+                    outcome: res.approval.status.as_str().into(),
+                    details_json: serde_json::json!({ "executed": res.executed }).to_string(),
                 },
             );
-        }
-
-        // Preserve scoped config fallback for legacy MCP tool lookup when no scoped_config bounds were given.
-        if parsed == ApprovalDecision::ApproveScoped
-            && scoped_config.is_none()
-            && !is_worktree
-            && !is_cloud_image_transfer
-            && created_scope_rule.is_some()
-        {
-            let config_path = self.config.paths.config_file();
-            if let Ok(mut servers) = load_raw_mcp_servers(&config_path)
-                && let Some(srv) = servers.get_mut(&res.approval.server_id)
-            {
-                srv.permissions
-                    .insert(res.approval.tool_name.clone(), ToolPermission::Allow);
-                let _ = update_mcp_server_in_file(&config_path, &res.approval.server_id, srv);
-            }
-            let agents_dir = self.config.paths.agents_dir();
-            if let Ok((reg, _)) = AgentRegistry::load_dir(&agents_dir)
-                && let Ok(agent) = reg.get(&res.approval.agent_id)
-            {
-                let mut updated_agent = agent.clone();
-                let scoped_key = format!("{}:{}", res.approval.server_id, res.approval.tool_name);
-                updated_agent
-                    .meta
-                    .tool_permissions
-                    .insert(scoped_key, ToolPermission::Allow);
-                let _ = AgentRegistry::save_agent(&agents_dir, &updated_agent);
-            }
         }
 
         // Automatically transition linked task from Blocked -> InReview when an approval resolves.
         let linked_task = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            if let Ok(Some(task)) = db.find_task_by_approval_id(id) {
+            if res.approval.status != crate::approvals::ApprovalStatus::Failed
+                && let Ok(Some(task)) = db.find_task_by_approval_id(id)
+            {
                 if task.status == crate::domain::task::TaskStatus::Blocked
                     || task.status == crate::domain::task::TaskStatus::AwaitingApproval
                 {
@@ -491,5 +448,138 @@ impl NexusRuntime {
     ) -> Result<String, crate::NexusError> {
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         crate::storage::audit_repo::export_audit_log(&db, &query, &format).map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::approvals::{
+        ApprovalStatus, NewApproval, RiskLevel, ScopedApprovalConfigInput, build_approval_payload,
+        classify_tool_approval, queue_mcp_approval,
+    };
+    use crate::config::NexusPaths;
+    use crate::governance::scoped::ScopedEvalRequest;
+    use crate::mcp::{GoogleAuthManager, McpError};
+    use crate::scheduler::EventEmitter;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    struct Events;
+
+    impl EventEmitter for Events {
+        fn emit(&self, _: RuntimeEvent<'_>) {}
+        fn notify(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_scope_preserves_permissions_and_preflight_failures_do_not_consume() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        let rt = NexusRuntime::at(paths.clone(), Arc::new(Events)).unwrap();
+        let agent = "my-subscription";
+        let server = "google-sheets";
+        let tool = "append_rows";
+        let args = json!({"spreadsheetId": "sheet-123", "range": "A1", "values": [["one"]]});
+        let (action, destination, _) = classify_tool_approval(server, tool, &args);
+        let approval = queue_mcp_approval(
+            &rt.db.lock().unwrap(),
+            NewApproval {
+                run_id: "run-1".into(),
+                agent_id: agent.into(),
+                project_name: "Audit".into(),
+                server_id: server.into(),
+                tool_name: tool.into(),
+                action_label: action.clone(),
+                destination: destination.clone(),
+                risk_level: RiskLevel::High,
+                payload_json: build_approval_payload(server, tool, &args),
+            },
+            args.clone(),
+            Some("audit-project".into()),
+            false,
+        )
+        .unwrap();
+
+        let config_path = paths.config_file();
+        let agent_path = paths.agents_dir().join("my-subscription.md");
+        let config_before = std::fs::read(&config_path).unwrap();
+        let agent_before = std::fs::read(&agent_path).unwrap();
+        let resolved = rt
+            .resolve_approval_with_options(
+                approval.id,
+                "approve_scoped".into(),
+                None,
+                Some(ScopedApprovalConfigInput {
+                    max_uses: Some(1),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resolved.approval.status, ApprovalStatus::ApprovedScoped);
+        assert_eq!(std::fs::read(config_path).unwrap(), config_before);
+        assert_eq!(std::fs::read(agent_path).unwrap(), agent_before);
+
+        let request = ScopedEvalRequest {
+            agent_id: agent,
+            project_id: Some("audit-project"),
+            server_id: server,
+            tool_name: tool,
+            action_label: &action,
+            destination: &destination,
+            risk_level: RiskLevel::High,
+            effective_policy: ToolPermission::Ask,
+            local_only: false,
+            is_cloud_action: false,
+            run_id: Some("run-2"),
+        };
+        let mcp = rt.mcp();
+        let mut cfg = rt.current_config();
+        cfg.mcp_servers
+            .get_mut(server)
+            .unwrap()
+            .permissions
+            .insert(tool.into(), ToolPermission::Deny);
+        let denying_mcp = McpManager::from_config(&cfg);
+        let call = mcp
+            .authorize_scoped(&rt.db.lock().unwrap(), request.clone(), &args)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            denying_mcp.call_scoped_tool(call, &rt.db).await,
+            Err(McpError::PermissionDenied { .. })
+        ));
+        assert_eq!(rt.list_scoped_approvals(false).unwrap()[0].uses_count, 0);
+
+        let sheets = cfg.mcp_servers.get_mut(server).unwrap();
+        sheets.mode = Some(McpServerMode::LiveNative);
+        sheets.permissions.insert(tool.into(), ToolPermission::Ask);
+        let auth = Arc::new(GoogleAuthManager::new(paths.auth_file()));
+        let live_mcp = McpManager::from_config(&cfg).with_google_auth(auth);
+        let invalid_args =
+            json!({"spreadsheetId": "sheet-123", "range": "A1", "values": "invalid"});
+        let call = live_mcp
+            .authorize_scoped(&rt.db.lock().unwrap(), request.clone(), &invalid_args)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            live_mcp.call_scoped_tool(call, &rt.db).await,
+            Err(McpError::InvalidConfig(_))
+        ));
+        assert_eq!(rt.list_scoped_approvals(false).unwrap()[0].uses_count, 0);
+
+        let call = mcp
+            .authorize_scoped(&rt.db.lock().unwrap(), request.clone(), &args)
+            .unwrap()
+            .unwrap();
+        assert!(!mcp.call_scoped_tool(call, &rt.db).await.unwrap().is_error);
+        assert!(
+            mcp.authorize_scoped(&rt.db.lock().unwrap(), request, &args)
+                .unwrap()
+                .is_none()
+        );
     }
 }

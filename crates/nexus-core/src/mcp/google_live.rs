@@ -61,6 +61,8 @@ pub struct GoogleLiveClient {
     retry_base_delay: Duration,
 }
 
+type BeforeDispatch<'a> = Option<Box<dyn FnOnce() -> Result<(), McpError> + Send + 'a>>;
+
 impl GoogleLiveClient {
     pub fn new(auth: Arc<GoogleAuthManager>) -> Self {
         let http = reqwest::Client::builder()
@@ -136,7 +138,9 @@ impl GoogleLiveClient {
         let probe_res: Result<String, McpError> = match server_id {
             "gmail" => {
                 let url = format!("{}/users/me/profile", self.endpoints.gmail_base);
-                let v = self.request_json(reqwest::Method::GET, &url, None).await;
+                let v = self
+                    .request_json(reqwest::Method::GET, &url, None, &mut None)
+                    .await;
                 v.map(|data| {
                     let email = data
                         .get("emailAddress")
@@ -148,7 +152,9 @@ impl GoogleLiveClient {
             }
             "google-drive" => {
                 let url = format!("{}/about?fields=user", self.endpoints.drive_base);
-                let v = self.request_json(reqwest::Method::GET, &url, None).await;
+                let v = self
+                    .request_json(reqwest::Method::GET, &url, None, &mut None)
+                    .await;
                 v.map(|data| {
                     let email = data["user"]["emailAddress"]
                         .as_str()
@@ -159,7 +165,9 @@ impl GoogleLiveClient {
             }
             "google-calendar" => {
                 let url = format!("{}/calendars/primary", self.endpoints.calendar_base);
-                let v = self.request_json(reqwest::Method::GET, &url, None).await;
+                let v = self
+                    .request_json(reqwest::Method::GET, &url, None, &mut None)
+                    .await;
                 v.map(|data| {
                     let summary = data["summary"]
                         .as_str()
@@ -223,21 +231,55 @@ impl GoogleLiveClient {
         tool_name: &str,
         arguments: &Value,
     ) -> Result<McpToolCallResult, McpError> {
+        self.call_tool_with_dispatch(server_id, tool_name, arguments, || Ok(()))
+            .await
+    }
+
+    pub(crate) async fn call_tool_with_dispatch(
+        &self,
+        server_id: &str,
+        tool_name: &str,
+        arguments: &Value,
+        on_dispatch: impl FnOnce() -> Result<(), McpError> + Send,
+    ) -> Result<McpToolCallResult, McpError> {
+        let mut dispatch: BeforeDispatch<'_> = Some(Box::new(on_dispatch));
         match (server_id, tool_name) {
-            ("gmail", "search_messages") => self.gmail_search_messages(arguments).await,
-            ("gmail", "read_message") => self.gmail_read_message(arguments).await,
-            ("google-sheets", "append_rows") => self.sheets_append_rows(arguments).await,
-            ("google-sheets", "update_sheet") => self.sheets_update_sheet(arguments).await,
-            ("google-drive", "search_files") => self.drive_search_files(arguments).await,
-            ("google-drive", "read_file_metadata") => {
-                self.drive_read_file_metadata(arguments).await
+            ("gmail", "search_messages") => {
+                self.gmail_search_messages(arguments, &mut dispatch).await
             }
-            ("google-drive", "export_text") => self.drive_export_text(arguments).await,
-            ("google-drive", "upload_file") => self.drive_upload_file(arguments).await,
-            ("google-calendar", "list_events") => self.calendar_list_events(arguments).await,
-            ("google-calendar", "get_event") => self.calendar_get_event(arguments).await,
-            ("google-calendar", "find_free_slots") => self.calendar_find_free_slots(arguments).await,
-            ("google-calendar", "create_event") => self.calendar_create_event(arguments).await,
+            ("gmail", "read_message") => self.gmail_read_message(arguments, &mut dispatch).await,
+            ("google-sheets", "append_rows") => {
+                self.sheets_append_rows(arguments, &mut dispatch).await
+            }
+            ("google-sheets", "update_sheet") => {
+                self.sheets_update_sheet(arguments, &mut dispatch).await
+            }
+            ("google-drive", "search_files") => {
+                self.drive_search_files(arguments, &mut dispatch).await
+            }
+            ("google-drive", "read_file_metadata") => {
+                self.drive_read_file_metadata(arguments, &mut dispatch)
+                    .await
+            }
+            ("google-drive", "export_text") => {
+                self.drive_export_text(arguments, &mut dispatch).await
+            }
+            ("google-drive", "upload_file") => {
+                self.drive_upload_file(arguments, &mut dispatch).await
+            }
+            ("google-calendar", "list_events") => {
+                self.calendar_list_events(arguments, &mut dispatch).await
+            }
+            ("google-calendar", "get_event") => {
+                self.calendar_get_event(arguments, &mut dispatch).await
+            }
+            ("google-calendar", "find_free_slots") => {
+                self.calendar_find_free_slots(arguments, &mut dispatch)
+                    .await
+            }
+            ("google-calendar", "create_event") => {
+                self.calendar_create_event(arguments, &mut dispatch).await
+            }
             _ => Err(McpError::InvalidConfig(format!(
                 "tool `{tool_name}` is not supported in live_native mode on `{server_id}`"
             ))),
@@ -248,8 +290,16 @@ impl GoogleLiveClient {
     // Gmail
     // -----------------------------------------------------------------------
 
-    async fn gmail_search_messages(&self, args: &Value) -> Result<McpToolCallResult, McpError> {
-        let query = args.get("query").and_then(Value::as_str).unwrap_or("").trim();
+    async fn gmail_search_messages(
+        &self,
+        args: &Value,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<McpToolCallResult, McpError> {
+        let query = args
+            .get("query")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
         let max_results = args
             .get("maxResults")
             .and_then(Value::as_u64)
@@ -265,7 +315,9 @@ impl GoogleLiveClient {
             url.push_str(&percent_encode(query));
         }
 
-        let list_json = self.request_json(reqwest::Method::GET, &url, None).await?;
+        let list_json = self
+            .request_json(reqwest::Method::GET, &url, None, dispatch)
+            .await?;
         let refs = list_json
             .get("messages")
             .and_then(Value::as_array)
@@ -282,7 +334,10 @@ impl GoogleLiveClient {
                 self.endpoints.gmail_base,
                 percent_encode(msg_id)
             );
-            if let Ok(detail) = self.request_json(reqwest::Method::GET, &detail_url, None).await {
+            if let Ok(detail) = self
+                .request_json(reqwest::Method::GET, &detail_url, None, dispatch)
+                .await
+            {
                 let headers = extract_gmail_headers(&detail);
                 messages.push(json!({
                     "messageId": msg_id,
@@ -303,14 +358,20 @@ impl GoogleLiveClient {
         Ok(ok_result("gmail", "search_messages", payload))
     }
 
-    async fn gmail_read_message(&self, args: &Value) -> Result<McpToolCallResult, McpError> {
+    async fn gmail_read_message(
+        &self,
+        args: &Value,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<McpToolCallResult, McpError> {
         let msg_id = required_str(args, "messageId", "gmail", "read_message")?;
         let url = format!(
             "{}/users/me/messages/{}?format=full",
             self.endpoints.gmail_base,
             percent_encode(&msg_id)
         );
-        let detail = self.request_json(reqwest::Method::GET, &url, None).await?;
+        let detail = self
+            .request_json(reqwest::Method::GET, &url, None, dispatch)
+            .await?;
         let headers = extract_gmail_headers(&detail);
         let body = detail
             .get("payload")
@@ -344,9 +405,12 @@ impl GoogleLiveClient {
     // Google Sheets
     // -----------------------------------------------------------------------
 
-    async fn sheets_append_rows(&self, args: &Value) -> Result<McpToolCallResult, McpError> {
-        let spreadsheet_id =
-            required_str(args, "spreadsheetId", "google-sheets", "append_rows")?;
+    async fn sheets_append_rows(
+        &self,
+        args: &Value,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<McpToolCallResult, McpError> {
+        let spreadsheet_id = required_str(args, "spreadsheetId", "google-sheets", "append_rows")?;
         let range = required_str(args, "range", "google-sheets", "append_rows")?;
         let values = args
             .get("values")
@@ -362,7 +426,12 @@ impl GoogleLiveClient {
             percent_encode(&range)
         );
         let resp = self
-            .request_json(reqwest::Method::POST, &url, Some(json!({ "values": values })))
+            .request_json(
+                reqwest::Method::POST,
+                &url,
+                Some(json!({ "values": values })),
+                dispatch,
+            )
             .await?;
 
         let updates = resp.get("updates").unwrap_or(&resp);
@@ -377,9 +446,12 @@ impl GoogleLiveClient {
         Ok(ok_result("google-sheets", "append_rows", payload))
     }
 
-    async fn sheets_update_sheet(&self, args: &Value) -> Result<McpToolCallResult, McpError> {
-        let spreadsheet_id =
-            required_str(args, "spreadsheetId", "google-sheets", "update_sheet")?;
+    async fn sheets_update_sheet(
+        &self,
+        args: &Value,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<McpToolCallResult, McpError> {
+        let spreadsheet_id = required_str(args, "spreadsheetId", "google-sheets", "update_sheet")?;
         let range = required_str(args, "range", "google-sheets", "update_sheet")?;
         let values = args
             .get("values")
@@ -395,7 +467,12 @@ impl GoogleLiveClient {
             percent_encode(&range)
         );
         let resp = self
-            .request_json(reqwest::Method::PUT, &url, Some(json!({ "values": values })))
+            .request_json(
+                reqwest::Method::PUT,
+                &url,
+                Some(json!({ "values": values })),
+                dispatch,
+            )
             .await?;
 
         let payload = json!({
@@ -413,8 +490,16 @@ impl GoogleLiveClient {
     // Google Drive
     // -----------------------------------------------------------------------
 
-    async fn drive_search_files(&self, args: &Value) -> Result<McpToolCallResult, McpError> {
-        let raw_query = args.get("query").and_then(Value::as_str).unwrap_or("").trim();
+    async fn drive_search_files(
+        &self,
+        args: &Value,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<McpToolCallResult, McpError> {
+        let raw_query = args
+            .get("query")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
         let max_results = args
             .get("maxResults")
             .and_then(Value::as_u64)
@@ -435,7 +520,9 @@ impl GoogleLiveClient {
             self.endpoints.drive_base,
             percent_encode(&drive_query)
         );
-        let resp = self.request_json(reqwest::Method::GET, &url, None).await?;
+        let resp = self
+            .request_json(reqwest::Method::GET, &url, None, dispatch)
+            .await?;
         let files: Vec<Value> = resp
             .get("files")
             .and_then(Value::as_array)
@@ -461,14 +548,20 @@ impl GoogleLiveClient {
         Ok(ok_result("google-drive", "search_files", payload))
     }
 
-    async fn drive_read_file_metadata(&self, args: &Value) -> Result<McpToolCallResult, McpError> {
+    async fn drive_read_file_metadata(
+        &self,
+        args: &Value,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<McpToolCallResult, McpError> {
         let file_id = required_str(args, "fileId", "google-drive", "read_file_metadata")?;
         let url = format!(
             "{}/files/{}?fields=id,name,mimeType,modifiedTime,size,parents,webViewLink",
             self.endpoints.drive_base,
             percent_encode(&file_id)
         );
-        let f = self.request_json(reqwest::Method::GET, &url, None).await?;
+        let f = self
+            .request_json(reqwest::Method::GET, &url, None, dispatch)
+            .await?;
         let payload = json!({
             "synthetic": false,
             "fileId": f.get("id").and_then(Value::as_str).unwrap_or(&file_id),
@@ -481,7 +574,11 @@ impl GoogleLiveClient {
         Ok(ok_result("google-drive", "read_file_metadata", payload))
     }
 
-    async fn drive_export_text(&self, args: &Value) -> Result<McpToolCallResult, McpError> {
+    async fn drive_export_text(
+        &self,
+        args: &Value,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<McpToolCallResult, McpError> {
         let file_id = required_str(args, "fileId", "google-drive", "export_text")?;
         let target_mime = args
             .get("mimeType")
@@ -494,7 +591,7 @@ impl GoogleLiveClient {
             percent_encode(&file_id)
         );
         let meta = self
-            .request_json(reqwest::Method::GET, &meta_url, None)
+            .request_json(reqwest::Method::GET, &meta_url, None, dispatch)
             .await?;
         let source_mime = meta
             .get("mimeType")
@@ -519,7 +616,9 @@ impl GoogleLiveClient {
                 percent_encode(&file_id)
             )
         };
-        let text = self.request_text(reqwest::Method::GET, &text_url).await?;
+        let text = self
+            .request_text(reqwest::Method::GET, &text_url, dispatch)
+            .await?;
         let payload = json!({
             "synthetic": false,
             "fileId": file_id,
@@ -536,7 +635,11 @@ impl GoogleLiveClient {
         })
     }
 
-    async fn drive_upload_file(&self, args: &Value) -> Result<McpToolCallResult, McpError> {
+    async fn drive_upload_file(
+        &self,
+        args: &Value,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<McpToolCallResult, McpError> {
         let name = required_str(args, "name", "google-drive", "upload_file")?;
         let content = args
             .get("content")
@@ -574,6 +677,7 @@ impl GoogleLiveClient {
                 &url,
                 &format!("multipart/related; boundary={boundary}"),
                 multipart_body.into_bytes(),
+                dispatch,
             )
             .await?;
         let parsed: Value = serde_json::from_str(&resp).map_err(|e| {
@@ -593,7 +697,11 @@ impl GoogleLiveClient {
     // Google Calendar
     // -----------------------------------------------------------------------
 
-    async fn calendar_list_events(&self, args: &Value) -> Result<McpToolCallResult, McpError> {
+    async fn calendar_list_events(
+        &self,
+        args: &Value,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<McpToolCallResult, McpError> {
         let calendar_id = args
             .get("calendarId")
             .and_then(Value::as_str)
@@ -621,7 +729,9 @@ impl GoogleLiveClient {
             url.push_str(&percent_encode(time_max));
         }
 
-        let resp = self.request_json(reqwest::Method::GET, &url, None).await?;
+        let resp = self
+            .request_json(reqwest::Method::GET, &url, None, dispatch)
+            .await?;
         let events: Vec<Value> = resp
             .get("items")
             .and_then(Value::as_array)
@@ -639,7 +749,11 @@ impl GoogleLiveClient {
         Ok(ok_result("google-calendar", "list_events", payload))
     }
 
-    async fn calendar_get_event(&self, args: &Value) -> Result<McpToolCallResult, McpError> {
+    async fn calendar_get_event(
+        &self,
+        args: &Value,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<McpToolCallResult, McpError> {
         let event_id = required_str(args, "eventId", "google-calendar", "get_event")?;
         let calendar_id = args
             .get("calendarId")
@@ -652,7 +766,9 @@ impl GoogleLiveClient {
             percent_encode(calendar_id),
             percent_encode(&event_id)
         );
-        let ev = self.request_json(reqwest::Method::GET, &url, None).await?;
+        let ev = self
+            .request_json(reqwest::Method::GET, &url, None, dispatch)
+            .await?;
         let mut normalized = normalize_calendar_event(&ev, calendar_id);
         if let Some(obj) = normalized.as_object_mut() {
             obj.insert("synthetic".into(), Value::Bool(false));
@@ -664,7 +780,11 @@ impl GoogleLiveClient {
         Ok(ok_result("google-calendar", "get_event", normalized))
     }
 
-    async fn calendar_find_free_slots(&self, args: &Value) -> Result<McpToolCallResult, McpError> {
+    async fn calendar_find_free_slots(
+        &self,
+        args: &Value,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<McpToolCallResult, McpError> {
         let date_str = args
             .get("date")
             .and_then(Value::as_str)
@@ -698,7 +818,7 @@ impl GoogleLiveClient {
             "items": [{ "id": calendar_id }]
         });
         let resp = self
-            .request_json(reqwest::Method::POST, &url, Some(req_body))
+            .request_json(reqwest::Method::POST, &url, Some(req_body), dispatch)
             .await?;
 
         let mut busy_windows: Vec<(DateTime<FixedOffset>, DateTime<FixedOffset>)> = resp
@@ -746,7 +866,11 @@ impl GoogleLiveClient {
         Ok(ok_result("google-calendar", "find_free_slots", payload))
     }
 
-    async fn calendar_create_event(&self, args: &Value) -> Result<McpToolCallResult, McpError> {
+    async fn calendar_create_event(
+        &self,
+        args: &Value,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<McpToolCallResult, McpError> {
         let title = args
             .get("title")
             .or_else(|| args.get("summary"))
@@ -791,7 +915,7 @@ impl GoogleLiveClient {
             percent_encode(calendar_id)
         );
         let resp = self
-            .request_json(reqwest::Method::POST, &url, Some(event_body))
+            .request_json(reqwest::Method::POST, &url, Some(event_body), dispatch)
             .await?;
 
         let payload = json!({
@@ -815,6 +939,7 @@ impl GoogleLiveClient {
         method: reqwest::Method,
         url: &str,
         body: Option<Value>,
+        dispatch: &mut BeforeDispatch<'_>,
     ) -> Result<Value, McpError> {
         let payload = match body {
             Some(v) => serde_json::to_vec(&v)
@@ -822,14 +947,23 @@ impl GoogleLiveClient {
             None => Vec::new(),
         };
         let text = self
-            .send_raw_with_retry(method, url, "application/json", payload)
+            .send_raw_with_retry(method, url, "application/json", payload, dispatch)
             .await?;
-        serde_json::from_str(&text)
-            .map_err(|e| McpError::Protocol(format!("invalid Google API JSON: {}", redact(&e.to_string()))))
+        serde_json::from_str(&text).map_err(|e| {
+            McpError::Protocol(format!(
+                "invalid Google API JSON: {}",
+                redact(&e.to_string())
+            ))
+        })
     }
 
-    async fn request_text(&self, method: reqwest::Method, url: &str) -> Result<String, McpError> {
-        self.send_raw_with_retry(method, url, "application/json", Vec::new())
+    async fn request_text(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<String, McpError> {
+        self.send_raw_with_retry(method, url, "application/json", Vec::new(), dispatch)
             .await
     }
 
@@ -839,6 +973,7 @@ impl GoogleLiveClient {
         url: &str,
         content_type: &str,
         body: Vec<u8>,
+        dispatch: &mut BeforeDispatch<'_>,
     ) -> Result<String, McpError> {
         let mut token = self
             .auth
@@ -856,7 +991,13 @@ impl GoogleLiveClient {
                     .body(body.clone());
             }
 
-            let resp = req.send().await.map_err(|e| {
+            let request = req
+                .build()
+                .map_err(|err| McpError::Http(redact(&err.to_string()).into_owned()))?;
+            if let Some(before_dispatch) = dispatch.take() {
+                before_dispatch()?;
+            }
+            let resp = self.http.execute(request).await.map_err(|e| {
                 McpError::Http(format!(
                     "Google API request failed: {}",
                     redact(&e.to_string())
@@ -879,7 +1020,8 @@ impl GoogleLiveClient {
                 continue;
             }
 
-            if (status.as_u16() == 429 || status.as_u16() == 503)
+            if method == reqwest::Method::GET
+                && (status.as_u16() == 429 || status.as_u16() == 503)
                 && transient_attempt < MAX_TRANSIENT_RETRIES
             {
                 let delay = backoff_with_jitter(self.retry_base_delay, transient_attempt);
@@ -920,9 +1062,7 @@ fn required_str(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .ok_or_else(|| {
-            McpError::InvalidConfig(format!("{server_id}:{tool_name} requires `{key}`"))
-        })
+        .ok_or_else(|| McpError::InvalidConfig(format!("{server_id}:{tool_name} requires `{key}`")))
 }
 
 fn ok_result(server_id: &str, tool_name: &str, payload: Value) -> McpToolCallResult {
@@ -1045,7 +1185,7 @@ mod tests {
     use crate::db::Database;
     use crate::domain::approval::{ApprovalDecision, RiskLevel};
     use crate::governance::approvals::{
-        NewApproval, build_approval_payload, create_approval, resolve_and_execute_approval,
+        NewApproval, build_approval_payload, queue_mcp_approval, resolve_and_execute_approval,
     };
     use crate::mcp::McpManager;
     use crate::mcp::google_auth::GoogleOAuthEndpoints;
@@ -1194,7 +1334,7 @@ mod tests {
             .with_google_live(live);
 
         let search_res = mgr
-            .call_tool("gmail", "search_messages", json!({ "query": "Netflix" }), false)
+            .call_tool("gmail", "search_messages", json!({ "query": "Netflix" }))
             .await
             .unwrap();
         assert_eq!(search_res.structured.as_ref().unwrap()["count"], 1);
@@ -1204,7 +1344,7 @@ mod tests {
         );
 
         let read_res = mgr
-            .call_tool("gmail", "read_message", json!({ "messageId": "m_101" }), false)
+            .call_tool("gmail", "read_message", json!({ "messageId": "m_101" }))
             .await
             .unwrap();
         assert_eq!(
@@ -1213,7 +1353,7 @@ mod tests {
         );
 
         let export_res = mgr
-            .call_tool("google-drive", "export_text", json!({ "fileId": "drv_99" }), false)
+            .call_tool("google-drive", "export_text", json!({ "fileId": "drv_99" }))
             .await
             .unwrap();
         assert_eq!(export_res.structured.unwrap()["text"], "Hello from Drive");
@@ -1223,7 +1363,6 @@ mod tests {
                 "google-calendar",
                 "find_free_slots",
                 json!({ "date": "2026-12-20", "durationMins": 30 }),
-                false,
             )
             .await
             .unwrap();
@@ -1237,8 +1376,10 @@ mod tests {
         let uri = server.uri();
 
         Mock::given(method("POST"))
-            .and(path("/sheets/v4/spreadsheets/sheet_123/values/Sheet1%21A1:append"))
-            .and(body_string_contains("Netflix"))
+            .and(path(
+                "/sheets/v4/spreadsheets/sheet_123/values/Sheet1%21A1:append",
+            ))
+            .and(body_string_contains("sk-sample-catalog-reference"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "spreadsheetId": "sheet_123",
                 "updates": {
@@ -1303,7 +1444,7 @@ mod tests {
                 json!({ "title": "Audit Review", "start": "2026-12-21T10:00:00Z", "end": "2026-12-21T10:30:00Z" }),
             ),
         ] {
-            let err = mgr.call_tool(srv, tool, args, false).await.unwrap_err();
+            let err = mgr.call_tool(srv, tool, args).await.unwrap_err();
             assert!(
                 matches!(err, McpError::ApprovalRequired { .. }),
                 "expected ApprovalRequired for {srv}:{tool}, got {err:?}"
@@ -1314,18 +1455,15 @@ mod tests {
         let db = Mutex::new(Database::open_in_memory().unwrap());
         let sheets_approval = {
             let guard = db.lock().unwrap();
-            let payload = build_approval_payload(
-                "google-sheets",
-                "append_rows",
-                &json!({
-                    "spreadsheetId": "sheet_123",
-                    "range": "Sheet1!A1",
-                    "values": [["Netflix", "419"]],
-                    "accessToken": "ya29.mustBeStripped"
-                }),
-            );
+            let args = json!({
+                "spreadsheetId": "sheet_123",
+                "range": "Sheet1!A1",
+                "values": [["sk-sample-catalog-reference", "419"]],
+                "accessToken": "ya29.mustBeStripped"
+            });
+            let payload = build_approval_payload("google-sheets", "append_rows", &args);
             assert!(!payload.contains("ya29.mustBeStripped"));
-            create_approval(
+            queue_mcp_approval(
                 &guard,
                 NewApproval {
                     run_id: "Run #201".into(),
@@ -1338,33 +1476,51 @@ mod tests {
                     risk_level: RiskLevel::High,
                     payload_json: payload,
                 },
+                args,
+                None,
+                false,
             )
             .unwrap()
         };
 
-        let res = resolve_and_execute_approval(
-            &db,
-            &mgr,
-            sheets_approval.id,
-            ApprovalDecision::ApproveOnce,
-        )
-        .await
-        .unwrap();
+        assert!(
+            !serde_json::to_string(&sheets_approval)
+                .unwrap()
+                .contains("sk-sample-catalog-reference")
+        );
+        assert!(sheets_approval.payload_json.contains("[REDACTED]"));
+        let (first, second) = tokio::join!(
+            resolve_and_execute_approval(
+                &db,
+                &mgr,
+                sheets_approval.id,
+                ApprovalDecision::ApproveOnce
+            ),
+            resolve_and_execute_approval(
+                &db,
+                &mgr,
+                sheets_approval.id,
+                ApprovalDecision::ApproveOnce
+            ),
+        );
+        let res = first.unwrap();
+        assert!(
+            second
+                .unwrap_err()
+                .contains("already resolved or executing")
+        );
         assert!(res.executed);
         assert_eq!(res.tool_result.unwrap().structured.unwrap()["updatedRows"], 1);
 
         let cal_approval = {
             let guard = db.lock().unwrap();
-            let payload = build_approval_payload(
-                "google-calendar",
-                "create_event",
-                &json!({
-                    "title": "Audit Review",
-                    "start": "2026-12-21T10:00:00Z",
-                    "end": "2026-12-21T10:30:00Z"
-                }),
-            );
-            create_approval(
+            let args = json!({
+                "title": "Audit Review",
+                "start": "2026-12-21T10:00:00Z",
+                "end": "2026-12-21T10:30:00Z"
+            });
+            let payload = build_approval_payload("google-calendar", "create_event", &args);
+            queue_mcp_approval(
                 &guard,
                 NewApproval {
                     run_id: "Run #202".into(),
@@ -1377,6 +1533,9 @@ mod tests {
                     risk_level: RiskLevel::Medium,
                     payload_json: payload,
                 },
+                args,
+                None,
+                false,
             )
             .unwrap()
         };

@@ -26,6 +26,8 @@ use crate::db::{BudgetLevel, Database, DbError};
 pub use crate::mcp::{SourceCitation, ToolCallTrace};
 use crate::redact::{mask_key_prefix, redact};
 
+pub use super::embeddings::{EmbeddingOutput, EmbeddingTarget};
+pub use super::ollama::{OllamaModelInfo, OllamaModelsResult, list_ollama_models};
 use super::{
     ChatProvider,
     anthropic::{ANTHROPIC_VERSION, Anthropic},
@@ -33,8 +35,6 @@ use super::{
     ollama::Ollama,
     openai::OpenAi,
 };
-pub use super::embeddings::{EmbeddingOutput, EmbeddingTarget};
-pub use super::ollama::{OllamaModelInfo, OllamaModelsResult, list_ollama_models};
 pub use crate::config::resolve_model_id;
 pub use crate::domain::chat::*;
 /// Resolves model aliases from `config.routing.modelAliases` and logs a warning
@@ -85,6 +85,8 @@ impl ModelRef {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RouterError {
+    #[error("private image transfer blocked: {0}")]
+    ImageTransferBlocked(String),
     #[error("agent stopped")]
     Stopped,
     #[error("agent exceeded max duration ({0} minutes)")]
@@ -145,11 +147,14 @@ fn clean(s: &str, limit: usize) -> String {
 // Router
 // ---------------------------------------------------------------------------
 
+pub(super) type BeforeImageUpload<'a> =
+    dyn FnMut(&[ReferenceImageInput]) -> Result<(), RouterError> + Send + 'a;
+
 pub struct Router {
     pub(crate) http: reqwest::Client,
     pub(crate) config: NexusConfig,
     keys: BTreeMap<String, String>,
-    db: Arc<Mutex<Database>>,
+    pub(crate) db: Arc<Mutex<Database>>,
 }
 
 impl std::fmt::Debug for Router {
@@ -163,6 +168,21 @@ impl std::fmt::Debug for Router {
 impl Router {
     /// Builds a router from loaded config, resolving keys (Env > auth.json > config.jsonc).
     pub fn from_config(cfg: &Config, db: Arc<Mutex<Database>>) -> Result<Self, RouterError> {
+        Self::from_config_with_redirects(cfg, db, true)
+    }
+
+    pub(crate) fn for_private_images(
+        cfg: &Config,
+        db: Arc<Mutex<Database>>,
+    ) -> Result<Self, RouterError> {
+        Self::from_config_with_redirects(cfg, db, false)
+    }
+
+    fn from_config_with_redirects(
+        cfg: &Config,
+        db: Arc<Mutex<Database>>,
+        allow_redirects: bool,
+    ) -> Result<Self, RouterError> {
         let mut providers: Vec<String> = cfg.config.providers.keys().cloned().collect();
         providers.extend([
             "openai".to_string(),
@@ -174,7 +194,7 @@ impl Router {
             .into_iter()
             .filter_map(|p| cfg.resolve_api_key(&p).map(|k| (p, k.value)))
             .collect();
-        Self::new(cfg.config.clone(), keys, db)
+        Self::new_with_redirects(cfg.config.clone(), keys, db, allow_redirects)
     }
 
     pub fn new(
@@ -182,15 +202,28 @@ impl Router {
         keys: BTreeMap<String, String>,
         db: Arc<Mutex<Database>>,
     ) -> Result<Self, RouterError> {
+        Self::new_with_redirects(config, keys, db, true)
+    }
+
+    fn new_with_redirects(
+        config: NexusConfig,
+        keys: BTreeMap<String, String>,
+        db: Arc<Mutex<Database>>,
+        allow_redirects: bool,
+    ) -> Result<Self, RouterError> {
         let error_body_limit = config.runtime.error_body_limit;
-        let http = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .timeout(Duration::from_secs(180))
-            .connect_timeout(Duration::from_secs(15))
-            .build()
-            .map_err(|e| RouterError::Network {
-                model: "-".into(),
-                message: clean(&e.to_string(), error_body_limit),
-            })?;
+            .connect_timeout(Duration::from_secs(15));
+        let builder = if allow_redirects {
+            builder
+        } else {
+            builder.redirect(reqwest::redirect::Policy::none())
+        };
+        let http = builder.build().map_err(|e| RouterError::Network {
+            model: "-".into(),
+            message: clean(&e.to_string(), error_body_limit),
+        })?;
         Ok(Self::with_http_client(http, config, keys, db))
     }
 
@@ -521,7 +554,10 @@ impl Router {
             false,
         )?;
         let mut fell_back = tier == Tier::Fallback;
-        let (model, mut out) = match self.image_variants_once(&model, &req).await {
+        let (model, mut out) = match self
+            .image_variants_once(&model, &req, &mut |_| Ok(()))
+            .await
+        {
             Ok(out) => (model, out),
             Err(err) => match self.fallback_for(&err, &model, &fallback) {
                 Some(fb) => {
@@ -532,7 +568,7 @@ impl Router {
                         "image variant generation failed; falling back"
                     );
                     fell_back = true;
-                    let out = self.image_variants_once(&fb, &req).await?;
+                    let out = self.image_variants_once(&fb, &req, &mut |_| Ok(())).await?;
                     (fb, out)
                 }
                 None => return Err(err),
@@ -553,14 +589,46 @@ impl Router {
         Ok(out)
     }
 
+    pub(crate) async fn generate_private_image_variants(
+        &self,
+        model: &ModelRef,
+        req: ImageVariantRequest,
+        mut before_upload: impl FnMut(&[ReferenceImageInput]) -> Result<(), RouterError> + Send,
+    ) -> Result<ImageVariantResponse, RouterError> {
+        if self.is_local_only(req.local_only) {
+            return Err(RouterError::ImageTransferBlocked(
+                "Local-only privacy is active".into(),
+            ));
+        }
+        if self.level(&model.provider)? >= BudgetLevel::Exhausted {
+            return Err(RouterError::BudgetExhausted {
+                provider: model.provider.clone(),
+            });
+        }
+        let mut out = self
+            .image_variants_once(model, &req, &mut before_upload)
+            .await?;
+        let usage = self.db().record_usage(
+            &model.to_string(),
+            Tier::ImageGen.as_str(),
+            "image",
+            0,
+            0,
+            out.images.len().max(1) as u64,
+        )?;
+        out.cost_usd = usage.cost_usd;
+        Ok(out)
+    }
+
     async fn image_variants_once(
         &self,
         model: &ModelRef,
         req: &ImageVariantRequest,
+        before_upload: &mut BeforeImageUpload<'_>,
     ) -> Result<ImageVariantResponse, RouterError> {
         match model.provider.as_str() {
-            "openai" => self.openai_image_variants(model, req).await,
-            "gemini" => self.gemini_image_variants(model, req).await,
+            "openai" => self.openai_image_variants(model, req, before_upload).await,
+            "gemini" => self.gemini_image_variants(model, req, before_upload).await,
             other => Err(RouterError::UnsupportedProvider(other.to_string())),
         }
     }
@@ -1820,6 +1888,7 @@ mod tests {
                     agent_id: Some("my-subscription".into()),
                     run_id: Some("Run #0100".into()),
                     project_name: None,
+                    project_id: None,
                     tier: Tier::Primary,
                     model: None,
                     temperature: Some(0.2),
@@ -1895,6 +1964,7 @@ mod tests {
                     agent_id: None,
                     run_id: None,
                     project_name: None,
+                    project_id: None,
                     tier: Tier::Primary,
                     model: None,
                     temperature: None,
@@ -1923,6 +1993,7 @@ mod tests {
                     agent_id: None,
                     run_id: None,
                     project_name: None,
+                    project_id: None,
                     tier: Tier::Primary,
                     model: None,
                     temperature: None,
@@ -1945,8 +2016,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn chat_with_mcp_halts_and_queues_approval_for_ask_tool() {
+    async fn chat_pauses_then_dispatches_scoped_mcp_on_first_try_and_pauses_when_exhausted() {
+        use crate::approvals::{ApprovalDecision, ScopedApprovalConfigInput, resolve_mcp_approval};
+        use wiremock::matchers::body_string_contains;
+
         let f = fixture().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .and(body_string_contains(r#""role":"tool""#))
+            .and(body_string_contains("updatedRows"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{"message": {"role": "assistant", "content": "Exported."}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 10}
+            })))
+            .expect(1)
+            .mount(&f.server)
+            .await;
         Mock::given(method("POST"))
             .and(path("/chat/completions"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -1966,38 +2051,33 @@ mod tests {
                 }],
                 "usage": { "prompt_tokens": 600, "completion_tokens": 50 }
             })))
-            .expect(1)
+            .expect(3)
             .mount(&f.server)
             .await;
 
         let mcp = McpManager::from_config(&NexusConfig::default());
-        let resp = f
-            .router
-            .chat_with_mcp(
-                AgenticChatRequest {
-                    agent_id: Some("my-subscription".into()),
-                    run_id: Some("Run #0421".into()),
-                    project_name: Some("Personal Finance".into()),
-                    tier: Tier::Primary,
-                    model: None,
-                    temperature: Some(0.2),
-                    messages: vec![ChatMessage::user(
-                        "Export my subscriptions to Google Sheets",
-                    )],
-                    mcp_servers: vec!["google-sheets".into()],
-                    tool_permissions: BTreeMap::from([(
-                        "google-sheets:append_rows".into(),
-                        ToolPermission::Ask,
-                    )]),
-                    max_tool_calls: 5,
-                    execution_budget_usd: Some(0.50),
-                    background: false,
-                    local_only: false,
-                },
-                &mcp,
-            )
-            .await
-            .unwrap();
+        let req = AgenticChatRequest {
+            agent_id: Some("my-subscription".into()),
+            run_id: Some("Run #0421".into()),
+            project_name: Some("Personal Finance".into()),
+            project_id: None,
+            tier: Tier::Primary,
+            model: None,
+            temperature: Some(0.2),
+            messages: vec![ChatMessage::user(
+                "Export my subscriptions to Google Sheets",
+            )],
+            mcp_servers: vec!["google-sheets".into()],
+            tool_permissions: BTreeMap::from([(
+                "google-sheets:append_rows".into(),
+                ToolPermission::Ask,
+            )]),
+            max_tool_calls: 5,
+            execution_budget_usd: Some(0.50),
+            background: false,
+            local_only: false,
+        };
+        let resp = f.router.chat_with_mcp(req.clone(), &mcp).await.unwrap();
 
         assert_eq!(resp.pending_approvals.len(), 1);
         let a = &resp.pending_approvals[0];
@@ -2014,8 +2094,32 @@ mod tests {
                 .contains("Awaiting approval")
         );
 
+        let approved = resolve_mcp_approval(
+            &f.db,
+            &mcp,
+            a.id,
+            ApprovalDecision::ApproveScoped,
+            Some(&ScopedApprovalConfigInput {
+                max_uses: Some(1),
+                ..Default::default()
+            }),
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(approved.executed);
+
+        let continued = f.router.chat_with_mcp(req.clone(), &mcp).await.unwrap();
+        assert!(continued.pending_approvals.is_empty());
+        assert_eq!(continued.tool_calls[0].status, "approved_scoped");
+        assert_eq!(continued.content, "Exported.");
+
+        let next = f.router.chat_with_mcp(req, &mcp).await.unwrap();
+        assert_eq!(next.pending_approvals.len(), 1);
         let db = f.db.lock().unwrap();
-        assert_eq!(crate::approvals::pending_approval_count(&db).unwrap(), 1);
+        let rules = crate::storage::scoped_approval_repo::list_scoped_approvals(&db, true).unwrap();
+        assert_eq!(rules[0].uses_count, 1);
+        assert!(!rules[0].active);
     }
 
     #[tokio::test]

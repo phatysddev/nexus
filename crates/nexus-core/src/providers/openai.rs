@@ -135,6 +135,7 @@ impl Router {
         &self,
         model: &ModelRef,
         req: &ImageVariantRequest,
+        before_upload: &mut super::router::BeforeImageUpload<'_>,
     ) -> Result<ImageVariantResponse, RouterError> {
         let count = req.count.clamp(1, 6);
         let size = req.size.as_deref().unwrap_or("1024x1024");
@@ -160,7 +161,9 @@ impl Router {
             );
             let url = format!("{}/images/edits", self.base_url("openai")?);
             let content_type = format!("multipart/form-data; boundary={boundary}");
-            self.post_bytes_headers(model, url, &[self.openai_auth()?], &content_type, body)
+            let auth = self.openai_auth()?;
+            before_upload(&req.references)?;
+            self.post_bytes_headers(model, url, &[auth], &content_type, body)
                 .await?
         };
 
