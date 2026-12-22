@@ -305,6 +305,8 @@ impl Default for Pricing {
                 p(0.10, 0.025, 0.40, 0.0),
             ),
             ("gemini/gemini-3.8-flash".into(), p(0.30, 0.075, 2.50, 0.0)),
+            ("gemini/gemini-decision-1".into(), p(0.10, 0.10, 0.0, 0.0)),
+            ("gemini/gemini-decision-2".into(), p(0.10, 0.10, 0.0, 0.0)),
             ("gemini/text-embedding-004".into(), p(0.025, 0.025, 0.0, 0.0)),
             ("gemini/gemini-embedding-001".into(), p(0.15, 0.15, 0.0, 0.0)),
             (

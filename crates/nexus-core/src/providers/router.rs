@@ -182,6 +182,12 @@ fn clean(s: &str, limit: usize) -> String {
 pub(super) type BeforeImageUpload<'a> =
     dyn FnMut(&[ReferenceImageInput]) -> Result<(), RouterError> + Send + 'a;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DecisionApiKind {
+    Gemini,
+    OpenAi,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct StructuredOptions {
     pub max_tokens: Option<u32>,
@@ -723,14 +729,11 @@ impl Router {
         }
     }
 
-    pub(crate) async fn score_agent_candidates(
+    fn resolve_decision_model(
         &self,
         settings: &crate::config::AutoRoutingConfig,
-        messages: &[ChatMessage],
-        schema: &Value,
         local_only: bool,
-        record_usage: bool,
-    ) -> Result<(String, String), RouterError> {
+    ) -> Result<(ModelRef, bool), RouterError> {
         let triage = normalize_model_id(
             &self.config,
             self.config.models.triage.as_deref().unwrap_or_default(),
@@ -796,6 +799,75 @@ impl Router {
                 provider: model.provider,
             });
         }
+        Ok((model, local_only))
+    }
+
+    pub(crate) fn decision_api_kind(
+        &self,
+        settings: &crate::config::AutoRoutingConfig,
+        local_only: bool,
+    ) -> Option<DecisionApiKind> {
+        let (model, is_local) = self.resolve_decision_model(settings, local_only).ok()?;
+        if is_local {
+            return None;
+        }
+        if model.provider == "gemini" && super::gemini::is_gemini_decision_model(&model.model) {
+            Some(DecisionApiKind::Gemini)
+        } else if model.provider == "openai" && super::openai::is_openai_decision_model(&model.model)
+        {
+            Some(DecisionApiKind::OpenAi)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) async fn score_agent_candidates_with_decision_api(
+        &self,
+        settings: &crate::config::AutoRoutingConfig,
+        input: &str,
+        questions: &Value,
+        local_only: bool,
+        record_usage: bool,
+    ) -> Result<(Value, String), RouterError> {
+        let (model, is_local) = self.resolve_decision_model(settings, local_only)?;
+        if is_local {
+            return Err(Self::invalid(&model, "Cloud Decisions API blocked in local-only mode"));
+        }
+        let (response, usage) = if model.provider == "gemini"
+            && super::gemini::is_gemini_decision_model(&model.model)
+        {
+            self.gemini_decision(&model, input, questions).await?
+        } else if model.provider == "openai"
+            && super::openai::is_openai_decision_model(&model.model)
+        {
+            self.openai_decision(&model, input, questions).await?
+        } else {
+            return Err(Self::invalid(&model, "Expected a Decisions API model"));
+        };
+        let model_id = model.to_string();
+        if record_usage {
+            self.db().record_usage_with_cache(
+                &model_id,
+                "triage",
+                "routing",
+                usage.input_tokens,
+                usage.cached_tokens,
+                usage.output_tokens,
+                0,
+            )?;
+        }
+        Ok((response, model_id))
+    }
+
+    pub(crate) async fn score_agent_candidates(
+        &self,
+        settings: &crate::config::AutoRoutingConfig,
+        messages: &[ChatMessage],
+        schema: &Value,
+        local_only: bool,
+        record_usage: bool,
+    ) -> Result<(String, String), RouterError> {
+        let (model, local_only) = self.resolve_decision_model(settings, local_only)?;
         self.structured_completion_with_options(
             model,
             messages,
@@ -1648,6 +1720,14 @@ async fn read_cloud_catalog(
             .ok_or("Provider returned an invalid model catalog")?;
         models.extend(entries.iter().filter_map(|entry| {
             if gemini {
+                if let Some(methods) = entry.get("supportedGenerationMethods").and_then(Value::as_array) {
+                    let supported = methods.iter().filter_map(Value::as_str).any(|method| {
+                        matches!(method, "generateContent" | "embedContent" | "createDecision")
+                    });
+                    if !supported {
+                        return None;
+                    }
+                }
                 entry["name"].as_str()?.strip_prefix("models/")
             } else {
                 entry["id"].as_str()
@@ -3171,5 +3251,51 @@ mod tests {
         assert!(ollama_res.ok, "{ollama_res:?}");
         assert!(ollama_res.message.contains("1 local model"));
         assert_eq!(ollama_res.masked_key, None);
+    }
+
+    #[tokio::test]
+    async fn gemini_catalog_sync_filters_by_supported_generation_methods() {
+        let server = MockServer::start().await;
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = crate::config::NexusPaths::from_root(dir.path());
+        let mut config = NexusConfig::default();
+        config.providers.insert(
+            "gemini".into(),
+            ProviderConfig {
+                base_url: Some(server.uri()),
+                enabled: Some(true),
+                ..Default::default()
+            },
+        );
+        let mut auth = crate::config::AuthStore::default();
+        auth.set_api_key("gemini", "AIzaTestSyncKey12345");
+        let cfg = Config { paths, config, auth };
+
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "models": [
+                    { "name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent", "countTokens"] },
+                    { "name": "models/gemini-embedding-001", "supportedGenerationMethods": ["embedContent"] },
+                    { "name": "models/gemini-decision-2", "supportedGenerationMethods": ["createDecision"] },
+                    { "name": "models/gemini-4-live", "supportedGenerationMethods": ["bidiGenerateContent"] },
+                    { "name": "models/genie-4", "supportedGenerationMethods": ["predictLongRunning"] },
+                    { "name": "models/legacy-no-methods" }
+                ]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let found = discover_cloud_models(&cfg, "gemini").await.unwrap();
+        assert_eq!(
+            found,
+            vec![
+                "gemini-2.5-flash",
+                "gemini-embedding-001",
+                "gemini-decision-2",
+                "legacy-no-methods",
+            ]
+        );
     }
 }

@@ -1,6 +1,11 @@
 use super::{router::StructuredOptions, router::decode_b64, *};
 use crate::redact::redact;
 use serde_json::json;
+
+pub(crate) fn is_gemini_decision_model(model: &str) -> bool {
+    model.trim().to_ascii_lowercase().starts_with("gemini-decision")
+}
+
 pub(super) struct Gemini<'a>(pub &'a Router);
 impl ChatProvider for Gemini<'_> {
     async fn complete(
@@ -423,6 +428,35 @@ impl Router {
             .as_u64()
             .unwrap_or_else(|| (input.chars().count().div_ceil(4)).max(1) as u64);
         Ok((vec, tokens))
+    }
+
+    /// Evaluates structured decision questions via Gemini `POST /decisions` (`output_tokens = 0`).
+    pub(crate) async fn gemini_decision(
+        &self,
+        model: &ModelRef,
+        input: &str,
+        questions: &Value,
+    ) -> Result<(Value, Usage), RouterError> {
+        let url = format!("{}/decisions", self.base_url("gemini")?);
+        let body = json!({
+            "model": model.model,
+            "input": input,
+            "questions": questions,
+        });
+        let v = self
+            .post_json(model, url, self.gemini_auth()?, &body)
+            .await?;
+        let input_tokens = v["usage"]["total_input_tokens"]
+            .as_u64()
+            .or_else(|| v["usage"]["prompt_tokens"].as_u64())
+            .or_else(|| v["usageMetadata"]["promptTokenCount"].as_u64())
+            .unwrap_or(0);
+        let usage = Usage {
+            input_tokens,
+            cached_tokens: 0,
+            output_tokens: 0,
+        };
+        Ok((v, usage))
     }
 }
 

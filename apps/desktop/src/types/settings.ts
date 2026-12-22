@@ -146,7 +146,7 @@ export interface ModelPingResult {
   modelId: string;
   capability: ModelCapability;
   latencyMs: number;
-  probeKind: "chat" | "embedding" | "metadata";
+  probeKind: "chat" | "embedding" | "metadata" | "decision";
   httpStatus: number | null;
   detail: string | null;
   inputTokens: number | null;

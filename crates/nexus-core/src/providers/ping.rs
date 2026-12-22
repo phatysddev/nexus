@@ -329,6 +329,57 @@ async fn probe_text(
 ) -> Result<ModelPingResult, NexusError> {
     let (status, text) = match provider {
         "openai" => {
+            if crate::providers::openai::is_openai_decision_model(model_id) {
+                let url = Url::parse(&format!("{base_url}/decisions"))
+                    .map_err(|_| NexusError::from("Invalid provider endpoint"))?;
+                let headers = [("authorization", format!("Bearer {key}"))];
+                let body = json!({
+                    "model": model_id,
+                    "input": "ping",
+                    "questions": [{
+                        "type": "predicate",
+                        "name": "reachable",
+                        "instructions": "Respond to health check."
+                    }]
+                });
+                let (status, text) = match send_json_post(http, url, &headers, &body).await {
+                    Ok(res) => res,
+                    Err(msg) => {
+                        return Ok(error_result(
+                            model_id.to_string(),
+                            ModelCapability::Text,
+                            started.elapsed().as_millis() as u64,
+                            None,
+                            msg,
+                        ));
+                    }
+                };
+                let latency_ms = started.elapsed().as_millis() as u64;
+                if !(200..300).contains(&status) {
+                    return Ok(error_result(
+                        model_id.to_string(),
+                        ModelCapability::Text,
+                        latency_ms,
+                        Some(status),
+                        extract_http_error_detail(status, &text),
+                    ));
+                }
+                let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                let input_tokens = v["usage"]["input_tokens"].as_u64().unwrap_or(0);
+                let output_tokens = v["usage"]["output_tokens"].as_u64().unwrap_or(0);
+                record_ping_usage(db, provider, model_id, "ping", input_tokens, output_tokens);
+                return Ok(ModelPingResult {
+                    ok: true,
+                    model_id: model_id.to_string(),
+                    capability: "text".to_string(),
+                    latency_ms,
+                    probe_kind: "decision".to_string(),
+                    http_status: Some(status),
+                    detail: Some(format!("Decision API · {latency_ms} ms")),
+                    input_tokens: Some(input_tokens),
+                    output_tokens: Some(output_tokens),
+                });
+            }
             let url = Url::parse(&format!("{base_url}/chat/completions"))
                 .map_err(|_| NexusError::from("Invalid provider endpoint"))?;
             let headers = [("authorization", format!("Bearer {key}"))];
@@ -404,6 +455,61 @@ async fn probe_text(
             }
         }
         "gemini" => {
+            if crate::providers::gemini::is_gemini_decision_model(model_id) {
+                let url = Url::parse(&format!("{base_url}/decisions"))
+                    .map_err(|_| NexusError::from("Invalid provider endpoint"))?;
+                let headers = [("x-goog-api-key", key.to_string())];
+                let body = json!({
+                    "model": model_id,
+                    "input": "ping",
+                    "questions": {
+                        "reachable": {
+                            "type": "noul",
+                            "instructions": "Respond to health check."
+                        }
+                    }
+                });
+                let (status, text) = match send_json_post(http, url, &headers, &body).await {
+                    Ok(res) => res,
+                    Err(msg) => {
+                        return Ok(error_result(
+                            model_id.to_string(),
+                            ModelCapability::Text,
+                            started.elapsed().as_millis() as u64,
+                            None,
+                            msg,
+                        ));
+                    }
+                };
+                let latency_ms = started.elapsed().as_millis() as u64;
+                if !(200..300).contains(&status) {
+                    return Ok(error_result(
+                        model_id.to_string(),
+                        ModelCapability::Text,
+                        latency_ms,
+                        Some(status),
+                        extract_http_error_detail(status, &text),
+                    ));
+                }
+                let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                let input_tokens = v["usage"]["total_input_tokens"]
+                    .as_u64()
+                    .or_else(|| v["usage"]["prompt_tokens"].as_u64())
+                    .or_else(|| v["usageMetadata"]["promptTokenCount"].as_u64())
+                    .unwrap_or(0);
+                record_ping_usage(db, provider, model_id, "ping", input_tokens, 0);
+                return Ok(ModelPingResult {
+                    ok: true,
+                    model_id: model_id.to_string(),
+                    capability: "text".to_string(),
+                    latency_ms,
+                    probe_kind: "decision".to_string(),
+                    http_status: Some(status),
+                    detail: Some(format!("Decision API · {latency_ms} ms")),
+                    input_tokens: Some(input_tokens),
+                    output_tokens: Some(0),
+                });
+            }
             let url = append_model_segment_url(base_url, &format!("{model_id}:generateContent"))?;
             let headers = [("x-goog-api-key", key.to_string())];
             let body = json!({
@@ -1000,5 +1106,100 @@ mod tests {
         .unwrap();
         assert!(!res.ok);
         assert!(res.detail.is_some());
+    }
+
+    #[tokio::test]
+    async fn gemini_decision_model_pings_decisions_endpoint_and_logs_usage() {
+        let server = MockServer::start().await;
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = mem_db();
+        let http = test_http();
+        let cfg = make_cfg(&dir, "gemini", server.uri(), Some("AIzaTestKey123456"), false);
+
+        Mock::given(method("POST"))
+            .and(path("/decisions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "answers": {
+                    "reachable": { "type": "noul", "noul": 0.99 }
+                },
+                "usage": { "prompt_tokens": 12, "output_tokens": 0 }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let res = ping_provider_model_with_client(
+            &http,
+            &cfg,
+            &db,
+            PingProviderModelInput {
+                provider: "gemini".into(),
+                model_id: "gemini/gemini-decision-2".into(),
+                capability: ModelCapability::Text,
+                base_url: None,
+                api_key_override: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(res.ok, "{res:?}");
+        assert_eq!(res.probe_kind, "decision");
+        assert_eq!(res.model_id, "gemini-decision-2");
+        assert_eq!(res.input_tokens, Some(12));
+        assert_eq!(res.output_tokens, Some(0));
+
+        let usage_rows = db.lock().unwrap().recent_usage(5).unwrap();
+        assert_eq!(usage_rows.len(), 1);
+        assert_eq!(usage_rows[0].model, "gemini/gemini-decision-2");
+        assert_eq!(usage_rows[0].input_tokens, 12);
+        assert_eq!(usage_rows[0].output_tokens, 0);
+    }
+
+    #[tokio::test]
+    async fn openai_gpt_6_luna_pings_decisions_endpoint_and_logs_usage() {
+        let server = MockServer::start().await;
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = mem_db();
+        let http = test_http();
+        let cfg = make_cfg(&dir, "openai", server.uri(), Some("sk-proj-TestLuna123456"), false);
+
+        Mock::given(method("POST"))
+            .and(path("/decisions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": "gpt-6-luna",
+                "answers": [
+                    { "type": "predicate", "name": "reachable", "probability": 0.99 }
+                ],
+                "usage": { "input_tokens": 18, "output_tokens": 0, "total_tokens": 18 }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let res = ping_provider_model_with_client(
+            &http,
+            &cfg,
+            &db,
+            PingProviderModelInput {
+                provider: "openai".into(),
+                model_id: "openai/gpt-6-luna".into(),
+                capability: ModelCapability::Text,
+                base_url: None,
+                api_key_override: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(res.ok, "{res:?}");
+        assert_eq!(res.probe_kind, "decision");
+        assert_eq!(res.model_id, "gpt-6-luna");
+        assert_eq!(res.input_tokens, Some(18));
+        assert_eq!(res.output_tokens, Some(0));
+
+        let usage_rows = db.lock().unwrap().recent_usage(5).unwrap();
+        assert_eq!(usage_rows.len(), 1);
+        assert_eq!(usage_rows[0].model, "openai/gpt-6-luna");
+        assert_eq!(usage_rows[0].input_tokens, 18);
+        assert_eq!(usage_rows[0].output_tokens, 0);
     }
 }

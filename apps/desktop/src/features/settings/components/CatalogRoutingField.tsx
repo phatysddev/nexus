@@ -110,6 +110,8 @@ export function CatalogRoutingField({
             size="sm"
             align="right"
             mono
+            searchable={options.length >= 6}
+            searchPlaceholder="Search models..."
             value={value ?? (catalog.length ? "" : "no-models")}
             placeholder="Not set"
             options={options}
@@ -128,6 +130,8 @@ export function CatalogRoutingField({
       <Select
         ariaLabel={label}
         mono
+        searchable={options.length >= 6}
+        searchPlaceholder="Search models..."
         value={value ?? (catalog.length ? "" : "no-models")}
         placeholder="No models configured"
         options={options}

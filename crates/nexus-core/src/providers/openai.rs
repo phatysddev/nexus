@@ -1,6 +1,12 @@
 use super::{router::StructuredOptions, router::decode_b64, *};
 use crate::redact::redact;
 use serde_json::json;
+
+pub(crate) fn is_openai_decision_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    lower == "gpt-6-luna" || lower.starts_with("gpt-6-luna-")
+}
+
 pub(super) struct OpenAi<'a>(pub &'a Router);
 impl ChatProvider for OpenAi<'_> {
     async fn complete(
@@ -377,6 +383,32 @@ impl Router {
             .or_else(|| v["usage"]["total_tokens"].as_u64())
             .unwrap_or_else(|| (input.chars().count().div_ceil(4)).max(1) as u64);
         Ok((vec, tokens))
+    }
+
+    /// Evaluates structured decision questions via OpenAI `POST /decisions` (`gpt-6-luna`).
+    pub(crate) async fn openai_decision(
+        &self,
+        model: &ModelRef,
+        input: &str,
+        questions: &Value,
+    ) -> Result<(Value, Usage), RouterError> {
+        let url = format!("{}/decisions", self.base_url("openai")?);
+        let body = json!({
+            "model": model.model,
+            "input": input,
+            "questions": questions,
+        });
+        let v = self
+            .post_json(model, url, self.openai_auth()?, &body)
+            .await?;
+        let usage = Usage {
+            input_tokens: v["usage"]["input_tokens"].as_u64().unwrap_or(0),
+            cached_tokens: v["usage"]["input_tokens_details"]["cached_tokens"]
+                .as_u64()
+                .unwrap_or(0),
+            output_tokens: v["usage"]["output_tokens"].as_u64().unwrap_or(0),
+        };
+        Ok((v, usage))
     }
 }
 

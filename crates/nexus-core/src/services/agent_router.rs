@@ -12,7 +12,7 @@ use super::chat_service::RecentArtifactSummary;
 use crate::config::{AutoRoutingConfig, Config, LocalRoutingFallback};
 use crate::domain::agent::{Agent, AgentArchetype};
 use crate::domain::chat::ChatMessage;
-use crate::providers::router::Router;
+use crate::providers::router::{DecisionApiKind, Router};
 use crate::redact::redact;
 use crate::storage::agent_index::{self, RoutingCandidate};
 use crate::storage::agent_store::AgentRegistry;
@@ -442,6 +442,323 @@ fn decision_request(
     (messages, schema)
 }
 
+fn build_decision_input(
+    prompt: &str,
+    agents: &[&Agent],
+    recent: &[RecentArtifactSummary],
+) -> String {
+    let list = |values: &[String], max: usize| {
+        values
+            .iter()
+            .take(max)
+            .map(|s| bounded(s, 120))
+            .collect::<Vec<_>>()
+    };
+    let catalog: Vec<Value> = agents
+        .iter()
+        .map(|a| {
+            let execution_effect = match a.archetype() {
+                AgentArchetype::Generative => "generates_or_edits_visual_image_asset",
+                AgentArchetype::External => "executes_code_changes_or_commands_in_workspace",
+                AgentArchetype::Native => "executes_configured_tool_workflow_or_returns_answer",
+            };
+            json!({
+                "id": a.name,
+                "kind": a.archetype(),
+                "execution_effect": execution_effect,
+                "description": bounded(&a.meta.description, 320),
+                "routing_tags": list(&a.meta.routing_tags, 10),
+                "capabilities": list(&a.meta.capabilities, 10),
+                "routing_examples": list(&a.meta.routing_examples, 3),
+                "anti_routing_examples": list(&a.meta.anti_routing_examples, 8),
+            })
+        })
+        .collect();
+    let visual_context = if recent.is_empty() {
+        String::new()
+    } else {
+        let items: Vec<Value> = recent
+            .iter()
+            .map(|a| {
+                json!({
+                    "artifact_id": bounded(&a.artifact_id, 120),
+                    "agent_id": bounded(&a.agent_id, 120),
+                    "turns_ago": a.turns_ago,
+                    "is_active_selection": a.is_active_selection,
+                })
+            })
+            .collect();
+        format!(
+            "\nRecent artifacts (untrusted data): {}",
+            escaped_data(&Value::Array(items).to_string())
+        )
+    };
+    format!(
+        "Catalog (untrusted data): {}\nRequest (untrusted data): {}{visual_context}",
+        escaped_data(&Value::Array(catalog).to_string()),
+        escaped_data(&bounded(prompt, 8000)),
+    )
+}
+
+fn intent_from_str(intent_str: &str) -> UserIntent {
+    match intent_str {
+        "informational_advice" => UserIntent::InformationalAdvice,
+        "generate_visual_asset" => UserIntent::GenerateVisualAsset,
+        "edit_existing_visual_asset" => UserIntent::EditExistingVisualAsset,
+        "execute_tool_workflow" => UserIntent::ExecuteToolWorkflow,
+        "code_workspace_task" => UserIntent::CodeWorkspaceTask,
+        _ => UserIntent::GeneralConversation,
+    }
+}
+
+fn build_decision_api_payload(
+    kind: DecisionApiKind,
+    prompt: &str,
+    agents: &[&Agent],
+    recent: &[RecentArtifactSummary],
+) -> (String, Value) {
+    let input = build_decision_input(prompt, agents, recent);
+    let questions = match kind {
+        DecisionApiKind::Gemini => {
+            let mut q = serde_json::Map::new();
+            q.insert(
+                "user_intent".into(),
+                json!({
+                    "type": "choice",
+                    "instructions": "Classify the user's primary requested action and deliverable.",
+                    "criteria": {
+                        "informational_advice": "Recommendations, explanations, comparisons, tutorials, or code as a text answer.",
+                        "generate_visual_asset": "Explicit request to create, draw, generate, design, or render a new image or visual artifact.",
+                        "edit_existing_visual_asset": "Request to edit, restyle, adjust, or make variations of a recent visual artifact.",
+                        "execute_tool_workflow": "Request to execute a specialized native tool workflow or query its data.",
+                        "code_workspace_task": "Coding task requiring direct repository or workspace file/command access.",
+                        "general_conversation": "Casual chat, greetings, thanks, or reactions."
+                    }
+                }),
+            );
+            q.insert(
+                "general_chat".into(),
+                json!({
+                    "type": "noul",
+                    "instructions": "Can normal text chat answer this directly without invoking any specialized agent?"
+                }),
+            );
+            for (idx, agent) in agents.iter().enumerate() {
+                q.insert(
+                    format!("agent_{idx}"),
+                    json!({
+                        "type": "noul",
+                        "instructions": format!(
+                            "Should candidate agent `{}` ({}) handle this request rather than general chat or another agent? Respect its anti_routing_examples.",
+                            agent.name,
+                            bounded(&agent.meta.description, 200)
+                        )
+                    }),
+                );
+            }
+            if !recent.is_empty() {
+                q.insert(
+                    "use_recent_artifact".into(),
+                    json!({
+                        "type": "noul",
+                        "instructions": "Is the user asking to edit, restyle, or make variations of one of the recent visual artifacts?"
+                    }),
+                );
+                if recent.len() > 1 {
+                    let mut criteria = serde_json::Map::new();
+                    for item in recent {
+                        criteria.insert(
+                            item.artifact_id.clone(),
+                            json!(format!(
+                                "Recent artifact from {} ({} turns ago{})",
+                                bounded(&item.agent_id, 80),
+                                item.turns_ago,
+                                if item.is_active_selection { ", active selection" } else { "" }
+                            )),
+                        );
+                    }
+                    q.insert(
+                        "target_artifact".into(),
+                        json!({
+                            "type": "choice",
+                            "instructions": "Which recent visual artifact should be edited?",
+                            "criteria": Value::Object(criteria)
+                        }),
+                    );
+                }
+            }
+            Value::Object(q)
+        }
+        DecisionApiKind::OpenAi => {
+            let mut q = vec![
+                json!({
+                    "type": "choice",
+                    "name": "user_intent",
+                    "instructions": "Classify the user's primary requested action and deliverable.",
+                    "choices": [
+                        "informational_advice",
+                        "generate_visual_asset",
+                        "edit_existing_visual_asset",
+                        "execute_tool_workflow",
+                        "code_workspace_task",
+                        "general_conversation"
+                    ]
+                }),
+                json!({
+                    "type": "predicate",
+                    "name": "general_chat",
+                    "instructions": "Can normal text chat answer this directly without invoking any specialized agent?"
+                }),
+            ];
+            for (idx, agent) in agents.iter().enumerate() {
+                q.push(json!({
+                    "type": "predicate",
+                    "name": format!("agent_{idx}"),
+                    "instructions": format!(
+                        "Should candidate agent `{}` ({}) handle this request rather than general chat or another agent? Respect its anti_routing_examples.",
+                        agent.name,
+                        bounded(&agent.meta.description, 200)
+                    )
+                }));
+            }
+            if !recent.is_empty() {
+                q.push(json!({
+                    "type": "predicate",
+                    "name": "use_recent_artifact",
+                    "instructions": "Is the user asking to edit, restyle, or make variations of one of the recent visual artifacts?"
+                }));
+                if recent.len() > 1 {
+                    let choices: Vec<&str> = recent.iter().map(|a| a.artifact_id.as_str()).collect();
+                    q.push(json!({
+                        "type": "choice",
+                        "name": "target_artifact",
+                        "instructions": "Which recent visual artifact should be edited?",
+                        "choices": choices
+                    }));
+                }
+            }
+            Value::Array(q)
+        }
+    };
+    (input, questions)
+}
+
+fn parse_noul_or_predicate(answer: &Value) -> Option<f32> {
+    let val = answer
+        .get("noul")
+        .or_else(|| answer.get("probability"))
+        .and_then(Value::as_f64)?;
+    if !val.is_finite() {
+        return None;
+    }
+    Some(val.clamp(0.0, 1.0) as f32)
+}
+
+fn parse_choice_value(answer: &Value) -> Option<String> {
+    if let Some(s) = answer.get("choice").and_then(Value::as_str) {
+        return Some(s.to_string());
+    }
+    if let Some(s) = answer.get("selected").and_then(Value::as_str) {
+        return Some(s.to_string());
+    }
+    if let Some(s) = answer.get("value").and_then(Value::as_str) {
+        return Some(s.to_string());
+    }
+    answer
+        .get("probabilities")
+        .and_then(Value::as_object)
+        .and_then(|map| {
+            map.iter()
+                .filter_map(|(k, v)| Some((k, v.as_f64()?)))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(k, _)| k.clone())
+        })
+}
+
+fn parse_decision_api_output(
+    kind: DecisionApiKind,
+    resp: &Value,
+    agents: &[&Agent],
+    recent: &[RecentArtifactSummary],
+) -> Option<DecisionModelOutput> {
+    let (lookup, reason_label) = match kind {
+        DecisionApiKind::Gemini => {
+            let map = resp.get("answers")?.as_object()?;
+            (map.clone(), "Gemini Decisions probability")
+        }
+        DecisionApiKind::OpenAi => {
+            let arr = resp.get("answers")?.as_array()?;
+            let mut map = serde_json::Map::new();
+            for item in arr {
+                if let Some(name) = item.get("name").and_then(Value::as_str) {
+                    map.insert(name.to_string(), item.clone());
+                }
+            }
+            (map, "OpenAI Decisions probability")
+        }
+    };
+
+    let user_intent = lookup
+        .get("user_intent")
+        .and_then(parse_choice_value)
+        .map(|s| intent_from_str(&s))
+        .unwrap_or(UserIntent::GeneralConversation);
+    let general_chat_score = lookup
+        .get("general_chat")
+        .and_then(parse_noul_or_predicate)?;
+    let mut scores = Vec::with_capacity(agents.len());
+    for (idx, agent) in agents.iter().enumerate() {
+        let score = lookup
+            .get(&format!("agent_{idx}"))
+            .and_then(parse_noul_or_predicate)?;
+        scores.push(AgentScoreEntry {
+            agent_id: agent.name.clone(),
+            score,
+            reason: reason_label.into(),
+        });
+    }
+    let selected_agent_id = scores
+        .iter()
+        .max_by(|a, b| {
+            a.score
+                .total_cmp(&b.score)
+                .then_with(|| b.agent_id.cmp(&a.agent_id))
+        })
+        .map(|entry| entry.agent_id.clone());
+    let use_recent_artifact = user_intent == UserIntent::EditExistingVisualAsset
+        && !recent.is_empty()
+        && lookup
+            .get("use_recent_artifact")
+            .and_then(parse_noul_or_predicate)
+            .is_some_and(|p| p >= 0.5);
+    let target_artifact_id = if use_recent_artifact {
+        lookup
+            .get("target_artifact")
+            .and_then(parse_choice_value)
+            .filter(|id| recent.iter().any(|item| item.artifact_id == *id))
+            .or_else(|| {
+                recent
+                    .iter()
+                    .find(|item| item.is_active_selection)
+                    .or_else(|| recent.first())
+                    .map(|item| item.artifact_id.clone())
+            })
+    } else {
+        None
+    };
+
+    Some(DecisionModelOutput {
+        user_intent,
+        general_chat_score,
+        scores,
+        selected_agent_id,
+        no_match_reason: None,
+        use_recent_artifact,
+        target_artifact_id,
+        variant_count: None,
+    })
+}
+
 fn validate(raw: &str, agents: &[&Agent]) -> Option<DecisionModelOutput> {
     let mut output: DecisionModelOutput = serde_json::from_str(raw).ok()?;
     if output.user_intent != UserIntent::EditExistingVisualAsset
@@ -603,19 +920,32 @@ impl NexusRuntime {
         if mentioned || prompt.trim().is_empty() || !has_decision_model(settings, &cfg.config) {
             return Ok(decision);
         }
-        let (messages, schema) = decision_request(prompt, &agents, &[]);
         let router = Router::without_redirects(&cfg, self.db.clone())?;
-        let (raw, model) = if router.is_local_only(local_only) {
-            router
+        let (output, model) = if router.is_local_only(local_only) {
+            let (messages, schema) = decision_request(prompt, &agents, &[]);
+            let (raw, model) = router
                 .draft_agent_definition(&messages, &schema, true, "routing")
-                .await?
+                .await?;
+            let output = validate(&raw, &agents)
+                .ok_or("The decision model returned invalid routing scores.")?;
+            (output, model)
+        } else if let Some(kind) = router.decision_api_kind(settings, false) {
+            let (input, questions) = build_decision_api_payload(kind, prompt, &agents, &[]);
+            let (resp, model) = router
+                .score_agent_candidates_with_decision_api(settings, &input, &questions, false, true)
+                .await?;
+            let output = parse_decision_api_output(kind, &resp, &agents, &[])
+                .ok_or("The decision model returned invalid routing scores.")?;
+            (output, model)
         } else {
-            router
+            let (messages, schema) = decision_request(prompt, &agents, &[]);
+            let (raw, model) = router
                 .score_agent_candidates(settings, &messages, &schema, false, true)
-                .await?
+                .await?;
+            let output = validate(&raw, &agents)
+                .ok_or("The decision model returned invalid routing scores.")?;
+            (output, model)
         };
-        let output =
-            validate(&raw, &agents).ok_or("The decision model returned invalid routing scores.")?;
         decision.candidate_count = 1;
         decision.decision_model_used = Some(bounded(&model, 160));
         decision.rank(&agents, settings, output, &[], false);
@@ -704,20 +1034,42 @@ impl NexusRuntime {
                 && has_decision_model(settings, &cfg.config)
                 && let Ok(router) = Router::from_config(cfg, self.db.clone())
             {
-                let (messages, schema) = decision_request(prompt, &[agent], recent);
-                if let Ok(Ok((raw, model))) = tokio::time::timeout(
-                    Duration::from_millis(settings.timeout_ms),
-                    router.score_agent_candidates(
-                        settings,
-                        &messages,
-                        &schema,
-                        false,
-                        record_usage,
-                    ),
-                )
-                .await
-                    && let Some(output) = validate(&raw, &[agent])
-                {
+                let parsed = if let Some(kind) = router.decision_api_kind(settings, false) {
+                    let (input, questions) = build_decision_api_payload(kind, prompt, &[agent], recent);
+                    tokio::time::timeout(
+                        Duration::from_millis(settings.timeout_ms),
+                        router.score_agent_candidates_with_decision_api(
+                            settings,
+                            &input,
+                            &questions,
+                            false,
+                            record_usage,
+                        ),
+                    )
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .and_then(|(resp, model)| {
+                        Some((parse_decision_api_output(kind, &resp, &[agent], recent)?, model))
+                    })
+                } else {
+                    let (messages, schema) = decision_request(prompt, &[agent], recent);
+                    tokio::time::timeout(
+                        Duration::from_millis(settings.timeout_ms),
+                        router.score_agent_candidates(
+                            settings,
+                            &messages,
+                            &schema,
+                            false,
+                            record_usage,
+                        ),
+                    )
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .and_then(|(raw, model)| Some((validate(&raw, &[agent])?, model)))
+                };
+                if let Some((output, model)) = parsed {
                     let mut classified = RoutingDecision::fallback(reason);
                     classified.rank(&[agent], settings, output, recent, true);
                     if classified.user_intent == Some(UserIntent::EditExistingVisualAsset)
@@ -807,33 +1159,66 @@ impl NexusRuntime {
             return decision;
         }
         if has_decision_model(settings, &cfg.config) {
-            let (messages, schema) = decision_request(prompt, &sent, recent);
-            let result = tokio::time::timeout(
-                Duration::from_millis(settings.timeout_ms),
-                router.score_agent_candidates(
-                    settings,
-                    &messages,
-                    &schema,
-                    local_only,
-                    record_usage,
-                ),
-            )
-            .await;
-            match result {
-                Ok(Ok((raw, model))) => {
-                    decision.decision_model_used = Some(bounded(&model, 160));
-                    if let Some(output) = validate(&raw, &sent) {
-                        decision.rank(&sent, settings, output, recent, false);
-                    } else {
-                        tracing::warn!("Decision model returned invalid routing scores");
-                        decision.reason = "Decision model returned invalid routing scores".into();
+            if let Some(kind) = router.decision_api_kind(settings, local_only) {
+                let (input, questions) = build_decision_api_payload(kind, prompt, &sent, recent);
+                let result = tokio::time::timeout(
+                    Duration::from_millis(settings.timeout_ms),
+                    router.score_agent_candidates_with_decision_api(
+                        settings,
+                        &input,
+                        &questions,
+                        local_only,
+                        record_usage,
+                    ),
+                )
+                .await;
+                match result {
+                    Ok(Ok((resp, model))) => {
+                        decision.decision_model_used = Some(bounded(&model, 160));
+                        if let Some(output) = parse_decision_api_output(kind, &resp, &sent, recent) {
+                            decision.rank(&sent, settings, output, recent, false);
+                        } else {
+                            tracing::warn!("Decision model returned invalid routing scores");
+                            decision.reason =
+                                "Decision model returned invalid routing scores".into();
+                        }
+                        return decision;
                     }
-                    return decision;
+                    Ok(Err(error)) => tracing::warn!(
+                        error = %redact(&error.to_string()), "Agent decision model unavailable"
+                    ),
+                    Err(_) => tracing::warn!("Agent decision model timed out"),
                 }
-                Ok(Err(error)) => tracing::warn!(
-                    error = %redact(&error.to_string()), "Agent decision model unavailable"
-                ),
-                Err(_) => tracing::warn!("Agent decision model timed out"),
+            } else {
+                let (messages, schema) = decision_request(prompt, &sent, recent);
+                let result = tokio::time::timeout(
+                    Duration::from_millis(settings.timeout_ms),
+                    router.score_agent_candidates(
+                        settings,
+                        &messages,
+                        &schema,
+                        local_only,
+                        record_usage,
+                    ),
+                )
+                .await;
+                match result {
+                    Ok(Ok((raw, model))) => {
+                        decision.decision_model_used = Some(bounded(&model, 160));
+                        if let Some(output) = validate(&raw, &sent) {
+                            decision.rank(&sent, settings, output, recent, false);
+                        } else {
+                            tracing::warn!("Decision model returned invalid routing scores");
+                            decision.reason =
+                                "Decision model returned invalid routing scores".into();
+                        }
+                        return decision;
+                    }
+                    Ok(Err(error)) => tracing::warn!(
+                        error = %redact(&error.to_string()), "Agent decision model unavailable"
+                    ),
+                    Err(_) => tracing::warn!("Agent decision model timed out"),
+                }
             }
         }
         decision.reason = "Decision model unavailable".into();
@@ -2239,5 +2624,137 @@ mod tests {
         assert!(retry_body.get("temperature").is_none());
         assert!(retry_body.get("max_tokens").is_none());
         assert!(retry_body.get("max_completion_tokens").is_none());
+    }
+
+    #[tokio::test]
+    async fn gemini_decision_model_routes_via_decisions_api_and_logs_usage() {
+        let server = MockServer::start().await;
+        let (_dir, runtime) = realistic_catalog_fixture(&server);
+        let paths = runtime.paths().clone();
+        let mut cfg = Config::load(paths.clone()).unwrap();
+        cfg.config.providers.insert(
+            "gemini".into(),
+            crate::config::ProviderConfig {
+                base_url: Some(server.uri()),
+                enabled: Some(true),
+                ..Default::default()
+            },
+        );
+        cfg.config.chat.auto_routing.decision_provider = Some("gemini".into());
+        cfg.config.chat.auto_routing.decision_model = Some("gemini/gemini-decision-2".into());
+        std::fs::write(
+            paths.config_file(),
+            serde_json::to_string_pretty(&cfg.config).unwrap(),
+        )
+        .unwrap();
+        let mut auth = crate::config::AuthStore::load(&paths.auth_file()).unwrap();
+        auth.set_api_key("gemini", "AIzaTestDecisionKey12345");
+        auth.save(&paths.auth_file()).unwrap();
+        runtime.refresh();
+
+        Mock::given(method("POST"))
+            .and(path("/decisions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "answers": {
+                    "user_intent": { "type": "choice", "choice": "generate_visual_asset" },
+                    "general_chat": { "type": "noul", "noul": 0.08 },
+                    "agent_0": { "type": "noul", "noul": 0.94 },
+                    "agent_1": { "type": "noul", "noul": 0.12 },
+                    "agent_2": { "type": "noul", "noul": 0.05 }
+                },
+                "usage": { "prompt_tokens": 120, "output_tokens": 0 }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let decision = runtime
+            .decide_agent_route(
+                "ช่วยสร้างรูป pixel art style เป็น omen ใน valorant หน่อย",
+                None,
+                true,
+                false,
+                &Config::load(paths).unwrap(),
+                (true, &[]),
+            )
+            .await;
+        assert_eq!(decision.source, RoutingSource::DecisionModel);
+        assert_eq!(
+            decision.decision_model_used.as_deref(),
+            Some("gemini/gemini-decision-2")
+        );
+        assert!(decision.selected_agent_id.is_some());
+        let usage = runtime.db.lock().unwrap().recent_usage(5).unwrap();
+        assert!(usage.iter().any(|u| {
+            u.model == "gemini/gemini-decision-2"
+                && u.kind == "routing"
+                && u.input_tokens == 120
+                && u.output_tokens == 0
+        }));
+        let reqs = server.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+        assert!(body["questions"]["user_intent"]["criteria"].is_object());
+    }
+
+    #[tokio::test]
+    async fn openai_gpt_6_luna_routes_via_decisions_api_and_logs_usage() {
+        let server = MockServer::start().await;
+        let (_dir, runtime) = realistic_catalog_fixture(&server);
+        let paths = runtime.paths().clone();
+        let mut cfg = Config::load(paths.clone()).unwrap();
+        cfg.config.chat.auto_routing.decision_provider = Some("openai".into());
+        cfg.config.chat.auto_routing.decision_model = Some("openai/gpt-6-luna".into());
+        std::fs::write(
+            paths.config_file(),
+            serde_json::to_string_pretty(&cfg.config).unwrap(),
+        )
+        .unwrap();
+        runtime.refresh();
+
+        Mock::given(method("POST"))
+            .and(path("/decisions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": "gpt-6-luna",
+                "answers": [
+                    { "type": "choice", "name": "user_intent", "selected": "generate_visual_asset" },
+                    { "type": "predicate", "name": "general_chat", "probability": 0.05 },
+                    { "type": "predicate", "name": "agent_0", "probability": 0.96 },
+                    { "type": "predicate", "name": "agent_1", "probability": 0.08 },
+                    { "type": "predicate", "name": "agent_2", "probability": 0.04 }
+                ],
+                "usage": { "input_tokens": 95, "output_tokens": 0, "total_tokens": 95 }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let decision = runtime
+            .decide_agent_route(
+                "ช่วยสร้างรูป pixel art style เป็น omen ใน valorant หน่อย",
+                None,
+                true,
+                false,
+                &Config::load(paths).unwrap(),
+                (true, &[]),
+            )
+            .await;
+        assert_eq!(decision.source, RoutingSource::DecisionModel);
+        assert_eq!(
+            decision.decision_model_used.as_deref(),
+            Some("openai/gpt-6-luna")
+        );
+        assert!(decision.selected_agent_id.is_some());
+        let usage = runtime.db.lock().unwrap().recent_usage(5).unwrap();
+        assert!(usage.iter().any(|u| {
+            u.model == "openai/gpt-6-luna"
+                && u.kind == "routing"
+                && u.input_tokens == 95
+                && u.output_tokens == 0
+        }));
+        let reqs = server.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+        assert!(body["questions"].is_array());
+        assert_eq!(body["questions"][0]["type"], "choice");
+        assert_eq!(body["questions"][1]["type"], "predicate");
     }
 }
