@@ -17,7 +17,6 @@ pub const DEFAULT_OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434";
 pub const DEFAULT_OLLAMA_EMBEDDING_MODEL: &str = "nomic-embed-text";
 pub const DEFAULT_OPENAI_EMBEDDING_MODEL: &str = "text-embedding-3-small";
 pub const DEFAULT_GEMINI_EMBEDDING_MODEL: &str = "text-embedding-004";
-pub const DEFAULT_LOCAL_INFERENCE_MODEL: &str = "ollama/llama3.2";
 pub const DEFAULT_IMAGE_MODEL: &str = "openai/gpt-image-2.5-sunburst";
 pub const DEFAULT_RETIRED_OPENAI_IMAGE_MODEL: &str = "openai/gpt-image-1";
 pub const DEFAULT_ERROR_BODY_LIMIT: usize = 500;
@@ -368,13 +367,9 @@ impl NexusConfig {
     }
 
     /// Effective default image generation model, preferring an explicit `routing.imageGen` override.
-    pub fn effective_image_gen(&self) -> &str {
-        let routing_img = self.routing.image_gen.trim();
-        if !routing_img.is_empty() && routing_img != DEFAULT_IMAGE_MODEL {
-            routing_img
-        } else {
-            &self.models.image_gen
-        }
+    pub fn effective_image_gen(&self) -> Option<&str> {
+        configured_model(&self.routing.image_gen)
+            .or_else(|| configured_model(&self.models.image_gen))
     }
 
     /// Resolves per-adapter configuration preferring `orchestrator.adapters.<id>`
@@ -392,7 +387,7 @@ impl NexusConfig {
 pub struct ProviderConfig {
     /// User-managed model IDs for this provider.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub models: Vec<String>,
+    pub models: Vec<ProviderModelEntry>,
     /// API key. Prefer `{env:VAR_NAME}` or `auth.json` over a literal value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
@@ -425,64 +420,143 @@ impl fmt::Debug for ProviderConfig {
     }
 }
 
-/// Model per routing tier, as `provider/model`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
-pub struct ModelTiers {
-    pub triage: String,
-    pub primary: String,
-    pub planning: String,
-    pub multimodal: String,
-    pub image_gen: String,
-    pub fallback: String,
-    /// Image model used when `imageGen` fails with 429/5xx.
-    pub image_fallback: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelCapability {
+    Text,
+    Image,
+    Embedding,
 }
 
-impl Default for ModelTiers {
-    fn default() -> Self {
-        Self {
-            triage: "openai/gpt-6-luna".into(),
-            primary: "openai/gpt-6.1-terra".into(),
-            planning: "openai/gpt-6.2-sol".into(),
-            multimodal: "gemini/gemini-2.5-flash-lite".into(),
-            image_gen: DEFAULT_IMAGE_MODEL.into(),
-            fallback: "gemini/gemini-3.8-flash".into(),
-            image_fallback: "gemini/gemini-2.5-flash-image".into(),
-        }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogModel {
+    pub id: String,
+    #[serde(default)]
+    pub capabilities: Option<Vec<ModelCapability>>,
+}
+
+impl CatalogModel {
+    pub fn effective_capabilities(&self) -> Vec<ModelCapability> {
+        self.capabilities.clone().unwrap_or_else(|| {
+            let id = self.id.to_ascii_lowercase();
+            vec![if id.contains("embed") {
+                ModelCapability::Embedding
+            } else if id.contains("image") || id.contains("imagen") {
+                ModelCapability::Image
+            } else {
+                ModelCapability::Text
+            }]
+        })
     }
 }
 
-fn default_local_inference() -> String {
-    DEFAULT_LOCAL_INFERENCE_MODEL.into()
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ProviderModelEntry {
+    Id(String),
+    Tagged(CatalogModel),
+}
+
+impl From<&str> for ProviderModelEntry {
+    fn from(id: &str) -> Self {
+        Self::Id(id.into())
+    }
+}
+
+pub fn normalize_catalog(
+    provider: &str,
+    entries: impl IntoIterator<Item = ProviderModelEntry>,
+) -> Result<Vec<CatalogModel>, &'static str> {
+    let prefix = format!("{provider}/");
+    let mut models: Vec<CatalogModel> = Vec::new();
+    let mut indexes = HashMap::new();
+    for entry in entries {
+        let mut model = match entry {
+            ProviderModelEntry::Id(id) => CatalogModel {
+                id,
+                capabilities: None,
+            },
+            ProviderModelEntry::Tagged(model) => model,
+        };
+        let trimmed = model.id.trim();
+        let id = trimmed.trim_start_matches(&prefix);
+        if id.is_empty()
+            || model.id.chars().any(char::is_control)
+            || id.chars().any(char::is_whitespace)
+            || crate::redact::redact(id) != id
+        {
+            return Err("Invalid model ID");
+        }
+        model.id = id.into();
+        let index: usize = *indexes.entry(model.id.clone()).or_insert(models.len());
+        if let Some(existing) = models.get_mut(index) {
+            if let Some(capabilities) = model.capabilities {
+                let tags = existing.capabilities.get_or_insert_with(Vec::new);
+                for tag in capabilities {
+                    if !tags.contains(&tag) {
+                        tags.push(tag);
+                    }
+                }
+            }
+        } else {
+            if let Some(tags) = &mut model.capabilities {
+                let mut unique = Vec::new();
+                for tag in tags.drain(..) {
+                    if !unique.contains(&tag) {
+                        unique.push(tag);
+                    }
+                }
+                *tags = unique;
+            }
+            models.push(model);
+        }
+    }
+    Ok(models)
+}
+
+pub fn configured_model(model: &Option<String>) -> Option<&str> {
+    model.as_deref().map(str::trim).filter(|id| !id.is_empty())
+}
+
+pub fn validate_model_slot(value: &str) -> Result<Option<String>, &'static str> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if !value
+        .split_once('/')
+        .is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty())
+        || value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+        || crate::redact::redact(value) != value
+    {
+        return Err("Enter a model ID in provider/model format");
+    }
+    Ok(Some(value.to_owned()))
+}
+
+/// Model per routing tier, as `provider/model`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct ModelTiers {
+    pub triage: Option<String>,
+    pub primary: Option<String>,
+    pub planning: Option<String>,
+    pub multimodal: Option<String>,
+    pub image_gen: Option<String>,
+    pub fallback: Option<String>,
+    pub image_fallback: Option<String>,
 }
 
 /// Model alias mappings and routing overrides.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct RoutingConfig {
-    /// Model ID aliases mapped from `raw` → `target` (`provider/model`).
     pub model_aliases: HashMap<String, String>,
-    /// Default image generation model override (`provider/model`).
-    pub image_gen: String,
-    /// Default local inference model (`ollama/<model>`).
-    #[serde(default = "default_local_inference")]
-    pub local_inference: String,
-}
-
-impl Default for RoutingConfig {
-    fn default() -> Self {
-        let mut model_aliases = HashMap::new();
-        model_aliases.insert(
-            DEFAULT_RETIRED_OPENAI_IMAGE_MODEL.into(),
-            DEFAULT_IMAGE_MODEL.into(),
-        );
-        Self {
-            model_aliases,
-            image_gen: DEFAULT_IMAGE_MODEL.into(),
-            local_inference: default_local_inference(),
-        }
-    }
+    pub image_gen: Option<String>,
+    pub local_inference: Option<String>,
 }
 
 /// Model privacy & local-only inference policy flags.
@@ -1581,6 +1655,64 @@ impl fmt::Debug for AuthEntry {
                 .debug_struct("Api")
                 .field("key", &mask_secret(key))
                 .finish(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+
+    #[test]
+    fn fresh_catalogs_and_routing_slots_are_unset() {
+        let config = NexusConfig::default();
+        assert!(
+            config
+                .providers
+                .values()
+                .all(|provider| provider.models.is_empty())
+        );
+        assert_eq!(config.models, ModelTiers::default());
+        assert_eq!(config.routing, RoutingConfig::default());
+        assert_eq!(config.effective_image_gen(), None);
+        assert_eq!(config.chat.auto_routing.decision_model, None);
+    }
+
+    #[test]
+    fn catalog_accepts_legacy_strings_and_tagged_entries() {
+        let config: NexusConfig = serde_json::from_str(
+            r#"{
+            "providers": {"openai": {"models": [
+                "byo-chat", "byo-embed", "next-imagen",
+                {"id": "byo-chat", "capabilities": ["image", "text"]},
+                {"id": "untagged", "capabilities": []}
+            ]}},
+            "models": {"primary": "openai/byo-chat", "planning": null},
+            "routing": {"localInference": "ollama/custom"}
+        }"#,
+        )
+        .unwrap();
+        let models =
+            normalize_catalog("openai", config.providers["openai"].models.clone()).unwrap();
+        assert_eq!(models.len(), 4);
+        assert_eq!(
+            models[0].effective_capabilities(),
+            [ModelCapability::Image, ModelCapability::Text]
+        );
+        assert_eq!(
+            models[1].effective_capabilities(),
+            [ModelCapability::Embedding]
+        );
+        assert_eq!(models[2].effective_capabilities(), [ModelCapability::Image]);
+        assert!(models[3].effective_capabilities().is_empty());
+        assert_eq!(config.models.primary.as_deref(), Some("openai/byo-chat"));
+        assert_eq!(config.models.planning, None);
+        assert_eq!(
+            config.routing.local_inference.as_deref(),
+            Some("ollama/custom")
+        );
+        for invalid in ["", "openai/", "\tb", "a b", "x\u{2003}y"] {
+            assert!(normalize_catalog("openai", [invalid.into()]).is_err());
         }
     }
 }

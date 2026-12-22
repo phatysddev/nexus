@@ -159,7 +159,9 @@ impl AgentSummary {
             .map(|m| resolve_model_id(config, m).to_string())
             .or_else(|| {
                 (a.archetype() == AgentArchetype::Generative)
-                    .then(|| resolve_model_id(config, config.effective_image_gen()).to_string())
+                    .then(|| config.effective_image_gen())
+                    .flatten()
+                    .map(|id| resolve_model_id(config, id).to_string())
             });
 
         Self {

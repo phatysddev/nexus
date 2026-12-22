@@ -64,11 +64,11 @@ export function ChatMenuPopoverView({
   } = model;
 
   const autoModel = localOnlyActive
-    ? routing?.localInference ?? "ollama/llama3.2"
-    : models?.primary ?? "primary";
+    ? routing?.localInference
+    : models?.primary;
   const resolvedModel = activeAgent
     ? headerImageModel ?? activeAgent.model ?? autoModel
-    : selectedModel || autoModel;
+    : selectedModel || (autoModel && modelChoices.includes(autoModel) ? autoModel : "Auto");
 
   const agentOptions: SelectOption[] = [
     {
@@ -90,7 +90,8 @@ export function ChatMenuPopoverView({
     {
       value: "",
       label: "Auto",
-      description: autoModel,
+      description: autoModel && modelChoices.includes(autoModel) ? autoModel :
+        modelChoices.length ? "Uses the configured default" : "No models configured",
       badge: localOnlyActive ? "local" : "auto",
       icon: <Cpu className="h-3.5 w-3.5 text-mint" strokeWidth={1.75} />,
     },
@@ -250,7 +251,7 @@ export function ChatMenuPopoverView({
           >
             {activeAgent?.name ?? "Default / Auto"}
           </div>
-          <div className="mt-0.5 truncate font-mono text-[10.5px] text-muted" title={resolvedModel}>
+          <div className="mt-0.5 truncate font-mono text-[10.5px] text-muted" title={resolvedModel ?? undefined}>
             {resolvedModel}
           </div>
         </div>

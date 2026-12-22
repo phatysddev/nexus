@@ -29,10 +29,17 @@ impl EventEmitter for NoopEvents {
 
 fn write_mock_openai_config(root: &Path, base_url: &str) {
     let config_json = json!({
+        "models": {
+            "primary": "openai/gpt-6.1-terra",
+            "triage": "openai/gpt-6-luna",
+            "planning": "openai/gpt-6.2-sol",
+            "imageGen": "openai/gpt-image-2.5-sunburst"
+        },
         "providers": {
             "openai": {
                 "apiKey": "sk-test-openai-key-12345678",
-                "baseUrl": base_url
+                "baseUrl": base_url,
+                "models": ["gpt-6.1-terra", "gpt-6-luna", "gpt-6.2-sol", "gpt-image-2.5-sunburst"]
             },
             "gemini": {
                 "apiKey": "AIzaSyTestGeminiKey12345678",

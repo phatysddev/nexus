@@ -102,6 +102,7 @@ import type {
   UpdateCheckResult,
   UpdateConfig,
   UpdateProgressEvent,
+  CatalogModel,
   UpdatePrivacyRoutingInput,
 } from "../types/settings";
 import type {
@@ -189,7 +190,7 @@ interface Commands {
   get_providers_status: Command<ProvidersStatus>;
   test_provider_connection: Command<ProviderTestResult, { provider: string }>;
   list_ollama_models: Command<OllamaModelsResult>;
-  list_provider_models: Command<string[], { provider: string; refresh: boolean }>;
+  list_provider_models: Command<CatalogModel[], { provider: string; refresh: boolean }>;
   clear_provider_api_key: Command<ProvidersStatus, { provider: string }>;
   update_privacy_routing_flags: Command<ProvidersStatus, { input: UpdatePrivacyRoutingInput }>;
   configure_provider: Command<ProvidersStatus, { input: ConfigureProviderInput }>;
@@ -498,7 +499,7 @@ export async function testProviderConnection(
   return invoke("test_provider_connection", { provider });
 }
 
-export async function listProviderModels(provider: string, refresh: boolean): Promise<string[]> {
+export async function listProviderModels(provider: string, refresh: boolean): Promise<CatalogModel[]> {
   return invoke("list_provider_models", { provider, refresh });
 }
 

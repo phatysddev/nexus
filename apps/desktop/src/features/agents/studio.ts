@@ -1,3 +1,4 @@
+import { catalogModels, groupedModelOptions } from "../../lib/modelCatalog";
 import type { AgentArchetype, AgentDraftSuggestion, AgentSummary, SaveAgentInput } from "../../types/agent";
 import type { McpServerSummary, ProvidersStatus } from "../../types";
 import { formatAgentDisplayName } from "../chat/chat";
@@ -128,16 +129,12 @@ export function applySuggestion(form: StudioForm, draft: AgentDraftSuggestion, n
   };
 }
 
-export function catalogOptions(status: ProvidersStatus | null, images: boolean, selected?: string | null) {
-  const configured = status?.providers.flatMap((provider) => !provider.enabled ? [] :
-    provider.models.map((model) => model.startsWith(provider.id + "/") ? model : `${provider.id}/${model}`)) ?? [];
-  const isImage = (model: string) => /gpt-image|imagen|(?:^|[-/])image(?:[-:]|$)/i.test(model);
-  const defaults = images
-    ? [status?.routing.imageGen, status?.models.imageGen, status?.models.imageFallback]
-    : [status?.models.primary, status?.models.triage, status?.models.fallback, status?.routing.localInference];
-  const values = [...new Set([selected, ...defaults, ...configured.filter((value) => isImage(value) === images)])];
-  return [{ value: "", label: images ? "Default image model" : "Auto / Primary" },
-    ...values.flatMap((value) => value ? [{ value, label: value }] : [])];
+export function catalogOptions(status: ProvidersStatus | null, images: boolean) {
+  const catalog = catalogModels(status?.providers ?? []);
+  return [
+    { value: "", label: catalog.length ? (images ? "Default image model" : "Auto / Primary") : "No models configured" },
+    ...groupedModelOptions(catalog, images ? "image" : "text"),
+  ];
 }
 
 export const defaultVariants = { count: 4, fidelity: "balanced", preserve_palette: true, aspect_ratio: "1:1" } as const;

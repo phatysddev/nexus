@@ -358,15 +358,15 @@ You are **Pixel Gen Style**, a pixel-art prompt engineer for a game studio.
     #[test]
     fn config_model_ids_resolve_for_explicit_generative_agent() {
         let mut cfg = NexusConfig::default();
-        cfg.routing.image_gen = "openai/gpt-image-2.6-sunburst".into();
-        cfg.models.primary = "openai/gpt-6.2-sol".into();
+        cfg.routing.image_gen = Some("openai/gpt-image-2.6-sunburst".into());
+        cfg.models.primary = Some("openai/gpt-6.2-sol".into());
 
         assert_eq!(
-            resolve_model_id(&cfg, cfg.effective_image_gen()),
+            resolve_model_id(&cfg, cfg.effective_image_gen().unwrap()),
             "openai/gpt-image-2.6-sunburst"
         );
         assert_eq!(
-            resolve_model_id(&cfg, &cfg.models.primary),
+            resolve_model_id(&cfg, cfg.models.primary.as_deref().unwrap()),
             "openai/gpt-6.2-sol"
         );
     }

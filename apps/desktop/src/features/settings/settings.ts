@@ -7,14 +7,14 @@ export interface SettingsLayoutProps {
   coreVersion?: string | null;
   budget: BudgetStatus[];
   providersStatus: ProvidersStatus | null;
-  onRefreshTelemetry: () => Promise<void>;
+  onRefreshTelemetry: (savedProviders?: ProvidersStatus) => Promise<void>;
   preferences?: PreferencesConfig;
   onPreferencesUpdated?: (next: PreferencesConfig) => void;
 }
 
 export const PROVIDER_DISPLAY: Record<string, string> = {
   openai: "OpenAI",
-  gemini: "Google Gemini AI Studio",
+  gemini: "Google Gemini",
   anthropic: "Anthropic",
   ollama: "Ollama (Local)",
 };

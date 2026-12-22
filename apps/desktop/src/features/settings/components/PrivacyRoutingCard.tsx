@@ -86,7 +86,7 @@ export function PrivacyRoutingCard({ model }: { model: SettingsModel }) {
             Enforced Local-Only Policy is active. All chat and native agent
             requests route exclusively to{" "}
             <code className="font-mono text-mint">
-              {providersStatus?.routing?.localInference ?? "ollama/llama3.2"}
+              {providersStatus?.routing?.localInference ?? "an Ollama model selected in Default Models"}
             </code>{" "}
             and fail closed if Ollama is unreachable.
           </span>

@@ -1,3 +1,4 @@
+import type { ProviderStatus } from "../../types/settings";
 import {
   type AgentSummary,
   type ApprovalRecord,
@@ -102,6 +103,7 @@ export function formatAgentDisplayName(slug: string): string {
 
 export interface ChatViewProps {
   agents: AgentSummary[];
+  providers: ProviderStatus[];
   models: ModelTiers | null;
   routing?: RoutingConfig | null;
   privacy?: PrivacyConfig | null;

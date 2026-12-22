@@ -471,6 +471,11 @@ fn validate(raw: &str, agents: &[&Agent]) -> Option<DecisionModelOutput> {
     Some(output)
 }
 
+fn has_decision_model(settings: &AutoRoutingConfig, config: &crate::config::NexusConfig) -> bool {
+    crate::config::configured_model(&settings.decision_model).is_some()
+        || crate::config::configured_model(&config.models.triage).is_some()
+}
+
 impl NexusRuntime {
     pub fn auto_routing_settings(&self) -> Result<AutoRoutingConfig, crate::NexusError> {
         Ok(Config::load(self.paths().clone())?.config.chat.auto_routing)
@@ -478,8 +483,19 @@ impl NexusRuntime {
 
     pub fn update_auto_routing_settings(
         &self,
-        input: AutoRoutingConfig,
+        mut input: AutoRoutingConfig,
     ) -> Result<AutoRoutingConfig, crate::NexusError> {
+        if let Some(raw) = &input.decision_model {
+            let qualified = if let Some(provider) = input.decision_provider.as_deref()
+                && !raw.trim().is_empty()
+                && !raw.contains('/')
+            {
+                format!("{provider}/{}", raw.trim())
+            } else {
+                raw.clone()
+            };
+            input.decision_model = crate::config::validate_model_slot(&qualified)?;
+        }
         let updated =
             crate::config::update_auto_routing_in_file(&self.paths().config_file(), &input)?;
         Ok(updated.chat.auto_routing)
@@ -584,7 +600,7 @@ impl NexusRuntime {
             );
             return Ok(decision);
         }
-        if mentioned || prompt.trim().is_empty() {
+        if mentioned || prompt.trim().is_empty() || !has_decision_model(settings, &cfg.config) {
             return Ok(decision);
         }
         let (messages, schema) = decision_request(prompt, &agents, &[]);
@@ -685,6 +701,7 @@ impl NexusRuntime {
                     .iter()
                     .any(|item| item.is_active_selection || item.agent_id == agent.name)
                 && !local_only
+                && has_decision_model(settings, &cfg.config)
                 && let Ok(router) = Router::from_config(cfg, self.db.clone())
             {
                 let (messages, schema) = decision_request(prompt, &[agent], recent);
@@ -789,27 +806,35 @@ impl NexusRuntime {
         if local_only && settings.local_fallback_mode == LocalRoutingFallback::GeneralOnly {
             return decision;
         }
-        let (messages, schema) = decision_request(prompt, &sent, recent);
-        let result = tokio::time::timeout(
-            Duration::from_millis(settings.timeout_ms),
-            router.score_agent_candidates(settings, &messages, &schema, local_only, record_usage),
-        )
-        .await;
-        match result {
-            Ok(Ok((raw, model))) => {
-                decision.decision_model_used = Some(bounded(&model, 160));
-                if let Some(output) = validate(&raw, &sent) {
-                    decision.rank(&sent, settings, output, recent, false);
-                } else {
-                    tracing::warn!("Decision model returned invalid routing scores");
-                    decision.reason = "Decision model returned invalid routing scores".into();
+        if has_decision_model(settings, &cfg.config) {
+            let (messages, schema) = decision_request(prompt, &sent, recent);
+            let result = tokio::time::timeout(
+                Duration::from_millis(settings.timeout_ms),
+                router.score_agent_candidates(
+                    settings,
+                    &messages,
+                    &schema,
+                    local_only,
+                    record_usage,
+                ),
+            )
+            .await;
+            match result {
+                Ok(Ok((raw, model))) => {
+                    decision.decision_model_used = Some(bounded(&model, 160));
+                    if let Some(output) = validate(&raw, &sent) {
+                        decision.rank(&sent, settings, output, recent, false);
+                    } else {
+                        tracing::warn!("Decision model returned invalid routing scores");
+                        decision.reason = "Decision model returned invalid routing scores".into();
+                    }
+                    return decision;
                 }
-                return decision;
+                Ok(Err(error)) => tracing::warn!(
+                    error = %redact(&error.to_string()), "Agent decision model unavailable"
+                ),
+                Err(_) => tracing::warn!("Agent decision model timed out"),
             }
-            Ok(Err(error)) => {
-                tracing::warn!(error = %redact(&error.to_string()), "Agent decision model unavailable")
-            }
-            Err(_) => tracing::warn!("Agent decision model timed out"),
         }
         decision.reason = "Decision model unavailable".into();
         if local_only && settings.local_fallback_mode == LocalRoutingFallback::VectorThreshold {
@@ -889,7 +914,7 @@ mod tests {
     ) {
         let cfg = json!({
             "privacy": {"localOnlyRequests": local},
-            "models": {"triage": "openai/mock-decision", "primary": "openai/mock-chat"},
+            "models": {"triage": "openai/mock-decision", "primary": "openai/mock-chat", "imageGen": "openai/mock-image"},
             "providers": {
                 "openai": {"baseUrl": server.uri(), "apiKey": "test-credential"},
                 "ollama": {"enabled": ollama, "baseUrl": server.uri()}

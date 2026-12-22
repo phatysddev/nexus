@@ -1,9 +1,9 @@
+import { catalogModels } from "../../../lib/modelCatalog";
 import { useEffect, useRef, useState } from "react";
 import { useToast } from "../../../app/ToastProvider";
 import {
   getBuiltinToolsSettings,
   isTauriRuntime,
-  listOllamaModels,
   updateBuiltinToolsSettings,
 } from "../api";
 import { type ChatViewProps, newId } from "../chat";
@@ -13,6 +13,7 @@ import { useArtifacts } from "./useArtifacts";
 export function useChat({
   agents,
   models,
+  providers,
   routing,
   privacy,
   enterToSend = true,
@@ -59,7 +60,6 @@ export function useChat({
     handleGenerateMoreVariants,
   } = session;
 
-  const [ollamaModelIds, setOllamaModelIds] = useState<string[]>([]);
   const [builtinToolsEnabled, setBuiltinToolsEnabled] = useState(true);
   const [builtinToolsSaving, setBuiltinToolsSaving] = useState(false);
   const toast = useToast();
@@ -116,43 +116,14 @@ export function useChat({
     });
   }, [messages.length, activity]);
 
-  useEffect(() => {
-    if (!inTauri) return;
-    void listOllamaModels()
-      .then((res) => setOllamaModelIds(res.models.map((m) => m.modelId)))
-      .catch(() => {});
-  }, [inTauri]);
+  const modelChoices = catalogModels(providers, localOnlyActive ? "ollama" : undefined)
+    .filter((entry) => entry.capabilities.includes("text"))
+    .map((entry) => entry.value);
+  const catalogSelection = modelChoices.includes(selectedModel) ? selectedModel : "";
 
   useEffect(() => {
-    if (localOnlyActive && selectedModel && !selectedModel.startsWith("ollama/")) {
-      setSelectedModel("");
-    }
-  }, [localOnlyActive, selectedModel, setSelectedModel]);
-
-  const localChoices = Array.from(
-    new Set(
-      [routing?.localInference, ...ollamaModelIds, "ollama/llama3.2"].filter(
-        (m): m is string => Boolean(m && m.startsWith("ollama/")),
-      ),
-    ),
-  );
-
-  const modelChoices = localOnlyActive
-    ? localChoices
-    : Array.from(
-        new Set(
-          [
-            models?.primary,
-            models?.triage,
-            models?.planning,
-            models?.multimodal,
-            models?.fallback,
-            "anthropic/claude-sonnet-4-20250514",
-            "anthropic/claude-3-5-haiku-latest",
-            ...localChoices,
-          ].filter((m): m is string => Boolean(m)),
-        ),
-      );
+    if (selectedModel && !catalogSelection) setSelectedModel("");
+  }, [catalogSelection, selectedModel, setSelectedModel]);
 
   async function handleAttachFiles(fileList: FileList | File[]) {
     const generation = attachmentGeneration.current;
@@ -224,7 +195,7 @@ export function useChat({
     onOpenApprovals, onOpenTasks, messages, setDraft, draft,
     attachedImages, handleAttachFiles, handleRemoveAttachment,
     handleUseImageAsReference, applyApproval, activeArtifactId, selectActiveArtifact, handleGenerateMoreVariants, handleExportArtifact,
-    selectedModel, setSelectedModel, sending, setError,
+    selectedModel: catalogSelection, setSelectedModel, sending, setError,
     error, copiedId, messageScrollRef, activeAgent, enabledAgents, headerImageModel,
     modelChoices, submitPrompt, handleKeyDown, autoRoute, setAutoRoute,
     activity, clearActivity, projects, agents,

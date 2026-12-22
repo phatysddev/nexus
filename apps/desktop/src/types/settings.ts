@@ -12,19 +12,19 @@ export interface BudgetStatus {
 }
 
 export interface ModelTiers {
-  triage: string;
-  primary: string;
-  planning: string;
-  multimodal: string;
-  imageGen: string;
-  fallback: string;
-  imageFallback: string;
+  triage: string | null;
+  primary: string | null;
+  planning: string | null;
+  multimodal: string | null;
+  imageGen: string | null;
+  fallback: string | null;
+  imageFallback: string | null;
 }
 
 export interface RoutingConfig {
   modelAliases: Record<string, string>;
-  imageGen: string;
-  localInference: string;
+  imageGen: string | null;
+  localInference: string | null;
 }
 
 export interface PrivacyConfig {
@@ -37,6 +37,13 @@ export type ProviderConnectionStatus =
   | "available"
   | "not_connected";
 
+export type ModelCapability = "text" | "image" | "embedding";
+
+export interface CatalogModel {
+  id: string;
+  capabilities: ModelCapability[];
+}
+
 export interface ProviderStatus {
   id: string;
   label: string;
@@ -48,7 +55,7 @@ export interface ProviderStatus {
   maskedKey: string | null;
   baseUrl: string | null;
   monthlyCapUsd: number | null;
-  models: string[];
+  models: CatalogModel[];
 }
 
 export interface ProvidersStatus {
@@ -63,6 +70,7 @@ export interface ProvidersStatus {
   memory: MemoryConfig;
   budget: BudgetConfig;
   providers: ProviderStatus[];
+  inCatalog: Partial<Record<string, boolean>>;
 }
 
 export interface OllamaModelInfo {
@@ -85,13 +93,13 @@ export interface OllamaModelsResult {
 export interface UpdatePrivacyRoutingInput {
   cloudModelUsage?: boolean;
   localOnlyRequests?: boolean;
-  localInference?: string;
-  planningModel?: string;
-  primaryModel?: string;
-  imageGenModel?: string;
-  triageModel?: string;
-  fallbackModel?: string;
-  imageFallbackModel?: string;
+  localInference?: string | null;
+  planningModel?: string | null;
+  primaryModel?: string | null;
+  imageGenModel?: string | null;
+  triageModel?: string | null;
+  fallbackModel?: string | null;
+  imageFallbackModel?: string | null;
   downgradeThreshold?: number;
   pauseThreshold?: number;
 }
@@ -104,7 +112,7 @@ export interface ConfigureProviderInput {
   monthlyBudgetUsd?: number;
   clearMonthlyBudget?: boolean;
   enabled?: boolean;
-  models?: string[];
+  models?: Array<string | CatalogModel>;
 }
 
 export interface UpdateBudgetGuardInput {

@@ -637,7 +637,8 @@ impl NexusRuntime {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or_else(|| agent.as_ref().and_then(|a| a.meta.image_model.clone()))
-            .unwrap_or_else(|| cfg.config.effective_image_gen().to_string());
+            .or_else(|| cfg.config.effective_image_gen().map(str::to_owned))
+            .ok_or(crate::router::RouterError::MissingModel("Image Generation"))?;
 
         let run_id = authorization.as_ref().map_or_else(
             || format!("var-{}-{:016x}", now_unix(), rand::random::<u64>()),
@@ -1539,6 +1540,7 @@ mod tests {
                     "providers": {{
                         "openai": {{ "apiKey": "sk-test-variant-123456", "baseUrl": "{openai_url}" }}
                     }},
+                    "models": {{ "imageGen": "openai/mock-image" }},
                     "privacy": {{
                         "cloudModelUsage": {},
                         "localOnlyRequests": {}

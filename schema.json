@@ -188,13 +188,13 @@
       "description": "Model assignment per routing tier.",
       "$ref": "#/$defs/ModelTiers",
       "default": {
-        "fallback": "gemini/gemini-3.8-flash",
-        "imageFallback": "gemini/gemini-2.5-flash-image",
-        "imageGen": "openai/gpt-image-2.5-sunburst",
-        "multimodal": "gemini/gemini-2.5-flash-lite",
-        "planning": "openai/gpt-6.2-sol",
-        "primary": "openai/gpt-6.1-terra",
-        "triage": "openai/gpt-6-luna"
+        "fallback": null,
+        "imageFallback": null,
+        "imageGen": null,
+        "multimodal": null,
+        "planning": null,
+        "primary": null,
+        "triage": null
       }
     },
     "notifications": {
@@ -273,11 +273,9 @@
       "description": "Model alias mappings and routing overrides.",
       "$ref": "#/$defs/RoutingConfig",
       "default": {
-        "imageGen": "openai/gpt-image-2.5-sunburst",
-        "localInference": "ollama/llama3.2",
-        "modelAliases": {
-          "openai/gpt-image-1": "openai/gpt-image-2.5-sunburst"
-        }
+        "imageGen": null,
+        "localInference": null,
+        "modelAliases": {}
       }
     },
     "runtime": {
@@ -502,6 +500,28 @@
         "warn",
         "downgrade_triage",
         "block_cloud"
+      ]
+    },
+    "CatalogModel": {
+      "type": "object",
+      "properties": {
+        "capabilities": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "default": null,
+          "items": {
+            "$ref": "#/$defs/ModelCapability"
+          }
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id"
       ]
     },
     "ChatConfig": {
@@ -848,38 +868,66 @@
       },
       "additionalProperties": false
     },
+    "ModelCapability": {
+      "type": "string",
+      "enum": [
+        "text",
+        "image",
+        "embedding"
+      ]
+    },
     "ModelTiers": {
       "description": "Model per routing tier, as `provider/model`.",
       "type": "object",
       "properties": {
         "fallback": {
-          "type": "string",
-          "default": "gemini/gemini-3.8-flash"
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "imageFallback": {
-          "description": "Image model used when `imageGen` fails with 429/5xx.",
-          "type": "string",
-          "default": "gemini/gemini-2.5-flash-image"
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "imageGen": {
-          "type": "string",
-          "default": "openai/gpt-image-2.5-sunburst"
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "multimodal": {
-          "type": "string",
-          "default": "gemini/gemini-2.5-flash-lite"
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "planning": {
-          "type": "string",
-          "default": "openai/gpt-6.2-sol"
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "primary": {
-          "type": "string",
-          "default": "openai/gpt-6.1-terra"
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "triage": {
-          "type": "string",
-          "default": "openai/gpt-6-luna"
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "additionalProperties": false
@@ -1043,7 +1091,7 @@
           "description": "User-managed model IDs for this provider.",
           "type": "array",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/ProviderModelEntry"
           }
         },
         "monthlyBudgetUsd": {
@@ -1056,6 +1104,16 @@
         }
       },
       "additionalProperties": false
+    },
+    "ProviderModelEntry": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/CatalogModel"
+        }
+      ]
     },
     "QuietHoursConfig": {
       "description": "Quiet Hours schedule for suppressing non-urgent OS notifications.",
@@ -1132,24 +1190,25 @@
       "type": "object",
       "properties": {
         "imageGen": {
-          "description": "Default image generation model override (`provider/model`).",
-          "type": "string",
-          "default": "openai/gpt-image-2.5-sunburst"
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "localInference": {
-          "description": "Default local inference model (`ollama/<model>`).",
-          "type": "string",
-          "default": "ollama/llama3.2"
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "modelAliases": {
-          "description": "Model ID aliases mapped from `raw` → `target` (`provider/model`).",
           "type": "object",
           "additionalProperties": {
             "type": "string"
           },
-          "default": {
-            "openai/gpt-image-1": "openai/gpt-image-2.5-sunburst"
-          }
+          "default": {}
         }
       },
       "additionalProperties": false

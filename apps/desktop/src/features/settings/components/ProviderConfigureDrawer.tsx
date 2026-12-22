@@ -1,16 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import { ShieldCheck, X } from "lucide-react";
 import { Button, Checkbox, ToggleSwitch } from "../../../components/ui";
-import { formatUsd } from "../../../lib/format";
-import { redactSecrets } from "../../../lib/redact";
-import { listProviderModels } from "../api";
+import { ProviderBudgetFields } from "./ProviderBudgetFields";
+import type { CatalogModel } from "../../../types/settings";
+import { ModelCatalogEditor } from "./ModelCatalogEditor";
 import { type SettingsModel } from "../hooks/useSettings";
 
-const BUDGET_PRESETS = [10, 25, 50, 100] as const;
-
 export function ProviderConfigureDrawer({ model }: { model: SettingsModel }) {
+  const provider = model.configuringProvider;
+  return provider && <ProviderDrawer key={provider.id} model={model} />;
+}
+
+function ProviderDrawer({ model }: { model: SettingsModel }) {
   const {
     configuringProvider,
+    catalogSeed,
+    providersStatus,
     setConfiguringProvider,
     focusBudgetOnOpen,
     setFocusBudgetOnOpen,
@@ -26,11 +31,10 @@ export function ProviderConfigureDrawer({ model }: { model: SettingsModel }) {
 
   const budgetInputRef = useRef<HTMLInputElement>(null);
   const [apiKey, setApiKey] = useState("");
-  const [syncError, setSyncError] = useState("");
-  const [syncing, setSyncing] = useState(false);
   const [showKey, setShowKey] = useState(false);
-  const [models, setModels] = useState<string[]>([]);
-  const [modelId, setModelId] = useState("");
+  const [models, setModels] = useState<CatalogModel[]>([]);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [clearApiKey, setClearApiKey] = useState(false);
   const [baseUrl, setBaseUrl] = useState("");
   const [hasCap, setHasCap] = useState(false);
@@ -41,9 +45,10 @@ export function ProviderConfigureDrawer({ model }: { model: SettingsModel }) {
     if (!configuringProvider) return;
     setApiKey("");
     setShowKey(false);
-    setSyncError("");
-    setModels(configuringProvider.models);
-    setModelId("");
+    setModels(catalogSeed && !configuringProvider.models.some(({ id }) => id === catalogSeed.id)
+      ? [...configuringProvider.models, catalogSeed]
+      : configuringProvider.models);
+    setConfirmDiscard(false);
     setClearApiKey(false);
     setBaseUrl(configuringProvider.baseUrl ?? "");
     const existingCap = configuringProvider.monthlyCapUsd;
@@ -52,28 +57,29 @@ export function ProviderConfigureDrawer({ model }: { model: SettingsModel }) {
     setMonthlyBudget(capped ? String(existingCap) : "");
     setEnabled(configuringProvider.enabled);
     setProviderSaveError(null);
-    if (focusBudgetOnOpen && configuringProvider.id !== "ollama") {
-      if (!capped) {
-        setHasCap(true);
-      }
-      requestAnimationFrame(() => {
-        budgetInputRef.current?.focus();
-      });
+  }, [configuringProvider, catalogSeed, setProviderSaveError]);
+
+  useEffect(() => {
+    if (focusBudgetOnOpen && configuringProvider?.id !== "ollama") {
+      setHasCap(true);
+      requestAnimationFrame(() => budgetInputRef.current?.focus());
       setFocusBudgetOnOpen(false);
     }
-  }, [configuringProvider, focusBudgetOnOpen, setFocusBudgetOnOpen, setProviderSaveError]);
+  }, [configuringProvider, focusBudgetOnOpen, setFocusBudgetOnOpen]);
 
   if (!configuringProvider) return null;
 
   const isOllama = configuringProvider.id === "ollama";
+  const cloudBlocked = !isOllama && Boolean(
+    providersStatus?.privacy.localOnlyRequests || providersStatus?.privacy.cloudModelUsage === false,
+  );
+  const catalogDirty = JSON.stringify(models) !== JSON.stringify(configuringProvider.models);
+  const close = () => catalogDirty ? setConfirmDiscard(true) : setConfiguringProvider(null);
   const currentSpend = budget.find((item) => item.provider === configuringProvider.id)?.spentUsd ?? 0;
   const parsedBudget = monthlyBudget.trim() ? Number(monthlyBudget.trim()) : NaN;
-  const validPreviewCap = hasCap && Number.isFinite(parsedBudget) && parsedBudget > 0 ? parsedBudget : null;
-  const previewPercent = validPreviewCap ? Math.round((currentSpend / validPreviewCap) * 100) : 0;
-
   function onSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!configuringProvider) return;
+    if (!configuringProvider || syncing || savingProvider) return;
     if (!isOllama && hasCap) {
       if (!Number.isFinite(parsedBudget) || parsedBudget <= 0 || parsedBudget > 100_000) {
         setProviderSaveError("Enter a monthly budget cap between $0.01 and $100,000.");
@@ -106,7 +112,8 @@ export function ProviderConfigureDrawer({ model }: { model: SettingsModel }) {
           </div>
           <button
             type="button"
-            onClick={() => setConfiguringProvider(null)}
+            onClick={close}
+            disabled={savingProvider}
             className="rounded-lg p-1 text-muted hover:bg-surface-elevated hover:text-primary"
             aria-label="Close configure drawer"
           >
@@ -162,70 +169,15 @@ export function ProviderConfigureDrawer({ model }: { model: SettingsModel }) {
                 label="Remove stored key from auth.json"
               />
 
-              <div className="space-y-2 rounded-lg border border-border-subtle bg-canvas p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-primary">Monthly Budget</span>
-                  <div className="inline-flex rounded-lg border border-border-subtle bg-surface p-0.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setHasCap(false)}
-                      className={`rounded-md px-2.5 py-1 transition-colors ${!hasCap ? "bg-surface-elevated font-medium text-primary" : "text-muted hover:text-secondary"}`}
-                    >
-                      No limit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setHasCap(true);
-                        requestAnimationFrame(() => budgetInputRef.current?.focus());
-                      }}
-                      className={`rounded-md px-2.5 py-1 transition-colors ${hasCap ? "bg-surface-elevated font-medium text-primary" : "text-muted hover:text-secondary"}`}
-                    >
-                      Monthly cap
-                    </button>
-                  </div>
-                </div>
-
-                {hasCap ? (
-                  <div className="space-y-2">
-                    <div className="flex items-center rounded-lg border border-border-subtle bg-surface px-3 focus-within:border-border-strong">
-                      <span className="font-mono text-xs text-muted">$</span>
-                      <input
-                        ref={budgetInputRef}
-                        type="text"
-                        inputMode="decimal"
-                        aria-label="Monthly budget cap in USD"
-                        value={monthlyBudget}
-                        onChange={(e) => setMonthlyBudget(e.target.value.replace(/[^0-9.]/g, ""))}
-                        placeholder="25.00"
-                        className="h-9 min-w-0 flex-1 bg-transparent pl-1.5 font-mono text-xs tabular-nums text-primary placeholder:text-muted outline-none"
-                      />
-                      <span className="font-mono text-[11px] text-muted">USD</span>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {BUDGET_PRESETS.map((preset) => (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() => setMonthlyBudget(String(preset))}
-                          className="rounded-md border border-border-subtle bg-surface px-2.5 py-1 font-mono text-[11px] tabular-nums text-secondary transition-colors hover:border-border-strong hover:text-primary"
-                        >
-                          ${preset}
-                        </button>
-                      ))}
-                    </div>
-                    <p className="font-mono text-[11px] tabular-nums text-muted">
-                      {validPreviewCap
-                        ? `${formatUsd(currentSpend)} / ${formatUsd(validPreviewCap)} · ${previewPercent}%`
-                        : `${formatUsd(currentSpend)} spent this cycle`}
-                    </p>
-                  </div>
-                ) : (
-                  <p className="font-mono text-[11px] tabular-nums text-muted">
-                    {formatUsd(currentSpend)} spent this cycle · <span className="font-sans">Spending is tracked with no cap.</span>
-                  </p>
-                )}
-              </div>
+              <ProviderBudgetFields
+                inputRef={budgetInputRef}
+                hasCap={hasCap}
+                setHasCap={setHasCap}
+                monthlyBudget={monthlyBudget}
+                setMonthlyBudget={setMonthlyBudget}
+                currentSpend={currentSpend}
+                parsedBudget={parsedBudget}
+              />
             </>
           )}
 
@@ -248,52 +200,28 @@ export function ProviderConfigureDrawer({ model }: { model: SettingsModel }) {
             />
           </label>
 
-          <div className="space-y-2">
-            <div className="text-xs font-medium text-primary">Model catalog</div>
-            <div className="flex flex-wrap gap-1.5">
-              {models.map((id) => (
-                <span key={id} className="inline-flex items-center gap-1 rounded-lg border border-border-subtle px-2 py-1 font-mono text-xs text-secondary">
-                  {id}
-                  <button type="button" aria-label={`Remove ${id}`} onClick={() => setModels(models.filter((item) => item !== id))}>×</button>
-                </span>
-              ))}
+          <ModelCatalogEditor provider={configuringProvider} models={models} onChange={setModels}
+            dirty={catalogDirty} disabled={savingProvider} cloudBlocked={cloudBlocked} syncing={syncing} setSyncing={setSyncing} />
+
+          {confirmDiscard && catalogDirty && (
+            <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-recessed p-2 text-xs text-secondary">
+              <span>Discard unsaved catalog changes?</span>
+              <Button type="button" variant="secondary" onClick={() => setConfiguringProvider(null)}>Discard changes</Button>
             </div>
-            <div className="flex gap-2">
-              <input value={modelId} onChange={(event) => setModelId(event.target.value)} placeholder="Model ID" className="min-w-0 flex-1 rounded-lg border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-primary" />
-              <Button type="button" variant="secondary" onClick={() => { const id = modelId.trim(); if (id && !models.includes(id)) setModels([...models, id]); setModelId(""); }}>Add model</Button>
-            </div>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={syncing || !configuringProvider.enabled}
-              onClick={() => {
-                setSyncing(true);
-                setSyncError("");
-                void listProviderModels(configuringProvider.id, true)
-                  .then(
-                    (found) => setModels((previous) => Array.from(new Set([...previous, ...found]))),
-                    (error: unknown) => setSyncError(redactSecrets(String(error))),
-                  )
-                  .finally(() => setSyncing(false));
-              }}
-            >
-              {syncing ? "Syncing…" : isOllama ? "Refresh Ollama" : "Sync from provider"}
-            </Button>
-            {syncError && <p role="alert" className="text-xs text-secondary">{syncError}</p>}
-          </div>
+          )}
 
           {testResults[configuringProvider.id] && (
             <p className="text-xs text-secondary">{testResults[configuringProvider.id].message}</p>
           )}
 
           <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" disabled={testingProvider === configuringProvider.id} onClick={() => void handleTestConnection(configuringProvider.id)}>
+            <Button type="button" variant="secondary" disabled={cloudBlocked || testingProvider === configuringProvider.id} onClick={() => void handleTestConnection(configuringProvider.id)}>
               {testingProvider === configuringProvider.id ? "Testing…" : "Test connection"}
             </Button>
-            <Button type="button" variant="secondary" onClick={() => setConfiguringProvider(null)} disabled={savingProvider}>
+            <Button type="button" variant="secondary" onClick={close} disabled={savingProvider}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" disabled={savingProvider}>
+            <Button type="submit" variant="primary" disabled={savingProvider || syncing}>
               {savingProvider ? "Saving…" : "Save changes"}
             </Button>
           </div>

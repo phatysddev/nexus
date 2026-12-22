@@ -17,7 +17,7 @@ use crate::storage::safe_fs;
 use crate::storage::sqlite::{Database, now_unix};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::config::ToolPermission;
 use crate::governance::{approvals::*, limits::*};
@@ -135,11 +135,11 @@ impl Router {
             execution_budget_usd: req.execution_budget_usd,
         };
         let local_only = self.is_local_only(req.local_only);
-        let fallback = self.config.models.fallback.clone();
+        let fallback = self.config.models.fallback.as_deref().unwrap_or_default();
         let (tier, model) = self.select_with_policy(
             req.tier,
             req.model.as_deref(),
-            &fallback,
+            fallback,
             req.background,
             local_only,
         )?;
@@ -509,7 +509,7 @@ impl Router {
                     });
                 }
                 Err(err) if turn == 0 => {
-                    match self.fallback_for_policy(&err, &active_model, &fallback, local_only) {
+                    match self.fallback_for_policy(&err, &active_model, fallback, local_only) {
                         Some(fb) => {
                             tracing::warn!(error = %crate::redact::redact(&err.to_string()), from = %crate::redact::redact(&active_model.to_string()), to = %crate::redact::redact(&fb.to_string()), "agentic chat failed; falling back");
                             active_model = fb;
@@ -2070,6 +2070,7 @@ impl NexusRuntime {
             None => Tier::Primary,
         };
         let cfg = crate::config::Config::load(self.paths().clone())?;
+        let router = Arc::new(Router::from_config(&cfg, self.db.clone())?);
         let use_builtins = cfg.config.chat.enable_builtin_tools;
         let brain_search_via_tool = use_builtins
             && cfg
@@ -2143,7 +2144,6 @@ impl NexusRuntime {
 
         if use_builtins {
             let fence = self.stop_controller.fence();
-            let router = self.router();
             let mcp = self.mcp();
             let local_only = input.local_only || cfg.config.privacy.is_local_only_enforced();
             let builtin_ctx = crate::tools::BuiltinToolContext {
@@ -2247,8 +2247,7 @@ impl NexusRuntime {
 
         let mut ttft_ms: Option<u64> = None;
         let conv_id = input.conversation_id.as_str();
-        let resp = self
-            .router()
+        let resp = router
             .chat_stream(req, |delta| {
                 if ttft_ms.is_none() {
                     ttft_ms = Some(
@@ -2304,7 +2303,8 @@ impl NexusRuntime {
         fence: StopFence,
         persist_chat: bool,
     ) -> Result<AgentRunOutput, crate::NexusError> {
-        let local_only = input.local_only;
+        let cfg = crate::config::Config::load(self.paths().clone())?;
+        let local_only = input.local_only || cfg.config.privacy.is_local_only_enforced();
         if local_only {
             return Err(crate::NexusError::LocalOnlyPolicyBlocked(
                 "Cloud image generation blocked by Local-only mode".into(),
@@ -2316,6 +2316,21 @@ impl NexusRuntime {
         } else {
             None
         };
+
+        let image_model = input
+            .image_model
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| {
+                loaded_agent
+                    .as_ref()
+                    .and_then(|a| a.meta.image_model.clone())
+            });
+
+        if image_model.as_deref().is_none_or(|id| id.trim().is_empty())
+            && cfg.config.effective_image_gen().is_none()
+        {
+            return Err(RouterError::MissingModel("Image Generation").into());
+        }
 
         let agent_label = input
             .agent_name
@@ -2383,7 +2398,7 @@ impl NexusRuntime {
         let mut enhancer_req = ChatRequest::new(Tier::Primary, messages);
         enhancer_req.local_only = local_only;
         enhancer_req.model = enhancer_model;
-        let router = self.router();
+        let router = Router::from_config(&cfg, self.db.clone())?;
         self.stop_controller.check_generation(fence.generation)?;
         let enhanced = router.chat(enhancer_req).await?;
 
@@ -2403,15 +2418,6 @@ impl NexusRuntime {
                 final_prompt = format!("{final_prompt}, {style}");
             }
         }
-
-        let image_model = input
-            .image_model
-            .filter(|m| !m.trim().is_empty())
-            .or_else(|| {
-                loaded_agent
-                    .as_ref()
-                    .and_then(|a| a.meta.image_model.clone())
-            });
 
         self.stop_controller.check_generation(fence.generation)?;
         let img = router
@@ -2970,7 +2976,12 @@ mod tests {
             source: PathBuf::from("pixel-gen-style.md"),
         };
 
-        let summary = AgentSummary::from_agent(&agent, &NexusConfig::default());
+        let mut config = NexusConfig::default();
+        config.routing.model_aliases.insert(
+            "openai/gpt-image-1".into(),
+            "openai/gpt-image-2.5-sunburst".into(),
+        );
+        let summary = AgentSummary::from_agent(&agent, &config);
         assert_eq!(
             summary.image_model.as_deref(),
             Some("openai/gpt-image-2.5-sunburst")

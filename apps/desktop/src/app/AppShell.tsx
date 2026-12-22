@@ -49,7 +49,7 @@ interface ShellInnerProps {
   refreshAgents: () => Promise<void>;
   refreshMemories: () => Promise<void>;
   refreshProjects: () => Promise<void>;
-  refreshTelemetry: () => Promise<void>;
+  refreshTelemetry: (savedProviders?: ProvidersStatus) => Promise<void>;
   refreshApprovals: () => Promise<void>;
 }
 
@@ -268,12 +268,13 @@ function AppShell() {
     }
   }, [inTauri]);
 
-  const refreshTelemetry = useCallback(async () => {
+  const refreshTelemetry = useCallback(async (savedProviders?: ProvidersStatus) => {
     if (!inTauri) return;
+    if (savedProviders) setProvidersStatus(savedProviders);
     try {
       const [b, p, count] = await Promise.all([
         getBudgetStatus(),
-        getProvidersStatus(),
+        savedProviders ?? getProvidersStatus(),
         getPendingApprovalCount(),
       ]);
       setBudget(b);

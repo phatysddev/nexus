@@ -364,7 +364,7 @@ impl NexusRuntime {
             config: Some(&cfg.config),
             router: (!write).then_some(router.as_ref()),
             fallback_workspace: cfg.paths.root(),
-            planning_model: &cfg.config.models.planning,
+            planning_model: cfg.config.models.planning.as_deref().unwrap_or_default(),
             synthetic,
         })
         .await?;

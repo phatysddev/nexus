@@ -1,4 +1,5 @@
 use super::*;
+use nexus_core::config::CatalogModel;
 use nexus_core::router::OllamaModelsResult;
 
 #[tauri::command]
@@ -25,7 +26,7 @@ pub async fn list_provider_models(
     state: State<'_, AppState>,
     provider: String,
     refresh: bool,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<CatalogModel>, String> {
     state
         .0
         .list_provider_models(provider, refresh)

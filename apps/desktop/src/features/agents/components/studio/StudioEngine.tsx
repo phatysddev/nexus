@@ -11,7 +11,7 @@ export function StudioModelFields({ model }: { model: StudioModel }) {
   const activeModel = imageAgent ? f.promptEnhancerModel : f.model;
   return <Section variant="bare" eyebrow="Model">
     <div className="studio-fields items-start">
-      <SelectField label="Model" value={activeModel} options={catalogOptions(model.providersStatus, false, activeModel)}
+      <SelectField label="Model" value={activeModel} options={catalogOptions(model.providersStatus, false)}
         onChange={(value) => model.patch(imageAgent ? { promptEnhancerModel: value || null }
           : { model: value || null, provider: value.split("/")[0] || null })} />
       <Field label="Temperature">
@@ -49,7 +49,7 @@ export function StudioImageSettings({ model }: { model: StudioModel }) {
         { value: "image_generation", label: "Image Generation" }, { value: "asset_variants", label: "Asset Variants" },
       ]} />
     </div>
-    <SelectField label="Image model" value={f.imageModel} options={catalogOptions(model.providersStatus, true, f.imageModel)}
+    <SelectField label="Image model" value={f.imageModel} options={catalogOptions(model.providersStatus, true)}
       onChange={(value) => model.patch({ imageModel: value || null })} />
     <Editor label="Style prompt" value={f.stylePrompt} onChange={(stylePrompt) => model.patch({ stylePrompt })} />
     <div className="studio-fields studio-fields--three">

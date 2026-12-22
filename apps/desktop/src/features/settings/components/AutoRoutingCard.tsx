@@ -1,3 +1,4 @@
+import { CatalogRoutingField } from "./CatalogRoutingField";
 import { Button, Card, Select, ToggleSwitch } from "../../../components/ui";
 import type { AutoRoutingSettings } from "../../../types/chat";
 import { type SettingsModel } from "../hooks/useSettings";
@@ -13,8 +14,9 @@ const numericFields = [
 
 export function AutoRoutingCard({ model }: { model: SettingsModel }) {
   const { settings, busy, status, error, update, save, reindex } = useAutoRoutingSettings();
-  const catalog = (model.providersStatus?.providers ?? []).filter((provider) => provider.enabled && (!settings?.decisionProvider || provider.id === settings.decisionProvider)).flatMap((provider) => provider.models.map((id) => id.startsWith(`${provider.id}/`) ? id : `${provider.id}/${id}`));
-  const decisionModels = Array.from(new Set(["", settings?.decisionModel ?? "", ...catalog]));
+  const decisionValue = settings?.decisionModel && settings.decisionProvider && !settings.decisionModel.includes("/")
+    ? `${settings.decisionProvider}/${settings.decisionModel}`
+    : settings?.decisionModel;
   return (
     <Card as="section" variant="form">
       <h2 className="text-sm font-medium text-primary">Auto-Routing Decision Model</h2>
@@ -39,10 +41,9 @@ export function AutoRoutingCard({ model }: { model: SettingsModel }) {
                 ]}
               />
             </div>
-            <div className="space-y-1 text-xs text-secondary">
-              <label>Decision model</label>
-              <Select ariaLabel="Decision model" value={settings.decisionModel ?? ""} onChange={(value) => update({ decisionModel: value || null })} options={decisionModels.map((id) => ({ value: id, label: id || "Triage tier", mono: Boolean(id) }))} />
-            </div>
+            <CatalogRoutingField model={model} label="Decision model" value={decisionValue}
+              providerId={settings.decisionProvider ?? undefined} disabled={busy}
+              onChange={(value) => update({ decisionModel: value })} />
             {numericFields.map(({ key, label, min, max, step }) => (
               <label key={key} className="text-xs text-secondary">
                 {label}

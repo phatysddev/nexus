@@ -1,3 +1,4 @@
+import { catalogModels } from "../../../lib/modelCatalog";
 import { useEffect, useState } from "react";
 import { Lock, Sparkles } from "lucide-react";
 import { Card, Select, StatusPill, ToggleSwitch } from "../../../components/ui";
@@ -15,7 +16,6 @@ const PROVIDER_OPTIONS: Array<{ value: EmbeddingProvider; label: string }> = [
 export function MemorySearchCard({ model }: { model: SettingsModel }) {
   const {
     providersStatus,
-    ollamaModels,
     savingMemorySearch,
     memorySearchError,
     handleUpdateMemorySearch,
@@ -40,6 +40,7 @@ export function MemorySearchCard({ model }: { model: SettingsModel }) {
   const [embeddingModelDraft, setEmbeddingModelDraft] = useState(
     memory.embeddingModel ?? "",
   );
+  const [showOverride, setShowOverride] = useState(false);
   const [topKDraft, setTopKDraft] = useState(String(memory.topK));
 
   useEffect(() => {
@@ -47,9 +48,16 @@ export function MemorySearchCard({ model }: { model: SettingsModel }) {
     setTopKDraft(String(memory.topK));
   }, [memory.embeddingModel, memory.topK]);
 
-  const localEmbedSuggestions = (ollamaModels?.models ?? [])
-    .map((m) => m.name)
-    .filter((name) => /embed|bge|minilm|e5/i.test(name));
+  const embeddingModels = catalogModels(
+    providersStatus?.providers ?? [],
+    localOnlyEnforced ? "ollama" : memory.embeddingProvider === "auto" ? undefined : memory.embeddingProvider,
+  ).filter((entry) => entry.provider !== "anthropic" && entry.capabilities.includes("embedding"));
+
+  const savedModel = memory.embeddingModel ?? "";
+  const catalogSelection = embeddingModels.find((entry) =>
+    entry.value === savedModel || (entry.provider === memory.embeddingProvider && entry.id === savedModel),
+  );
+  const hasOverride = Boolean(savedModel && !catalogSelection);
 
   return (
     <Card as="section" variant="form">
@@ -132,36 +140,44 @@ export function MemorySearchCard({ model }: { model: SettingsModel }) {
           />
         </div>
 
-        <label className="block space-y-1.5">
-          <span className="text-[11px] font-medium text-secondary">
-            Embedding Model (optional)
-          </span>
-          <input
-            type="text"
-            list="nexus-ollama-embed-models"
-            value={embeddingModelDraft}
-            placeholder="nomic-embed-text"
+        <div className="space-y-1.5">
+          <div className="text-[11px] font-medium text-secondary">Embedding Model</div>
+          <Select
+            ariaLabel="Embedding model"
+            value={catalogSelection?.value ?? (hasOverride ? "custom" : embeddingModels.length ? "" : "empty")}
+            placeholder="No models configured"
             disabled={savingMemorySearch}
-            onChange={(e) => setEmbeddingModelDraft(e.target.value)}
-            onBlur={() => {
-              const trimmed = embeddingModelDraft.trim();
-              if (trimmed !== (memory.embeddingModel ?? "")) {
-                void handleUpdateMemorySearch(
-                  trimmed
-                    ? { embeddingModel: trimmed }
-                    : { clearEmbeddingModel: true },
-                );
+            onChange={(value) => {
+              if (value === "custom") {
+                setShowOverride(true);
+                return;
               }
+              setShowOverride(false);
+              void handleUpdateMemorySearch(value ? { embeddingModel: value } : { clearEmbeddingModel: true });
             }}
-            className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-primary placeholder:text-muted focus:border-border-strong focus:outline-none"
+            options={[
+              { value: "", label: "None (unset)" },
+              ...embeddingModels.map((entry) => ({ value: entry.value, label: entry.value, mono: true })),
+              { value: "custom", label: "Custom model ID", badge: hasOverride ? "Override" : undefined },
+            ]}
           />
-          <datalist id="nexus-ollama-embed-models">
-            <option value="nomic-embed-text" />
-            {localEmbedSuggestions.map((name) => (
-              <option key={name} value={name} />
-            ))}
-          </datalist>
-        </label>
+          {(showOverride || hasOverride) && (
+            <input
+              aria-label="Custom embedding model ID"
+              value={embeddingModelDraft}
+              placeholder="provider/model-id"
+              disabled={savingMemorySearch}
+              onChange={(event) => setEmbeddingModelDraft(event.target.value)}
+              onBlur={() => {
+                const trimmed = embeddingModelDraft.trim();
+                if (trimmed !== savedModel) {
+                  void handleUpdateMemorySearch(trimmed ? { embeddingModel: trimmed } : { clearEmbeddingModel: true });
+                }
+              }}
+              className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-primary placeholder:text-muted focus:border-border-strong focus:outline-none"
+            />
+          )}
+        </div>
 
         <label className="block space-y-1.5">
           <span className="text-[11px] font-medium text-secondary">

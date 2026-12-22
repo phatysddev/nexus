@@ -48,7 +48,7 @@ fn setup_runtime_with_openai(server: &MockServer) -> (TempDir, NexusRuntime) {
             ..Default::default()
         },
     );
-    cfg.models.primary = "openai/gpt-4o-mini".into();
+    cfg.models.primary = Some("openai/gpt-4o-mini".into());
     cfg.chat.auto_routing.enabled = false;
     cfg.chat.enable_builtin_tools = true;
     cfg.governance.max_tool_calls = 6;

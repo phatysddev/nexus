@@ -3,6 +3,8 @@ import { redactSecrets } from "../../../lib/redact";
 import { useToast } from "../../../app/ToastProvider";
 import { findSettingsItem } from "../../../app/routes";
 import {
+  type CatalogModel,
+  type ModelCapability,
   type ConfigureProviderInput,
   type OllamaModelsResult,
   type ProviderStatus,
@@ -46,6 +48,7 @@ export function useSettings({
   const [routingError, setRoutingError] = useState<string | null>(null);
   const [configuringProvider, setConfiguringProvider] =
     useState<ProviderStatus | null>(null);
+  const [catalogSeed, setCatalogSeed] = useState<CatalogModel | null>(null);
   const [focusBudgetOnOpen, setFocusBudgetOnOpen] = useState(false);
   const [savingProvider, setSavingProvider] = useState(false);
   const [savingBudgetGuard, setSavingBudgetGuard] = useState(false);
@@ -132,8 +135,8 @@ export function useSettings({
     setSavingRouting(true);
     setRoutingError(null);
     try {
-      await updatePrivacyRoutingFlags(input);
-      await onRefreshTelemetry();
+      const saved = await updatePrivacyRoutingFlags(input);
+      await onRefreshTelemetry(saved);
       toast.success("Privacy & routing preferences saved");
     } catch (err) {
       const message = redactSecrets(String(err));
@@ -146,9 +149,13 @@ export function useSettings({
 
   function openProviderConfig(
     provider: ProviderStatus,
-    options?: { focusBudget?: boolean },
+    options?: { focusBudget?: boolean; modelId?: string; capability?: ModelCapability },
   ) {
     setFocusBudgetOnOpen(Boolean(options?.focusBudget));
+    setCatalogSeed(options?.modelId ? {
+      id: options.modelId,
+      capabilities: [options.capability ?? "text"],
+    } : null);
     setConfiguringProvider(provider);
   }
 
@@ -171,12 +178,13 @@ export function useSettings({
     setSavingProvider(true);
     setProviderSaveError(null);
     try {
-      await configureProvider(input);
-      await onRefreshTelemetry();
+      const saved = await configureProvider(input);
+      setCatalogSeed(null);
+      setConfiguringProvider(saved.providers.find((provider) => provider.id === input.provider) ?? null);
+      await onRefreshTelemetry(saved);
       if (input.provider === "ollama") {
         await refreshOllamaModels();
       }
-      setConfiguringProvider(null);
       toast.success(`Saved ${input.provider} configuration`);
     } catch (err) {
       const message = redactSecrets(String(err));
@@ -222,6 +230,7 @@ export function useSettings({
     savingRouting,
     routingError,
     configuringProvider,
+    catalogSeed,
     setConfiguringProvider,
     focusBudgetOnOpen,
     setFocusBudgetOnOpen,

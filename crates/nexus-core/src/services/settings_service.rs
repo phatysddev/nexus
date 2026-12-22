@@ -1,12 +1,13 @@
 use super::{NexusRuntime, err_str};
 use crate::config::{
-    AuthStore, BudgetConfig, BudgetLimitAction, KeySource, MemoryConfig, ModelTiers,
-    NotificationsConfig, PrivacyConfig, RoutingConfig, ToolPermission, update_budget_in_file,
-    update_builtin_tools_in_file, update_notifications_in_file, update_privacy_routing_in_file,
-    update_provider_in_file,
+    AuthStore, BudgetConfig, BudgetLimitAction, CatalogModel, KeySource, MemoryConfig, ModelTiers,
+    NotificationsConfig, PrivacyConfig, ProviderModelEntry, RoutingConfig, ToolPermission,
+    normalize_catalog, update_budget_in_file, update_builtin_tools_in_file,
+    update_notifications_in_file, update_privacy_routing_in_file, update_provider_in_file,
+    validate_model_slot,
 };
 use crate::providers::ollama::OllamaModelsResult;
-use crate::providers::router::{ProviderTestResult, list_ollama_models, resolve_model_id};
+use crate::providers::router::{ProviderTestResult, list_ollama_models};
 use crate::redact::mask_key_prefix;
 use crate::scheduler::{
     NotificationEventKind, RuntimeEvent, format_notification_body, is_within_quiet_hours,
@@ -17,6 +18,19 @@ use chrono::Timelike;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
+
+fn display_catalog(
+    provider: &str,
+    entries: Vec<ProviderModelEntry>,
+) -> Result<Vec<CatalogModel>, crate::NexusError> {
+    Ok(normalize_catalog(provider, entries)?
+        .into_iter()
+        .map(|mut model| {
+            model.capabilities = Some(model.effective_capabilities());
+            model
+        })
+        .collect())
+}
 
 fn auth_permissions_ok(auth_path: &Path) -> bool {
     if !auth_path.exists() {
@@ -49,7 +63,7 @@ pub struct ProviderStatus {
     pub masked_key: Option<String>,
     pub base_url: Option<String>,
     pub monthly_cap_usd: Option<f64>,
-    pub models: Vec<String>,
+    pub models: Vec<CatalogModel>,
 }
 
 #[derive(Debug, Serialize)]
@@ -66,6 +80,7 @@ pub struct ProvidersStatus {
     pub memory: MemoryConfig,
     pub budget: BudgetConfig,
     pub providers: Vec<ProviderStatus>,
+    pub in_catalog: std::collections::BTreeMap<String, bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -73,15 +88,28 @@ pub struct ProvidersStatus {
 pub struct UpdatePrivacyRoutingInput {
     pub cloud_model_usage: Option<bool>,
     pub local_only_requests: Option<bool>,
-    pub local_inference: Option<String>,
-    pub planning_model: Option<String>,
-    pub primary_model: Option<String>,
-    pub image_gen_model: Option<String>,
-    pub triage_model: Option<String>,
-    pub fallback_model: Option<String>,
-    pub image_fallback_model: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_model_update")]
+    pub local_inference: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_model_update")]
+    pub planning_model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_model_update")]
+    pub primary_model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_model_update")]
+    pub image_gen_model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_model_update")]
+    pub triage_model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_model_update")]
+    pub fallback_model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_model_update")]
+    pub image_fallback_model: Option<Option<String>>,
     pub downgrade_threshold: Option<f64>,
     pub pause_threshold: Option<f64>,
+}
+
+fn deserialize_model_update<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -95,7 +123,7 @@ pub struct ConfigureProviderInput {
     #[serde(default)]
     pub clear_monthly_budget: Option<bool>,
     pub enabled: Option<bool>,
-    pub models: Option<Vec<String>>,
+    pub models: Option<Vec<ProviderModelEntry>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -215,7 +243,7 @@ impl NexusRuntime {
 
         let known = [
             ("openai", "OpenAI"),
-            ("gemini", "Google Gemini AI Studio"),
+            ("gemini", "Google Gemini"),
             ("anthropic", "Anthropic"),
             ("ollama", "Ollama (Local)"),
         ];
@@ -276,13 +304,40 @@ impl NexusRuntime {
                 masked_key,
                 base_url,
                 monthly_cap_usd,
-                models: provider_cfg.map(|p| p.models.clone()).unwrap_or_default(),
+                models: display_catalog(
+                    id,
+                    provider_cfg.map(|p| p.models.clone()).unwrap_or_default(),
+                )?,
             });
         }
 
         let mut models = cfg.config.models.clone();
-        models.image_gen =
-            resolve_model_id(&cfg.config, cfg.config.effective_image_gen()).to_string();
+        models.image_gen = cfg.config.effective_image_gen().map(str::to_owned);
+        let in_catalog = [
+            ("primaryModel", &models.primary),
+            ("planningModel", &models.planning),
+            ("imageGenModel", &models.image_gen),
+            ("localInference", &cfg.config.routing.local_inference),
+            ("triageModel", &models.triage),
+            ("fallbackModel", &models.fallback),
+            ("imageFallbackModel", &models.image_fallback),
+            (
+                "decisionModel",
+                &cfg.config.chat.auto_routing.decision_model,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(slot, value)| {
+            let id = crate::config::configured_model(value)?;
+            let present = id.split_once('/').is_some_and(|(provider_id, model_id)| {
+                providers.iter().any(|provider| {
+                    provider.id == provider_id
+                        && provider.models.iter().any(|model| model.id == model_id)
+                })
+            });
+            Some((slot.to_owned(), present))
+        })
+        .collect();
 
         Ok(ProvidersStatus {
             config_dir: cfg.paths.root().display().to_string(),
@@ -296,6 +351,7 @@ impl NexusRuntime {
             memory: cfg.config.memory,
             budget: cfg.config.budget,
             providers,
+            in_catalog,
         })
     }
 
@@ -312,12 +368,12 @@ impl NexusRuntime {
         Ok(list_ollama_models(&cfg).await)
     }
 
-    /// Lists saved model IDs and, for Ollama, models discovered locally.
+    /// Merges discovery results into the saved catalog for review before saving.
     pub async fn list_provider_models(
         &self,
         provider: String,
         refresh: bool,
-    ) -> Result<Vec<String>, crate::NexusError> {
+    ) -> Result<Vec<CatalogModel>, crate::NexusError> {
         let provider = provider.trim().to_ascii_lowercase();
         if !matches!(
             provider.as_str(),
@@ -325,7 +381,7 @@ impl NexusRuntime {
         ) {
             return Err("Unsupported provider".into());
         }
-        let cfg = self.reload();
+        let cfg = crate::config::Config::load(self.paths().clone())?;
         if refresh && provider != "ollama" && cfg.config.privacy.is_local_only_enforced() {
             return Err("Cloud model sync blocked by Local-only mode".into());
         }
@@ -335,18 +391,19 @@ impl NexusRuntime {
             .get(&provider)
             .map(|p| p.models.clone())
             .unwrap_or_default();
-        if refresh && provider == "ollama" {
-            let found = list_ollama_models(&cfg).await;
-            if !found.available {
-                return Err(found.message.into());
-            }
-            models.extend(found.models.into_iter().map(|model| model.name));
-        } else if refresh {
-            return Err("Cloud model discovery is not supported; add model IDs manually".into());
+        if refresh {
+            let found = if provider == "ollama" {
+                let found = list_ollama_models(&cfg).await;
+                if !found.available {
+                    return Err(found.message.into());
+                }
+                found.models.into_iter().map(|model| model.name).collect()
+            } else {
+                crate::router::discover_cloud_models(&cfg, &provider).await?
+            };
+            models.extend(found.into_iter().map(ProviderModelEntry::Id));
         }
-        models.sort();
-        models.dedup();
-        Ok(models)
+        display_catalog(&provider, models)
     }
 
     pub fn clear_provider_api_key(
@@ -375,56 +432,22 @@ impl NexusRuntime {
         if let Some(local_only) = input.local_only_requests {
             privacy.local_only_requests = local_only;
         }
-        if let Some(local_model) = input
-            .local_inference
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            routing.local_inference = if local_model.contains('/') {
-                local_model.to_string()
-            } else {
-                format!("ollama/{local_model}")
-            };
-        }
-        if let Some(planning) = input
-            .planning_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            models.planning = planning.to_string();
-        }
-        if let Some(primary) = input
-            .primary_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            models.primary = primary.to_string();
-        }
-        if let Some(image_gen) = input
-            .image_gen_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            models.image_gen = image_gen.to_string();
-            routing.image_gen = image_gen.to_string();
-        }
-
-        for (value, slot) in [
+        let image_changed = input.image_gen_model.is_some();
+        for (update, slot) in [
+            (input.local_inference, &mut routing.local_inference),
+            (input.primary_model, &mut models.primary),
+            (input.planning_model, &mut models.planning),
+            (input.image_gen_model, &mut models.image_gen),
             (input.triage_model, &mut models.triage),
             (input.fallback_model, &mut models.fallback),
             (input.image_fallback_model, &mut models.image_fallback),
         ] {
-            if let Some(value) = value {
-                let value = value.trim();
-                if value.is_empty() {
-                    return Err("Model ID cannot be empty".into());
-                }
-                *slot = value.to_string();
+            if let Some(value) = update {
+                *slot = validate_model_slot(value.as_deref().unwrap_or_default())?;
             }
+        }
+        if image_changed {
+            routing.image_gen = models.image_gen.clone();
         }
         if input.downgrade_threshold.is_some() || input.pause_threshold.is_some() {
             let mut budget = cfg.config.budget.clone();
@@ -459,7 +482,7 @@ impl NexusRuntime {
             "INFO",
             "nexus_core::privacy",
             &format!(
-                "Updated privacy/routing flags (cloudModelUsage={}, localOnlyRequests={}, localInference={})",
+                "Updated privacy/routing flags (cloudModelUsage={}, localOnlyRequests={}, localInference={:?})",
                 privacy.cloud_model_usage, privacy.local_only_requests, routing.local_inference
             ),
         );
@@ -494,13 +517,17 @@ impl NexusRuntime {
         {
             return Err("Budget cap must be between $0 and $100,000".into());
         }
-        if input.models.as_ref().is_some_and(|models| {
-            models
-                .iter()
-                .any(|model| model.trim().is_empty() || model.contains(['\n', '\r']) || crate::redact::redact(model) != model.as_str())
-        }) {
-            return Err("Invalid model ID".into());
-        }
+        let models = input
+            .models
+            .map(|entries| {
+                normalize_catalog(&provider_id, entries).map(|models| {
+                    models
+                        .into_iter()
+                        .map(ProviderModelEntry::Tagged)
+                        .collect::<Vec<_>>()
+                })
+            })
+            .transpose()?;
         let cfg = self.reload();
         if provider_id != "ollama" {
             let auth_path = cfg.paths.auth_file();
@@ -540,7 +567,7 @@ impl NexusRuntime {
             input.base_url.as_deref(),
             budget_update,
             input.enabled,
-            input.models.as_deref(),
+            models.as_deref(),
         )?;
         let _ = self.refresh();
         self.push_runtime_log(
@@ -707,6 +734,131 @@ mod tests {
     impl EventEmitter for Events {
         fn emit(&self, _: RuntimeEvent<'_>) {}
         fn notify(&self, _: &str, _: &str) -> Result<(), String> { Ok(()) }
+    }
+
+    #[tokio::test]
+    async fn catalogs_save_normalized_edits_without_touching_auth() {
+        use crate::config::ModelCapability::{Embedding, Image, Text};
+        let dir = tempfile::tempdir().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        let runtime = NexusRuntime::at(paths.clone(), Arc::new(Events)).unwrap();
+        let auth = std::fs::read(paths.auth_file()).unwrap();
+        let configure = |json| {
+            runtime
+                .configure_provider(serde_json::from_str(json).unwrap())
+                .unwrap()
+        };
+
+        let status = configure(
+            r#"{"provider":"openai","models":[
+            " openai/openai/custom-id ", "custom-id", "Custom-ID", "remove-me",
+            {"id":"custom-id","capabilities":["image"]}
+        ]}"#,
+        );
+        let catalog = &status
+            .providers
+            .iter()
+            .find(|p| p.id == "openai")
+            .unwrap()
+            .models;
+        assert_eq!(
+            catalog
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            ["custom-id", "Custom-ID", "remove-me"]
+        );
+        assert_eq!(catalog[0].capabilities.as_deref(), Some([Image].as_slice()));
+        assert_eq!(catalog[1].capabilities.as_deref(), Some([Text].as_slice()));
+
+        let saved = configure(
+            r#"{"provider":"openai","models":[
+            {"id":"custom-id","capabilities":["embedding","text"]},"Custom-ID"
+        ]}"#,
+        );
+        let reloaded = runtime
+            .list_provider_models("openai".into(), false)
+            .await
+            .unwrap();
+        assert_eq!(reloaded, saved.providers[0].models);
+        assert_eq!(
+            reloaded[0].capabilities.as_deref(),
+            Some([Embedding, Text].as_slice())
+        );
+        assert_eq!(reloaded.len(), 2);
+        assert_eq!(std::fs::read(paths.auth_file()).unwrap(), auth);
+
+        for (input, expected) in [
+            (r#"{"primaryModel":"openai/custom-id"}"#, Some(true)),
+            (r#"{"primaryModel":"openai/orphan"}"#, Some(false)),
+            (r#"{"primaryModel":null}"#, None),
+            (r#"{"primaryModel":""}"#, None),
+        ] {
+            let status = runtime
+                .update_privacy_routing_flags(serde_json::from_str(input).unwrap())
+                .unwrap();
+            assert_eq!(status.in_catalog.get("primaryModel").copied(), expected);
+            assert_eq!(status.models.primary.is_some(), expected.is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn sync_merges_cloud_and_ollama_catalogs_without_retagging_custom_entries() {
+        use crate::config::ModelCapability::Image;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let runtime =
+            NexusRuntime::at(NexusPaths::from_root(dir.path()), Arc::new(Events)).unwrap();
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{"id":"custom"}, {"id":"new-embed"}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/tags"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "models": [{"name":"custom"}, {"name":"new-embed"}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        for provider in ["openai", "ollama"] {
+            let custom = ProviderModelEntry::Tagged(CatalogModel {
+                id: "custom".into(),
+                capabilities: Some(vec![Image]),
+            });
+            runtime
+                .configure_provider(ConfigureProviderInput {
+                    provider: provider.into(),
+                    api_key: (provider == "openai").then(|| "sk-test-sync-key".into()),
+                    base_url: Some(server.uri()),
+                    models: Some(vec![custom, "manual-only".into()]),
+                    ..Default::default()
+                })
+                .unwrap();
+            let synced = runtime
+                .list_provider_models(provider.into(), true)
+                .await
+                .unwrap();
+            assert_eq!(
+                synced
+                    .iter()
+                    .map(|model| model.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["custom", "manual-only", "new-embed"]
+            );
+            assert_eq!(synced[0].capabilities, Some(vec![Image]));
+            assert_eq!(
+                synced[2].capabilities,
+                Some(vec![crate::config::ModelCapability::Embedding])
+            );
+        }
     }
 
     #[tokio::test]

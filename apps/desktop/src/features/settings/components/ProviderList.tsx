@@ -34,8 +34,8 @@ export function ProviderList({ model }: { model: SettingsModel }) {
               className="group min-w-0 rounded-xl border border-border-subtle bg-surface p-4"
             >
               <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
-                  <span className="truncate text-sm font-medium text-primary" title={provider.label}>
+                <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="text-sm font-medium text-primary" title={provider.label}>
                     {provider.label}
                   </span>
                   <StatusPill
@@ -61,7 +61,9 @@ export function ProviderList({ model }: { model: SettingsModel }) {
                     ? `${provider.maskedKey} · ${provider.keySource ?? ""}`
                     : "No API key configured"}
               </div>
-              <div className="mt-2 text-[11px] text-muted">{provider.models.length} models</div>
+              <div className="mt-2 text-[11px] text-muted" title={provider.models.map(({ id }) => id).join("\n") || undefined}>
+                {provider.models.length} {provider.models.length === 1 ? "model" : "models"}
+              </div>
 
               <div className="mt-4 flex items-center justify-between gap-2 text-xs">
                 {local ? (

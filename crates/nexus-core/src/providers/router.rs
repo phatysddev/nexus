@@ -19,9 +19,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::{
-    BudgetConfig, BudgetLimitAction, Config, DEFAULT_LOCAL_INFERENCE_MODEL, KeySource, ModelTiers,
-    NexusConfig,
-    ResolvedConfig,
+    BudgetConfig, BudgetLimitAction, Config, KeySource, ModelTiers, NexusConfig, ResolvedConfig,
 };
 use crate::db::{BudgetLevel, Database, DbError};
 pub use crate::mcp::{SourceCitation, ToolCallTrace};
@@ -49,15 +47,26 @@ fn normalize_model_id<'a>(config: &'a ResolvedConfig, raw_model: &'a str) -> &'a
 }
 
 impl Tier {
-    pub fn model(self, m: &ModelTiers) -> &str {
-        match self {
+    pub fn model(self, m: &ModelTiers) -> Option<&str> {
+        crate::config::configured_model(match self {
             Tier::Triage => &m.triage,
             Tier::Primary => &m.primary,
             Tier::Planning => &m.planning,
             Tier::Multimodal => &m.multimodal,
             Tier::ImageGen => &m.image_gen,
             Tier::Fallback => &m.fallback,
-        }
+        })
+    }
+
+    fn missing_model(self) -> RouterError {
+        RouterError::MissingModel(match self {
+            Self::Primary => "Primary Chat",
+            Self::Planning => "Complex Planning",
+            Self::ImageGen => "Image Generation",
+            Self::Triage => "Triage",
+            Self::Multimodal => "Multimodal",
+            Self::Fallback => "Text fallback",
+        })
     }
 
     /// Applies the budget downgrade policy.
@@ -86,6 +95,11 @@ impl ModelRef {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RouterError {
+    #[error(
+        "No {0} model configured. Add a model ID in Settings → Models & Providers and select it under Default Models or Advanced routing & guardrails."
+    )]
+    MissingModel(&'static str),
+
     #[error("private image transfer blocked: {0}")]
     ImageTransferBlocked(String),
     #[error("agent stopped")]
@@ -396,12 +410,8 @@ impl Router {
                 return Ok(m);
             }
         }
-        let configured_local = self.config.routing.local_inference.trim();
-        let raw_local = if configured_local.is_empty() {
-            DEFAULT_LOCAL_INFERENCE_MODEL
-        } else {
-            configured_local
-        };
+        let raw_local = crate::config::configured_model(&self.config.routing.local_inference)
+            .ok_or(RouterError::MissingModel("Local Inference"))?;
         let resolved = normalize_model_id(&self.config, raw_local);
         let parsed = ModelRef::parse(resolved)?;
         if parsed.provider != "ollama" {
@@ -425,7 +435,10 @@ impl Router {
         if self.is_local_only(local_only) {
             return Ok((tier, self.ensure_local_ollama_model(override_model)?));
         }
-        let raw_initial = override_model.unwrap_or_else(|| tier.model(&self.config.models));
+        let override_model = override_model.map(str::trim).filter(|id| !id.is_empty());
+        let raw_initial = override_model
+            .or_else(|| tier.model(&self.config.models))
+            .ok_or_else(|| tier.missing_model())?;
         let initial = ModelRef::parse(normalize_model_id(&self.config, raw_initial))?;
         let level = self.level(&initial.provider)?;
         if background && level >= BudgetLevel::Pause {
@@ -444,7 +457,10 @@ impl Router {
             Some(_) => (tier, initial),
             None => {
                 let t = tier.downgraded(level);
-                let resolved = normalize_model_id(&self.config, t.model(&self.config.models));
+                let raw = t
+                    .model(&self.config.models)
+                    .ok_or_else(|| t.missing_model())?;
+                let resolved = normalize_model_id(&self.config, raw);
                 (t, ModelRef::parse(resolved)?)
             }
         };
@@ -460,14 +476,18 @@ impl Router {
                 Ok((tier, model))
             }
             BudgetLimitAction::DowngradeTriage => {
-                let fb = ModelRef::parse(normalize_model_id(&self.config, fallback_model))?;
-                if fb != model && self.level(&fb.provider)? < BudgetLevel::Exhausted {
+                if let Ok(fb) = ModelRef::parse(normalize_model_id(&self.config, fallback_model))
+                    && fb != model
+                    && self.level(&fb.provider)? < BudgetLevel::Exhausted
+                {
                     tracing::info!(from = %crate::redact::redact(&model.to_string()), to = %crate::redact::redact(&fb.to_string()), "budget exhausted; routing to fallback");
                     return Ok((Tier::Fallback, fb));
                 }
                 let triage = ModelRef::parse(normalize_model_id(
                     &self.config,
-                    Tier::Triage.model(&self.config.models),
+                    Tier::Triage
+                        .model(&self.config.models)
+                        .ok_or_else(|| Tier::Triage.missing_model())?,
                 ))?;
                 tracing::warn!(
                     provider = %crate::redact::redact(&model.provider),
@@ -477,8 +497,10 @@ impl Router {
                 Ok((Tier::Triage, triage))
             }
             BudgetLimitAction::BlockCloud => {
-                let fb = ModelRef::parse(normalize_model_id(&self.config, fallback_model))?;
-                if fb != model && self.level(&fb.provider)? < BudgetLevel::Exhausted {
+                if let Ok(fb) = ModelRef::parse(normalize_model_id(&self.config, fallback_model))
+                    && fb != model
+                    && self.level(&fb.provider)? < BudgetLevel::Exhausted
+                {
                     tracing::info!(from = %crate::redact::redact(&model.to_string()), to = %crate::redact::redact(&fb.to_string()), "budget exhausted; routing to fallback");
                     return Ok((Tier::Fallback, fb));
                 }
@@ -524,11 +546,11 @@ impl Router {
 
     pub async fn chat(&self, req: ChatRequest) -> Result<ChatResponse, RouterError> {
         let local_only = self.is_local_only(req.local_only);
-        let fallback = self.config.models.fallback.clone();
+        let fallback = self.config.models.fallback.as_deref().unwrap_or_default();
         let (tier, model) = self.select_with_policy(
             req.tier,
             req.model.as_deref(),
-            &fallback,
+            fallback,
             req.background,
             local_only,
         )?;
@@ -547,7 +569,7 @@ impl Router {
                         )),
                     });
                 }
-                match self.fallback_for_policy(&err, &model, &fallback, local_only) {
+                match self.fallback_for_policy(&err, &model, fallback, local_only) {
                     Some(fb) => {
                         tracing::warn!(error = %crate::redact::redact(&err.to_string()), from = %crate::redact::redact(&model.to_string()), to = %crate::redact::redact(&fb.to_string()), "chat failed; falling back");
                         fell_back = true;
@@ -588,11 +610,11 @@ impl Router {
         mut on_delta: impl FnMut(&str),
     ) -> Result<ChatResponse, RouterError> {
         let local_only = self.is_local_only(req.local_only);
-        let fallback = self.config.models.fallback.clone();
+        let fallback = self.config.models.fallback.as_deref().unwrap_or_default();
         let (tier, model) = self.select_with_policy(
             req.tier,
             req.model.as_deref(),
-            &fallback,
+            fallback,
             req.background,
             local_only,
         )?;
@@ -620,7 +642,7 @@ impl Router {
                     });
                 }
                 if !emitted
-                    && let Some(fb) = self.fallback_for_policy(&err, &model, &fallback, local_only)
+                    && let Some(fb) = self.fallback_for_policy(&err, &model, fallback, local_only)
                 {
                     tracing::warn!(error = %crate::redact::redact(&err.to_string()), from = %crate::redact::redact(&model.to_string()), to = %crate::redact::redact(&fb.to_string()), "streaming chat failed before first delta; falling back");
                     fell_back = true;
@@ -709,7 +731,10 @@ impl Router {
         local_only: bool,
         record_usage: bool,
     ) -> Result<(String, String), RouterError> {
-        let triage = normalize_model_id(&self.config, &self.config.models.triage);
+        let triage = normalize_model_id(
+            &self.config,
+            self.config.models.triage.as_deref().unwrap_or_default(),
+        );
         let provider = settings
             .decision_provider
             .as_deref()
@@ -816,7 +841,10 @@ impl Router {
                 .map_err(|_| blocked())?;
             model
         } else {
-            ModelRef::parse(normalize_model_id(&self.config, &self.config.models.triage))?
+            ModelRef::parse(normalize_model_id(
+                &self.config,
+                self.config.models.triage.as_deref().unwrap_or_default(),
+            ))?
         };
         if self
             .config
@@ -920,20 +948,28 @@ impl Router {
                     .to_string(),
             ));
         }
-        let fallback = self.config.models.image_fallback.clone();
-        let default_img = self.config.effective_image_gen().to_string();
-        let effective_override = req.model.as_deref().unwrap_or(&default_img);
+        let fallback = self
+            .config
+            .models
+            .image_fallback
+            .as_deref()
+            .unwrap_or_default();
+        let effective_override = req
+            .model
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+            .or_else(|| self.config.effective_image_gen());
         let (tier, model) = self.select_with_policy(
             Tier::ImageGen,
-            Some(effective_override),
-            &fallback,
+            effective_override,
+            fallback,
             req.background,
             false,
         )?;
         let mut fell_back = tier == Tier::Fallback;
         let (model, mut out) = match self.image_once(&model, &req).await {
             Ok(out) => (model, out),
-            Err(err) => match self.fallback_for(&err, &model, &fallback) {
+            Err(err) => match self.fallback_for(&err, &model, fallback) {
                 Some(fb) => {
                     tracing::warn!(error = %crate::redact::redact(&err.to_string()), from = %crate::redact::redact(&model.to_string()), to = %crate::redact::redact(&fb.to_string()), "image generation failed; falling back");
                     fell_back = true;
@@ -981,13 +1017,21 @@ impl Router {
         }
         let mut req = req;
         req.count = req.count.clamp(1, 6);
-        let fallback = self.config.models.image_fallback.clone();
-        let default_img = self.config.effective_image_gen().to_string();
-        let effective_override = req.model.as_deref().unwrap_or(&default_img);
+        let fallback = self
+            .config
+            .models
+            .image_fallback
+            .as_deref()
+            .unwrap_or_default();
+        let effective_override = req
+            .model
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+            .or_else(|| self.config.effective_image_gen());
         let (tier, model) = self.select_with_policy(
             Tier::ImageGen,
-            Some(effective_override),
-            &fallback,
+            effective_override,
+            fallback,
             req.background,
             false,
         )?;
@@ -997,7 +1041,7 @@ impl Router {
             .await
         {
             Ok(out) => (model, out),
-            Err(err) => match self.fallback_for(&err, &model, &fallback) {
+            Err(err) => match self.fallback_for(&err, &model, fallback) {
                 Some(fb) => {
                     tracing::warn!(
                         error = %crate::redact::redact(&err.to_string()),
@@ -1275,27 +1319,49 @@ pub struct ProviderTestResult {
 
 /// Tests connectivity and authentication for `provider` (`openai` or `gemini`)
 /// using the key resolved from `Env > auth.json > config.jsonc`.
-pub async fn test_provider_connection(cfg: &Config, provider: &str) -> ProviderTestResult {
-    let provider_id = provider.trim().to_ascii_lowercase();
-    let http = match reqwest::Client::builder()
+fn provider_probe_client() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
-    {
-        Ok(client) => client,
-        Err(err) => {
-            return ProviderTestResult {
-                provider: provider_id,
-                ok: false,
-                status_code: None,
-                latency_ms: 0,
-                key_source: None,
-                masked_key: None,
-                message: clean(&err.to_string(), cfg.config.runtime.error_body_limit),
-            };
+}
+
+pub async fn test_provider_connection(cfg: &Config, provider: &str) -> ProviderTestResult {
+    let provider_id = provider.trim().to_ascii_lowercase();
+    match provider_probe_client() {
+        Ok(http) => {
+            test_provider_connection_with(&http, cfg, &provider_id, &|k| std::env::var(k).ok())
+                .await
         }
-    };
-    test_provider_connection_with(&http, cfg, &provider_id, &|k| std::env::var(k).ok()).await
+        Err(error) => ProviderTestResult {
+            provider: provider_id,
+            ok: false,
+            status_code: None,
+            latency_ms: 0,
+            key_source: None,
+            masked_key: None,
+            message: clean(&error.to_string(), cfg.config.runtime.error_body_limit),
+        },
+    }
+}
+
+pub(crate) async fn discover_cloud_models(
+    cfg: &Config,
+    provider: &str,
+) -> Result<Vec<String>, crate::NexusError> {
+    let http = provider_probe_client()
+        .map_err(|error| clean(&error.to_string(), cfg.config.runtime.error_body_limit))?;
+    let mut catalog = Err("Provider returned no model catalog".into());
+    let result = probe_provider(
+        &http,
+        cfg,
+        provider,
+        &|k| std::env::var(k).ok(),
+        Some(&mut catalog),
+    )
+    .await;
+    if result.ok { catalog } else { Err(result.message.into()) }
 }
 
 pub(crate) async fn test_provider_connection_with(
@@ -1303,6 +1369,16 @@ pub(crate) async fn test_provider_connection_with(
     cfg: &Config,
     provider: &str,
     env: &impl Fn(&str) -> Option<String>,
+) -> ProviderTestResult {
+    probe_provider(http, cfg, provider, env, None).await
+}
+
+async fn probe_provider(
+    http: &reqwest::Client,
+    cfg: &Config,
+    provider: &str,
+    env: &impl Fn(&str) -> Option<String>,
+    catalog: Option<&mut Result<Vec<String>, crate::NexusError>>,
 ) -> ProviderTestResult {
     let provider_id = provider.trim().to_ascii_lowercase();
     let limit = cfg.config.runtime.error_body_limit;
@@ -1390,24 +1466,53 @@ pub(crate) async fn test_provider_connection_with(
             vec![("authorization", format!("Bearer {}", resolved.value))],
         ),
         "gemini" => (
-            format!("{base_url}/models?pageSize=1"),
+            format!(
+                "{base_url}/models{}",
+                if catalog.is_none() { "?pageSize=1" } else { "" }
+            ),
             vec![("x-goog-api-key", resolved.value.clone())],
         ),
         "anthropic" => (
-            format!("{base_url}/models?limit=1"),
+            format!(
+                "{base_url}/models{}",
+                if catalog.is_none() { "?limit=1" } else { "" }
+            ),
             vec![
                 ("x-api-key", resolved.value.clone()),
                 ("anthropic-version", ANTHROPIC_VERSION.to_string()),
             ],
         ),
-        _ => unreachable!(),
+        _ => {
+            return ProviderTestResult {
+                provider: provider_id,
+                ok: false,
+                status_code: None,
+                latency_ms: 0,
+                key_source,
+                masked_key,
+                message: "Unsupported provider".into(),
+            };
+        }
     };
 
     let started = Instant::now();
-    let mut req = http.get(&url);
-    for (k, v) in &headers {
-        req = req.header(*k, v);
-    }
+    let request = |url: reqwest::Url| {
+        headers
+            .iter()
+            .fold(http.get(url), |req, (key, value)| req.header(*key, value))
+    };
+    let Ok(url) = reqwest::Url::parse(&url) else {
+        return ProviderTestResult {
+            provider: provider_id,
+            ok: false,
+            status_code: None,
+            latency_ms: 0,
+            key_source,
+            masked_key,
+            message: "Invalid provider endpoint".into(),
+        };
+    };
+    let req = request(url.clone());
     let response = req.send().await;
     let latency_ms = started.elapsed().as_millis() as u64;
 
@@ -1416,6 +1521,9 @@ pub(crate) async fn test_provider_connection_with(
             let status = resp.status();
             let code = status.as_u16();
             if status.is_success() {
+                if let Some(catalog) = catalog {
+                    *catalog = read_cloud_catalog(&provider_id, url, resp, request, limit).await;
+                }
                 ProviderTestResult {
                     provider: provider_id,
                     ok: true,
@@ -1460,6 +1568,70 @@ pub(crate) async fn test_provider_connection_with(
 // Tests (mocked HTTP via wiremock)
 // ---------------------------------------------------------------------------
 
+async fn read_cloud_catalog(
+    provider: &str,
+    url: reqwest::Url,
+    mut response: reqwest::Response,
+    request: impl Fn(reqwest::Url) -> reqwest::RequestBuilder,
+    error_body_limit: usize,
+) -> Result<Vec<String>, crate::NexusError> {
+    let gemini = provider == "gemini";
+    let key = if gemini { "models" } else { "data" };
+    let mut models = Vec::new();
+    let mut seen_cursors = std::collections::HashSet::new();
+    for _ in 0..100 {
+        let payload = response
+            .json::<Value>()
+            .await
+            .map_err(|_| "Provider returned an invalid model catalog")?;
+        let entries = payload[key]
+            .as_array()
+            .ok_or("Provider returned an invalid model catalog")?;
+        models.extend(entries.iter().filter_map(|entry| {
+            if gemini {
+                entry["name"].as_str()?.strip_prefix("models/")
+            } else {
+                entry["id"].as_str()
+            }
+            .map(str::to_owned)
+        }));
+        let (param, cursor) = if gemini {
+            ("pageToken", payload["nextPageToken"].as_str())
+        } else if provider == "anthropic" && payload["has_more"].as_bool().unwrap_or(false) {
+            (
+                "after_id",
+                Some(
+                    payload["last_id"]
+                        .as_str()
+                        .ok_or("Provider omitted its model catalog cursor")?,
+                ),
+            )
+        } else {
+            return Ok(models);
+        };
+        let Some(cursor) = cursor.filter(|cursor| !cursor.is_empty()) else {
+            return Ok(models);
+        };
+        if !seen_cursors.insert(cursor.to_owned()) {
+            return Err("Provider repeated its model catalog cursor".into());
+        }
+        let mut next = url.clone();
+        next.query_pairs_mut().append_pair(param, cursor);
+        response = request(next)
+            .send()
+            .await
+            .map_err(|error| clean(&error.without_url().to_string(), error_body_limit))?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "Model catalog pagination failed (HTTP {})",
+                response.status().as_u16()
+            )
+            .into());
+        }
+    }
+    Err("Provider model catalog exceeded the pagination limit".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1486,9 +1658,28 @@ mod tests {
         reqwest::Client::builder().no_proxy().build().unwrap()
     }
 
+    fn configured_test_models() -> NexusConfig {
+        NexusConfig {
+            models: ModelTiers {
+                triage: Some("openai/gpt-6-luna".into()),
+                primary: Some("openai/gpt-6.1-terra".into()),
+                planning: Some("openai/gpt-6.2-sol".into()),
+                multimodal: Some("gemini/gemini-2.5-flash-lite".into()),
+                image_gen: Some("openai/gpt-image-2.5-sunburst".into()),
+                fallback: Some("gemini/gemini-3.8-flash".into()),
+                image_fallback: Some("gemini/gemini-2.5-flash-image".into()),
+            },
+            routing: crate::config::RoutingConfig {
+                local_inference: Some("ollama/llama3.2".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
     async fn fixture() -> Fixture {
         let server = MockServer::start().await;
-        let mut config = NexusConfig::default();
+        let mut config = configured_test_models();
         config.budget.monthly_usd.insert("openai".into(), 40.0);
         config.budget.monthly_usd.insert("gemini".into(), 10.0);
         config.budget.on_limit_reached = BudgetLimitAction::BlockCloud;
@@ -1509,6 +1700,55 @@ mod tests {
         let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
         let router = Router::with_http_client(test_http(), config, keys, db.clone());
         Fixture { server, router, db }
+    }
+
+    #[tokio::test]
+    async fn missing_slots_are_actionable_and_custom_models_execute_verbatim() {
+        let mut fixture = fixture().await;
+        fixture.router.config.models = ModelTiers::default();
+        fixture.router.config.routing = crate::config::RoutingConfig::default();
+        let result = fixture
+            .router
+            .chat(ChatRequest::new(Tier::Primary, Vec::new()))
+            .await;
+        let error = result.unwrap_err();
+        assert!(matches!(error, RouterError::MissingModel("Primary Chat")));
+        assert!(error.to_string().contains("Settings"));
+        let image = fixture
+            .router
+            .generate_image(ImageRequest::new("castle"))
+            .await;
+        assert!(matches!(
+            image,
+            Err(RouterError::MissingModel("Image Generation"))
+        ));
+        let mut request = ChatRequest::new(Tier::Primary, Vec::new());
+        request.local_only = true;
+        assert!(matches!(
+            fixture.router.chat(request).await,
+            Err(RouterError::MissingModel("Local Inference"))
+        ));
+
+        fixture.router.config.models.primary = Some("openai/vendor/custom-chat".into());
+        fixture
+            .router
+            .config
+            .providers
+            .get_mut("openai")
+            .unwrap()
+            .models
+            .push("vendor/custom-chat".into());
+        openai_ok("vendor/custom-chat", "custom reply")
+            .expect(1)
+            .mount(&fixture.server)
+            .await;
+        let response = fixture
+            .router
+            .chat(ChatRequest::new(Tier::Primary, Vec::new()))
+            .await
+            .unwrap();
+        assert_eq!(response.model, "openai/vendor/custom-chat");
+        assert_eq!(response.content, "custom reply");
     }
 
     fn spend(f: &Fixture, provider: &str, usd: f64) {
@@ -1909,7 +2149,7 @@ mod tests {
     #[tokio::test]
     async fn missing_key_and_bad_model_errors() {
         let server = MockServer::start().await;
-        let mut config = NexusConfig::default();
+        let mut config = configured_test_models();
         config.budget.monthly_usd.insert("openai".into(), 40.0);
         config.budget.monthly_usd.insert("gemini".into(), 10.0);
         config.budget.on_limit_reached = BudgetLimitAction::BlockCloud;
@@ -2072,8 +2312,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retired_gpt_image_1_remaps_to_sunburst() {
-        let f = fixture().await;
+    async fn explicit_image_alias_remaps_to_configured_target() {
+        let mut f = fixture().await;
+        f.router.config.routing.model_aliases.insert(
+            "openai/gpt-image-1".into(),
+            "openai/gpt-image-2.5-sunburst".into(),
+        );
         Mock::given(method("POST"))
             .and(path("/images/generations"))
             .and(body_partial_json(
@@ -2168,11 +2412,11 @@ mod tests {
     }
 
     #[test]
-    fn resolve_model_id_applies_default_and_custom_aliases() {
+    fn resolve_model_id_applies_only_explicit_aliases() {
         let mut cfg = NexusConfig::default();
         assert_eq!(
             resolve_model_id(&cfg, "openai/gpt-image-1"),
-            "openai/gpt-image-2.5-sunburst"
+            "openai/gpt-image-1"
         );
         assert_eq!(
             resolve_model_id(&cfg, "openai/gpt-6.1-terra"),
@@ -2191,7 +2435,7 @@ mod tests {
     #[tokio::test]
     async fn custom_aliases_base_url_and_error_body_limit_are_honored() {
         let server = MockServer::start().await;
-        let mut config = NexusConfig::default();
+        let mut config = configured_test_models();
         config.budget.monthly_usd.insert("openai".into(), 40.0);
         config.budget.monthly_usd.insert("gemini".into(), 10.0);
         config.budget.on_limit_reached = BudgetLimitAction::BlockCloud;
@@ -2280,7 +2524,7 @@ mod tests {
         let paths = NexusPaths::from_root(dir.path());
         paths.ensure_dirs().unwrap();
 
-        let mut config = NexusConfig::default();
+        let mut config = configured_test_models();
         config.budget.monthly_usd.insert("openai".into(), 40.0);
         config.budget.monthly_usd.insert("gemini".into(), 10.0);
         config.budget.on_limit_reached = BudgetLimitAction::BlockCloud;
@@ -2675,7 +2919,7 @@ mod tests {
     #[tokio::test]
     async fn local_only_requests_blocks_all_cloud_providers_and_routes_to_ollama() {
         let server = MockServer::start().await;
-        let mut config = NexusConfig::default();
+        let mut config = configured_test_models();
         config.budget.monthly_usd.insert("openai".into(), 40.0);
         config.budget.monthly_usd.insert("gemini".into(), 10.0);
         config.budget.on_limit_reached = BudgetLimitAction::BlockCloud;
@@ -2690,7 +2934,7 @@ mod tests {
             );
         }
         config.privacy.local_only_requests = true;
-        config.routing.local_inference = "ollama/llama3.2".into();
+        config.routing.local_inference = Some("ollama/llama3.2".into());
 
         let keys = BTreeMap::from([
             ("openai".into(), OPENAI_KEY.into()),
@@ -2750,7 +2994,7 @@ mod tests {
     #[tokio::test]
     async fn local_only_fails_closed_when_ollama_unavailable_never_falling_back_to_cloud() {
         let server = MockServer::start().await;
-        let mut config = NexusConfig::default();
+        let mut config = configured_test_models();
         config.budget.monthly_usd.insert("openai".into(), 40.0);
         config.budget.monthly_usd.insert("gemini".into(), 10.0);
         config.budget.on_limit_reached = BudgetLimitAction::BlockCloud;
@@ -2813,7 +3057,7 @@ mod tests {
         let paths = NexusPaths::from_root(dir.path());
         paths.ensure_dirs().unwrap();
 
-        let mut config = NexusConfig::default();
+        let mut config = configured_test_models();
         config.budget.monthly_usd.insert("openai".into(), 40.0);
         config.budget.monthly_usd.insert("gemini".into(), 10.0);
         config.budget.on_limit_reached = BudgetLimitAction::BlockCloud;

@@ -639,10 +639,12 @@ async fn chat_and_planner_retrieve_targeted_memories_and_respect_temporary_mode(
 
     let dir = TempDir::new().unwrap();
     let config_json = json!({
+        "models": {"primary": "openai/mock-chat", "planning": "openai/mock-plan"},
         "providers": {
             "openai": {
                 "apiKey": "sk-test-openai-key-12345678",
-                "baseUrl": server.uri()
+                "baseUrl": server.uri(),
+                "models": ["mock-chat", "mock-plan"]
             },
             "ollama": {
                 "baseUrl": "http://127.0.0.1:9",

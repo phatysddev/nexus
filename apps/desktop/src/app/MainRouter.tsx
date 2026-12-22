@@ -40,7 +40,7 @@ interface MainRouterProps {
   onRefreshAgents: () => Promise<void>;
   onRefreshMemories: () => Promise<void>;
   onRefreshProjects: () => Promise<void>;
-  onRefreshTelemetry: () => Promise<void>;
+  onRefreshTelemetry: (savedProviders?: ProvidersStatus) => Promise<void>;
   onRefreshApprovals: () => Promise<void>;
 }
 
@@ -93,6 +93,7 @@ export function MainRouter({
       {route === "chat" && (
         <ChatView
           agents={agents}
+          providers={providersStatus?.providers ?? []}
           models={providersStatus?.models ?? null}
           routing={providersStatus?.routing ?? null}
           privacy={providersStatus?.privacy ?? null}

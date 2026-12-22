@@ -508,6 +508,24 @@ pub fn parse_config(
             validate_remote_token_ref(token_ref).map_err(|e| ConfigError::parse(source, e))?;
         }
     }
+    if cfg.routing.image_gen.as_deref() == Some(DEFAULT_IMAGE_MODEL)
+        && cfg.models.image_gen.is_some()
+        && cfg.models.image_gen != cfg.routing.image_gen
+        && cfg
+            .routing
+            .model_aliases
+            .get(DEFAULT_RETIRED_OPENAI_IMAGE_MODEL)
+            .is_some_and(|target| target == DEFAULT_IMAGE_MODEL)
+    {
+        cfg.routing.image_gen = None;
+    }
+    for (id, provider) in &mut cfg.providers {
+        provider.models = normalize_catalog(id, std::mem::take(&mut provider.models))
+            .map_err(|error| ConfigError::parse(source, error))?
+            .into_iter()
+            .map(ProviderModelEntry::Tagged)
+            .collect();
+    }
     cfg.apply_defaults();
     Ok(cfg)
 }
@@ -547,15 +565,6 @@ fn default_config_jsonc() -> String {
       "enabled": true
     }}
   }},
-  "models": {{
-    "triage": "openai/gpt-6-luna",
-    "primary": "openai/gpt-6.1-terra",
-    "planning": "openai/gpt-6.2-sol",
-    "multimodal": "gemini/gemini-2.5-flash-lite",
-    "imageGen": "{DEFAULT_IMAGE_MODEL}",
-    "fallback": "gemini/gemini-3.8-flash",
-    "imageFallback": "gemini/gemini-2.5-flash-image"
-  }},
   "budget": {{
     "enabled": true,
     "billingCycleDay": 1,
@@ -565,13 +574,6 @@ fn default_config_jsonc() -> String {
     "monthlyUsd": {{}},
     "downgradeThreshold": 0.75,
     "pauseThreshold": 0.9
-  }},
-  "routing": {{
-    "imageGen": "{DEFAULT_IMAGE_MODEL}",
-    "localInference": "{DEFAULT_LOCAL_INFERENCE_MODEL}",
-    "modelAliases": {{
-      "{DEFAULT_RETIRED_OPENAI_IMAGE_MODEL}": "{DEFAULT_IMAGE_MODEL}"
-    }}
   }},
   "privacy": {{
     "cloudModelUsage": true,
@@ -1285,7 +1287,7 @@ pub fn update_provider_in_file(
     base_url: Option<&str>,
     monthly_budget_usd: Option<Option<f64>>,
     enabled: Option<bool>,
-    models: Option<&[String]>,
+    models: Option<&[ProviderModelEntry]>,
 ) -> Result<NexusConfig> {
     update_provider_in_file_with_env(
         path,
@@ -1304,7 +1306,7 @@ pub fn update_provider_in_file_with_env(
     base_url: Option<&str>,
     monthly_budget_usd: Option<Option<f64>>,
     enabled: Option<bool>,
-    models: Option<&[String]>,
+    models: Option<&[ProviderModelEntry]>,
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<NexusConfig> {
     let text = match safe_fs::text(path, path) {
@@ -1772,14 +1774,14 @@ mod tests {
         let cfg = Config::load_with_env(paths, &env_from(&[])).unwrap();
         assert_eq!(cfg.config, NexusConfig::default());
         assert!(cfg.config.budget.monthly_usd.is_empty());
-        assert_eq!(cfg.config.models.image_gen, "openai/gpt-image-2.5-sunburst");
+        assert_eq!(cfg.config.models.image_gen, None);
     }
 
     #[test]
     fn partial_config_keeps_other_defaults() {
         let (_d, paths) = setup(Some(r#"{ "models": { "primary": "gemini/x" } }"#), None);
         let cfg = Config::load_with_env(paths, &env_from(&[])).unwrap();
-        assert_eq!(cfg.config.models.primary, "gemini/x");
+        assert_eq!(cfg.config.models.primary.as_deref(), Some("gemini/x"));
         assert_eq!(cfg.config.models.triage, ModelTiers::default().triage);
     }
 
@@ -1929,9 +1931,12 @@ mod tests {
         let raw = default_config_jsonc();
         assert!(raw.contains("\"monthlyUsd\": {}"), "{raw}");
         assert!(raw.contains("\"billingCycleDay\": 1"), "{raw}");
-        assert!(raw.contains("\"onLimitReached\": \"downgrade_triage\""), "{raw}");
-        assert!(raw.contains("openai/gpt-6.1-terra"), "{raw}");
-        assert!(raw.contains("gemini/gemini-3.8-flash"), "{raw}");
+        assert!(
+            raw.contains("\"onLimitReached\": \"downgrade_triage\""),
+            "{raw}"
+        );
+        assert!(!raw.contains("openai/gpt-6.1-terra"), "{raw}");
+        assert!(!raw.contains("gemini/gemini-3.8-flash"), "{raw}");
 
         let parsed = parse_config(&raw, Path::new("config.jsonc"), &env_from(&[])).unwrap();
         assert_eq!(parsed.models, ModelTiers::default());
@@ -1976,21 +1981,11 @@ mod tests {
             cfg.config.providers["gemini"].base_url.as_deref(),
             Some(DEFAULT_GEMINI_BASE_URL)
         );
-        assert_eq!(
-            cfg.config
-                .routing
-                .model_aliases
-                .get("openai/gpt-image-1")
-                .map(String::as_str),
-            Some("openai/gpt-image-2.5-sunburst")
-        );
-        assert_eq!(
-            cfg.config.routing.image_gen,
-            "openai/gpt-image-2.5-sunburst"
-        );
+        assert!(cfg.config.routing.model_aliases.is_empty());
+        assert_eq!(cfg.config.routing.image_gen, None);
         assert_eq!(cfg.config.runtime.error_body_limit, 500);
         // Legacy models.imageGen override is still honored when routing.imageGen is default.
-        assert_eq!(cfg.config.effective_image_gen(), "openai/gpt-image-2");
+        assert_eq!(cfg.config.effective_image_gen(), Some("openai/gpt-image-2"));
         // v0.4 backward-compatible defaults for Anthropic, Ollama, localInference, and privacy.
         assert_eq!(
             cfg.config.providers["anthropic"].base_url.as_deref(),
@@ -2005,10 +2000,7 @@ mod tests {
             Some(DEFAULT_OLLAMA_BASE_URL)
         );
         assert!(cfg.config.providers["ollama"].is_enabled());
-        assert_eq!(
-            cfg.config.routing.local_inference,
-            DEFAULT_LOCAL_INFERENCE_MODEL
-        );
+        assert_eq!(cfg.config.routing.local_inference, None);
         assert!(cfg.config.privacy.cloud_model_usage);
         assert!(!cfg.config.privacy.local_only_requests);
     }
@@ -2070,7 +2062,7 @@ mod tests {
         );
         assert_eq!(
             cfg.config.effective_image_gen(),
-            "openai/gpt-image-2.6-sunburst"
+            Some("openai/gpt-image-2.6-sunburst")
         );
         assert_eq!(
             cfg.config
