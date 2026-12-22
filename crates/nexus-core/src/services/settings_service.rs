@@ -1,8 +1,8 @@
 use super::{NexusRuntime, err_str};
 use crate::config::{
-    AuthStore, BudgetConfig, KeySource, MemoryConfig, ModelTiers, NotificationsConfig,
-    PrivacyConfig, RoutingConfig, update_budget_in_file, update_notifications_in_file,
-    update_privacy_routing_in_file, update_provider_in_file,
+    AuthStore, BudgetConfig, BudgetLimitAction, KeySource, MemoryConfig, ModelTiers,
+    NotificationsConfig, PrivacyConfig, RoutingConfig, update_budget_in_file,
+    update_notifications_in_file, update_privacy_routing_in_file, update_provider_in_file,
 };
 use crate::providers::ollama::OllamaModelsResult;
 use crate::providers::router::{ProviderTestResult, list_ollama_models, resolve_model_id};
@@ -91,8 +91,20 @@ pub struct ConfigureProviderInput {
     pub clear_api_key: Option<bool>,
     pub base_url: Option<String>,
     pub monthly_budget_usd: Option<f64>,
+    #[serde(default)]
+    pub clear_monthly_budget: Option<bool>,
     pub enabled: Option<bool>,
     pub models: Option<Vec<String>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateBudgetGuardInput {
+    pub enabled: Option<bool>,
+    pub billing_cycle_day: Option<u8>,
+    pub downgrade_at_percent: Option<u8>,
+    pub pause_background_at_percent: Option<u8>,
+    pub on_limit_reached: Option<BudgetLimitAction>,
 }
 
 #[derive(Debug, Serialize)]
@@ -111,21 +123,10 @@ impl NexusRuntime {
 
         let mut providers = Vec::new();
         let mut seen = BTreeSet::new();
-        for p in ["openai", "gemini"] {
+        for p in ["openai", "gemini", "anthropic"] {
             if seen.insert(p.to_string()) {
                 providers.push(p.to_string());
             }
-        }
-        let has_anthropic = cfg.resolve_api_key("anthropic").is_some()
-            || cfg
-                .config
-                .providers
-                .get("anthropic")
-                .and_then(|p| p.monthly_budget_usd)
-                .unwrap_or(0.0)
-                > 0.0;
-        if has_anthropic && seen.insert("anthropic".to_string()) {
-            providers.push("anthropic".to_string());
         }
         for p in budget_cfg.monthly_usd.keys() {
             if seen.insert(p.clone()) {
@@ -178,6 +179,7 @@ impl NexusRuntime {
                     .get(id)
                     .copied()
                     .or_else(|| provider_cfg.and_then(|p| p.monthly_budget_usd))
+                    .filter(|cap| cap.is_finite() && *cap > 0.0)
             } else {
                 None
             };
@@ -362,22 +364,28 @@ impl NexusRuntime {
         if input.downgrade_threshold.is_some() || input.pause_threshold.is_some() {
             let mut budget = cfg.config.budget.clone();
             if let Some(value) = input.downgrade_threshold {
-                budget.downgrade_threshold = value;
+                if !value.is_finite() || !(0.01..=0.99).contains(&value) {
+                    return Err(
+                        "Downgrade threshold must be between 1 and 99 percent".into(),
+                    );
+                }
+                budget.downgrade_at_percent = (value * 100.0).round() as u8;
             }
             if let Some(value) = input.pause_threshold {
-                budget.pause_threshold = value;
+                if !value.is_finite() || !(0.01..=1.0).contains(&value) {
+                    return Err(
+                        "Pause threshold must be between 1 and 100 percent".into(),
+                    );
+                }
+                budget.pause_background_at_percent = (value * 100.0).round() as u8;
             }
-            if !budget.downgrade_threshold.is_finite()
-                || !budget.pause_threshold.is_finite()
-                || !(0.0..=1.0).contains(&budget.downgrade_threshold)
-                || !(0.0..=1.0).contains(&budget.pause_threshold)
-                || budget.downgrade_threshold > budget.pause_threshold
-            {
+            if budget.downgrade_at_percent > budget.pause_background_at_percent {
                 return Err(
-                    "Budget thresholds must be between 0 and 100 percent and in ascending order"
+                    "Budget thresholds must be between 1 and 100 percent and in ascending order"
                         .into(),
                 );
             }
+            budget.normalize();
             update_budget_in_file(&cfg.paths.config_file(), &budget)?;
         }
         update_privacy_routing_in_file(&cfg.paths.config_file(), &privacy, &models, &routing)?;
@@ -417,9 +425,9 @@ impl NexusRuntime {
         }
         if input
             .monthly_budget_usd
-            .is_some_and(|cap| !cap.is_finite() || cap < 0.0)
+            .is_some_and(|cap| !cap.is_finite() || cap < 0.0 || cap > 100_000.0)
         {
-            return Err("Budget cap must be non-negative".into());
+            return Err("Budget cap must be between $0 and $100,000".into());
         }
         if input.models.as_ref().is_some_and(|models| {
             models
@@ -450,11 +458,22 @@ impl NexusRuntime {
             }
         }
 
+        let budget_update = if input.clear_monthly_budget.unwrap_or(false) {
+            Some(None)
+        } else if let Some(cap) = input.monthly_budget_usd {
+            if cap <= 0.0 {
+                Some(None)
+            } else {
+                Some(Some(cap.clamp(0.01, 100_000.0)))
+            }
+        } else {
+            None
+        };
         update_provider_in_file(
             &cfg.paths.config_file(),
             &provider_id,
             input.base_url.as_deref(),
-            input.monthly_budget_usd,
+            budget_update,
             input.enabled,
             input.models.as_deref(),
         )?;
@@ -463,6 +482,59 @@ impl NexusRuntime {
             "INFO",
             "nexus_core::providers",
             &format!("Updated configuration for provider `{provider_id}`"),
+        );
+        self.get_providers_status()
+    }
+
+    pub fn update_budget_guard_config(
+        &self,
+        input: UpdateBudgetGuardInput,
+    ) -> Result<ProvidersStatus, crate::NexusError> {
+        let cfg = self.reload();
+        let mut budget = cfg.config.budget.clone();
+        if let Some(enabled) = input.enabled {
+            budget.enabled = enabled;
+        }
+        if let Some(day) = input.billing_cycle_day {
+            if !(1..=28).contains(&day) {
+                return Err("Billing cycle day must be between 1 and 28".into());
+            }
+            budget.billing_cycle_day = day;
+        }
+        if let Some(downgrade) = input.downgrade_at_percent {
+            if !(1..=99).contains(&downgrade) {
+                return Err("Auto-downgrade threshold must be between 1% and 99%".into());
+            }
+            budget.downgrade_at_percent = downgrade;
+        }
+        if let Some(pause) = input.pause_background_at_percent {
+            if !(1..=100).contains(&pause) {
+                return Err("Pause background threshold must be between 1% and 100%".into());
+            }
+            budget.pause_background_at_percent = pause;
+        }
+        if budget.pause_background_at_percent < budget.downgrade_at_percent {
+            return Err(
+                "Pause background threshold must be greater than or equal to auto-downgrade threshold"
+                    .into(),
+            );
+        }
+        if let Some(action) = input.on_limit_reached {
+            budget.on_limit_reached = action;
+        }
+        budget.normalize();
+        update_budget_in_file(&cfg.paths.config_file(), &budget)?;
+        let _ = self.refresh();
+        self.push_runtime_log(
+            "INFO",
+            "nexus_core::budget",
+            &format!(
+                "Updated Budget Guard (enabled={}, cycleDay={}, downgrade={}%, pause={}%)",
+                budget.enabled,
+                budget.billing_cycle_day,
+                budget.downgrade_at_percent,
+                budget.pause_background_at_percent
+            ),
         );
         self.get_providers_status()
     }

@@ -57,6 +57,13 @@ pub fn configure_provider(
     state.0.configure_provider(input).map_err(ipc_error)
 }
 #[tauri::command]
+pub fn update_budget_guard_config(
+    state: State<'_, AppState>,
+    input: UpdateBudgetGuardInput,
+) -> Result<ProvidersStatus, String> {
+    state.0.update_budget_guard_config(input).map_err(ipc_error)
+}
+#[tauri::command]
 pub fn get_notifications_config(state: State<'_, AppState>) -> Result<NotificationsConfig, String> {
     state.0.get_notifications_config().map_err(ipc_error)
 }

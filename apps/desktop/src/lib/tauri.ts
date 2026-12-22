@@ -96,6 +96,7 @@ import type {
   SaveRemoteRuntimeInput,
   StorageBreakdown,
   SystemInfo,
+  UpdateBudgetGuardInput,
   UpdateCheckResult,
   UpdateConfig,
   UpdateProgressEvent,
@@ -190,6 +191,7 @@ interface Commands {
   clear_provider_api_key: Command<ProvidersStatus, { provider: string }>;
   update_privacy_routing_flags: Command<ProvidersStatus, { input: UpdatePrivacyRoutingInput }>;
   configure_provider: Command<ProvidersStatus, { input: ConfigureProviderInput }>;
+  update_budget_guard_config: Command<ProvidersStatus, { input: UpdateBudgetGuardInput }>;
   chat: Command<ChatOutput, { input: ChatInput }>;
   resolve_active_chat_session: Command<ActiveSessionResolution>;
   list_chat_threads: Command<
@@ -511,6 +513,12 @@ export async function configureProvider(
   input: ConfigureProviderInput,
 ): Promise<ProvidersStatus> {
   return invoke("configure_provider", { input });
+}
+
+export async function updateBudgetGuardConfig(
+  input: UpdateBudgetGuardInput,
+): Promise<ProvidersStatus> {
+  return invoke("update_budget_guard_config", { input });
 }
 
 export async function sendChat(params: ChatInput): Promise<ChatOutput> {

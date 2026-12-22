@@ -7,6 +7,7 @@ import {
   type OllamaModelsResult,
   type ProviderStatus,
   type ProviderTestResult,
+  type UpdateBudgetGuardInput,
   type UpdateMemorySearchSettingsInput,
   type UpdatePrivacyRoutingInput,
 } from "../../../types";
@@ -16,6 +17,7 @@ import {
   listOllamaModels,
   openConfigDir,
   testProviderConnection,
+  updateBudgetGuardConfig,
   updateMemorySearchSettings,
   updatePrivacyRoutingFlags,
 } from "../api";
@@ -44,7 +46,9 @@ export function useSettings({
   const [routingError, setRoutingError] = useState<string | null>(null);
   const [configuringProvider, setConfiguringProvider] =
     useState<ProviderStatus | null>(null);
+  const [focusBudgetOnOpen, setFocusBudgetOnOpen] = useState(false);
   const [savingProvider, setSavingProvider] = useState(false);
+  const [savingBudgetGuard, setSavingBudgetGuard] = useState(false);
   const [providerSaveError, setProviderSaveError] = useState<string | null>(
     null,
   );
@@ -140,6 +144,28 @@ export function useSettings({
     }
   }
 
+  function openProviderConfig(
+    provider: ProviderStatus,
+    options?: { focusBudget?: boolean },
+  ) {
+    setFocusBudgetOnOpen(Boolean(options?.focusBudget));
+    setConfiguringProvider(provider);
+  }
+
+  async function handleUpdateBudgetGuard(input: UpdateBudgetGuardInput) {
+    if (!inTauri) return;
+    setSavingBudgetGuard(true);
+    try {
+      await updateBudgetGuardConfig(input);
+      await onRefreshTelemetry();
+      toast.success("Budget Guard settings saved");
+    } catch (err) {
+      toast.error(redactSecrets(String(err)));
+    } finally {
+      setSavingBudgetGuard(false);
+    }
+  }
+
   async function handleConfigureProvider(input: ConfigureProviderInput) {
     if (!inTauri) return;
     setSavingProvider(true);
@@ -197,7 +223,11 @@ export function useSettings({
     routingError,
     configuringProvider,
     setConfiguringProvider,
+    focusBudgetOnOpen,
+    setFocusBudgetOnOpen,
+    openProviderConfig,
     savingProvider,
+    savingBudgetGuard,
     providerSaveError,
     setProviderSaveError,
     savingMemorySearch,
@@ -206,6 +236,7 @@ export function useSettings({
     handleOpenConfigFolder,
     handleTestConnection,
     handleUpdatePrivacyRouting,
+    handleUpdateBudgetGuard,
     handleConfigureProvider,
     handleUpdateMemorySearch,
   };

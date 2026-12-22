@@ -23,9 +23,14 @@ const DEFAULT_PRIVACY: PrivacySettings = {
     maxDurationMins: 30,
   },
   budget: {
+    enabled: true,
+    billingCycleDay: 1,
+    downgradeAtPercent: 75,
+    pauseBackgroundAtPercent: 90,
+    onLimitReached: "downgrade_triage",
     monthlyUsd: {},
-    downgradeThreshold: 0,
-    pauseThreshold: 0,
+    downgradeThreshold: 0.75,
+    pauseThreshold: 0.9,
   },
 };
 

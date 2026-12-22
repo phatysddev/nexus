@@ -111,6 +111,7 @@ pub fn run() {
             commands::clear_provider_api_key,
             commands::update_privacy_routing_flags,
             commands::configure_provider,
+            commands::update_budget_guard_config,
             commands::chat,
             commands::resolve_active_chat_session,
             commands::list_chat_threads,

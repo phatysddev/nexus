@@ -55,6 +55,7 @@ export {
   testProviderConnection,
   testRemoteRuntime,
   updateBackupSettings,
+  updateBudgetGuardConfig,
   updateExternalAdapterConfig,
   updateMcpServerConfig,
   updateMemorySearchSettings,

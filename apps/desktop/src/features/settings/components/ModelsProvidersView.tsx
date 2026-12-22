@@ -1,6 +1,7 @@
 import { type SettingsModel } from "../hooks/useSettings";
 import { AdvancedModelControls } from "./AdvancedModelControls";
 import { AutoRoutingCard } from "./AutoRoutingCard";
+import { BudgetGuardCard } from "./BudgetGuardCard";
 import { ModelRoutingCard } from "./ModelRoutingCard";
 import { ProviderConfigureDrawer } from "./ProviderConfigureDrawer";
 import { ProviderList } from "./ProviderList";
@@ -10,6 +11,7 @@ export function ModelsProvidersView({ model }: { model: SettingsModel }) {
   return (
     <div className="space-y-5">
       <ProviderList model={model} />
+      <BudgetGuardCard model={model} />
       <ModelRoutingCard model={model} />
       <details className="rounded-xl border border-border-subtle bg-surface p-4">
         <summary className="cursor-pointer text-sm font-medium text-primary">Advanced routing & guardrails</summary>

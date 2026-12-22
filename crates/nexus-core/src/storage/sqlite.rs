@@ -922,7 +922,9 @@ mod tests {
 
     #[test]
     fn budget_levels_follow_thresholds() {
-        let cfg = BudgetConfig::default(); // openai $40, gemini $10
+        let mut cfg = BudgetConfig::default();
+        cfg.monthly_usd.insert("openai".into(), 40.0);
+        cfg.monthly_usd.insert("gemini".into(), 10.0);
         let db = Database::open_in_memory().unwrap();
         let level = |db: &Database, p: &str| db.budget_status_at(p, &cfg, DEC).unwrap().level;
 
@@ -951,6 +953,49 @@ mod tests {
                 .level,
             BudgetLevel::Normal
         );
+    }
+
+    #[test]
+    fn billing_cycle_day_excludes_spend_before_cycle_start() {
+        let mut cfg = BudgetConfig {
+            billing_cycle_day: 15,
+            ..BudgetConfig::default()
+        };
+        cfg.monthly_usd.insert("openai".into(), 20.0);
+        let db = Database::open_in_memory().unwrap();
+        // 2026-12-10 UTC (before Dec 15 cycle start)
+        let before_cycle = chrono::NaiveDate::from_ymd_opt(2026, 12, 10)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp();
+        // 2026-12-16 UTC (inside Dec 15..Jan 14 cycle)
+        let inside_cycle = chrono::NaiveDate::from_ymd_opt(2026, 12, 16)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp();
+        // 2026-12-20 UTC (query time)
+        let now_ts = chrono::NaiveDate::from_ymd_opt(2026, 12, 20)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp();
+        db.insert_usage(&usage(before_cycle, "openai", 15.0)).unwrap();
+        db.insert_usage(&usage(inside_cycle, "openai", 5.0)).unwrap();
+        let s = db.budget_status_at("openai", &cfg, now_ts).unwrap();
+        assert!((s.spent_usd - 5.0).abs() < 1e-9);
+        assert_eq!(s.cap_usd, Some(20.0));
+        assert_eq!(s.level, BudgetLevel::Normal);
+
+        // When disabled, even 100%+ spend stays Normal.
+        db.insert_usage(&usage(inside_cycle, "openai", 25.0)).unwrap();
+        cfg.enabled = false;
+        let disabled = db.budget_status_at("openai", &cfg, now_ts).unwrap();
+        assert_eq!(disabled.level, BudgetLevel::Normal);
     }
 
     #[test]

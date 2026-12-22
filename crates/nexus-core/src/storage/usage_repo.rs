@@ -1,12 +1,39 @@
 use super::sqlite::*;
 use crate::config::BudgetConfig;
+use chrono::{Datelike, NaiveDate, TimeZone, Utc};
 use rusqlite::{OptionalExtension, params};
+
+/// Returns `(cycle_start_unix, "YYYY-MM")` for the UTC billing cycle containing `at`.
+pub fn billing_cycle_start_unix(at: i64, billing_cycle_day: u8) -> (i64, String) {
+    let day = billing_cycle_day.clamp(1, 28) as u32;
+    let Some(dt) = Utc.timestamp_opt(at, 0).single() else {
+        return (at, "1970-01".to_string());
+    };
+    let (year, month) = if dt.day() >= day {
+        (dt.year(), dt.month())
+    } else if dt.month() == 1 {
+        (dt.year() - 1, 12)
+    } else {
+        (dt.year(), dt.month() - 1)
+    };
+    let start_ts = NaiveDate::from_ymd_opt(year, month, day)
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .map(|naive| naive.and_utc().timestamp())
+        .unwrap_or(at);
+    (start_ts, format!("{year:04}-{month:02}"))
+}
+
 pub fn budget_level(fraction: f64, cfg: &BudgetConfig) -> BudgetLevel {
+    if !cfg.enabled {
+        return BudgetLevel::Normal;
+    }
+    let pause = f64::from(cfg.pause_background_at_percent.clamp(1, 100)) / 100.0;
+    let downgrade = f64::from(cfg.downgrade_at_percent.clamp(1, 99)) / 100.0;
     if fraction >= 1.0 {
         BudgetLevel::Exhausted
-    } else if fraction >= cfg.pause_threshold {
+    } else if fraction >= pause {
         BudgetLevel::Pause
-    } else if fraction >= cfg.downgrade_threshold {
+    } else if fraction >= downgrade {
         BudgetLevel::Downgrade
     } else {
         BudgetLevel::Normal
@@ -120,24 +147,43 @@ impl Database {
         )?)
     }
 
-    /// Budget status for `provider` in the month containing `at` (unix seconds).
+    /// Total spend for `provider` within `[since_ts, until_ts]` (inclusive, unix seconds).
+    pub fn spend_since(&self, provider: &str, since_ts: i64, until_ts: i64) -> Result<f64> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(SUM(cost_usd), 0) FROM api_usage
+             WHERE provider = ?1 AND ts >= ?2 AND ts <= ?3",
+            params![provider, since_ts, until_ts],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Budget status for `provider` in the active billing cycle containing `at` (unix seconds).
     pub fn budget_status_at(
         &self,
         provider: &str,
         cfg: &BudgetConfig,
         at: i64,
     ) -> Result<BudgetStatus> {
-        let month = self.month_of(at)?;
-        let spent = self.monthly_spend(provider, &month)?;
-        let cap = cfg.monthly_usd.get(provider).copied().filter(|c| *c > 0.0);
+        let (cycle_start, month) = billing_cycle_start_unix(at, cfg.billing_cycle_day);
+        let spent = self.spend_since(provider, cycle_start, at)?;
+        let cap = cfg
+            .monthly_usd
+            .get(provider)
+            .copied()
+            .filter(|c| c.is_finite() && *c > 0.0);
         let fraction = cap.map(|c| spent / c).unwrap_or(0.0);
+        let level = if cfg.enabled && cap.is_some() {
+            budget_level(fraction, cfg)
+        } else {
+            BudgetLevel::Normal
+        };
         Ok(BudgetStatus {
             provider: provider.to_string(),
             month,
             spent_usd: spent,
             cap_usd: cap,
             fraction,
-            level: budget_level(fraction, cfg),
+            level,
         })
     }
 

@@ -25,11 +25,13 @@
       "description": "Monthly budget caps and thresholds.",
       "$ref": "#/$defs/BudgetConfig",
       "default": {
+        "billingCycleDay": 1,
+        "downgradeAtPercent": 75,
         "downgradeThreshold": 0.75,
-        "monthlyUsd": {
-          "gemini": 10.0,
-          "openai": 40.0
-        },
+        "enabled": true,
+        "monthlyUsd": {},
+        "onLimitReached": "downgrade_triage",
+        "pauseBackgroundAtPercent": 90,
         "pauseThreshold": 0.9
       }
     },
@@ -238,8 +240,7 @@
       },
       "default": {
         "anthropic": {
-          "baseUrl": "https://api.anthropic.com/v1",
-          "monthlyBudgetUsd": 0.0
+          "baseUrl": "https://api.anthropic.com/v1"
         },
         "gemini": {
           "baseUrl": "https://generativelanguage.googleapis.com/v1beta"
@@ -421,32 +422,72 @@
     "BudgetConfig": {
       "type": "object",
       "properties": {
+        "billingCycleDay": {
+          "description": "UTC day of month (1–28) on which the billing cycle resets.",
+          "type": "integer",
+          "format": "uint8",
+          "default": 1,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "downgradeAtPercent": {
+          "description": "Percentage (1–99) at which `planning` downgrades to `primary`.",
+          "type": "integer",
+          "format": "uint8",
+          "default": 75,
+          "maximum": 255,
+          "minimum": 0
+        },
         "downgradeThreshold": {
-          "description": "Fraction (0–1) at which `planning` downgrades to `primary`.",
+          "description": "Legacy fraction (0–1) kept in sync with `downgradeAtPercent`.",
           "type": "number",
           "format": "double",
           "default": 0.75
         },
+        "enabled": {
+          "description": "Master switch enabling Budget Guard enforcement for providers with a cap.",
+          "type": "boolean",
+          "default": true
+        },
         "monthlyUsd": {
-          "description": "Monthly cap per provider id in USD.",
+          "description": "Monthly cap per provider id in USD (omitted/empty = no limit, spend is still tracked).",
           "type": "object",
           "additionalProperties": {
             "type": "number",
             "format": "double"
           },
-          "default": {
-            "gemini": 10.0,
-            "openai": 40.0
-          }
+          "default": {}
+        },
+        "onLimitReached": {
+          "description": "Action taken when a capped provider reaches 100% of its monthly cap.",
+          "$ref": "#/$defs/BudgetLimitAction",
+          "default": "downgrade_triage"
+        },
+        "pauseBackgroundAtPercent": {
+          "description": "Percentage (1–100, >= `downgradeAtPercent`) at which background jobs pause and chat drops to `triage`.",
+          "type": "integer",
+          "format": "uint8",
+          "default": 90,
+          "maximum": 255,
+          "minimum": 0
         },
         "pauseThreshold": {
-          "description": "Fraction (0–1) at which background jobs pause and chat drops to `triage`.",
+          "description": "Legacy fraction (0–1) kept in sync with `pauseBackgroundAtPercent`.",
           "type": "number",
           "format": "double",
           "default": 0.9
         }
       },
       "additionalProperties": false
+    },
+    "BudgetLimitAction": {
+      "description": "Policy applied when a cloud provider reaches 100% of its configured monthly budget cap.",
+      "type": "string",
+      "enum": [
+        "warn",
+        "downgrade_triage",
+        "block_cloud"
+      ]
     },
     "ChatConfig": {
       "type": "object",

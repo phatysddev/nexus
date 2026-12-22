@@ -231,7 +231,7 @@ impl Default for NexusConfig {
             ProviderConfig {
                 api_key: None,
                 base_url: Some(DEFAULT_ANTHROPIC_BASE_URL.into()),
-                monthly_budget_usd: Some(0.0),
+                monthly_budget_usd: None,
                 enabled: None,
                 models: Vec::new(),
             },
@@ -286,8 +286,12 @@ impl NexusConfig {
             if provider == "ollama" && entry.enabled.is_none() {
                 entry.enabled = Some(true);
             }
-            if provider == "anthropic" && entry.monthly_budget_usd.is_none() {
-                entry.monthly_budget_usd = Some(0.0);
+            if let Some(cap) = entry.monthly_budget_usd {
+                if !cap.is_finite() || cap <= 0.0 {
+                    entry.monthly_budget_usd = None;
+                } else {
+                    entry.monthly_budget_usd = Some(cap.clamp(0.01, 100_000.0));
+                }
             }
         }
         for (id, cfg) in default_mcp_servers() {
@@ -295,14 +299,16 @@ impl NexusConfig {
         }
         for (provider, cfg) in &self.providers {
             if let Some(cap) = cfg.monthly_budget_usd
+                && cap.is_finite()
                 && cap > 0.0
             {
                 self.budget
                     .monthly_usd
                     .entry(provider.clone())
-                    .or_insert(cap);
+                    .or_insert(cap.clamp(0.01, 100_000.0));
             }
         }
+        self.budget.normalize();
         self.governance
             .action_matrix
             .entry("transferPrivateReferenceImages".into())
@@ -988,23 +994,77 @@ impl Default for MemoryConfig {
     }
 }
 
+/// Policy applied when a cloud provider reaches 100% of its configured monthly budget cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetLimitAction {
+    Warn,
+    #[default]
+    DowngradeTriage,
+    BlockCloud,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct BudgetConfig {
-    /// Monthly cap per provider id in USD.
+    /// Master switch enabling Budget Guard enforcement for providers with a cap.
+    pub enabled: bool,
+    /// UTC day of month (1–28) on which the billing cycle resets.
+    pub billing_cycle_day: u8,
+    /// Percentage (1–99) at which `planning` downgrades to `primary`.
+    pub downgrade_at_percent: u8,
+    /// Percentage (1–100, >= `downgradeAtPercent`) at which background jobs pause and chat drops to `triage`.
+    pub pause_background_at_percent: u8,
+    /// Action taken when a capped provider reaches 100% of its monthly cap.
+    pub on_limit_reached: BudgetLimitAction,
+    /// Monthly cap per provider id in USD (omitted/empty = no limit, spend is still tracked).
     pub monthly_usd: BTreeMap<String, f64>,
-    /// Fraction (0–1) at which `planning` downgrades to `primary`.
+    /// Legacy fraction (0–1) kept in sync with `downgradeAtPercent`.
     pub downgrade_threshold: f64,
-    /// Fraction (0–1) at which background jobs pause and chat drops to `triage`.
+    /// Legacy fraction (0–1) kept in sync with `pauseBackgroundAtPercent`.
     pub pause_threshold: f64,
 }
 
 impl Default for BudgetConfig {
     fn default() -> Self {
         Self {
-            monthly_usd: BTreeMap::from([("openai".into(), 40.0), ("gemini".into(), 10.0)]),
+            enabled: true,
+            billing_cycle_day: 1,
+            downgrade_at_percent: 75,
+            pause_background_at_percent: 90,
+            on_limit_reached: BudgetLimitAction::DowngradeTriage,
+            monthly_usd: BTreeMap::new(),
             downgrade_threshold: 0.75,
             pause_threshold: 0.90,
+        }
+    }
+}
+
+impl BudgetConfig {
+    /// Clamps and reconciles percentage fields with legacy fraction thresholds and sanitizes caps.
+    pub fn normalize(&mut self) {
+        self.billing_cycle_day = self.billing_cycle_day.clamp(1, 28);
+        if self.downgrade_at_percent == 75
+            && self.downgrade_threshold.is_finite()
+            && (self.downgrade_threshold - 0.75).abs() > 1e-6
+        {
+            self.downgrade_at_percent = (self.downgrade_threshold * 100.0).round() as u8;
+        }
+        if self.pause_background_at_percent == 90
+            && self.pause_threshold.is_finite()
+            && (self.pause_threshold - 0.90).abs() > 1e-6
+        {
+            self.pause_background_at_percent = (self.pause_threshold * 100.0).round() as u8;
+        }
+        self.downgrade_at_percent = self.downgrade_at_percent.clamp(1, 99);
+        self.pause_background_at_percent = self
+            .pause_background_at_percent
+            .clamp(self.downgrade_at_percent, 100);
+        self.downgrade_threshold = f64::from(self.downgrade_at_percent) / 100.0;
+        self.pause_threshold = f64::from(self.pause_background_at_percent) / 100.0;
+        self.monthly_usd.retain(|_, cap| cap.is_finite() && *cap > 0.0);
+        for cap in self.monthly_usd.values_mut() {
+            *cap = cap.clamp(0.01, 100_000.0);
         }
     }
 }

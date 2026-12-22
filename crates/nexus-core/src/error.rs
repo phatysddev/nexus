@@ -21,6 +21,8 @@ pub enum NexusError {
     Router(crate::router::RouterError),
     #[error("{}", redact(.0))]
     LocalOnlyPolicyBlocked(String),
+    #[error("{}", redact(.0))]
+    BudgetLimitExceeded(String),
     #[error("emergency_stopped: {}", redact(.0))]
     EmergencyStopped(String),
     #[error("Google OAuth re-authentication required: {}", redact(.0))]
@@ -46,6 +48,11 @@ impl From<crate::router::RouterError> for NexusError {
         match err {
             crate::router::RouterError::LocalOnlyPolicyBlocked(msg) => {
                 Self::LocalOnlyPolicyBlocked(msg)
+            }
+            crate::router::RouterError::BudgetExhausted { provider } => {
+                Self::BudgetLimitExceeded(format!(
+                    "Monthly budget limit reached for `{provider}`"
+                ))
             }
             other => Self::Router(other),
         }

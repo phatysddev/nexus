@@ -102,8 +102,17 @@ export interface ConfigureProviderInput {
   clearApiKey?: boolean;
   baseUrl?: string;
   monthlyBudgetUsd?: number;
+  clearMonthlyBudget?: boolean;
   enabled?: boolean;
   models?: string[];
+}
+
+export interface UpdateBudgetGuardInput {
+  enabled?: boolean;
+  billingCycleDay?: number;
+  downgradeAtPercent?: number;
+  pauseBackgroundAtPercent?: number;
+  onLimitReached?: BudgetLimitAction;
 }
 
 export interface ProviderTestResult {
@@ -155,7 +164,14 @@ export interface GovernanceConfig {
   maxDurationMins: number;
 }
 
+export type BudgetLimitAction = "warn" | "downgrade_triage" | "block_cloud";
+
 export interface BudgetConfig {
+  enabled: boolean;
+  billingCycleDay: number;
+  downgradeAtPercent: number;
+  pauseBackgroundAtPercent: number;
+  onLimitReached: BudgetLimitAction;
   monthlyUsd: Record<string, number>;
   downgradeThreshold: number;
   pauseThreshold: number;

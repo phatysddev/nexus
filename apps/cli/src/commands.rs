@@ -297,7 +297,7 @@ fn run_budget(runtime: &NexusRuntime, as_json: bool) -> Result<(), String> {
         let cap_str = b
             .cap_usd
             .map(|c| format!("${c:.2}"))
-            .unwrap_or_else(|| "uncapped".into());
+            .unwrap_or_else(|| "No limit".into());
         let rem_str = b
             .cap_usd
             .map(|c| format!("${:.2}", (c - b.spent_usd).max(0.0)))

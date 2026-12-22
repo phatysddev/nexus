@@ -540,8 +540,7 @@ fn default_config_jsonc() -> String {
     }},
     "anthropic": {{
       "apiKey": "{{env:ANTHROPIC_API_KEY}}",
-      "baseUrl": "{DEFAULT_ANTHROPIC_BASE_URL}",
-      "monthlyBudgetUsd": 0.0
+      "baseUrl": "{DEFAULT_ANTHROPIC_BASE_URL}"
     }},
     "ollama": {{
       "baseUrl": "{DEFAULT_OLLAMA_BASE_URL}",
@@ -558,10 +557,12 @@ fn default_config_jsonc() -> String {
     "imageFallback": "gemini/gemini-2.5-flash-image"
   }},
   "budget": {{
-    "monthlyUsd": {{
-      "openai": 40,
-      "gemini": 10
-    }},
+    "enabled": true,
+    "billingCycleDay": 1,
+    "downgradeAtPercent": 75,
+    "pauseBackgroundAtPercent": 90,
+    "onLimitReached": "downgrade_triage",
+    "monthlyUsd": {{}},
     "downgradeThreshold": 0.75,
     "pauseThreshold": 0.9
   }},
@@ -1240,13 +1241,18 @@ pub fn update_budget_in_file(path: &Path, budget: &BudgetConfig) -> Result<Nexus
     update_config_sections_with_env(path, &[("budget", value)], &|k| std::env::var(k).ok())
 }
 
-/// Updates `providers.<provider_id>` (and `budget.monthlyUsd.<provider_id>` if provided) in `config.jsonc`
+/// Updates `providers.<provider_id>` (and `budget.monthlyUsd.<provider_id>` when specified) in `config.jsonc`
 /// without overwriting any existing `{env:...}` `apiKey` placeholder.
+///
+/// `monthly_budget_usd`:
+/// - `None`: leave existing budget cap unchanged.
+/// - `Some(None)` or `Some(Some(v))` with `!v.is_finite() || v <= 0.0`: clear cap (Unlimited).
+/// - `Some(Some(v))` with `v > 0.0`: clamp to `0.01..=100_000.0` and save cap.
 pub fn update_provider_in_file(
     path: &Path,
     provider_id: &str,
     base_url: Option<&str>,
-    monthly_budget_usd: Option<f64>,
+    monthly_budget_usd: Option<Option<f64>>,
     enabled: Option<bool>,
     models: Option<&[String]>,
 ) -> Result<NexusConfig> {
@@ -1265,7 +1271,7 @@ pub fn update_provider_in_file_with_env(
     path: &Path,
     provider_id: &str,
     base_url: Option<&str>,
-    monthly_budget_usd: Option<f64>,
+    monthly_budget_usd: Option<Option<f64>>,
     enabled: Option<bool>,
     models: Option<&[String]>,
     env: &impl Fn(&str) -> Option<String>,
@@ -1331,18 +1337,35 @@ pub fn update_provider_in_file_with_env(
     {
         provider_obj.remove("apiKey");
     }
-    if let Some(cap) = monthly_budget_usd {
-        let sanitized = cap.max(0.0);
-        provider_obj.insert("monthlyBudgetUsd".to_string(), serde_json::json!(sanitized));
-        let budget_val = root
-            .entry("budget".to_string())
-            .or_insert_with(|| serde_json::json!({}));
-        if let Some(budget_obj) = budget_val.as_object_mut() {
-            let monthly_val = budget_obj
-                .entry("monthlyUsd".to_string())
-                .or_insert_with(|| serde_json::json!({}));
-            if let Some(monthly_obj) = monthly_val.as_object_mut() {
-                monthly_obj.insert(provider_id.to_string(), serde_json::json!(sanitized));
+    if let Some(budget_update) = monthly_budget_usd {
+        let normalized = budget_update
+            .filter(|cap| cap.is_finite() && *cap > 0.0)
+            .map(|cap| cap.clamp(0.01, 100_000.0));
+        match normalized {
+            Some(sanitized) => {
+                provider_obj.insert("monthlyBudgetUsd".to_string(), serde_json::json!(sanitized));
+                let budget_val = root
+                    .entry("budget".to_string())
+                    .or_insert_with(|| serde_json::json!({}));
+                if let Some(budget_obj) = budget_val.as_object_mut() {
+                    let monthly_val = budget_obj
+                        .entry("monthlyUsd".to_string())
+                        .or_insert_with(|| serde_json::json!({}));
+                    if let Some(monthly_obj) = monthly_val.as_object_mut() {
+                        monthly_obj.insert(provider_id.to_string(), serde_json::json!(sanitized));
+                    }
+                }
+            }
+            None => {
+                provider_obj.remove("monthlyBudgetUsd");
+                if let Some(monthly_obj) = root
+                    .get_mut("budget")
+                    .and_then(|v| v.as_object_mut())
+                    .and_then(|b| b.get_mut("monthlyUsd"))
+                    .and_then(|v| v.as_object_mut())
+                {
+                    monthly_obj.remove(provider_id);
+                }
             }
         }
     }
@@ -1717,7 +1740,7 @@ mod tests {
         let (_d, paths) = setup(Some("  \n"), None);
         let cfg = Config::load_with_env(paths, &env_from(&[])).unwrap();
         assert_eq!(cfg.config, NexusConfig::default());
-        assert_eq!(cfg.config.budget.monthly_usd["openai"], 40.0);
+        assert!(cfg.config.budget.monthly_usd.is_empty());
         assert_eq!(cfg.config.models.image_gen, "openai/gpt-image-2.5-sunburst");
     }
 
@@ -1873,8 +1896,9 @@ mod tests {
     #[test]
     fn default_config_jsonc_parses_with_srs_routing_and_budget_defaults() {
         let raw = default_config_jsonc();
-        assert!(raw.contains("\"openai\": 40"), "{raw}");
-        assert!(raw.contains("\"gemini\": 10"), "{raw}");
+        assert!(raw.contains("\"monthlyUsd\": {}"), "{raw}");
+        assert!(raw.contains("\"billingCycleDay\": 1"), "{raw}");
+        assert!(raw.contains("\"onLimitReached\": \"downgrade_triage\""), "{raw}");
         assert!(raw.contains("openai/gpt-6.1-terra"), "{raw}");
         assert!(raw.contains("gemini/gemini-3.8-flash"), "{raw}");
 
@@ -1892,8 +1916,9 @@ mod tests {
             parsed.providers["gemini"].base_url.as_deref(),
             Some(DEFAULT_GEMINI_BASE_URL)
         );
-        assert_eq!(parsed.budget.monthly_usd.get("openai"), Some(&40.0));
-        assert_eq!(parsed.budget.monthly_usd.get("gemini"), Some(&10.0));
+        assert_eq!(parsed.budget.monthly_usd.get("openai"), None);
+        assert_eq!(parsed.budget.monthly_usd.get("gemini"), None);
+        assert_eq!(parsed.budget.monthly_usd.get("anthropic"), None);
     }
 
     #[test]
@@ -1942,7 +1967,7 @@ mod tests {
         );
         assert_eq!(
             cfg.config.providers["anthropic"].monthly_budget_usd,
-            Some(0.0)
+            None
         );
         assert_eq!(
             cfg.config.providers["ollama"].base_url.as_deref(),
@@ -2040,8 +2065,9 @@ mod tests {
         assert_eq!(cfg.config.budget, BudgetConfig::default());
 
         let config_raw = fs::read_to_string(paths.config_file()).unwrap();
-        assert!(config_raw.contains("\"openai\": 40"));
-        assert!(config_raw.contains("\"gemini\": 10"));
+        assert!(config_raw.contains("\"monthlyUsd\": {}"));
+        assert!(!config_raw.contains("\"openai\": 40"));
+        assert!(!config_raw.contains("\"gemini\": 10"));
 
         #[cfg(unix)]
         {
@@ -2632,7 +2658,7 @@ mod tests {
             &legacy_paths.config_file(),
             "openai",
             None,
-            Some(25.0),
+            Some(Some(25.0)),
             Some(true),
             None,
             &env_from(&[]),
@@ -2643,5 +2669,79 @@ mod tests {
             !updated_disk.contains("sk-legacy-config-1234567890"),
             "{updated_disk}"
         );
+    }
+
+    #[test]
+    fn default_budgets_are_unset_and_legacy_numeric_caps_load_cleanly() {
+        let def = NexusConfig::default();
+        assert!(def.budget.monthly_usd.is_empty());
+        assert_eq!(def.providers["openai"].monthly_budget_usd, None);
+        assert_eq!(def.providers["gemini"].monthly_budget_usd, None);
+        assert_eq!(def.providers["anthropic"].monthly_budget_usd, None);
+        assert!(def.budget.enabled);
+        assert_eq!(def.budget.billing_cycle_day, 1);
+        assert_eq!(def.budget.downgrade_at_percent, 75);
+        assert_eq!(def.budget.pause_background_at_percent, 90);
+        assert_eq!(def.budget.on_limit_reached, BudgetLimitAction::DowngradeTriage);
+
+        let (_d, paths) = setup(
+            Some(
+                r#"{
+                    "providers": {
+                        "openai": { "monthlyBudgetUsd": 40.0 },
+                        "gemini": { "monthlyBudgetUsd": 10.0 }
+                    }
+                }"#,
+            ),
+            None,
+        );
+        let loaded = Config::load_with_env(paths, &env_from(&[])).unwrap();
+        assert_eq!(loaded.config.budget.monthly_usd.get("openai"), Some(&40.0));
+        assert_eq!(loaded.config.budget.monthly_usd.get("gemini"), Some(&10.0));
+        assert_eq!(loaded.config.budget.monthly_usd.get("anthropic"), None);
+    }
+
+    #[test]
+    fn saving_provider_budgets_updates_config_without_touching_auth_json() {
+        let (_d, paths) = setup(Some(&default_config_jsonc()), Some(r#"{"openai":{"key":"sk-keep-me-123456"}}"#));
+        let auth_before = fs::read_to_string(paths.auth_file()).unwrap();
+
+        update_provider_in_file_with_env(
+            &paths.config_file(),
+            "openai",
+            None,
+            Some(Some(25.0)),
+            None,
+            None,
+            &env_from(&[]),
+        )
+        .unwrap();
+        update_provider_in_file_with_env(
+            &paths.config_file(),
+            "anthropic",
+            None,
+            Some(Some(15.0)),
+            None,
+            None,
+            &env_from(&[]),
+        )
+        .unwrap();
+        let after = update_provider_in_file_with_env(
+            &paths.config_file(),
+            "gemini",
+            None,
+            Some(None),
+            None,
+            None,
+            &env_from(&[]),
+        )
+        .unwrap();
+
+        assert_eq!(after.budget.monthly_usd.get("openai"), Some(&25.0));
+        assert_eq!(after.budget.monthly_usd.get("anthropic"), Some(&15.0));
+        assert_eq!(after.budget.monthly_usd.get("gemini"), None);
+        assert_eq!(fs::read_to_string(paths.auth_file()).unwrap(), auth_before);
+        let disk = fs::read_to_string(paths.config_file()).unwrap();
+        assert!(!disk.contains("sk-keep-me-123456"));
     }
 }

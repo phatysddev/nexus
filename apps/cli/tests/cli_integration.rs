@@ -104,8 +104,13 @@ fn cli_status_budget_brain_agents_and_stop_work_headlessly() {
     let budgets = budget_json["budgets"].as_array().unwrap();
     let openai = budgets.iter().find(|b| b["provider"] == "openai").unwrap();
     let gemini = budgets.iter().find(|b| b["provider"] == "gemini").unwrap();
-    assert_eq!(openai["capUsd"], 40.0);
-    assert_eq!(gemini["capUsd"], 10.0);
+    let anthropic = budgets
+        .iter()
+        .find(|b| b["provider"] == "anthropic")
+        .unwrap();
+    assert!(openai["capUsd"].is_null());
+    assert!(gemini["capUsd"].is_null());
+    assert!(anthropic["capUsd"].is_null());
 
     // 3. brain reindex & search (clean fresh install starts with 0 brain docs)
     let (ok, stdout, stderr) = run_nexus(root, &["brain", "reindex", "--json"]);

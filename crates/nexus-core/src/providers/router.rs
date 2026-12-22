@@ -19,7 +19,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::{
-    BudgetConfig, Config, DEFAULT_LOCAL_INFERENCE_MODEL, KeySource, ModelTiers, NexusConfig,
+    BudgetConfig, BudgetLimitAction, Config, DEFAULT_LOCAL_INFERENCE_MODEL, KeySource, ModelTiers,
+    NexusConfig,
     ResolvedConfig,
 };
 use crate::db::{BudgetLevel, Database, DbError};
@@ -415,6 +416,13 @@ impl Router {
                 provider: initial.provider,
             });
         }
+        if level == BudgetLevel::Exhausted && self.budget().on_limit_reached == BudgetLimitAction::Warn {
+            tracing::warn!(
+                provider = %crate::redact::redact(&initial.provider),
+                "monthly budget limit reached; continuing per warn policy"
+            );
+            return Ok((tier, initial));
+        }
         let (tier, model) = match override_model {
             Some(_) => (tier, initial),
             None => {
@@ -426,14 +434,42 @@ impl Router {
         if self.level(&model.provider)? < BudgetLevel::Exhausted {
             return Ok((tier, model));
         }
-        let fb = ModelRef::parse(normalize_model_id(&self.config, fallback_model))?;
-        if fb != model && self.level(&fb.provider)? < BudgetLevel::Exhausted {
-            tracing::info!(from = %crate::redact::redact(&model.to_string()), to = %crate::redact::redact(&fb.to_string()), "budget exhausted; routing to fallback");
-            return Ok((Tier::Fallback, fb));
+        match self.budget().on_limit_reached {
+            BudgetLimitAction::Warn => {
+                tracing::warn!(
+                    provider = %crate::redact::redact(&model.provider),
+                    "monthly budget limit reached; continuing per warn policy"
+                );
+                Ok((tier, model))
+            }
+            BudgetLimitAction::DowngradeTriage => {
+                let fb = ModelRef::parse(normalize_model_id(&self.config, fallback_model))?;
+                if fb != model && self.level(&fb.provider)? < BudgetLevel::Exhausted {
+                    tracing::info!(from = %crate::redact::redact(&model.to_string()), to = %crate::redact::redact(&fb.to_string()), "budget exhausted; routing to fallback");
+                    return Ok((Tier::Fallback, fb));
+                }
+                let triage = ModelRef::parse(normalize_model_id(
+                    &self.config,
+                    Tier::Triage.model(&self.config.models),
+                ))?;
+                tracing::warn!(
+                    provider = %crate::redact::redact(&model.provider),
+                    to = %crate::redact::redact(&triage.to_string()),
+                    "monthly budget limit reached; downgrading to triage"
+                );
+                Ok((Tier::Triage, triage))
+            }
+            BudgetLimitAction::BlockCloud => {
+                let fb = ModelRef::parse(normalize_model_id(&self.config, fallback_model))?;
+                if fb != model && self.level(&fb.provider)? < BudgetLevel::Exhausted {
+                    tracing::info!(from = %crate::redact::redact(&model.to_string()), to = %crate::redact::redact(&fb.to_string()), "budget exhausted; routing to fallback");
+                    return Ok((Tier::Fallback, fb));
+                }
+                Err(RouterError::BudgetExhausted {
+                    provider: model.provider,
+                })
+            }
         }
-        Err(RouterError::BudgetExhausted {
-            provider: model.provider,
-        })
     }
 
     /// Fallback candidate if `err` is retryable and the fallback differs and has budget.
@@ -710,7 +746,10 @@ impl Router {
         {
             return Err(Self::invalid(&model, "Decision provider is disabled"));
         }
-        if self.level(&model.provider)? >= BudgetLevel::Exhausted {
+        if self.budget().enabled
+            && self.budget().on_limit_reached == BudgetLimitAction::BlockCloud
+            && self.level(&model.provider)? >= BudgetLevel::Exhausted
+        {
             return Err(RouterError::BudgetExhausted {
                 provider: model.provider,
             });
@@ -770,7 +809,10 @@ impl Router {
         {
             return Err(Self::invalid(&model, "Drafting provider is disabled"));
         }
-        if self.level(&model.provider)? >= BudgetLevel::Exhausted {
+        if self.budget().enabled
+            && self.budget().on_limit_reached == BudgetLimitAction::BlockCloud
+            && self.level(&model.provider)? >= BudgetLevel::Exhausted
+        {
             return Err(RouterError::BudgetExhausted {
                 provider: model.provider,
             });
@@ -979,7 +1021,10 @@ impl Router {
                 "Local-only privacy is active".into(),
             ));
         }
-        if self.level(&model.provider)? >= BudgetLevel::Exhausted {
+        if self.budget().enabled
+            && self.budget().on_limit_reached == BudgetLimitAction::BlockCloud
+            && self.level(&model.provider)? >= BudgetLevel::Exhausted
+        {
             return Err(RouterError::BudgetExhausted {
                 provider: model.provider.clone(),
             });
@@ -1427,6 +1472,9 @@ mod tests {
     async fn fixture() -> Fixture {
         let server = MockServer::start().await;
         let mut config = NexusConfig::default();
+        config.budget.monthly_usd.insert("openai".into(), 40.0);
+        config.budget.monthly_usd.insert("gemini".into(), 10.0);
+        config.budget.on_limit_reached = BudgetLimitAction::BlockCloud;
         for p in ["openai", "gemini", "anthropic", "ollama"] {
             config.providers.insert(
                 p.into(),
@@ -1761,6 +1809,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn budget_guard_policies_warn_downgrade_disabled_and_unlimited() {
+        // 1. Warn policy proceeds on requested tier even at >= 100%
+        let mut f = fixture().await;
+        f.router.config.budget.on_limit_reached = BudgetLimitAction::Warn;
+        spend(&f, "openai", 50.0);
+        openai_ok("gpt-6.1-terra", "warned")
+            .expect(1)
+            .mount(&f.server)
+            .await;
+        let r = f
+            .router
+            .chat(ChatRequest::new(Tier::Primary, msgs()))
+            .await
+            .unwrap();
+        assert_eq!((r.tier, r.model.as_str()), (Tier::Primary, "openai/gpt-6.1-terra"));
+
+        // 2. DowngradeTriage downgrades to triage when fallback is also exhausted
+        let mut f2 = fixture().await;
+        f2.router.config.budget.on_limit_reached = BudgetLimitAction::DowngradeTriage;
+        spend(&f2, "openai", 50.0);
+        spend(&f2, "gemini", 20.0);
+        openai_ok("gpt-6-luna", "triaged")
+            .expect(1)
+            .mount(&f2.server)
+            .await;
+        let r2 = f2
+            .router
+            .chat(ChatRequest::new(Tier::Primary, msgs()))
+            .await
+            .unwrap();
+        assert_eq!((r2.tier, r2.model.as_str()), (Tier::Triage, "openai/gpt-6-luna"));
+
+        // 3. Disabled Budget Guard skips enforcement even under BlockCloud
+        let mut f3 = fixture().await;
+        f3.router.config.budget.enabled = false;
+        f3.router.config.budget.on_limit_reached = BudgetLimitAction::BlockCloud;
+        spend(&f3, "openai", 500.0);
+        openai_ok("gpt-6.2-sol", "unlimited")
+            .expect(1)
+            .mount(&f3.server)
+            .await;
+        let r3 = f3
+            .router
+            .chat(ChatRequest::new(Tier::Planning, msgs()))
+            .await
+            .unwrap();
+        assert_eq!((r3.tier, r3.model.as_str()), (Tier::Planning, "openai/gpt-6.2-sol"));
+
+        // 4. Unset monthly cap (None) skips enforcement even when enabled + BlockCloud
+        let mut f4 = fixture().await;
+        f4.router.config.budget.monthly_usd.remove("openai");
+        spend(&f4, "openai", 500.0);
+        openai_ok("gpt-6.2-sol", "no-cap")
+            .expect(1)
+            .mount(&f4.server)
+            .await;
+        let r4 = f4
+            .router
+            .chat(ChatRequest::new(Tier::Planning, msgs()))
+            .await
+            .unwrap();
+        assert_eq!((r4.tier, r4.model.as_str()), (Tier::Planning, "openai/gpt-6.2-sol"));
+    }
+
+    #[tokio::test]
     async fn model_override_bypasses_tier_downgrade() {
         let f = fixture().await;
         spend(&f, "openai", 31.0);
@@ -1780,6 +1893,9 @@ mod tests {
     async fn missing_key_and_bad_model_errors() {
         let server = MockServer::start().await;
         let mut config = NexusConfig::default();
+        config.budget.monthly_usd.insert("openai".into(), 40.0);
+        config.budget.monthly_usd.insert("gemini".into(), 10.0);
+        config.budget.on_limit_reached = BudgetLimitAction::BlockCloud;
         config.providers.insert(
             "openai".into(),
             ProviderConfig {
@@ -2059,6 +2175,9 @@ mod tests {
     async fn custom_aliases_base_url_and_error_body_limit_are_honored() {
         let server = MockServer::start().await;
         let mut config = NexusConfig::default();
+        config.budget.monthly_usd.insert("openai".into(), 40.0);
+        config.budget.monthly_usd.insert("gemini".into(), 10.0);
+        config.budget.on_limit_reached = BudgetLimitAction::BlockCloud;
         config.providers.insert(
             "openai".into(),
             ProviderConfig {
@@ -2145,6 +2264,9 @@ mod tests {
         paths.ensure_dirs().unwrap();
 
         let mut config = NexusConfig::default();
+        config.budget.monthly_usd.insert("openai".into(), 40.0);
+        config.budget.monthly_usd.insert("gemini".into(), 10.0);
+        config.budget.on_limit_reached = BudgetLimitAction::BlockCloud;
         for p in ["openai", "gemini"] {
             config.providers.insert(
                 p.into(),
@@ -2525,6 +2647,9 @@ mod tests {
     async fn local_only_requests_blocks_all_cloud_providers_and_routes_to_ollama() {
         let server = MockServer::start().await;
         let mut config = NexusConfig::default();
+        config.budget.monthly_usd.insert("openai".into(), 40.0);
+        config.budget.monthly_usd.insert("gemini".into(), 10.0);
+        config.budget.on_limit_reached = BudgetLimitAction::BlockCloud;
         for p in ["openai", "gemini", "anthropic", "ollama"] {
             config.providers.insert(
                 p.into(),
@@ -2597,6 +2722,9 @@ mod tests {
     async fn local_only_fails_closed_when_ollama_unavailable_never_falling_back_to_cloud() {
         let server = MockServer::start().await;
         let mut config = NexusConfig::default();
+        config.budget.monthly_usd.insert("openai".into(), 40.0);
+        config.budget.monthly_usd.insert("gemini".into(), 10.0);
+        config.budget.on_limit_reached = BudgetLimitAction::BlockCloud;
         for p in ["openai", "gemini", "anthropic", "ollama"] {
             config.providers.insert(
                 p.into(),
@@ -2657,6 +2785,9 @@ mod tests {
         paths.ensure_dirs().unwrap();
 
         let mut config = NexusConfig::default();
+        config.budget.monthly_usd.insert("openai".into(), 40.0);
+        config.budget.monthly_usd.insert("gemini".into(), 10.0);
+        config.budget.on_limit_reached = BudgetLimitAction::BlockCloud;
         for p in ["anthropic", "ollama"] {
             config.providers.insert(
                 p.into(),
