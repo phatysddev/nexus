@@ -50,6 +50,7 @@ export interface SettingsNavItem {
   label: string;
   description: string;
   icon: LucideIcon;
+  keywords?: string[];
 }
 
 export interface SettingsGroup {
@@ -72,76 +73,85 @@ export const LIBRARY_NAV: NavItem[] = [
 
 export const SETTINGS_GROUPS: SettingsGroup[] = [
   {
-    label: "GENERAL",
+    label: "General",
     items: [
       {
         id: "profile",
         label: "Profile",
         description: "Local identity, timezone, and preferred display currency.",
         icon: User,
+        keywords: ["account", "name", "avatar", "timezone", "currency", "locale", "language"],
       },
       {
         id: "preferences",
         label: "Preferences",
         description: "Appearance, chat behavior, and desktop shortcuts.",
         icon: Sliders,
+        keywords: ["theme", "dark", "light", "system", "density", "compact", "scale", "motion", "shortcut", "hotkey", "quick bar", "composer"],
       },
       {
         id: "notifications",
         label: "Notifications",
         description: "Proactive desktop alerts, approval pings, and quiet hours.",
         icon: Bell,
+        keywords: ["alerts", "desktop", "quiet hours", "sound", "ping", "approval", "task"],
       },
     ],
   },
   {
-    label: "AI SYSTEM",
+    label: "AI System",
     items: [
       {
         id: "models",
         label: "Models & Providers",
         description: "Connect AI providers, manage model catalogs, and choose default models.",
         icon: Cpu,
+        keywords: ["openai", "gemini", "google", "anthropic", "claude", "ollama", "local", "api key", "auth.json", "budget", "cap", "cost", "routing", "catalog", "fallback", "triage", "image"],
       },
       {
         id: "plugins",
         label: "Plugins & Connections",
         description: "Cloud MCP connections and local tool capabilities.",
         icon: Plug,
+        keywords: ["mcp", "gmail", "sheets", "google", "oauth", "tools", "filesystem", "terminal", "git", "stdio", "server"],
       },
       {
         id: "runtime",
         label: "Runtime",
         description: "Local Rust runtime status, bridge port, and adapter health.",
         icon: Activity,
+        keywords: ["bridge", "port", "doctor", "logs", "adapter", "codex", "claude code", "antigravity", "sandbox", "docker", "podman", "remote"],
       },
     ],
   },
   {
-    label: "DATA & SECURITY",
+    label: "Data & Security",
     items: [
       {
         id: "privacy",
         label: "Privacy & Permissions",
         description: "Autonomy policy, action permissions, and emergency controls.",
         icon: ShieldCheck,
+        keywords: ["local-only", "local only", "cloud", "autonomy", "approval", "scoped", "audit", "emergency stop", "permissions", "deny", "ask"],
       },
       {
         id: "storage",
         label: "Storage & Backup",
         description: "Plaintext XDG directory, local database, and backups.",
         icon: HardDrive,
+        keywords: ["backup", "restore", "export", "cache", "sqlite", "database", "xdg", "folder", "danger", "delete", "wipe", "snapshot"],
       },
     ],
   },
   {
-    label: "ABOUT",
+    label: "About",
     items: [
       {
         id: "about",
         label: "About NEXUS",
         description: "Version details, architecture stack, and license info.",
         icon: Info,
+        keywords: ["version", "update", "license", "tauri", "rust", "react", "release"],
       },
     ],
   },

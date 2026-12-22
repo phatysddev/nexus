@@ -106,6 +106,7 @@ pub fn run() {
             commands::get_budget_status,
             commands::get_providers_status,
             commands::test_provider_connection,
+            commands::ping_provider_model,
             commands::list_ollama_models,
             commands::list_provider_models,
             commands::clear_provider_api_key,

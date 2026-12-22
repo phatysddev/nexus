@@ -6,15 +6,21 @@ export function AdvancedModelControls({ model }: { model: SettingsModel }) {
   if (!providersStatus) return null;
   const { models } = providersStatus;
   const fields = [
-    { label: "Text fallback", value: models.fallback, key: "fallbackModel" },
-    { label: "Image fallback", value: models.imageFallback, key: "imageFallbackModel", capability: "image" },
-    { label: "Triage model", value: models.triage, key: "triageModel" },
+    { label: "Fallback", description: "Secondary model when primary fails", value: models.fallback, key: "fallbackModel" },
+    { label: "Image fallback", description: "Backup image generation model", value: models.imageFallback, key: "imageFallbackModel", capability: "image" },
+    { label: "Triage", description: "Lightweight model for routing and classification", value: models.triage, key: "triageModel" },
   ] as const;
   return (
-    <div className="grid gap-3 sm:grid-cols-2">
+    <div className="divide-y divide-border-subtle">
       {fields.map(({ key, ...field }) => (
-        <CatalogRoutingField key={key} {...field} model={model} disabled={savingRouting}
-          onChange={(value) => void handleUpdatePrivacyRouting({ [key]: value })} />
+        <CatalogRoutingField
+          key={key}
+          {...field}
+          layout="row"
+          model={model}
+          disabled={savingRouting}
+          onChange={(value) => void handleUpdatePrivacyRouting({ [key]: value })}
+        />
       ))}
     </div>
   );

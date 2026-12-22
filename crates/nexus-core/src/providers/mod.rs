@@ -3,8 +3,10 @@ pub mod embeddings;
 mod gemini;
 pub mod ollama;
 mod openai;
+pub mod ping;
 pub mod router;
 pub use crate::domain::chat::*;
+pub use ping::{ModelPingResult, PingProviderModelInput};
 pub use router::{Router, RouterError};
 use serde_json::Value;
 pub(crate) trait ChatProvider {

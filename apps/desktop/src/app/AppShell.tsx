@@ -82,11 +82,25 @@ function AppShellContent({
   } = useChatSession();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [lastNonSettingsRoute, setLastNonSettingsRoute] = useState<Exclude<RouteId, "settings">>(() =>
+    activeRoute === "settings" ? "chat" : activeRoute,
+  );
   const inTauri = isTauriRuntime();
+  const isSettings = activeRoute === "settings";
   const localOnlyActive = Boolean(
     providersStatus?.privacy?.localOnlyRequests ||
       providersStatus?.privacy?.cloudModelUsage === false,
   );
+
+  useEffect(() => {
+    if (activeRoute !== "settings") {
+      setLastNonSettingsRoute(activeRoute);
+    }
+  }, [activeRoute]);
+
+  const handleBackToApp = useCallback(() => {
+    setActiveRoute(lastNonSettingsRoute);
+  }, [lastNonSettingsRoute, setActiveRoute]);
 
   useEffect(() => {
     if (activeRoute !== "chat" && activeRoute !== "agents") setSidebarOpen(true);
@@ -141,23 +155,25 @@ function AppShellContent({
 
   return (
     <div className="flex h-full w-full overflow-hidden bg-canvas text-primary">
-      <div
-        id="app-sidebar"
-        inert={!sidebarOpen}
-        aria-hidden={!sidebarOpen}
-        className={`flex shrink-0 overflow-hidden transition-[width] duration-200 ${sidebarOpen ? "w-[220px]" : "w-0"}`}
-      >
-        <Sidebar
-          activeRoute={activeRoute}
-          onNavigate={handleNavigate}
-          onOpenSettings={handleOpenSettings}
-          version={coreVersion}
-          pendingApprovals={pendingApprovals}
-        />
-      </div>
+      {!isSettings && (
+        <div
+          id="app-sidebar"
+          inert={!sidebarOpen}
+          aria-hidden={!sidebarOpen}
+          className={`flex shrink-0 overflow-hidden transition-[width] duration-200 ${sidebarOpen ? "w-[220px]" : "w-0"}`}
+        >
+          <Sidebar
+            activeRoute={activeRoute}
+            onNavigate={handleNavigate}
+            onOpenSettings={handleOpenSettings}
+            version={coreVersion}
+            pendingApprovals={pendingApprovals}
+          />
+        </div>
+      )}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {activeRoute !== "chat" && activeRoute !== "agents" && (
+        {activeRoute !== "chat" && activeRoute !== "agents" && !isSettings && (
           <TopBar
             route={activeRoute}
             settingsSection={settingsSection}
@@ -172,6 +188,7 @@ function AppShellContent({
           settingsSection={settingsSection}
           sidebarOpen={sidebarOpen}
           onToggleSidebar={() => setSidebarOpen((open) => !open)}
+          onBackToApp={handleBackToApp}
           preferences={preferences}
           onPreferencesUpdated={(next) => {
             setPreferences(next);

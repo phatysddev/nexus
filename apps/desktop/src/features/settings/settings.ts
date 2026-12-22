@@ -4,6 +4,7 @@ import { type BudgetStatus, type PreferencesConfig, type ProvidersStatus } from 
 export interface SettingsLayoutProps {
   activeSection: SettingsSection;
   onSelectSection: (section: SettingsSection) => void;
+  onBackToApp: () => void;
   coreVersion?: string | null;
   budget: BudgetStatus[];
   providersStatus: ProvidersStatus | null;

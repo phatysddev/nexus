@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronRight, Shield } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { Button, Select, Switch } from "../../../components/ui";
 import type { BudgetLimitAction } from "../../../types";
 import { type SettingsModel } from "../hooks/useSettings";
@@ -45,26 +45,32 @@ export function BudgetGuardCard({ model }: { model: SettingsModel }) {
     pauseNum > 100;
 
   return (
-    <section className="rounded-xl border border-border-subtle bg-surface p-4">
-      <div className="flex items-center justify-between gap-3">
+    <div>
+      <div className="flex items-center justify-between gap-4 py-3.5">
         <button
           type="button"
           onClick={() => setExpanded((value) => !value)}
           aria-expanded={expanded}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+          className="group flex min-w-0 flex-1 items-center justify-between gap-4 text-left"
         >
-          <Shield className="h-4 w-4 shrink-0 text-mint" strokeWidth={1.75} />
           <div className="min-w-0">
-            <div className="truncate text-sm font-medium text-primary">Budget Guard</div>
-            <div className="truncate font-mono text-[11px] tabular-nums text-muted">
-              Resets day {budget.billingCycleDay} · Downgrade {budget.downgradeAtPercent}% · Pause {budget.pauseBackgroundAtPercent}%
+            <div className="text-[13.5px] font-medium text-primary">
+              Budget guard
+            </div>
+            <div className="mt-0.5 truncate font-mono text-xs tabular-nums text-muted">
+              Resets day {budget.billingCycleDay} · Downgrade {budget.downgradeAtPercent}% · Pause{" "}
+              {budget.pauseBackgroundAtPercent}%
             </div>
           </div>
-          <ChevronRight
-            className={`ml-auto h-3.5 w-3.5 shrink-0 text-muted transition-transform ${expanded ? "rotate-90" : ""}`}
-            strokeWidth={1.75}
-          />
+          <span className="flex shrink-0 items-center gap-1 text-xs text-muted transition-colors group-hover:text-secondary">
+            <span>Edit</span>
+            <ChevronRight
+              className={`h-3.5 w-3.5 transition-transform ${expanded ? "rotate-90" : ""}`}
+              strokeWidth={1.75}
+            />
+          </span>
         </button>
+
         <Switch
           checked={budget.enabled}
           disabled={savingBudgetGuard}
@@ -76,7 +82,7 @@ export function BudgetGuardCard({ model }: { model: SettingsModel }) {
 
       {expanded && (
         <form
-          className="mt-4 space-y-4 border-t border-border-subtle pt-4"
+          className="border-t border-border-subtle/60 pb-4 pl-4"
           onSubmit={(event) => {
             event.preventDefault();
             if (invalid) return;
@@ -88,65 +94,77 @@ export function BudgetGuardCard({ model }: { model: SettingsModel }) {
             });
           }}
         >
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1">
-              <label className="text-xs text-secondary">Billing cycle resets on day</label>
+          <div className="divide-y divide-border-subtle">
+            <div className="flex items-center justify-between gap-4 py-3">
+              <span className="text-[13px] text-secondary">Billing cycle day</span>
               <Select
                 ariaLabel="Billing cycle resets on day"
+                size="sm"
+                align="right"
                 value={billingCycleDay}
                 disabled={savingBudgetGuard}
                 onChange={setBillingCycleDay}
                 options={DAY_OPTIONS}
+                className="w-[140px]"
               />
             </div>
 
-            <div className="space-y-1">
-              <label className="text-xs text-secondary">When 100% cap is reached</label>
-              <Select
-                ariaLabel="When 100% cap is reached"
-                value={onLimit}
-                disabled={savingBudgetGuard}
-                onChange={(value) => setOnLimit(value as BudgetLimitAction)}
-                options={LIMIT_ACTION_OPTIONS}
-              />
-            </div>
-
-            <label className="space-y-1 text-xs text-secondary">
-              <span>Auto-downgrade planning at (%)</span>
+            <div className="flex items-center justify-between gap-4 py-3">
+              <label htmlFor="budget-downgrade" className="text-[13px] text-secondary">
+                Auto-downgrade %
+              </label>
               <input
+                id="budget-downgrade"
                 type="text"
                 inputMode="numeric"
                 value={downgradeAt}
                 onChange={(event) => setDowngradeAt(event.target.value.replace(/[^0-9]/g, ""))}
-                className="h-9 w-full rounded-lg border border-border-subtle bg-canvas px-3 font-mono text-xs tabular-nums text-primary outline-none focus:border-border-strong"
+                className="h-8 w-[140px] rounded-lg border border-border-subtle bg-surface-recessed px-3 text-right font-mono text-xs tabular-nums text-primary outline-none focus:border-border-strong"
               />
-            </label>
+            </div>
 
-            <label className="space-y-1 text-xs text-secondary">
-              <span>Pause background jobs at (%)</span>
+            <div className="flex items-center justify-between gap-4 py-3">
+              <label htmlFor="budget-pause" className="text-[13px] text-secondary">
+                Pause background %
+              </label>
               <input
+                id="budget-pause"
                 type="text"
                 inputMode="numeric"
                 value={pauseAt}
                 onChange={(event) => setPauseAt(event.target.value.replace(/[^0-9]/g, ""))}
-                className="h-9 w-full rounded-lg border border-border-subtle bg-canvas px-3 font-mono text-xs tabular-nums text-primary outline-none focus:border-border-strong"
+                className="h-8 w-[140px] rounded-lg border border-border-subtle bg-surface-recessed px-3 text-right font-mono text-xs tabular-nums text-primary outline-none focus:border-border-strong"
               />
-            </label>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 py-3">
+              <span className="text-[13px] text-secondary">When 100% reached</span>
+              <Select
+                ariaLabel="When 100% cap is reached"
+                size="sm"
+                align="right"
+                value={onLimit}
+                disabled={savingBudgetGuard}
+                onChange={(value) => setOnLimit(value as BudgetLimitAction)}
+                options={LIMIT_ACTION_OPTIONS}
+                className="w-[180px]"
+              />
+            </div>
           </div>
 
           {invalid && (
-            <p role="alert" className="text-xs text-danger">
+            <p role="alert" className="mt-2 text-xs text-danger">
               Use 1–99% for downgrade and at least that value (up to 100%) for pause.
             </p>
           )}
 
-          <div className="flex items-center justify-end gap-2">
+          <div className="mt-3 flex items-center justify-end gap-2">
             <Button type="submit" variant="secondary" disabled={savingBudgetGuard || invalid}>
               {savingBudgetGuard ? "Saving…" : "Save rules"}
             </Button>
           </div>
         </form>
       )}
-    </section>
+    </div>
   );
 }

@@ -24,6 +24,7 @@ interface MainRouterProps {
   settingsSection: SettingsSection;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
+  onBackToApp: () => void;
   preferences?: PreferencesConfig;
   onPreferencesUpdated?: (next: PreferencesConfig) => void;
   coreVersion?: string | null;
@@ -49,6 +50,7 @@ export function MainRouter({
   settingsSection,
   sidebarOpen,
   onToggleSidebar,
+  onBackToApp,
   preferences,
   onPreferencesUpdated,
   coreVersion,
@@ -168,6 +170,7 @@ export function MainRouter({
         <SettingsLayout
           activeSection={settingsSection}
           onSelectSection={onSelectSettingsSection}
+          onBackToApp={onBackToApp}
           coreVersion={coreVersion}
           budget={budget}
           providersStatus={providersStatus}

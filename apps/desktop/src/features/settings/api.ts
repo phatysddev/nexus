@@ -33,6 +33,7 @@ export {
   listMcpTools,
   listOllamaModels,
   listProviderModels,
+  pingProviderModel,
   clearProviderApiKey,
   listRemoteRuntimes,
   listScopedApprovals,

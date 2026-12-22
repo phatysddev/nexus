@@ -133,6 +133,26 @@ export interface ProviderTestResult {
   message: string;
 }
 
+export interface PingProviderModelInput {
+  provider: string;
+  modelId: string;
+  capability: ModelCapability;
+  baseUrl?: string | null;
+  apiKeyOverride?: string | null;
+}
+
+export interface ModelPingResult {
+  ok: boolean;
+  modelId: string;
+  capability: ModelCapability;
+  latencyMs: number;
+  probeKind: "chat" | "embedding" | "metadata";
+  httpStatus: number | null;
+  detail: string | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+}
+
 export interface QuietHoursConfig {
   enabled: boolean;
   start: string;

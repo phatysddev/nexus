@@ -10,12 +10,21 @@ pub fn get_providers_status(state: State<'_, AppState>) -> Result<ProvidersStatu
 pub async fn test_provider_connection(
     state: State<'_, AppState>,
     provider: String,
+    base_url: Option<String>,
+    api_key_override: Option<String>,
 ) -> Result<ProviderTestResult, String> {
     state
         .0
-        .test_provider_connection(provider)
+        .test_provider_connection_with_overrides(provider, base_url, api_key_override)
         .await
         .map_err(ipc_error)
+}
+#[tauri::command]
+pub async fn ping_provider_model(
+    state: State<'_, AppState>,
+    input: PingProviderModelInput,
+) -> Result<ModelPingResult, String> {
+    state.0.ping_provider_model(input).await.map_err(ipc_error)
 }
 #[tauri::command]
 pub async fn list_ollama_models(state: State<'_, AppState>) -> Result<OllamaModelsResult, String> {

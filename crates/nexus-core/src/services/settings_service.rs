@@ -7,6 +7,7 @@ use crate::config::{
     validate_model_slot,
 };
 use crate::providers::ollama::OllamaModelsResult;
+pub use crate::providers::ping::{ModelPingResult, PingProviderModelInput};
 use crate::providers::router::{ProviderTestResult, list_ollama_models};
 use crate::redact::mask_key_prefix;
 use crate::scheduler::{
@@ -359,8 +360,32 @@ impl NexusRuntime {
         &self,
         provider: String,
     ) -> Result<ProviderTestResult, crate::NexusError> {
+        self.test_provider_connection_with_overrides(provider, None, None)
+            .await
+    }
+
+    pub async fn test_provider_connection_with_overrides(
+        &self,
+        provider: String,
+        base_url: Option<String>,
+        api_key_override: Option<String>,
+    ) -> Result<ProviderTestResult, crate::NexusError> {
         let cfg = crate::config::Config::load(self.paths().clone())?;
-        Ok(crate::router::test_provider_connection(&cfg, &provider).await)
+        Ok(crate::router::test_provider_connection_with_overrides(
+            &cfg,
+            &provider,
+            base_url.as_deref(),
+            api_key_override.as_deref(),
+        )
+        .await)
+    }
+
+    pub async fn ping_provider_model(
+        &self,
+        input: PingProviderModelInput,
+    ) -> Result<ModelPingResult, crate::NexusError> {
+        let cfg = crate::config::Config::load(self.paths().clone())?;
+        crate::providers::ping::ping_provider_model(&cfg, &self.db, input).await
     }
 
     pub async fn list_ollama_models(&self) -> Result<OllamaModelsResult, crate::NexusError> {

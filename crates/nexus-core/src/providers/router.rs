@@ -1328,11 +1328,58 @@ fn provider_probe_client() -> Result<reqwest::Client, reqwest::Error> {
 }
 
 pub async fn test_provider_connection(cfg: &Config, provider: &str) -> ProviderTestResult {
+    test_provider_connection_with_overrides(cfg, provider, None, None).await
+}
+
+pub async fn test_provider_connection_with_overrides(
+    cfg: &Config,
+    provider: &str,
+    base_url_override: Option<&str>,
+    api_key_override: Option<&str>,
+) -> ProviderTestResult {
     let provider_id = provider.trim().to_ascii_lowercase();
+    let trimmed_base = base_url_override.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(url) = trimmed_base
+        && (!crate::config::locality::permitted(url, provider_id == "ollama", false)
+            || redact(url) != url)
+    {
+        return ProviderTestResult {
+            provider: provider_id,
+            ok: false,
+            status_code: None,
+            latency_ms: 0,
+            key_source: None,
+            masked_key: None,
+            message: if provider == "ollama" {
+                "Ollama requires a loopback URL".into()
+            } else {
+                "Invalid provider endpoint".into()
+            },
+        };
+    }
+
+    let trimmed_key = api_key_override.map(str::trim).filter(|s| !s.is_empty());
+    let mut effective_cfg = cfg.clone();
+    if let Some(url) = trimmed_base {
+        effective_cfg
+            .config
+            .providers
+            .entry(provider_id.clone())
+            .or_default()
+            .base_url = Some(url.to_string());
+    }
+
     match provider_probe_client() {
         Ok(http) => {
-            test_provider_connection_with(&http, cfg, &provider_id, &|k| std::env::var(k).ok())
-                .await
+            probe_provider_with_key(
+                &http,
+                &effective_cfg,
+                &provider_id,
+                &|k| std::env::var(k).ok(),
+                trimmed_key,
+                None,
+            )
+            .await
         }
         Err(error) => ProviderTestResult {
             provider: provider_id,
@@ -1364,6 +1411,7 @@ pub(crate) async fn discover_cloud_models(
     if result.ok { catalog } else { Err(result.message.into()) }
 }
 
+#[cfg(test)]
 pub(crate) async fn test_provider_connection_with(
     http: &reqwest::Client,
     cfg: &Config,
@@ -1378,6 +1426,17 @@ async fn probe_provider(
     cfg: &Config,
     provider: &str,
     env: &impl Fn(&str) -> Option<String>,
+    catalog: Option<&mut Result<Vec<String>, crate::NexusError>>,
+) -> ProviderTestResult {
+    probe_provider_with_key(http, cfg, provider, env, None, catalog).await
+}
+
+async fn probe_provider_with_key(
+    http: &reqwest::Client,
+    cfg: &Config,
+    provider: &str,
+    env: &impl Fn(&str) -> Option<String>,
+    api_key_override: Option<&str>,
     catalog: Option<&mut Result<Vec<String>, crate::NexusError>>,
 ) -> ProviderTestResult {
     let provider_id = provider.trim().to_ascii_lowercase();
@@ -1409,8 +1468,17 @@ async fn probe_provider(
             message: "Cloud provider test blocked by Local-only mode".into(),
         };
     }
-    let resolved = cfg.resolve_api_key_with_env(&provider_id, env);
-    let Some(resolved) = resolved else {
+    let (resolved_value, key_source) = if let Some(draft) = api_key_override {
+        (draft.to_string(), Some("Draft".to_string()))
+    } else if let Some(resolved) = cfg.resolve_api_key_with_env(&provider_id, env) {
+        let source = match resolved.source {
+            KeySource::Env => "Env",
+            KeySource::AuthFile => "auth.json",
+            KeySource::ConfigFile => "config.jsonc",
+        }
+        .to_string();
+        (resolved.value, Some(source))
+    } else {
         return ProviderTestResult {
             provider: provider_id.clone(),
             ok: false,
@@ -1421,16 +1489,7 @@ async fn probe_provider(
             message: format!("No API key configured for {provider_id}"),
         };
     };
-
-    let key_source = Some(
-        match resolved.source {
-            KeySource::Env => "Env",
-            KeySource::AuthFile => "auth.json",
-            KeySource::ConfigFile => "config.jsonc",
-        }
-        .to_string(),
-    );
-    let masked_key = Some(mask_key_prefix(&resolved.value));
+    let masked_key = Some(mask_key_prefix(&resolved_value));
 
     if !matches!(provider_id.as_str(), "openai" | "gemini" | "anthropic") {
         return ProviderTestResult {
@@ -1463,14 +1522,14 @@ async fn probe_provider(
     let (url, headers): (String, Vec<(&'static str, String)>) = match provider_id.as_str() {
         "openai" => (
             format!("{base_url}/models"),
-            vec![("authorization", format!("Bearer {}", resolved.value))],
+            vec![("authorization", format!("Bearer {resolved_value}"))],
         ),
         "gemini" => (
             format!(
                 "{base_url}/models{}",
                 if catalog.is_none() { "?pageSize=1" } else { "" }
             ),
-            vec![("x-goog-api-key", resolved.value.clone())],
+            vec![("x-goog-api-key", resolved_value.clone())],
         ),
         "anthropic" => (
             format!(
@@ -1478,7 +1537,7 @@ async fn probe_provider(
                 if catalog.is_none() { "?limit=1" } else { "" }
             ),
             vec![
-                ("x-api-key", resolved.value.clone()),
+                ("x-api-key", resolved_value.clone()),
                 ("anthropic-version", ANTHROPIC_VERSION.to_string()),
             ],
         ),

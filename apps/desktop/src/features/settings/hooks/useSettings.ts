@@ -87,44 +87,51 @@ export function useSettings({
     await openConfigDir().catch(() => {});
   }
 
-  async function handleTestConnection(providerId: string) {
+  async function handleTestConnection(
+    providerId: string,
+    options?: { baseUrl?: string | null; apiKeyOverride?: string | null },
+  ): Promise<ProviderTestResult | null> {
     if (!inTauri) {
+      const result: ProviderTestResult = {
+        provider: providerId,
+        ok: false,
+        statusCode: null,
+        latencyMs: 0,
+        keySource: null,
+        maskedKey: null,
+        message: "Testing connections requires the Tauri desktop runtime.",
+      };
       setTestResults((prev) => ({
         ...prev,
-        [providerId]: {
-          provider: providerId,
-          ok: false,
-          statusCode: null,
-          latencyMs: 0,
-          keySource: null,
-          maskedKey: null,
-          message: "Testing connections requires the Tauri desktop runtime.",
-        },
+        [providerId]: result,
       }));
-      return;
+      return result;
     }
 
     setTestingProvider(providerId);
     try {
-      const result = await testProviderConnection(providerId);
+      const result = await testProviderConnection(providerId, options);
       setTestResults((prev) => ({ ...prev, [providerId]: result }));
       if (providerId === "ollama") {
         await refreshOllamaModels();
       }
       await onRefreshTelemetry();
+      return result;
     } catch (err) {
+      const result: ProviderTestResult = {
+        provider: providerId,
+        ok: false,
+        statusCode: null,
+        latencyMs: 0,
+        keySource: null,
+        maskedKey: null,
+        message: redactSecrets(String(err)),
+      };
       setTestResults((prev) => ({
         ...prev,
-        [providerId]: {
-          provider: providerId,
-          ok: false,
-          statusCode: null,
-          latencyMs: 0,
-          keySource: null,
-          maskedKey: null,
-          message: redactSecrets(String(err)),
-        },
+        [providerId]: result,
       }));
+      return result;
     } finally {
       setTestingProvider(null);
     }

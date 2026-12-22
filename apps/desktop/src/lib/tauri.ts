@@ -79,9 +79,11 @@ import type {
   DoctorReport,
   EmergencyStopReport,
   ExportPersonalDataResult,
+  ModelPingResult,
   NotificationsConfig,
   NotificationTestResult,
   OllamaModelsResult,
+  PingProviderModelInput,
   PreferencesConfig,
   PrivacySettings,
   ProvidersStatus,
@@ -188,7 +190,11 @@ interface Commands {
   update_memory_search_settings: Command<MemoryConfig, { input: UpdateMemorySearchSettingsInput }>;
   get_budget_status: Command<BudgetStatus[]>;
   get_providers_status: Command<ProvidersStatus>;
-  test_provider_connection: Command<ProviderTestResult, { provider: string }>;
+  test_provider_connection: Command<
+    ProviderTestResult,
+    { provider: string; baseUrl?: string | null; apiKeyOverride?: string | null }
+  >;
+  ping_provider_model: Command<ModelPingResult, { input: PingProviderModelInput }>;
   list_ollama_models: Command<OllamaModelsResult>;
   list_provider_models: Command<CatalogModel[], { provider: string; refresh: boolean }>;
   clear_provider_api_key: Command<ProvidersStatus, { provider: string }>;
@@ -495,8 +501,19 @@ export async function getProvidersStatus(): Promise<ProvidersStatus> {
 
 export async function testProviderConnection(
   provider: string,
+  options?: { baseUrl?: string | null; apiKeyOverride?: string | null },
 ): Promise<ProviderTestResult> {
-  return invoke("test_provider_connection", { provider });
+  return invoke("test_provider_connection", {
+    provider,
+    baseUrl: options?.baseUrl ?? null,
+    apiKeyOverride: options?.apiKeyOverride ?? null,
+  });
+}
+
+export async function pingProviderModel(
+  input: PingProviderModelInput,
+): Promise<ModelPingResult> {
+  return invoke("ping_provider_model", { input });
 }
 
 export async function listProviderModels(provider: string, refresh: boolean): Promise<CatalogModel[]> {
