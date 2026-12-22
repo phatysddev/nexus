@@ -16,9 +16,15 @@ pub fn effective_permission(
     tool: &super::McpTool,
 ) -> ToolPermission {
     let scoped_key = format!("{server_id}:{}", tool.name);
+    let inherited = match overrides.get(&format!("{server_id}:*")) {
+        Some(ToolPermission::Ask) if tool.permission == ToolPermission::Allow => {
+            ToolPermission::Ask
+        }
+        _ => tool.permission,
+    };
     overrides
         .get(&scoped_key)
         .or_else(|| overrides.get(&tool.name))
         .copied()
-        .unwrap_or(tool.permission)
+        .unwrap_or(inherited)
 }

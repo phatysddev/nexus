@@ -23,5 +23,3 @@ export { Switch, type SwitchProps } from "./Switch";
 export { Tabs } from "./Tabs";
 export { ToastStack, type ToastItem, type ToastTone } from "./Toast";
 export { ToggleSwitch } from "./ToggleSwitch";
-export { WizardLayout } from "./WizardLayout";
-export { WizardStepper, type WizardStep } from "./WizardStepper";

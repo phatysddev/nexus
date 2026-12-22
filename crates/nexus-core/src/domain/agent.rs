@@ -257,6 +257,9 @@ pub struct AgentFrontmatter {
     /// Brain docs to inject as context (relative to `brain/`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub brain: Vec<String>,
+    /// Absent in legacy files. Explicit opt-in limits context to the selected documents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brain_enabled: Option<bool>,
     /// Optional agent category label (e.g. `Game Assets`, `Personal Finance`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
@@ -396,6 +399,7 @@ impl Default for AgentFrontmatter {
             style_references: vec![],
             enabled: None,
             brain: vec![],
+            brain_enabled: None,
             category: None,
             output_type: None,
             capabilities: vec![],

@@ -45,7 +45,7 @@ export function Editor({ label, value, onChange }: { label: string; value?: stri
         <Expand className="size-3.5" strokeWidth={1.75} />
       </button>
     </div>
-    <textarea id={id} className={`${studioInput} resize-y font-mono leading-relaxed`} rows={expanded ? 12 : 4}
+    <textarea id={id} className={`${studioInput} min-h-[120px] resize-y font-mono leading-relaxed`} rows={expanded ? 12 : 4}
       value={value ?? ""} onChange={(e) => onChange(e.target.value)} />
   </div>;
 }

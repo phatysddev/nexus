@@ -3,16 +3,16 @@ import { FlaskConical, Route } from "lucide-react";
 import { Button, Section, StatusPill } from "../../../../components/ui";
 import { redactSecrets } from "../../../../lib/redact";
 import type { RoutingDecision } from "../../../../types";
-import { previewStudioRoute, runGenerativeAgent, testStudioExternal, testStudioNative } from "../../api";
+import { generateAssetVariants, previewAgentRoute, runGenerativeAgent, testStudioExternal, testStudioNative } from "../../api";
 import type { StudioModel } from "../../hooks/useAgentStudio";
 import { studioInput } from "../../studio";
 import { formatLabel } from "../AgentIdentity";
 import { Field } from "./StudioFields";
 
-export interface StudioTestOutput {
+interface StudioTestOutput {
   text: string;
   model?: string;
-  image?: string | null;
+  images?: string[];
   passed?: boolean;
   details?: { label: string; passed: boolean; detail: string }[];
 }
@@ -23,11 +23,8 @@ function sampleImageSize(aspect?: string | null) {
   return aspect?.match(/\d+x\d+/)?.[0] ?? "1024x1024";
 }
 
-export function StudioPlayground({ model, output, onOutput }: {
-  model: StudioModel;
-  output: StudioTestOutput | null;
-  onOutput: (output: StudioTestOutput | null) => void;
-}) {
+export function StudioPlayground({ model }: { model: StudioModel }) {
+  const [output, setOutput] = useState<StudioTestOutput | null>(null);
   const [routePrompt, setRoutePrompt] = useState("");
   const [testPrompt, setTestPrompt] = useState("");
   const [decision, setDecision] = useState<RoutingDecision>();
@@ -36,13 +33,16 @@ export function StudioPlayground({ model, output, onOutput }: {
   const project = model.projects.find((item) => item.id === model.form.projectId);
   const image = model.kind === "generative";
   const external = model.kind === "external";
+  const variants = ["asset_variants", "Asset Variants"].includes(model.form.outputType ?? "");
+  const liveTools = !model.localOnlyActive && model.servers.some((server) => server.enabled && !server.synthetic &&
+    model.form.mcpServers?.includes(server.id));
 
   async function checkRoute() {
     setError("");
     setDecision(undefined);
     setBusy("route");
     try {
-      setDecision(await previewStudioRoute(routePrompt.trim(), model.input(), model.localOnlyActive));
+      setDecision(await previewAgentRoute(routePrompt.trim(), model.localOnlyActive, model.input()));
     } catch (reason) {
       setError(redactSecrets(String(reason)));
     } finally {
@@ -53,14 +53,29 @@ export function StudioPlayground({ model, output, onOutput }: {
 
   async function testRun() {
     setError("");
-    onOutput(null);
+    setOutput(null);
     setBusy("run");
     const f = model.form;
     try {
       if (external) {
         if (!project) throw new Error("Select a registered project to run the isolation preflight.");
         const result = await testStudioExternal(project.id, model.input());
-        onOutput({ text: result.summary, passed: result.passed, details: result.checks });
+        setOutput({ text: result.summary, passed: result.passed, details: result.checks });
+      } else if (image && variants) {
+        const result = await generateAssetVariants({
+          prompt: [testPrompt.trim(), f.stylePrompt].filter(Boolean).join("\n\n"),
+          temporary: true,
+          localOnly: model.localOnlyActive,
+          count: f.variantDefaults?.count,
+          fidelity: f.variantDefaults?.fidelity,
+          preservePalette: f.variantDefaults?.preserve_palette,
+          aspectRatio: f.variantDefaults?.aspect_ratio ?? f.aspectRatio ?? undefined,
+          imageModel: f.imageModel ?? undefined,
+        });
+        setOutput({
+          text: result.statusMessage ?? `Generated ${result.variants.length} variants.`,
+          model: result.model, images: result.variants.map((variant) => variant.imageDataUrl),
+        });
       } else if (image) {
         const result = await runGenerativeAgent({
           prompt: testPrompt.trim(),
@@ -74,16 +89,17 @@ export function StudioPlayground({ model, output, onOutput }: {
           artifactSubdir: "studio-tests",
           size: sampleImageSize(f.aspectRatio),
         });
-        onOutput({
+        setOutput({
           text: result.pendingApprovals.length ? "Awaiting approval. Review the request in Approvals."
             : result.statusMessage || result.content,
-          model: result.imageModel ?? result.model, image: result.imageDataUrl,
+          model: result.imageModel ?? result.model, images: result.imageDataUrl ? [result.imageDataUrl] : [],
         });
       } else {
         const result = await testStudioNative({
           prompt: testPrompt.trim(), systemPrompt: f.systemPrompt, model: f.model, localOnly: model.localOnlyActive,
+          agent: liveTools ? model.input() : undefined,
         });
-        onOutput({ text: result.content, model: result.model });
+        setOutput({ text: result.awaiting_approval ? "Awaiting approval. Review the request in Approvals." : result.content, model: result.model });
       }
     } catch (reason) {
       setError(redactSecrets(String(reason)));
@@ -104,12 +120,12 @@ export function StudioPlayground({ model, output, onOutput }: {
       </Button>
       {decision && <div className="space-y-1.5 rounded-lg border border-border-subtle bg-surface-recessed p-3 text-xs" aria-live="polite">
         <StatusPill label={decision.selectedAgentId ? `@${decision.selectedAgentId}` : "general_chat"} tone={decision.selectedAgentId ? "mint" : "neutral"} />
-        {decision.userIntent && <p className="text-secondary">{formatLabel(decision.userIntent)}</p>}
+        {decision.userIntent && <p className="text-secondary">Intent · {formatLabel(decision.userIntent)}</p>}
         {decision.scores.map((score) => <div key={score.agent_id} className="flex items-center justify-between gap-2 font-mono text-secondary">
           <span>@{score.agent_id}</span><span>{score.score.toFixed(2)}</span>
         </div>)}
         {decision.generalChatScore != null && <div className="flex justify-between gap-2 font-mono text-secondary">
-          <span>general_chat</span><span>{decision.generalChatScore.toFixed(2)}</span>
+          <span>General chat</span><span>{decision.generalChatScore.toFixed(2)}</span>
         </div>}
         <p className="text-muted">{decision.reason}</p>
       </div>}
@@ -117,10 +133,11 @@ export function StudioPlayground({ model, output, onOutput }: {
     <Section eyebrow="Run agent test" variant="bare">
       <p className="text-xs text-secondary">
         {external ? "Check the local adapter and selected project isolation."
-          : image ? "Generate a sample image from the current prompts. This uses model credits and skips references."
-          : "Send the current instructions to a model with no tools or Brain context."}
+          : image ? "Uses model credits. Style references stay local during this test."
+          : liveTools ? "Uses live MCP tools under their configured policies. Brain documents stay local during this test."
+          : "Tests the current instructions with a model."}
       </p>
-      {external && !project && <p className="text-xs text-amber">Select a registered project in Behavior & engine.</p>}
+      {external && !project && <p className="text-xs text-amber">Select a registered project under External Agents.</p>}
       {external && model.form.executionRuntime && model.form.executionRuntime !== "local"
         && <p className="text-xs text-muted">This preflight checks the local project and adapter.</p>}
       {image && model.localOnlyActive && <p className="text-xs text-amber">Cloud image tests are blocked in Local-only mode.</p>}
@@ -129,14 +146,15 @@ export function StudioPlayground({ model, output, onOutput }: {
           placeholder="Enter a sample request…" onChange={(e) => setTestPrompt(e.target.value)} />
       </Field>}
       <Button variant="secondary" disabled={!model.inTauri || Boolean(busy) ||
-        (external ? !project : !testPrompt.trim()) || (image && model.localOnlyActive)} onClick={() => void testRun()}>
-        <FlaskConical className="size-3.5" strokeWidth={1.75} />{busy === "run" ? "Running test…" : external ? "Run isolation preflight" : image ? "Generate sample image" : "Run prompt test"}
+        (external ? !project : !testPrompt.trim() || liveTools && !model.valid) || (image && model.localOnlyActive)} onClick={() => void testRun()}>
+        <FlaskConical className="size-3.5" strokeWidth={1.75} />{busy === "run" ? "Running test…" : external ? "Run isolation preflight" : image ? variants ? "Generate sample variants" : "Generate sample image" : "Run prompt test"}
       </Button>
       {output && <div className="space-y-2 rounded-lg border border-border-subtle bg-surface-recessed p-3 text-xs" aria-live="polite">
         {output.passed !== undefined && <StatusPill label={output.passed ? "Preflight passed" : "Preflight failed"} tone={output.passed ? "mint" : "danger"} />}
         {output.model && <p className="wrap-anywhere font-mono text-muted">{output.model}</p>}
         <p className="whitespace-pre-wrap wrap-anywhere text-secondary">{redactSecrets(output.text)}</p>
-        {output.image && <img src={output.image} alt="Sample image from the agent test" className="max-h-72 w-full rounded-md object-contain" />}
+        {output.images?.map((image, index) => <img key={index} src={image} alt={`Agent test result ${index + 1}`}
+          className="max-h-72 w-full rounded-md object-contain" />)}
         {output.details?.map((check) => <div key={check.label} className="border-t border-border-subtle pt-2">
           <span className={check.passed ? "text-mint" : "text-danger"}>{check.label}</span>
           <p className="mt-1 wrap-anywhere text-muted">{redactSecrets(check.detail)}</p>

@@ -110,6 +110,7 @@ export interface AgentSummary {
   stylePrompt: string | null;
   styleReferences: string[];
   brain: string[];
+  brainEnabled?: boolean | null;
   systemPrompt: string;
   sourcePath: string;
   category: string | null;
@@ -173,6 +174,7 @@ export interface SaveAgentInput {
   styleReferences?: string[];
   enabled?: boolean;
   brain?: string[];
+  brainEnabled?: boolean | null;
   systemPrompt: string;
   category?: string | null;
   outputType?: string | null;
@@ -216,7 +218,6 @@ export interface SaveAgentInput {
 
 export interface DraftAgentRequest {
   description: string;
-  preferred_kind?: AgentArchetype;
   local_only?: boolean;
 }
 
@@ -235,6 +236,7 @@ export interface AgentDraftSuggestion {
   routing_examples: string[];
   anti_routing_examples: string[];
   suggested_tools: string[];
+  attachable_mcp_servers: string[];
   draft_notes: string | null;
   model_used: string;
   workspace_access: "read_only" | null;
@@ -244,6 +246,7 @@ export interface AgentDraftSuggestion {
 }
 
 export interface NativePromptTest {
+  agent?: SaveAgentInput;
   prompt: string;
   systemPrompt: string;
   model?: string | null;

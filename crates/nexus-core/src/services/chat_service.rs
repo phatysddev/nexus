@@ -1173,6 +1173,7 @@ impl NexusRuntime {
                 None,
                 &[PROFILE_DOC.to_string()],
                 input.local_only,
+                None,
             )
             .await;
         let messages = build_framed_messages(
@@ -1261,13 +1262,22 @@ impl NexusRuntime {
             .or_else(|| loaded_agent.as_ref().map(|a| a.name.clone()))
             .unwrap_or_else(|| "generative-preview".to_string());
 
-        let brain_docs = input
-            .brain
-            .or_else(|| loaded_agent.as_ref().map(|a| a.meta.brain.clone()))
-            .unwrap_or_default();
+        let saved_brain = loaded_agent
+            .as_ref()
+            .filter(|agent| agent.meta.brain_enabled.is_some());
+        let (brain_enabled, brain_docs) = if let Some(agent) = saved_brain {
+            (agent.meta.brain_enabled, agent.meta.brain.clone())
+        } else {
+            let enabled = input.brain.as_ref().map(|docs| !docs.is_empty());
+            let docs = input
+                .brain
+                .or_else(|| loaded_agent.as_ref().map(|a| a.meta.brain.clone()))
+                .unwrap_or_default();
+            (enabled, docs)
+        };
 
         let (brain_ctx, brain_sources, brain_citations) = self
-            .retrieve_brain_context(&input.prompt, None, &brain_docs, local_only)
+            .retrieve_brain_context(&input.prompt, None, &brain_docs, local_only, brain_enabled)
             .await;
 
         let system_prompt = input
@@ -1481,7 +1491,13 @@ impl NexusRuntime {
         }
 
         let (brain_ctx, brain_sources, brain_citations) = self
-            .retrieve_brain_context(&input.prompt, None, &agent.meta.brain, local_only)
+            .retrieve_brain_context(
+                &input.prompt,
+                None,
+                &agent.meta.brain,
+                local_only,
+                agent.meta.brain_enabled,
+            )
             .await;
 
         let messages = build_framed_messages(

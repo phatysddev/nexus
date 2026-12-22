@@ -154,9 +154,9 @@ interface Commands {
   preview_agent_markdown: Command<string, { input: SaveAgentInput }>;
   preview_studio_route: Command<RoutingDecision, { prompt: string; input: SaveAgentInput; localOnly?: boolean }>;
   test_studio_external: Command<SandboxValidationResult, { projectId: string; input: SaveAgentInput }>;
-  test_studio_native: Command<{ content: string; model: string }, { input: NativePromptTest }>;
+  test_studio_native: Command<{ content: string; model: string; awaiting_approval: boolean }, { input: NativePromptTest }>;
   delete_agent: Command<void, { name: string }>;
-  preview_agent_route: Command<RoutingDecision, { prompt: string; localOnly?: boolean }>;
+  preview_agent_route: Command<RoutingDecision, { prompt: string; localOnly?: boolean; input?: SaveAgentInput }>;
   reindex_agent_routing: Command<{ documentsChanged: number; vectorsAdded: number }>;
   get_auto_routing: Command<AutoRoutingSettings>;
   update_auto_routing: Command<AutoRoutingSettings, { input: AutoRoutingSettings }>;
@@ -387,8 +387,8 @@ export async function saveAgent(input: SaveAgentInput): Promise<AgentSummary> {
   return invoke("save_agent", { input });
 }
 
-export function previewAgentRoute(prompt: string, localOnly?: boolean): Promise<RoutingDecision> {
-  return invoke("preview_agent_route", { prompt, localOnly });
+export function previewAgentRoute(prompt: string, localOnly?: boolean, input?: SaveAgentInput): Promise<RoutingDecision> {
+  return invoke("preview_agent_route", { prompt, localOnly, input });
 }
 
 export function reindexAgentRouting() {

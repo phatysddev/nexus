@@ -11,12 +11,19 @@ pub async fn preview_agent_route(
     state: State<'_, AppState>,
     prompt: String,
     local_only: Option<bool>,
+    input: Option<SaveAgentInput>,
 ) -> Result<nexus_core::services::RoutingDecision, String> {
-    state
-        .0
-        .preview_agent_route(&prompt, local_only.unwrap_or(false))
-        .await
-        .map_err(ipc_error)
+    let local_only = local_only.unwrap_or(false);
+    match input {
+        Some(input) => {
+            state
+                .0
+                .preview_studio_route(&prompt, input, local_only)
+                .await
+        }
+        None => state.0.preview_agent_route(&prompt, local_only).await,
+    }
+    .map_err(ipc_error)
 }
 
 #[tauri::command]

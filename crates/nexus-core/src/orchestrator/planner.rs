@@ -7,6 +7,7 @@ use serde::Deserialize;
 use crate::config::NexusConfig;
 use crate::domain::agent::{Agent, AgentArchetype, ExternalAdapterKind};
 use crate::domain::project::{Project, WorkspaceAccess};
+use crate::domain::prompt_boundary::wrap_untrusted_context;
 use crate::domain::task::{ExecutionPlan, PlannedSubTask};
 use crate::providers::router::{ChatMessage, ChatRequest, Router, Tier};
 use crate::storage::brain_index::{
@@ -209,6 +210,9 @@ pub async fn build_execution_plan(
 
     let selected_agents = select_external_agents(ctx.agents, project_id.as_deref());
 
+    let shared_brain = selected_agents
+        .iter()
+        .all(|agent| agent.meta.brain_enabled.is_none());
     let mut pinned_sources = BTreeSet::new();
     if let Some(doc) = matched_project.and_then(|p| p.brain_doc.as_ref()) {
         pinned_sources.insert(doc.clone());
@@ -222,7 +226,8 @@ pub async fn build_execution_plan(
     let mut retrieved_sources = BTreeSet::new();
     let mut brain_text = String::new();
 
-    if let (Some(db), Some(cfg), Some(router)) = (ctx.db, ctx.config, ctx.router)
+    if shared_brain
+        && let (Some(db), Some(cfg), Some(router)) = (ctx.db, ctx.config, ctx.router)
         && cfg.memory.semantic_search_enabled
     {
         let already_indexed = {
@@ -252,7 +257,7 @@ pub async fn build_execution_plan(
         }
     }
 
-    if brain_text.trim().is_empty() {
+    if shared_brain && brain_text.trim().is_empty() {
         let pinned_list: Vec<String> = pinned_sources.iter().cloned().collect();
         brain_text = ctx.brain.context_for(&pinned_list).unwrap_or_default();
         for doc in pinned_list {
@@ -261,7 +266,6 @@ pub async fn build_execution_plan(
             }
         }
     }
-    let brain_list: Vec<String> = retrieved_sources.into_iter().collect();
 
     let mut model_used = if ctx.synthetic {
         format!("{} (synthetic-planner)", ctx.planning_model)
@@ -338,8 +342,28 @@ pub async fn build_execution_plan(
             if !agent.system_prompt.trim().is_empty() {
                 prompt = format!("{}\n\n{prompt}", agent.system_prompt.trim());
             }
-            if !brain_text.trim().is_empty() {
-                prompt = format!("{prompt}\n\nProject Brain Context:\n{brain_text}");
+            let context = match agent.meta.brain_enabled {
+                Some(false) => String::new(),
+                Some(true) => {
+                    let context = ctx.brain.context_for(&agent.meta.brain).unwrap_or_default();
+                    if !context.is_empty() {
+                        retrieved_sources.extend(
+                            agent
+                                .meta
+                                .brain
+                                .iter()
+                                .filter(|doc| ctx.brain.exists(doc))
+                                .cloned(),
+                        );
+                        wrap_untrusted_context("project_context", &context)
+                    } else {
+                        context
+                    }
+                }
+                None => brain_text.clone(),
+            };
+            if !context.trim().is_empty() {
+                prompt = format!("{prompt}\n\nProject Brain Context:\n{context}");
             }
             sub_tasks.push(PlannedSubTask {
                 agent_id: agent.name.clone(),
@@ -355,6 +379,7 @@ pub async fn build_execution_plan(
         }
     }
 
+    let brain_list: Vec<String> = retrieved_sources.into_iter().collect();
     let export_to_sheets = goal_requests_sheets_export(goal);
     let title = custom_title.unwrap_or_else(|| {
         if export_to_sheets {

@@ -1,72 +1,51 @@
-import { useState } from "react";
-import { ChevronDown, Sparkles, LoaderCircle, Undo2 } from "lucide-react";
-import { Button, Section, SegmentedControl } from "../../../../components/ui";
+import { useState, type ReactNode } from "react";
+import { Sparkles, Undo2 } from "lucide-react";
+import { Button, Keycap, Section } from "../../../../components/ui";
 import { redactSecrets } from "../../../../lib/redact";
 import type { StudioModel } from "../../hooks/useAgentStudio";
-import { kindDescriptions, kindOptions, studioInput } from "../../studio";
+import { studioInput } from "../../studio";
 import { AgentIcon, agentIconPresets, customGlyph } from "../AgentIcon";
-import { Field } from "./StudioFields";
+import { Editor, Field } from "./StudioFields";
 
-const intents = [
-  ["Summarize meetings", "Summarize selected meeting notes into decisions, action items, and open questions."],
-  ["Create pixel icons", "สร้าง Agent วาดไอคอนเกม 16-bit ที่ใช้พาเลตเดียวกัน"],
-  ["Review code changes", "Review changes in a selected repository and report bugs and regressions without editing files."],
-];
-
-export function PromptCapsule({ model }: { model: StudioModel }) {
-  const open = model.promptOpen;
-  return <section className="studio-capsule rounded-2xl p-4">
-    <button type="button" className="flex w-full items-center gap-2 text-left text-[13px] font-semibold text-primary"
-      aria-expanded={open} aria-controls="studio-prompt" onClick={() => model.setPromptOpen(!open)}>
-      <Sparkles className="size-4 text-mint" strokeWidth={1.75} />
-      Draft with AI
-      <ChevronDown className={`ml-auto size-4 text-muted transition-transform ${open ? "rotate-180" : ""}`} strokeWidth={1.75} />
-    </button>
-    <div id="studio-prompt" hidden={!open}>
-      <div className="studio-reveal mt-3">
-        <textarea className="studio-description w-full resize-none bg-transparent text-[13px] leading-relaxed text-primary outline-none placeholder:text-muted"
+export function PromptCapsule({ model, templateAction }: { model: StudioModel; templateAction: ReactNode }) {
+  return <>
+    <div className="flex flex-wrap gap-2">
+      <Button variant="secondary" aria-expanded={model.promptOpen} aria-controls="studio-prompt"
+        disabled={Boolean(model.busy)} onClick={() => model.setPromptOpen(!model.promptOpen)}>
+        <Sparkles className="size-4 text-mint" strokeWidth={1.75} /> Generate agent
+      </Button>
+      {templateAction}
+    </div>
+    <div id="studio-prompt" hidden={!model.promptOpen}>
+      <div className="studio-capsule studio-reveal space-y-2 rounded-xl p-3">
+        <textarea className="studio-description w-full resize-y bg-transparent text-[13px] leading-relaxed text-primary outline-none placeholder:text-muted"
           rows={2} maxLength={8000} aria-label="Describe the agent" value={model.prompt}
-          onChange={(e) => model.setPrompt(e.target.value)}
+          disabled={Boolean(model.busy)} onChange={(e) => model.setPrompt(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
               e.preventDefault();
               void model.generate();
             }
           }}
-          placeholder={'Describe what you want this agent to do — e.g., "สร้าง Agent วาดไอคอนเกม 16-bit"'} />
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-1 flex-wrap gap-1.5">
-            {!model.prompt && !model.agent && !model.fromTemplate && !model.draft && intents.map(([label, intent]) => (
-              <button type="button" key={label} className="rounded-full border border-border-subtle px-2.5 py-1 text-[11px] text-secondary transition-colors hover:border-mint/40 hover:text-primary"
-                onClick={() => model.setPrompt(intent)}>{label}</button>
-            ))}
-          </div>
-          <button type="button" disabled={!model.prompt.trim() || Boolean(model.busy) || !model.inTauri}
-            onClick={() => void model.generate()}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-mint/25 bg-mint-bg px-3 py-2 text-xs font-semibold text-mint transition-colors hover:border-mint/60 disabled:opacity-45">
-            {model.busy === "draft" ? <LoaderCircle className="size-3.5 animate-spin" strokeWidth={1.75} /> :
-              <Sparkles className="size-3.5" strokeWidth={1.75} />}
-            {model.busy === "draft" ? "Generating…" : "Generate draft"}
-          </button>
+          placeholder="Describe what the agent should do in Thai or English…" />
+        <div className="flex items-center justify-end gap-2">
+          <Keycap>⌘ / Ctrl + Enter</Keycap>
+          <Button variant="primarySmall" disabled={!model.prompt.trim() || Boolean(model.busy) || !model.inTauri}
+            onClick={() => void model.generate()}>{model.busy === "draft" ? "Generating…" : "Generate"}</Button>
         </div>
       </div>
     </div>
-    {model.draftError && <p role="status" className="mt-3 rounded-lg bg-amber-bg px-3 py-2 text-xs text-amber">{model.draftError}</p>}
-    {model.draft && <div role="status" className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-recessed p-2.5 text-xs text-secondary">
-      <div className="min-w-0 flex-1 wrap-anywhere">
-        <p>Draft applied via {model.draft.model_used} · Review permissions before activating</p>
+    {model.draftError && <p role="status" className="rounded-lg bg-amber-bg px-3 py-2 text-xs text-amber">{model.draftError}</p>}
+    {model.draft && <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-recessed p-2.5 text-xs text-secondary">
+      <div role="status" className="min-w-0 flex-1 wrap-anywhere">
+        <p>Draft applied · Review before saving</p>
         {model.draft.draft_notes && <p className="mt-1 text-muted">{model.draft.draft_notes}</p>}
       </div>
-      <Button variant="compact" onClick={model.undo}><Undo2 className="size-3.5" strokeWidth={1.75} />Undo draft</Button>
+      <Button variant="compact" disabled={Boolean(model.busy)} onClick={model.undo}>
+        <Undo2 className="size-3.5" strokeWidth={1.75} /> Undo draft
+      </Button>
     </div>}
-  </section>;
-}
-
-export function ArchetypeField({ model }: { model: StudioModel }) {
-  return <Section variant="bare" eyebrow="Archetype">
-    <SegmentedControl ariaLabel="Archetype" value={model.kind} onChange={model.setKind} options={[...kindOptions]} />
-    <p className="text-xs text-secondary">{kindDescriptions[model.kind]}</p>
-  </Section>;
+  </>;
 }
 
 function IconPicker({ model }: { model: StudioModel }) {
@@ -81,7 +60,7 @@ function IconPicker({ model }: { model: StudioModel }) {
   }
 
   const glyph = customGlyph(emoji.trim());
-  const singleEmoji = glyph === emoji.trim() && Boolean(glyph && /\p{Emoji}/u.test(glyph) &&
+  const singleEmoji = glyph === emoji.trim() && Boolean(glyph && /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20E3]/u.test(glyph) &&
     [...(typeof Intl.Segmenter === "function" ? new Intl.Segmenter().segment(glyph) : glyph)].length === 1);
   return <details className="studio-popover relative" onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
@@ -137,5 +116,6 @@ export function Identity({ model }: { model: StudioModel }) {
       <textarea className={`${studioInput} resize-y`} rows={2} placeholder="What does this agent do?" maxLength={450}
         value={form.description} onChange={(e) => model.patch({ description: e.target.value })} />
     </Field>
+    <Editor label="Instructions" value={form.systemPrompt} onChange={(systemPrompt) => model.patch({ systemPrompt })} />
   </Section>;
 }

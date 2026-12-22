@@ -91,6 +91,7 @@ pub struct AgentSummary {
     pub style_prompt: Option<String>,
     pub style_references: Vec<String>,
     pub brain: Vec<String>,
+    pub brain_enabled: Option<bool>,
     pub system_prompt: String,
     pub source_path: String,
     pub category: Option<String>,
@@ -179,6 +180,7 @@ impl AgentSummary {
             style_prompt: a.meta.style_prompt.clone(),
             style_references: a.meta.style_references.clone(),
             brain: a.meta.brain.clone(),
+            brain_enabled: a.meta.brain_enabled,
             system_prompt: a.system_prompt.clone(),
             source_path: a.source.display().to_string(),
             category: a.meta.category.clone(),
@@ -252,6 +254,7 @@ pub struct SaveAgentInput {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub brain: Vec<String>,
+    pub brain_enabled: Option<bool>,
     #[serde(default)]
     pub system_prompt: String,
     pub category: Option<String>,
@@ -399,6 +402,9 @@ impl NexusRuntime {
                 style_references: clean_vec(input.style_references),
                 enabled: input.enabled,
                 brain: clean_vec(input.brain),
+                brain_enabled: input
+                    .brain_enabled
+                    .or_else(|| previous.and_then(|meta| meta.brain_enabled)),
                 category: clean_opt(input.category),
                 output_type: clean_opt(input.output_type),
                 capabilities: clean_vec(input.capabilities),

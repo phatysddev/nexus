@@ -219,7 +219,13 @@ impl NexusRuntime {
         scopes: Option<&[BrainScope]>,
         pinned_docs: &[String],
         local_only: bool,
+        agent_brain_enabled: Option<bool>,
     ) -> (String, Vec<String>, Vec<BrainCitation>) {
+        if agent_brain_enabled == Some(false)
+            || agent_brain_enabled == Some(true) && pinned_docs.is_empty()
+        {
+            return (String::new(), Vec::new(), Vec::new());
+        }
         let cfg = self.reload();
         let mut sections = Vec::new();
         let mut sources = BTreeSet::new();
@@ -227,7 +233,8 @@ impl NexusRuntime {
 
         if cfg.config.memory.semantic_search_enabled
             && !query.trim().is_empty()
-            && self.ensure_brain_indexed(local_only).await.is_ok()
+            && (agent_brain_enabled.is_some()
+                || self.ensure_brain_indexed(local_only).await.is_ok())
         {
             let router = self.router();
             match search_brain_with_contents(
@@ -243,6 +250,11 @@ impl NexusRuntime {
             {
                 Ok(hits) => {
                     for item in hits {
+                        if agent_brain_enabled.is_some()
+                            && !pinned_docs.contains(&item.hit.file_path)
+                        {
+                            continue;
+                        }
                         sources.insert(item.hit.file_path.clone());
                         let mode = match item.hit.match_mode {
                             crate::domain::brain::BrainMatchMode::Hybrid => "hybrid",

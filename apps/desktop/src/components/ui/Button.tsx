@@ -3,6 +3,7 @@ import type { ComponentPropsWithoutRef } from "react";
 const focus = "focus-visible:outline-2 focus-visible:outline-mint focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50";
 
 const variants = {
+  ghost: `inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium text-secondary transition-colors hover:bg-surface-elevated hover:text-primary ${focus}`,
   dismiss: `shrink-0 rounded-lg px-1.5 py-0.5 hover:bg-danger/20 ${focus}`,
   refresh: `inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-3 py-1.5 text-xs font-medium text-secondary transition-colors hover:border-border-strong hover:text-primary ${focus}`,
   secondary: `inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-3 py-2 text-xs font-medium text-secondary transition-colors hover:border-border-strong hover:text-primary ${focus}`,
