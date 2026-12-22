@@ -20,6 +20,7 @@ export interface AttachedImage {
   filename: string;
   dataUrl: string;
   filePath?: string;
+  artifactId?: string;
   variantReference?: boolean;
 }
 
@@ -79,6 +80,7 @@ export interface UiMessage {
   approvalOutcomes?: ApprovalDelivery[];
   goalResult?: GoalDispatchResult;
   routingDecision?: RoutingDecision;
+  editSourceChoices?: string[];
   needsProject?: boolean;
   ttftMs?: number;
   totalMs?: number;

@@ -1,3 +1,4 @@
+import { formatUsd } from "../../../lib/format";
 import { Check, Image as ImageIcon, ShieldCheck, X } from "lucide-react";
 import { InspectorPanel, StatusPill } from "../../../components/ui";
 import { formatUnix } from "../../../lib/format";
@@ -22,6 +23,7 @@ interface CloudImageTransferPayload {
   provider?: string;
   model?: string;
   variantCount?: number;
+  estimatedCostUsd?: number;
   exifStripped?: boolean;
   images?: TransferImageMeta[];
   excludedSecrets?: string[];
@@ -98,6 +100,7 @@ export function ImageTransferPreview({
             <dt className="text-muted">Variant count</dt>
             <dd className="font-mono text-primary">
               {payload.variantCount ?? 1}
+              {typeof payload.estimatedCostUsd === "number" && ` · est. ${formatUsd(payload.estimatedCostUsd)}`}
             </dd>
           </div>
           <div className="flex items-center justify-between gap-2">

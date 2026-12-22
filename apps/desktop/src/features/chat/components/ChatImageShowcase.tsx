@@ -59,7 +59,7 @@ export function ChatImageShowcase({ model, msg }: { model: ChatModel; msg: UiMes
   }
 
   const handleUseAsReference = (item: ShowcaseImageItem) =>
-    handleUseImageAsReference({ imageDataUrl: item.src, filePath: item.filePath, filename: item.filename });
+    handleUseImageAsReference({ imageDataUrl: item.src, filePath: item.filePath, filename: item.filename, artifactId: item.artifactId });
 
   const handleCopyItemPath = (item: ShowcaseImageItem) => {
     if (item.filePath) void handleCopyPath(`${msg.id}:${item.id}`, item.filePath);

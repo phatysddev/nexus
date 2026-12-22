@@ -45,6 +45,7 @@ function normalizeVariants(value: unknown): VariantArtifactOutput[] | undefined 
     if (!artifactId) continue;
     out.push({
       artifactId,
+      parentArtifactId: asNullableString(rec.parentArtifactId),
       variantIndex: asNumber(rec.variantIndex) ?? out.length,
       filePath,
       imageDataUrl,
@@ -114,6 +115,7 @@ export function persistedMessageToUiMessage(msg: PersistedChatMessage): UiMessag
       meta.routingDecision && typeof meta.routingDecision === "object"
         ? (meta.routingDecision as RoutingDecision)
         : undefined,
+    editSourceChoices: asArray<string>(meta.editSourceChoices),
     needsProject: asBoolean(meta.needsProject),
     ttftMs: asNumber(meta.ttftMs),
     totalMs: asNumber(meta.totalMs),

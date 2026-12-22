@@ -433,6 +433,11 @@ impl Database {
             tx.execute_batch(super::chat_repo::CHAT_APPROVAL_SCHEMA)?;
             tx.pragma_update(None, "user_version", 15)?;
         }
+        if version < 16 {
+            tx.execute_batch(ARTIFACTS_SCHEMA)?;
+            tx.execute_batch("ALTER TABLE artifacts ADD COLUMN edited_from TEXT;")?;
+            tx.pragma_update(None, "user_version", 16)?;
+        }
         tx.commit()?;
         Ok(Self {
             conn,

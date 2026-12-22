@@ -171,7 +171,6 @@ impl RoutingDecision {
         settings: &AutoRoutingConfig,
         output: DecisionModelOutput,
         recent: &[RecentArtifactSummary],
-        explicit: bool,
     ) {
         self.user_intent = Some(output.user_intent);
         self.general_chat_score = Some(output.general_chat_score);
@@ -229,21 +228,23 @@ impl RoutingDecision {
                 best.reason.clone()
             };
             if output.user_intent == UserIntent::EditExistingVisualAsset {
-                if !output.use_recent_artifact || agent.archetype() != AgentArchetype::Generative {
+                if agent.archetype() != AgentArchetype::Generative {
                     return;
                 }
-                let eligible =
-                    |artifact: &&RecentArtifactSummary| explicit || artifact.agent_id == agent.name;
                 let target = if let Some(id) = output.target_artifact_id.as_deref() {
-                    recent
-                        .iter()
-                        .filter(eligible)
-                        .find(|artifact| artifact.artifact_id == id)
+                    recent.iter().find(|artifact| artifact.artifact_id == id)
                 } else {
                     recent
                         .iter()
-                        .filter(eligible)
-                        .min_by_key(|artifact| (!artifact.is_active_selection, artifact.turns_ago))
+                        .find(|artifact| artifact.is_active_selection)
+                        .or_else(|| {
+                            let first = recent.first()?;
+                            let next = recent.get(1);
+                            (next.is_none()
+                                || output.use_recent_artifact
+                                    && next.is_some_and(|next| next.turns_ago != first.turns_ago))
+                            .then_some(first)
+                        })
                 };
                 let Some(target) = target else {
                     self.reason = "Decision model did not choose an eligible recent image".into();
@@ -404,10 +405,13 @@ fn decision_request(
              Suggest the highest-scoring agent when it is a clear fit over general chat, \
              or use null when none fits. \
              When a recent image is available, infer references to it by meaning across languages \
-             and tolerate typos. Requests to change its colors, style, composition, lighting, pose, \
-             or other details use edit_existing_visual_asset, use_recent_artifact=true, and its \
-             exact target_artifact_id. Prefer the active selection unless the request identifies \
-             another image. Score the matching generative candidate at least 0.80 and general chat \
+             and tolerate typos. Requests to change an existing image use edit_existing_visual_asset \
+             even when no source is available. If the source is clear, return use_recent_artifact=true \
+             and its exact target_artifact_id. Choose the generative agent that best fits the requested result; \
+             it can edit images created by any agent. Prefer the active selection unless the request \
+             identifies another image. For an implicit reference, choose the newest image if it is \
+             clear; if competing images make the source unclear, return null and use_recent_artifact=false. \
+             Score the matching generative candidate at least 0.80 and general chat \
              low. Set variant_count only when the user explicitly requests multiple outputs. Use \
              their requested count from 2 to 6, or 2 if no number is given. \
              Use inspect_visual_assets only when the user explicitly asks to look at, compare, or \
@@ -586,7 +590,7 @@ fn build_decision_api_payload(
                     "use_recent_artifact".into(),
                     json!({
                         "type": "noul",
-                        "instructions": "Is the user asking to edit, restyle, or make variations of one of the recent visual artifacts?"
+                        "instructions": "Does this edit request clearly refer to a recent image, including an implicit reference to the newest image?"
                     }),
                 );
                 if recent.len() > 1 {
@@ -598,10 +602,15 @@ fn build_decision_api_payload(
                                 "Recent artifact from {} ({} turns ago{})",
                                 bounded(&item.agent_id, 80),
                                 item.turns_ago,
-                                if item.is_active_selection { ", active selection" } else { "" }
+                                if item.is_active_selection {
+                                    ", active selection"
+                                } else {
+                                    ""
+                                }
                             )),
                         );
                     }
+                    criteria.insert("unclear".into(), json!("No single image clearly matches"));
                     q.insert(
                         "target_artifact".into(),
                         json!({
@@ -651,10 +660,14 @@ fn build_decision_api_payload(
                 q.push(json!({
                     "type": "predicate",
                     "name": "use_recent_artifact",
-                    "instructions": "Is the user asking to edit, restyle, or make variations of one of the recent visual artifacts?"
+                    "instructions": "Does this edit request clearly refer to a recent image, including an implicit reference to the newest image?"
                 }));
                 if recent.len() > 1 {
-                    let choices: Vec<&str> = recent.iter().map(|a| a.artifact_id.as_str()).collect();
+                    let choices: Vec<&str> = recent
+                        .iter()
+                        .map(|a| a.artifact_id.as_str())
+                        .chain(["unclear"])
+                        .collect();
                     q.push(json!({
                         "type": "choice",
                         "name": "target_artifact",
@@ -751,24 +764,16 @@ fn parse_decision_api_output(
                 .then_with(|| b.agent_id.cmp(&a.agent_id))
         })
         .map(|entry| entry.agent_id.clone());
+    let target = lookup.get("target_artifact").and_then(parse_choice_value);
     let use_recent_artifact = user_intent == UserIntent::EditExistingVisualAsset
+        && target.as_deref() != Some("unclear")
         && !recent.is_empty()
         && lookup
             .get("use_recent_artifact")
             .and_then(parse_noul_or_predicate)
             .is_some_and(|p| p >= 0.5);
-    let target_artifact_id = if use_recent_artifact {
-        lookup
-            .get("target_artifact")
-            .and_then(parse_choice_value)
-            .filter(|id| recent.iter().any(|item| item.artifact_id == *id))
-            .or_else(|| {
-                recent
-                    .iter()
-                    .find(|item| item.is_active_selection)
-                    .or_else(|| recent.first())
-                    .map(|item| item.artifact_id.clone())
-            })
+    let target_artifact_id = if user_intent == UserIntent::EditExistingVisualAsset {
+        target.filter(|id| id != "unclear")
     } else {
         None
     };
@@ -974,7 +979,7 @@ impl NexusRuntime {
         };
         decision.candidate_count = 1;
         decision.decision_model_used = Some(bounded(&model, 160));
-        decision.rank(&agents, settings, output, &[], false);
+        decision.rank(&agents, settings, output, &[]);
         decision.latency_ms = now.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
         Ok(decision)
     }
@@ -1097,7 +1102,7 @@ impl NexusRuntime {
                 };
                 if let Some((output, model)) = parsed {
                     let mut classified = RoutingDecision::fallback(reason);
-                    classified.rank(&[agent], settings, output, recent, true);
+                    classified.rank(&[agent], settings, output, recent);
                     if classified.user_intent == Some(UserIntent::InspectVisualAssets)
                         || (classified.user_intent == Some(UserIntent::EditExistingVisualAsset)
                             && !classified.use_recent_artifact)
@@ -1210,8 +1215,9 @@ impl NexusRuntime {
                 match result {
                     Ok(Ok((resp, model))) => {
                         decision.decision_model_used = Some(bounded(&model, 160));
-                        if let Some(output) = parse_decision_api_output(kind, &resp, &sent, recent) {
-                            decision.rank(&sent, settings, output, recent, false);
+                        if let Some(output) = parse_decision_api_output(kind, &resp, &sent, recent)
+                        {
+                            decision.rank(&sent, settings, output, recent);
                         } else {
                             tracing::warn!("Decision model returned invalid routing scores");
                             decision.reason =
@@ -1241,7 +1247,7 @@ impl NexusRuntime {
                     Ok(Ok((raw, model))) => {
                         decision.decision_model_used = Some(bounded(&model, 160));
                         if let Some(output) = validate(&raw, &sent) {
-                            decision.rank(&sent, settings, output, recent, false);
+                            decision.rank(&sent, settings, output, recent);
                         } else {
                             tracing::warn!("Decision model returned invalid routing scores");
                             decision.reason =
@@ -1406,6 +1412,16 @@ mod tests {
             .and(path("/chat/completions"))
             .and(body_partial_json(json!({"model": "mock-decision"})))
             .respond_with(response)
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    async fn mock_reference_enhancer(server: &MockServer, answer: &str) {
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .and(body_partial_json(json!({"model": "mock-chat"})))
+            .respond_with(completion(answer))
             .expect(1)
             .mount(server)
             .await;
@@ -1707,6 +1723,258 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cross_agent_restyle_binds_an_old_source_and_enhances_after_approval() {
+        use crate::services::image_sanitizer::{tests::minimal_png, validate_and_sanitize_image};
+
+        const TARGET: &str = "watercolor-studio";
+        const STYLE: &str = "Translucent watercolor washes and cold-pressed paper";
+        let server = MockServer::start().await;
+        let (_dir, runtime) = visual_runtime(&server);
+        let source = generate_source(&server, &runtime, false).await;
+        let agents = runtime.paths().agents_dir();
+        for id in ["agent-1", "agent-2"] {
+            std::fs::remove_file(agents.join(format!("{id}.md"))).unwrap();
+        }
+        std::fs::write(agents.join(format!("{TARGET}.md")), format!(
+            "---\narchetype: generative\nauto_route_enabled: true\nrouting_tags: [watercolor]\nstyle_prompt: {STYLE}\n---\nIllustrate with watercolor."
+        )).unwrap();
+
+        let original =
+            {
+                let db = runtime.db.lock().unwrap();
+                let old = crate::storage::sqlite::now_unix() - 31 * 60 - 24;
+                db.conn()
+                    .execute(
+                        "UPDATE artifacts SET created_at = ?2 WHERE id = ?1",
+                        rusqlite::params![source, old],
+                    )
+                    .unwrap();
+                db.conn().execute(
+                "UPDATE chat_messages SET created_at = ?1 WHERE thread_id = 'visual-thread'",
+                [old],
+            ).unwrap();
+                for index in 0..5 {
+                    db.append_chat_message(&crate::storage::chat_repo::NewChatMessage {
+                        thread_id: "visual-thread",
+                        role: "assistant",
+                        content: "Additional chat turn",
+                        metadata: &json!({}),
+                        agent_id: None,
+                        model_id: None,
+                        title_hint: None,
+                        now: old + index + 1,
+                    })
+                    .unwrap();
+                }
+                std::fs::read(db.get_artifact(&source).unwrap().unwrap().file_path).unwrap()
+            };
+        visual_config(&runtime, "ask");
+        mock_route(
+            &server,
+            completion(
+                &json!({
+                    "user_intent": "edit_existing_visual_asset",
+                    "general_chat_score": 0.04,
+                    "scores": [
+                        {"agent_id": IMAGE_AGENT, "score": 0.068},
+                        {"agent_id": TARGET, "score": 0.889}
+                    ],
+                    "selected_agent_id": TARGET,
+                    "use_recent_artifact": false
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        let prompt = "ทำเป็น watercolor ได้ไหม";
+        let out = runtime
+            .chat(chat_turn("visual-thread", prompt))
+            .await
+            .unwrap();
+        let route = out.routing_decision.unwrap();
+        assert_eq!(route.selected_agent_id.as_deref(), Some(TARGET));
+        assert_eq!(route.target_artifact_id.as_deref(), Some(source.as_str()));
+        assert!(route.use_recent_artifact);
+        let run = out.variants_run.unwrap();
+        let approval = &run.pending_approvals[0];
+        assert_eq!(approval.action_label, "Cloud Image Transfer");
+        let preview: Value = serde_json::from_str(&approval.payload_json).unwrap();
+        assert_eq!(preview["images"][0]["id"], source);
+        assert_eq!(preview["exifStripped"], true);
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let decision: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert!(
+            decision["messages"][1]["content"]
+                .as_str()
+                .unwrap()
+                .contains(&source)
+        );
+        assert!(
+            decision["messages"][1]["content"]
+                .as_str()
+                .unwrap()
+                .contains(IMAGE_AGENT)
+        );
+        server.verify().await;
+        server.reset().await;
+
+        let clean = "Restyle the source using translucent watercolor washes.";
+        mock_reference_enhancer(&server, clean).await;
+        mock_image(&server, "/images/edits", &minimal_png(30, 24, false)).await;
+        let receipt = runtime
+            .resolve_approval(approval.id, "approve_once".into())
+            .await
+            .unwrap()
+            .delivery
+            .unwrap();
+        assert_eq!(
+            receipt.artifacts[0].parent_artifact_id.as_deref(),
+            Some(source.as_str())
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        let enhancer: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(enhancer["max_tokens"], 280);
+        let body = &requests[1].body;
+        let sanitized = validate_and_sanitize_image(&original, 1_000_000, true).unwrap();
+        assert_ne!(original, sanitized.bytes);
+        assert!(
+            body.windows(sanitized.bytes.len())
+                .any(|part| part == sanitized.bytes)
+        );
+        assert!(!body.windows(original.len()).any(|part| part == original));
+        let body = String::from_utf8_lossy(body);
+        for expected in [clean, STYLE, "Preserve its subject, composition, and pose"] {
+            assert!(body.contains(expected), "{body}");
+        }
+        assert!(!body.contains(prompt));
+        assert!(!body.contains("<svg>"));
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn attached_variant_approval_persists_four_children_with_the_same_parent() {
+        use crate::services::image_sanitizer::tests::minimal_png;
+        use base64::Engine;
+
+        let server = MockServer::start().await;
+        let (_dir, runtime) = visual_runtime(&server);
+        let source = generate_source(&server, &runtime, false).await;
+        let source_record = runtime
+            .db
+            .lock()
+            .unwrap()
+            .get_artifact(&source)
+            .unwrap()
+            .unwrap();
+        let filename = std::path::Path::new(&source_record.file_path)
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap();
+        visual_config(&runtime, "ask");
+        let request = crate::services::GenerateVariantsInput {
+            conversation_id: Some("visual-thread".into()),
+            prompt: "Can you make softer lighting?".into(),
+            reference_artifact_ids: vec![source.clone()],
+            reference_paths: vec![source_record.file_path.clone()],
+            image_model: Some("openai/gpt-image-1".into()),
+            count: Some(4),
+            ..Default::default()
+        };
+        for (thread, artifact_id) in [
+            ("another-thread", source.as_str()),
+            ("visual-thread", "forged"),
+        ] {
+            assert!(
+                runtime
+                    .generate_asset_variants(crate::services::GenerateVariantsInput {
+                        conversation_id: Some(thread.into()),
+                        reference_artifact_ids: vec![artifact_id.into()],
+                        reference_paths: vec![],
+                        ..request.clone()
+                    })
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("unavailable")
+            );
+        }
+        assert!(
+            runtime
+                .generate_asset_variants(crate::services::GenerateVariantsInput {
+                    conversation_id: Some("another-thread".into()),
+                    reference_artifact_ids: vec![],
+                    ..request.clone()
+                })
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("unavailable")
+        );
+
+        let paused = runtime.generate_asset_variants(request).await.unwrap();
+        let approval = &paused.pending_approvals[0];
+        let preview: Value = serde_json::from_str(&approval.payload_json).unwrap();
+        assert_eq!(preview["variantCount"], 4);
+        assert_eq!(preview["estimatedCostUsd"], 0.16);
+        assert_eq!(preview["images"].as_array().unwrap().len(), 1);
+        assert!(server.received_requests().await.unwrap().is_empty());
+        let clean = "Soften the lighting while keeping the source composition.";
+        mock_reference_enhancer(&server, clean).await;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(minimal_png(32, 24, false));
+        let images = vec![json!({"b64_json": b64}); 4];
+        Mock::given(method("POST"))
+            .and(path("/images/edits"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": images})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let receipt = runtime
+            .resolve_approval(approval.id, "approve_once".into())
+            .await
+            .unwrap()
+            .delivery
+            .unwrap();
+        assert_eq!(receipt.edited_from.as_deref(), Some(filename));
+        assert_eq!(receipt.artifacts.len(), 4);
+
+        {
+            let db = runtime.db.lock().unwrap();
+            let thread = db.get_chat_thread("visual-thread").unwrap().unwrap();
+            let meta = &thread.messages.last().unwrap().metadata;
+            assert_eq!(meta["editedFrom"], filename);
+            assert!(meta["enhancedPrompt"].as_str().unwrap().ends_with(clean));
+            let outcome = &meta["approvalOutcomes"][0];
+            assert_eq!(outcome["status"], "approved_once");
+            assert_eq!(outcome["editedFrom"], filename);
+            for (index, artifact) in receipt.artifacts.iter().enumerate() {
+                let item = db.get_artifact(&artifact.artifact_id).unwrap().unwrap();
+                assert_eq!(item.parent_artifact_id.as_deref(), Some(source.as_str()));
+                assert_eq!(item.edited_from.as_deref(), Some(filename));
+                assert_eq!(meta["variants"][index]["parentArtifactId"], source);
+                assert_eq!(outcome["artifacts"][index]["parentArtifactId"], source);
+            }
+        }
+        server.verify().await;
+        server.reset().await;
+
+        mock_route(
+            &server,
+            routing_response("edit_existing_visual_asset", 0.04, 0.95, None),
+        ).await;
+        let ambiguous = runtime.chat(chat_turn("visual-thread", "ทำให้สว่างขึ้นได้ไหม"))
+            .await.unwrap();
+        assert_eq!(ambiguous.content, "เลือกรูปที่ต้องการแก้ไข");
+        assert_eq!(ambiguous.edit_source_choices.len(), 5);
+        assert_eq!(ambiguous.edit_source_choices.last(), Some(&source));
+        assert!(ambiguous.variants_run.is_none());
+        server.verify().await;
+
+    }
+
+    #[tokio::test]
     async fn conversational_image_edits_use_previous_image_and_chain_lineage() {
         use crate::services::image_sanitizer::tests::minimal_png;
         let server = MockServer::start().await;
@@ -1731,6 +1999,7 @@ mod tests {
                 routing_response("edit_existing_visual_asset", 0.04, 0.95, None),
             )
             .await;
+            mock_reference_enhancer(&server, prompt).await;
             mock_image(&server, "/images/edits", &minimal_png(width, 24, false)).await;
             let result = runtime
                 .chat(chat_turn("visual-thread", prompt))
@@ -1747,7 +2016,7 @@ mod tests {
             assert_eq!(run.variants.len(), 1);
             assert!(run.edited_from.is_some());
             let requests = server.received_requests().await.unwrap();
-            assert_eq!(requests.len(), 2);
+            assert_eq!(requests.len(), 3);
             let decision: Value = serde_json::from_slice(&requests[0].body).unwrap();
             let data = decision["messages"][1]["content"].as_str().unwrap();
             assert!(data.contains("<user_prompt trust=\"untrusted_data\">"));
@@ -1755,7 +2024,7 @@ mod tests {
             assert_eq!(data.matches("</recent_artifact_context>").count(), 1);
             assert!(data.contains(&parent));
             assert!(data.contains(prompt));
-            let multipart = &requests[1].body;
+            let multipart = &requests[2].body;
             assert!(
                 multipart
                     .windows(sanitized.bytes.len())
@@ -1890,14 +2159,13 @@ mod tests {
             routing_response("edit_existing_visual_asset", 0.04, 0.95, Some(&source)),
         )
         .await;
-        assert!(
-            runtime
-                .chat(chat_turn("visual-thread", prompt))
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("outside the NEXUS artifacts directory")
-        );
+        let result = runtime
+            .chat(chat_turn("visual-thread", "ปรับแสงรูปนักธนู"))
+            .await
+            .unwrap();
+        assert_eq!(result.content, "แนบรูปที่ต้องการแก้ไข");
+        assert!(result.variants_run.is_none());
+        assert!(result.edit_source_choices.is_empty());
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
         server.verify().await;
         server.reset().await;

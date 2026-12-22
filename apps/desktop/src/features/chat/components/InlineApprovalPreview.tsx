@@ -1,5 +1,6 @@
 import { ArrowUpRight } from "lucide-react";
 import type { ApprovalRecord, WorktreeDiff } from "../../../types";
+import { formatUsd } from "../../../lib/format";
 import { redactSecrets } from "../../../lib/redact";
 import { parsePayload } from "../../approvals/approvals";
 import { ChatDataTable } from "./ChatDataTable";
@@ -20,6 +21,8 @@ function parseJson<T>(raw: string): Partial<T> {
 
 type TransferPreview = {
   exifStripped: boolean;
+  variantCount?: number;
+  estimatedCostUsd?: number;
   images: Array<{ id: string; filename: string; previewDataUrl?: string }>;
 };
 
@@ -67,7 +70,9 @@ export function InlineApprovalPreview({ approval, pixelated, onOpen }: { approva
             className={`h-9 w-9 shrink-0 rounded-md object-contain ${pixelated ? "chat-image-pixelated" : ""}`} />
         )}
         <div className="min-w-0 space-y-0.5">
-          <Meta parts={["Cloud Image Transfer", risk, payload.exifStripped && "EXIF stripped", shortId(first?.id)]} />
+          <Meta parts={["Cloud Image Transfer", risk,
+            payload.variantCount != null && `${payload.variantCount} ${payload.variantCount === 1 ? "variant" : "variants"}`,
+            typeof payload.estimatedCostUsd === "number" && `est. ${formatUsd(payload.estimatedCostUsd)}`, payload.exifStripped && "EXIF stripped", shortId(first?.id)]} />
           <OpenLink onOpen={onOpen} />
         </div>
       </div>

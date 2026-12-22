@@ -301,6 +301,9 @@ pub(crate) fn apply_approval_delivery(
         patch.insert("artifactId".into(), json!(primary.artifact_id));
         patch.insert("artifactPath".into(), json!(primary.file_path));
         patch.insert("editedFrom".into(), json!(delivery.edited_from));
+        if let Some(prompt) = &delivery.enhanced_prompt {
+            patch.insert("enhancedPrompt".into(), json!(prompt));
+        }
         patch.insert(
             "exifStripped".into(),
             json!(delivery.artifacts.iter().all(|item| item.exif_stripped)),
@@ -503,7 +506,12 @@ impl Database {
     ) -> Result<Vec<(String, Value)>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT message_id, metadata_json FROM chat_visual_context
-             WHERE thread_id = ?1 ORDER BY message_id DESC LIMIT 4",
+             WHERE thread_id = ?1 AND (
+                 json_type(metadata_json, '$.artifactId') = 'text'
+                 OR json_array_length(metadata_json, '$.variants') > 0
+                 OR (json_type(metadata_json, '$.artifactPath') = 'text'
+                     AND json_type(metadata_json, '$.imageMimeType') = 'text')
+             ) ORDER BY message_id DESC",
         )?;
         let rows = stmt.query_map([thread_id], |row| {
             let id: i64 = row.get(0)?;
@@ -868,9 +876,8 @@ mod tests {
 
         let db = Database::open(&path).unwrap();
         let recent = db.recent_assistant_visual_metadata("legacy").unwrap();
-        assert_eq!(recent.len(), 2);
-        assert!(recent[0].1.get("pendingApprovals").is_none());
-        assert_eq!(recent[1].1["artifactId"], "source");
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].1["artifactId"], "source");
         db.conn.execute(
             "UPDATE chat_messages SET metadata_json = ?1 WHERE thread_id = 'legacy' AND created_at = 2",
             [serde_json::json!({ "variants": [{ "artifactId": "edited" }] }).to_string()],

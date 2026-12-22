@@ -53,12 +53,36 @@ function visibleContent(message: UiMessage) {
 
 const approvalPause = /^[^\n]*paused at the Approval Gate\.?$/i;
 
+function EditSourceChoices({ model, message }: { model: ChatModel; message: UiMessage }) {
+  const prompt = message.sourcePrompt;
+  if (!prompt || !message.editSourceChoices?.length || model.localOnlyActive) return null;
+  const images = new Map(model.messages.flatMap(normalizeMessageImages)
+    .map((image) => [image.artifactId, image]));
+  return (
+    <div className="mt-2 flex flex-wrap gap-2">
+      {message.editSourceChoices.map((id) => {
+        const image = images.get(id);
+        if (!image) return null;
+        return (
+          <button key={id} type="button" disabled={model.sending} title={image.alt}
+            onClick={() => void model.submitPrompt(prompt, { artifactId: id })}
+            className="rounded-md border border-border-subtle bg-surface hover:border-border-strong focus-visible:outline-2 focus-visible:outline-mint">
+            <img src={image.src} alt={image.alt} className="h-14 w-14 rounded-md object-contain" />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function AssistantBody({ model, message }: { model: ChatModel; message: UiMessage }) {
+  const content = visibleContent(message);
   return (
     <>
-      {visibleContent(message) &&
+      {content &&
         !((message.pendingApprovals?.length || message.approvalOutcomes?.length) && approvalPause.test(message.content.trim())) &&
-        <ChatMarkdown content={visibleContent(message)} />}
+        <ChatMarkdown content={content} />}
+      <EditSourceChoices model={model} message={message} />
       {message.needsProject && model.projects.length > 0 && (
         <div className="mt-2.5 flex max-w-xs items-center gap-2 text-xs text-secondary">
           <span className="shrink-0">Project workspace</span>

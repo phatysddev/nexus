@@ -61,7 +61,7 @@ export interface ChatSessionContextValue {
   deleteThread: (threadId: string) => Promise<void>;
   submitPrompt: (
     rawPrompt: string,
-    options?: { general?: boolean; agent?: string; projectId?: string },
+    options?: { general?: boolean; agent?: string; projectId?: string; artifactId?: string },
   ) => Promise<void>;
   handleGenerateMoreVariants: (
     sourcePrompt: string,
@@ -162,9 +162,7 @@ export function ChatSessionProvider({
   const recentAssistantTurns = messages.filter(({ role }) => role === "assistant").slice(-4);
   const latestImage = recentAssistantTurns.reverse().find((message) => message.artifactId || message.variants?.length);
   const choseLatest = imageSelection?.threadId === activeThreadId && imageSelection.messageId === latestImage?.id;
-  const resumedImage = latestImage?.approvalOutcomes?.some((outcome) => outcome.artifacts.length > 0);
-  const activeArtifactId = choseLatest ? imageSelection?.artifactId
-    : resumedImage && !localOnlyActive ? latestImage?.variants?.[0]?.artifactId : undefined;
+  const activeArtifactId = choseLatest ? imageSelection?.artifactId : undefined;
 
   function selectActiveArtifact(messageId: string, artifactId: string) {
     if (messageId === latestImage?.id) setImageSelection({ threadId: activeThreadId, messageId, artifactId });

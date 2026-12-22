@@ -51,7 +51,9 @@ export interface ApprovalDelivery {
   editedFrom: string | null;
   durationMs?: number | null;
   executionCostUsd?: number | null;
+  enhancedPrompt?: string | null;
   messagePatch?: {
+    enhancedPrompt?: string | null;
     statusMessage?: string | null;
     model?: string;
     imageModel?: string;

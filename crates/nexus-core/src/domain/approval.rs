@@ -152,6 +152,8 @@ pub struct ApprovalDelivery {
     pub error: Option<String>,
     pub artifacts: Vec<ApprovalArtifact>,
     pub edited_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enhanced_prompt: Option<String>,
     #[serde(default)]
     pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -190,6 +192,7 @@ impl ApprovalDelivery {
             error: approval.execution_error.as_deref().map(|error| crate::redact::redact(error).into_owned()),
             artifacts: Vec::new(),
             edited_from: None,
+            enhanced_prompt: None,
             duration_ms: None,
             model: None,
             execution_cost_usd: None,

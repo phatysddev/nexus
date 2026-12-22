@@ -25,6 +25,7 @@ export interface ChatOutput {
   agentRun: AgentRunOutput | null;
   variantsRun: GenerateVariantsOutput | null;
   goalResult: GoalDispatchResult | null;
+  editSourceChoices?: string[];
   needsProject: boolean;
   toolCalls?: ToolCallTrace[];
   citations?: SourceCitation[];
@@ -199,6 +200,7 @@ export interface GenerateVariantsInput {
   imageModel?: string;
   referenceIds?: string[];
   referencePaths?: string[];
+  referenceArtifactIds?: string[];
   referenceUploads?: AdHocReferenceUpload[];
   parentArtifactId?: string | null;
   localOnly?: boolean;
@@ -207,6 +209,7 @@ export interface GenerateVariantsInput {
 
 export interface VariantArtifactOutput {
   artifactId: string;
+  parentArtifactId?: string | null;
   variantIndex: number;
   filePath: string;
   imageDataUrl: string;
@@ -235,6 +238,7 @@ export interface ArtifactRecord {
   agentId: string;
   kind: "image" | "variant";
   parentArtifactId: string | null;
+  editedFrom?: string | null;
   variantIndex: number;
   filePath: string;
   promptUsed: string;

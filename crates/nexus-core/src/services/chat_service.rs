@@ -1162,12 +1162,15 @@ fn infer_image_mime(path: &std::path::Path, explicit: Option<&str>) -> &'static 
     }
 }
 
-fn strip_variant_data_urls(variants: &[crate::services::VariantArtifactOutput]) -> Vec<Value> {
+pub(super) fn strip_variant_data_urls(variants: &[crate::services::VariantArtifactOutput]) -> Vec<Value> {
     variants
         .iter()
         .map(|v| {
             json!({
                 "artifactId": v.artifact_id,
+                "parentArtifactId": v.parent_artifact_id,
+                "width": v.width,
+                "height": v.height,
                 "variantIndex": v.variant_index,
                 "filePath": v.file_path,
                 "revisedPrompt": v.revised_prompt,
@@ -1237,14 +1240,17 @@ pub(super) fn build_assistant_metadata(prompt: &str, out: &ChatOutput) -> Value 
         "goalResult": goal_result,
         "routingDecision": out.routing_decision,
         "needsProject": out.needs_project,
+        "editSourceChoices": out.edit_source_choices,
         "ttftMs": out.ttft_ms,
         "totalMs": out.total_ms,
     })
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub(super) struct RecentArtifactSummary {
     pub artifact_id: String,
+    #[serde(skip)]
+    pub file_path: String,
     pub agent_id: String,
     pub agent_name: String,
     pub prompt_summary: String,
@@ -1302,6 +1308,8 @@ pub struct ChatOutput {
     pub variants_run: Option<GenerateVariantsOutput>,
     pub goal_result: Option<crate::domain::task::GoalDispatchResult>,
     pub needs_project: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub edit_source_choices: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolCallTrace>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1647,24 +1655,28 @@ impl NexusRuntime {
             }
             for id in ids {
                 let is_active_selection = input.active_artifact_id.as_deref() == Some(&id);
-                if !is_active_selection && recent.len() == 3 {
-                    continue;
-                }
                 if recent.iter().any(|item| item.artifact_id == id) {
                     continue;
                 }
                 let Some(artifact) = db.get_artifact(&id)? else {
                     continue;
                 };
+                if !matches!(artifact.kind.as_str(), "image" | "variant")
+                    || !safe_fs::check(
+                        &self.artifacts_dir(),
+                        std::path::Path::new(&artifact.file_path),
+                    )
+                    .is_ok_and(|meta| meta.is_some_and(|meta| meta.is_file() && meta.len() > 0))
+                {
+                    continue;
+                }
                 let agent_id = artifact.agent_id;
                 let prompt = meta["sourcePrompt"]
                     .as_str()
                     .unwrap_or(&artifact.prompt_used);
-                if recent.len() == 3 {
-                    recent.pop();
-                }
                 recent.push(RecentArtifactSummary {
                     artifact_id: id,
+                    file_path: artifact.file_path,
                     agent_name: agent_id.clone(),
                     agent_id,
                     prompt_summary: short_prompt(prompt),
@@ -1700,6 +1712,7 @@ impl NexusRuntime {
                 agent_id: agent.into(),
                 kind: "image".into(),
                 parent_artifact_id: None,
+                edited_from: None,
                 variant_index: 0,
                 file_path: path.into(),
                 prompt_used: short_prompt(metadata["sourcePrompt"].as_str().unwrap_or_default()),
@@ -1841,8 +1854,21 @@ impl NexusRuntime {
                         .into(),
                 ))
             } else {
+                let thai = prompt
+                    .chars()
+                    .any(|ch| ('\u{0e01}'..='\u{0e5b}').contains(&ch));
+                let content = match (thai, recent.is_empty()) {
+                    (true, true) => "แนบรูปที่ต้องการแก้ไข",
+                    (true, false) => "เลือกรูปที่ต้องการแก้ไข",
+                    (false, true) => "Attach the image you want to edit.",
+                    (false, false) => "Select the image you want to edit.",
+                };
                 Ok(ChatOutput {
-                    content: "Could not select a recent image to edit. Select the image to use as a reference.".into(),
+                    content: content.into(),
+                    edit_source_choices: recent
+                        .iter()
+                        .map(|item| item.artifact_id.clone())
+                        .collect(),
                     ..Default::default()
                 })
             }
@@ -2480,6 +2506,7 @@ impl NexusRuntime {
                 agent_id: agent_label.clone(),
                 kind: "image".into(),
                 parent_artifact_id: None,
+                edited_from: None,
                 variant_index: 0,
                 file_path: file_path.clone(),
                 prompt_used: short_prompt(&input.prompt),

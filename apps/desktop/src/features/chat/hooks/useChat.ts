@@ -155,6 +155,7 @@ export function useChat({
   function handleUseImageAsReference(image: {
     imageDataUrl: string;
     filePath?: string | null;
+    artifactId?: string;
     filename?: string | null;
   }) {
     const key = image.filePath || image.imageDataUrl;
@@ -170,6 +171,7 @@ export function useChat({
               filename,
               dataUrl: image.imageDataUrl,
               filePath: image.filePath || undefined,
+              artifactId: image.artifactId,
               variantReference: true,
             },
           ],

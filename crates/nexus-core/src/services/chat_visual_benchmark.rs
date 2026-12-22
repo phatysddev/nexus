@@ -63,6 +63,7 @@ fn seed_thread(runtime: &NexusRuntime) -> Value {
                 agent_id: "benchmark-artist".into(),
                 kind: "variant".into(),
                 parent_artifact_id: None,
+                edited_from: None,
                 variant_index: index,
                 file_path: artifact_path.display().to_string(),
                 prompt_used: "Create a pixel art landscape".into(),
@@ -103,7 +104,7 @@ fn measure_context(runtime: &NexusRuntime, label: &str, input: &ChatInput) {
         let recent = runtime.recent_visual_context(input).unwrap();
         let elapsed = start.elapsed();
         if input.active_artifact_id.is_some() {
-            assert_eq!(recent.len(), 3);
+            assert_eq!(recent.len(), 6);
             assert!(recent.iter().any(|item| item.is_active_selection));
         } else {
             assert!(recent.is_empty());

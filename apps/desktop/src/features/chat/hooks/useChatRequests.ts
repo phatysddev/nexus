@@ -40,6 +40,7 @@ function variantResponse(
     enhancedPrompt: result.promptUsed,
     variants: result.variants,
     exifStripped: result.exifStripped,
+    editedFrom: result.editedFrom,
     variantLineageLabel: variantLineageLabel ?? null,
     costUsd: result.costUsd,
     fellBack: result.fellBack,
@@ -57,6 +58,7 @@ function chatResponse(result: ChatOutput): TurnResponse {
     agent: routingDecision?.selectedAgentId ?? agentRun?.agent ?? variantsRun?.agent,
     routingDecision: routingDecision ?? undefined,
     needsProject: result.needsProject,
+    editSourceChoices: result.editSourceChoices,
     content: result.content,
     model: variantsRun ? undefined : result.model || goalResult?.plan.modelUsed,
     tier: result.tier || undefined,
@@ -172,7 +174,6 @@ export function useChatRequests({
         agentName: selectedAgent,
         prompt: sourcePrompt,
         parentArtifactId,
-        referencePaths: refPath ? [refPath] : [],
         localOnly: localOnlyActive,
         temporary: temporaryChat,
       });
@@ -183,7 +184,7 @@ export function useChatRequests({
     });
   }
 
-  async function submitPrompt(rawPrompt: string, options?: { general?: boolean; agent?: string; projectId?: string }) {
+  async function submitPrompt(rawPrompt: string, options?: { general?: boolean; agent?: string; projectId?: string; artifactId?: string }) {
     const prompt = rawPrompt.trim();
     if (!prompt || requestInFlight.current) return;
     if (!isTauriRuntime()) {
@@ -207,8 +208,9 @@ export function useChatRequests({
           conversationId,
           agentName: selectedAgent,
           prompt,
-          referencePaths: currentAttachments.flatMap(({ filePath }) => filePath ? [filePath] : []),
-          referenceUploads: currentAttachments.filter((image) => !image.filePath)
+          referenceArtifactIds: currentAttachments.flatMap(({ artifactId }) => artifactId ? [artifactId] : []),
+          referencePaths: currentAttachments.flatMap(({ artifactId, filePath }) => !artifactId && filePath ? [filePath] : []),
+          referenceUploads: currentAttachments.filter((image) => !image.artifactId && !image.filePath)
             .map(({ filename, dataUrl }) => ({ filename, dataBase64: dataUrl })),
           localOnly: localOnlyActive,
           temporary: temporaryChat,
@@ -233,7 +235,7 @@ export function useChatRequests({
         autoRoute: shouldRoute,
         agentName,
         projectId: options?.projectId,
-        activeArtifactId: options?.general || currentAttachments.length ? undefined : activeArtifactId,
+        activeArtifactId: options?.general || currentAttachments.length ? undefined : options?.artifactId ?? activeArtifactId,
         referenceUploads: currentAttachments.map(({ filename, dataUrl }) => ({ filename, dataBase64: dataUrl })),
       }));
     });

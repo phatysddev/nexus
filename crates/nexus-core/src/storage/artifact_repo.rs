@@ -11,6 +11,7 @@ pub struct ArtifactRecord {
     pub agent_id: String,
     pub kind: String,
     pub parent_artifact_id: Option<String>,
+    pub edited_from: Option<String>,
     pub variant_index: u32,
     pub file_path: String,
     pub prompt_used: String,
@@ -28,6 +29,7 @@ pub struct NewArtifact {
     pub agent_id: String,
     pub kind: String,
     pub parent_artifact_id: Option<String>,
+    pub edited_from: Option<String>,
     pub variant_index: u32,
     pub file_path: String,
     pub prompt_used: String,
@@ -43,8 +45,8 @@ impl Database {
         self.conn.execute(
             "INSERT INTO artifacts (
                 id, run_id, agent_id, kind, parent_artifact_id, variant_index,
-                file_path, prompt_used, provider, model, reference_ids_json, cost_usd, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                file_path, prompt_used, provider, model, reference_ids_json, cost_usd, created_at, edited_from
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 item.id,
                 item.run_id,
@@ -59,6 +61,7 @@ impl Database {
                 item.reference_ids_json,
                 item.cost_usd,
                 created_at,
+                item.edited_from,
             ],
         )?;
         Ok(ArtifactRecord {
@@ -67,6 +70,7 @@ impl Database {
             agent_id: item.agent_id,
             kind: item.kind,
             parent_artifact_id: item.parent_artifact_id,
+            edited_from: item.edited_from,
             variant_index: item.variant_index,
             file_path: item.file_path,
             prompt_used: item.prompt_used,
@@ -91,6 +95,7 @@ impl Database {
                 agent_id: row.get(2)?,
                 kind: row.get(3)?,
                 parent_artifact_id: row.get(4)?,
+                edited_from: row.get(13)?,
                 variant_index: row.get::<_, i64>(5)? as u32,
                 file_path: row.get(6)?,
                 prompt_used: row.get(7)?,
@@ -106,7 +111,7 @@ impl Database {
         if let Some(aid) = agent_id.map(str::trim).filter(|s| !s.is_empty()) {
             let mut stmt = self.conn.prepare(
                 "SELECT id, run_id, agent_id, kind, parent_artifact_id, variant_index,
-                        file_path, prompt_used, provider, model, reference_ids_json, cost_usd, created_at
+                        file_path, prompt_used, provider, model, reference_ids_json, cost_usd, created_at, edited_from
                  FROM artifacts WHERE agent_id = ?1
                  ORDER BY created_at DESC, variant_index ASC LIMIT ?2",
             )?;
@@ -117,7 +122,7 @@ impl Database {
         } else {
             let mut stmt = self.conn.prepare(
                 "SELECT id, run_id, agent_id, kind, parent_artifact_id, variant_index,
-                        file_path, prompt_used, provider, model, reference_ids_json, cost_usd, created_at
+                        file_path, prompt_used, provider, model, reference_ids_json, cost_usd, created_at, edited_from
                  FROM artifacts
                  ORDER BY created_at DESC, variant_index ASC LIMIT ?1",
             )?;
@@ -132,7 +137,7 @@ impl Database {
     pub fn get_artifact(&self, id: &str) -> Result<Option<ArtifactRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, run_id, agent_id, kind, parent_artifact_id, variant_index,
-                    file_path, prompt_used, provider, model, reference_ids_json, cost_usd, created_at
+                    file_path, prompt_used, provider, model, reference_ids_json, cost_usd, created_at, edited_from
              FROM artifacts WHERE id = ?1",
         )?;
         let mut rows = stmt.query_map(params![id], |row| {
@@ -142,6 +147,7 @@ impl Database {
                 agent_id: row.get(2)?,
                 kind: row.get(3)?,
                 parent_artifact_id: row.get(4)?,
+                edited_from: row.get(13)?,
                 variant_index: row.get::<_, i64>(5)? as u32,
                 file_path: row.get(6)?,
                 prompt_used: row.get(7)?,

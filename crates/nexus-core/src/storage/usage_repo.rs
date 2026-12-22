@@ -331,6 +331,11 @@ impl Pricing {
         self.prices.insert(model.into(), price);
     }
 
+    pub(crate) fn known_image_cost(&self, model: &str, count: u8) -> Option<f64> {
+        let price = self.prices.get(model)?.per_image;
+        (price > 0.0).then_some(price * f64::from(count))
+    }
+
     pub fn price(&self, model: &str) -> ModelPrice {
         if model.starts_with("ollama/") {
             return ModelPrice {
