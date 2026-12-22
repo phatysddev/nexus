@@ -31,13 +31,6 @@ fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> BrainError + '_ {
 }
 
 pub use crate::domain::brain::*;
-const DEFAULT_PROFILE: &str = "# Profile\n\n\
-- Name:\n- Role:\n- Preferences:\n- Current goals:\n";
-
-const DEFAULT_ART_BIBLE: &str = "# Game Art Bible\n\n\
-## Visual Style\n- Pixel art, 32x32 base sprites, limited 16-colour palette.\n- Clean 1px outlines, top-left light source, no anti-aliasing.\n\n\
-## Palette\n- Primary: deep indigo, warm gold, moss green.\n\n\
-## Characters\n<!-- NEXUS appends new character specs below. -->\n";
 
 #[derive(Debug, Clone)]
 pub struct Brain {
@@ -74,8 +67,7 @@ impl Brain {
         Ok(out)
     }
 
-    /// Creates the brain dir, scope directories (`personal/`, `agents/`, `projects/`),
-    /// and default `profile.md` and game art bible (never overwrites).
+    /// Creates the brain dir and empty scope directories (`personal/`, `agents/`, `projects/`).
     pub fn ensure_defaults(&self) -> Result<()> {
         safe_fs::mkdir(&self.root).map_err(io_err(&self.root))?;
         for scope in [
@@ -85,18 +77,6 @@ impl Brain {
         ] {
             let dir = self.root.join(scope.dir_name());
             safe_fs::mkdir(&dir).map_err(io_err(&dir))?;
-        }
-        for (rel, body) in [
-            (PROFILE_DOC, DEFAULT_PROFILE),
-            (GAME_ART_BIBLE_DOC, DEFAULT_ART_BIBLE),
-        ] {
-            let path = self.resolve(rel)?;
-            if safe_fs::check(&self.root, &path)
-                .map_err(io_err(&path))?
-                .is_none()
-            {
-                self.write(rel, body)?;
-            }
         }
         Ok(())
     }
@@ -262,10 +242,10 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_seeded_and_not_overwritten() {
+    fn ensure_defaults_creates_empty_dirs_and_never_overwrites() {
         let (_d, b) = brain();
         b.ensure_defaults().unwrap();
-        assert!(b.read(GAME_ART_BIBLE_DOC).unwrap().contains("Pixel art"));
+        assert!(b.list().unwrap().is_empty());
         b.write(PROFILE_DOC, "# Me\n").unwrap();
         b.ensure_defaults().unwrap();
         assert_eq!(b.read(PROFILE_DOC).unwrap(), "# Me\n");
@@ -276,6 +256,8 @@ mod tests {
         let (_d, b) = brain();
         b.ensure_defaults().unwrap();
         b.write("notes/untitled.md", "no heading").unwrap();
+        b.write(PROFILE_DOC, "# Profile\n").unwrap();
+        b.write(GAME_ART_BIBLE_DOC, "# Game Art Bible\n").unwrap();
         let docs = b.list().unwrap();
         let paths: Vec<_> = docs.iter().map(|d| d.path.as_str()).collect();
         assert_eq!(
@@ -328,6 +310,8 @@ mod tests {
     fn context_skips_missing_docs() {
         let (_d, b) = brain();
         b.ensure_defaults().unwrap();
+        b.write(GAME_ART_BIBLE_DOC, "# Game Art Bible\nPixel art\n")
+            .unwrap();
         let ctx = b
             .context_for(&[GAME_ART_BIBLE_DOC.into(), "missing.md".into()])
             .unwrap();
@@ -384,7 +368,7 @@ mod tests {
         let personal = b.list_by_scope(BrainScope::Personal).unwrap();
         assert_eq!(
             personal.iter().map(|d| d.path.as_str()).collect::<Vec<_>>(),
-            ["personal/prefs.md", "profile.md"]
+            ["personal/prefs.md"]
         );
 
         let agents = b.list_by_scope(BrainScope::Agents).unwrap();
@@ -396,7 +380,7 @@ mod tests {
         let projects = b.list_by_scope(BrainScope::Projects).unwrap();
         assert_eq!(
             projects.iter().map(|d| d.path.as_str()).collect::<Vec<_>>(),
-            ["projects/game-art-bible.md", "projects/nexus.md"]
+            ["projects/nexus.md"]
         );
 
         assert!(matches!(

@@ -485,7 +485,15 @@ mod tests {
 
     #[test]
     fn collect_scheduled_jobs_deduplicates_and_merges_agent_frontmatter() {
-        let cfg = NexusConfig::default();
+        let mut cfg = NexusConfig::default();
+        cfg.schedules.push(ScheduledJobConfig {
+            id: "my-subscription-monthly".into(),
+            label: "Monthly Subscription Receipt Check".into(),
+            agent_id: MY_SUBSCRIPTION.into(),
+            cron: "0 0 9 1 * *".into(),
+            prompt: "Summarize monthly subscriptions".into(),
+            enabled: true,
+        });
         let agents = vec![
             Agent {
                 name: MY_SUBSCRIPTION.into(),

@@ -122,6 +122,15 @@ async fn incremental_sync_skips_unchanged_cleans_deleted_and_rebuilds_on_dim_mis
     let brain = Brain::new(dir.path().join("brain"));
     brain.ensure_defaults().unwrap();
     brain
+        .write("profile.md", "# Profile\nDeveloper notes.")
+        .unwrap();
+    brain
+        .write(
+            "projects/game-art-bible.md",
+            "# Game Art Bible\nPixel art sprite guidelines.",
+        )
+        .unwrap();
+    brain
         .write("personal/rust-notes.md", "# Rust\nMemory safety and zero-cost abstractions.")
         .unwrap();
 
@@ -349,6 +358,12 @@ async fn cloud_embedding_records_api_usage_for_budget_tracking() {
     let dir = TempDir::new().unwrap();
     let brain = Brain::new(dir.path().join("brain"));
     brain.ensure_defaults().unwrap();
+    brain
+        .write(
+            "personal/cloud-note.md",
+            "# Cloud Note\nEmbedding usage tracking fixture.",
+        )
+        .unwrap();
 
     let openai_mock = MockServer::start().await;
     Mock::given(method("POST"))

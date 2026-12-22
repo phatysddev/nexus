@@ -37,7 +37,7 @@ pub fn clear_temporary_cache(paths: &NexusPaths) -> std::io::Result<CacheClearRe
 }
 
 /// Deletes ONLY files inside the NEXUS XDG config directory after verifying
-/// the exact confirmation phrase (`"DELETE NEXUS DATA"`), then re-seeds clean defaults.
+/// the exact confirmation phrase (`"DELETE NEXUS DATA"`), then recreates empty directories.
 pub fn delete_all_local_data(
     paths: &NexusPaths,
     db: &mut Database,
@@ -69,7 +69,7 @@ pub fn delete_all_local_data(
     Brain::new(paths.brain_dir())
         .ensure_defaults()
         .map_err(|e| e.to_string())?;
-    AgentRegistry::seed_defaults(&paths.agents_dir()).map_err(|e| e.to_string())?;
+    AgentRegistry::ensure_dir(&paths.agents_dir()).map_err(|e| e.to_string())?;
     db.reopen_at(&paths.database_file())
         .map_err(|e| format!("failed re-initializing database: {e}"))?;
 
@@ -114,6 +114,17 @@ mod tests {
         assert!(res.reset_complete);
         assert!(res.removed_entries >= 2);
         assert!(!paths.auth_file().exists());
+        assert!(
+            AgentRegistry::load_dir(&paths.agents_dir())
+                .unwrap()
+                .0
+                .is_empty(),
+            "reset must leave 0 agents"
+        );
+        assert!(
+            Brain::new(paths.brain_dir()).list().unwrap().is_empty(),
+            "reset must leave 0 brain docs"
+        );
         assert!(
             external_repo.join("keep.rs").is_file(),
             "external repo must never be deleted"

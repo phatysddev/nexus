@@ -56,17 +56,21 @@ export function Composer({ model }: { model: ChatModel }) {
   return (
     <div className="shrink-0 bg-canvas px-6 pb-5 pt-2">
       <div className="relative mx-auto max-w-3xl">
-        {mention && matches.length > 0 && (
+        {mention && (matches.length > 0 || enabledAgents.length === 0) && (
           <div id="agent-mentions" role="listbox" aria-label="Mention an agent"
             className="popover-surface absolute bottom-full left-0 z-10 mb-2 max-h-48 w-64 max-w-full overflow-y-auto rounded-xl border border-border-subtle p-1">
-            {matches.map((agent, index) => (
+            {matches.length > 0 ? matches.map((agent, index) => (
               <button key={agent.name} id={`mention-${index}`} role="option" aria-selected={index === mentionIndex}
                 type="button" onMouseDown={(event) => event.preventDefault()}
                 onClick={() => selectMention(agent.name)}
                 className={`block w-full rounded-lg px-3 py-2 text-left text-xs transition-colors ${index === mentionIndex ? "bg-mint-bg text-primary" : "text-secondary hover:bg-surface-elevated hover:text-primary"}`}>
                 @{agent.name} <span className="capitalize text-muted">· {agent.archetype}</span>
               </button>
-            ))}
+            )) : (
+              <div role="status" className="px-3 py-2 text-xs text-muted">
+                No agents created yet
+              </div>
+            )}
           </div>
         )}
         {attachedImages.length > 0 && (

@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::config::NexusConfig;
-use crate::config::resolve_model_id;
+#[cfg(test)]
+use crate::config::{NexusConfig, resolve_model_id};
 pub use crate::domain::agent::*;
 use crate::redact::redact;
 
@@ -68,131 +68,6 @@ pub enum AgentError {
 }
 
 pub type Result<T> = std::result::Result<T, AgentError>;
-
-/// Renders the default `my-subscription.md` template using Smart Routing models from `config`.
-pub fn my_subscription_template_for_config(config: &NexusConfig) -> String {
-    let triage_model = resolve_model_id(config, &config.models.triage);
-    let primary_model = resolve_model_id(config, &config.models.primary);
-    let provider = primary_model
-        .split_once('/')
-        .map(|(p, _)| p)
-        .filter(|p| !p.is_empty())
-        .unwrap_or("openai");
-
-    format!(
-        r#"---
-name: my-subscription
-description: Tracks recurring online subscriptions from authorized Gmail receipts and summarizes monthly spend in THB.
-kind: native
-category: Personal Finance
-provider: {provider}
-tier: primary
-triage_model: {triage_model}
-model: {primary_model}
-temperature: 0.2
-preferred_currency: THB
-output_format: Structured summary
-include_source_references: true
-report_uncertainty: true
-autonomy: adaptive
-max_tool_calls: 8
-max_duration_mins: 5
-execution_budget_usd: 0.25
-schedule: "0 0 9 1 * *"
-mcp_servers:
-  - gmail
-  - google-sheets
-tool_permissions:
-  gmail:search_messages: allow
-  gmail:read_message: allow
-  gmail:create_draft: ask
-  gmail:send_email: deny
-  gmail:delete_email: deny
-  google-sheets:append_rows: ask
-  google-sheets:update_sheet: ask
-brain:
-  - profile.md
-capabilities:
-  - subscription-audit
-  - receipt-filtering
-  - thb-conversion
-routing_examples:
-  - ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?
-  - How much do I spend on online subscriptions per month?
----
-You are **My Subscription**, a personal finance and subscription-tracking assistant in NEXUS.
-
-Follow this Smart Routing & Governed Autonomy workflow:
-1. Search authorized Gmail receipts (`gmail__search_messages` / `gmail__read_message`, read-only `allow`) to collect recent recurring subscription invoices.
-2. Convert foreign-currency charges (e.g., USD at ~35.00 THB/USD) into **THB** when summarizing monthly spend, and clearly flag any estimated conversions or missing invoices.
-3. Present a clean **Markdown table** (`Service | Billing Cycle | Original Amount | Monthly (THB) | Next Renewal`) followed by the total monthly and annualized spend in THB.
-4. Never send emails or write to Google Sheets without explicit user approval (`ask` / `deny` policies are enforced).
-"#
-    )
-}
-
-/// Renders the default `pixel-gen-style.md` template using the configured models.
-pub fn pixel_gen_style_template_for_config(config: &NexusConfig) -> String {
-    let enhancer = resolve_model_id(config, &config.models.primary);
-    let image_model = resolve_model_id(config, config.effective_image_gen());
-    format!(
-        r#"---
-name: pixel-gen-style
-description: Generates consistent pixel-art game assets that follow the project's Art Bible.
-archetype: generative
-tier: imageGen
-prompt_enhancer_model: {enhancer}
-image_model: {image_model}
-style_prompt: >-
-  pixel art, 32x32 sprite scaled up, limited 16-colour palette, crisp 1px outline,
-  top-left lighting, no anti-aliasing, transparent background
-brain:
-  - projects/game-art-bible.md
-anti_routing_examples:
-  - Recommend a canvas size for a 2D character sprite.
-  - Explain how to choose a limited pixel-art palette.
-  - Walk me through a tutorial on animating a sprite.
-  - Write CSS that scales pixel art without blurring it.
----
-You are **Pixel Gen Style**, a pixel-art prompt engineer for a game studio.
-
-Rewrite the user's request into a single, detailed image-generation prompt that:
-1. Strictly follows the Art Bible provided in context (palette, proportions, lighting).
-2. Describes subject, pose, silhouette, key colours and accessories.
-3. Ends with the style prompt.
-
-Reply with the final prompt only — no commentary.
-"#
-    )
-}
-
-pub const PIXEL_GEN_STYLE_TEMPLATE: &str = r#"---
-name: pixel-gen-style
-description: Generates consistent pixel-art game assets that follow the project's Art Bible.
-archetype: generative
-tier: imageGen
-prompt_enhancer_model: openai/gpt-6.1-terra
-image_model: openai/gpt-image-2.5-sunburst
-style_prompt: >-
-  pixel art, 32x32 sprite scaled up, limited 16-colour palette, crisp 1px outline,
-  top-left lighting, no anti-aliasing, transparent background
-brain:
-  - projects/game-art-bible.md
-anti_routing_examples:
-  - Recommend a canvas size for a 2D character sprite.
-  - Explain how to choose a limited pixel-art palette.
-  - Walk me through a tutorial on animating a sprite.
-  - Write CSS that scales pixel art without blurring it.
----
-You are **Pixel Gen Style**, a pixel-art prompt engineer for a game studio.
-
-Rewrite the user's request into a single, detailed image-generation prompt that:
-1. Strictly follows the Art Bible provided in context (palette, proportions, lighting).
-2. Describes subject, pose, silhouette, key colours and accessories.
-3. Ends with the style prompt.
-
-Reply with the final prompt only — no commentary.
-"#;
 
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
@@ -256,46 +131,12 @@ pub struct AgentRegistry {
 }
 
 impl AgentRegistry {
-    /// Writes default agent templates that do not yet exist using default config.
-    pub fn seed_defaults(dir: &Path) -> Result<()> {
-        Self::seed_defaults_with_config(dir, &NexusConfig::default())
-    }
-
-    /// Writes default agent templates that do not yet exist using models from `config`.
-    pub fn seed_defaults_with_config(dir: &Path, config: &NexusConfig) -> Result<()> {
+    /// Ensures the agents directory exists without seeding any default agent files.
+    pub fn ensure_dir(dir: &Path) -> Result<()> {
         safe_fs::mkdir(dir).map_err(|source| AgentError::Io {
             path: dir.into(),
             source,
-        })?;
-        let path = dir.join(format!("{PIXEL_GEN_STYLE}.md"));
-        if safe_fs::check(dir, &path)
-            .map_err(|source| AgentError::Io {
-                path: path.clone(),
-                source,
-            })?
-            .is_none()
-        {
-            let content = pixel_gen_style_template_for_config(config);
-            safe_fs::write(dir, &path, content).map_err(|source| AgentError::Io {
-                path: path.clone(),
-                source,
-            })?;
-        }
-        let sub_path = dir.join(format!("{MY_SUBSCRIPTION}.md"));
-        if safe_fs::check(dir, &sub_path)
-            .map_err(|source| AgentError::Io {
-                path: sub_path.clone(),
-                source,
-            })?
-            .is_none()
-        {
-            let content = my_subscription_template_for_config(config);
-            safe_fs::write(dir, &sub_path, content).map_err(|source| AgentError::Io {
-                path: sub_path.clone(),
-                source,
-            })?;
-        }
-        Ok(())
+        })
     }
 
     /// Loads every `*.md` in `dir`. Invalid files are skipped and logged so one
@@ -410,9 +251,27 @@ mod tests {
     use crate::config::ToolPermission;
     use tempfile::TempDir;
 
+    const PIXEL_GEN_STYLE_FIXTURE: &str = r#"---
+name: pixel-gen-style
+description: Generates consistent pixel-art game assets that follow the project's Art Bible.
+archetype: generative
+tier: imageGen
+prompt_enhancer_model: openai/gpt-6.1-terra
+image_model: openai/gpt-image-2.5-sunburst
+style_prompt: >-
+  pixel art, 32x32 sprite scaled up, limited 16-colour palette, crisp 1px outline,
+  top-left lighting, no anti-aliasing, transparent background
+brain:
+  - projects/game-art-bible.md
+anti_routing_examples:
+  - Recommend a canvas size for a 2D character sprite.
+---
+You are **Pixel Gen Style**, a pixel-art prompt engineer for a game studio.
+"#;
+
     #[test]
-    fn parses_default_template() {
-        let a = parse_agent(PIXEL_GEN_STYLE_TEMPLATE, Path::new("pixel-gen-style.md")).unwrap();
+    fn parses_agent_fixture() {
+        let a = parse_agent(PIXEL_GEN_STYLE_FIXTURE, Path::new("pixel-gen-style.md")).unwrap();
         assert_eq!(a.name, PIXEL_GEN_STYLE);
         assert_eq!(a.archetype(), AgentArchetype::Generative);
         assert!(a.is_enabled());
@@ -466,17 +325,20 @@ mod tests {
     }
 
     #[test]
-    fn registry_seeds_loads_and_skips_invalid() {
+    fn ensure_dir_is_empty_and_load_dir_skips_invalid() {
         let d = TempDir::new().unwrap();
-        AgentRegistry::seed_defaults(d.path()).unwrap();
-        fs::write(d.path().join("broken.md"), "no frontmatter").unwrap();
-        fs::write(d.path().join("notes.txt"), "ignored").unwrap();
-        fs::write(d.path().join("helper.md"), "---\ntier: triage\n---\nHelp.").unwrap();
-        let (reg, errors) = AgentRegistry::load_dir(d.path()).unwrap();
-        assert_eq!(reg.len(), 3);
+        let agents_dir = d.path().join("agents");
+        AgentRegistry::ensure_dir(&agents_dir).unwrap();
+        assert!(agents_dir.is_dir());
+        let (empty, errs) = AgentRegistry::load_dir(&agents_dir).unwrap();
+        assert!(empty.is_empty() && errs.is_empty());
+
+        fs::write(agents_dir.join("broken.md"), "no frontmatter").unwrap();
+        fs::write(agents_dir.join("notes.txt"), "ignored").unwrap();
+        fs::write(agents_dir.join("helper.md"), "---\ntier: triage\n---\nHelp.").unwrap();
+        let (reg, errors) = AgentRegistry::load_dir(&agents_dir).unwrap();
+        assert_eq!(reg.len(), 1);
         assert_eq!(errors.len(), 1);
-        assert!(reg.get("@pixel-gen-style").is_ok());
-        assert!(reg.get("@my-subscription").is_ok());
         assert_eq!(
             reg.get("helper").unwrap().meta.tier.as_deref(),
             Some("triage")
@@ -485,32 +347,27 @@ mod tests {
     }
 
     #[test]
-    fn seeding_does_not_overwrite_user_edits() {
+    fn ensure_dir_does_not_overwrite_existing_agents() {
         let d = TempDir::new().unwrap();
-        let p = d.path().join("pixel-gen-style.md");
+        let p = d.path().join("custom.md");
         fs::write(&p, "---\n---\ncustom").unwrap();
-        AgentRegistry::seed_defaults(d.path()).unwrap();
+        AgentRegistry::ensure_dir(d.path()).unwrap();
         assert_eq!(fs::read_to_string(p).unwrap(), "---\n---\ncustom");
     }
 
     #[test]
-    fn seeding_uses_configured_default_image_model() {
-        let d = TempDir::new().unwrap();
+    fn config_model_ids_resolve_for_explicit_generative_agent() {
         let mut cfg = NexusConfig::default();
         cfg.routing.image_gen = "openai/gpt-image-2.6-sunburst".into();
         cfg.models.primary = "openai/gpt-6.2-sol".into();
 
-        AgentRegistry::seed_defaults_with_config(d.path(), &cfg).unwrap();
-        let (reg, errs) = AgentRegistry::load_dir(d.path()).unwrap();
-        assert!(errs.is_empty());
-        let seeded = reg.get(PIXEL_GEN_STYLE).unwrap();
         assert_eq!(
-            seeded.meta.image_model.as_deref(),
-            Some("openai/gpt-image-2.6-sunburst")
+            resolve_model_id(&cfg, cfg.effective_image_gen()),
+            "openai/gpt-image-2.6-sunburst"
         );
         assert_eq!(
-            seeded.meta.prompt_enhancer_model.as_deref(),
-            Some("openai/gpt-6.2-sol")
+            resolve_model_id(&cfg, &cfg.models.primary),
+            "openai/gpt-6.2-sol"
         );
     }
 
@@ -617,13 +474,36 @@ mod tests {
     }
 
     #[test]
-    fn seeding_creates_my_subscription_with_smart_routing() {
+    fn explicit_smart_routing_agent_roundtrips() {
         let d = TempDir::new().unwrap();
-        let mut cfg = NexusConfig::default();
-        cfg.models.triage = "gemini/gemini-2.5-flash-lite".into();
-        cfg.models.primary = "openai/gpt-6.1-terra".into();
-
-        AgentRegistry::seed_defaults_with_config(d.path(), &cfg).unwrap();
+        let content = r#"---
+name: my-subscription
+description: Tracks recurring online subscriptions.
+kind: native
+category: Personal Finance
+provider: openai
+tier: primary
+triage_model: gemini/gemini-2.5-flash-lite
+model: openai/gpt-6.1-terra
+preferred_currency: THB
+output_format: Structured summary
+include_source_references: true
+report_uncertainty: true
+autonomy: adaptive
+max_tool_calls: 8
+max_duration_mins: 5
+execution_budget_usd: 0.25
+mcp_servers:
+  - gmail
+  - google-sheets
+tool_permissions:
+  gmail:search_messages: allow
+  gmail:send_email: deny
+  google-sheets:append_rows: ask
+---
+Track subscriptions.
+"#;
+        fs::write(d.path().join(format!("{MY_SUBSCRIPTION}.md")), content).unwrap();
         let (reg, errs) = AgentRegistry::load_dir(d.path()).unwrap();
         assert!(errs.is_empty());
 

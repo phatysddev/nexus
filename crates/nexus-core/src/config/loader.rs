@@ -641,16 +641,7 @@ fn default_config_jsonc() -> String {
       "defaultPermission": "ask"
     }}
   }},
-  "schedules": [
-    {{
-      "id": "my-subscription-monthly",
-      "label": "Monthly Subscription Receipt Check",
-      "agentId": "my-subscription",
-      "cron": "0 0 9 1 * *",
-      "prompt": "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?",
-      "enabled": true
-    }}
-  ],
+  "schedules": [],
   "notifications": {{
     "desktopEnabled": true,
     "inAppEnabled": true,
@@ -2221,8 +2212,7 @@ mod tests {
             None,
         );
         let cfg = Config::load_with_env(paths, &env_from(&[])).unwrap();
-        assert_eq!(cfg.config.schedules.len(), 1);
-        assert_eq!(cfg.config.schedules[0].id, "my-subscription-monthly");
+        assert!(cfg.config.schedules.is_empty());
         assert!(cfg.config.notifications.desktop_enabled);
         assert_eq!(cfg.config.notifications.quiet_hours.start, "23:00");
         assert_eq!(cfg.config.notifications.quiet_hours.end, "07:00");

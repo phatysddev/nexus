@@ -107,11 +107,11 @@ fn cli_status_budget_brain_agents_and_stop_work_headlessly() {
     assert_eq!(openai["capUsd"], 40.0);
     assert_eq!(gemini["capUsd"], 10.0);
 
-    // 3. brain reindex & search
+    // 3. brain reindex & search (clean fresh install starts with 0 brain docs)
     let (ok, stdout, stderr) = run_nexus(root, &["brain", "reindex", "--json"]);
     assert!(ok, "stderr: {stderr}");
     let reindex_json: Value = serde_json::from_str(&stdout).unwrap();
-    assert!(reindex_json["filesScanned"].as_u64().unwrap() >= 1);
+    assert_eq!(reindex_json["filesScanned"].as_u64(), Some(0));
 
     let (ok, stdout, stderr) = run_nexus(
         root,
@@ -130,12 +130,12 @@ fn cli_status_budget_brain_agents_and_stop_work_headlessly() {
     let search_json: Value = serde_json::from_str(&stdout).unwrap();
     assert!(search_json["hits"].is_array());
 
-    // 4. agents list --json
+    // 4. agents list --json (clean fresh install starts with 0 agents)
     let (ok, stdout, stderr) = run_nexus(root, &["agents", "list", "--json"]);
     assert!(ok, "stderr: {stderr}");
     let agents_json: Value = serde_json::from_str(&stdout).unwrap();
     let agents = agents_json["agents"].as_array().unwrap();
-    assert!(agents.iter().any(|a| a["name"] == "my-subscription"));
+    assert!(agents.is_empty(), "expected 0 seeded agents, got: {agents:?}");
 
     // 5. approvals list --json (empty)
     let (ok, stdout, stderr) = run_nexus(root, &["approvals", "list", "--json"]);

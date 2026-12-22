@@ -612,6 +612,11 @@ mod tests {
         let paths = NexusPaths::from_root(dir.path());
         let rt = NexusRuntime::at(paths.clone(), Arc::new(Events)).unwrap();
         let agent = "my-subscription";
+        std::fs::write(
+            paths.agents_dir().join("my-subscription.md"),
+            "---\nname: my-subscription\ndescription: Subscription tracker.\nkind: native\nmcp_servers:\n  - google-sheets\ntool_permissions:\n  google-sheets:append_rows: ask\n---\nTrack subscriptions.",
+        )
+        .unwrap();
         let server = "google-sheets";
         let tool = "append_rows";
         let args = json!({"spreadsheetId": "sheet-123", "range": "A1", "values": [["one"]]});
@@ -741,6 +746,11 @@ mod tests {
         let paths = NexusPaths::from_root(dir.path());
         let rt = NexusRuntime::at(paths.clone(), Arc::new(Events)).unwrap();
         let agent = "my-subscription";
+        std::fs::write(
+            paths.agents_dir().join("my-subscription.md"),
+            "---\nname: my-subscription\ndescription: Subscription tracker.\nkind: native\nmcp_servers:\n  - google-sheets\ntool_permissions:\n  google-sheets:append_rows: ask\n---\nTrack subscriptions.",
+        )
+        .unwrap();
         let server = "google-sheets";
         let tool = "append_rows";
         let args = json!({"spreadsheetId": "sheet-123", "range": "A1", "values": [["one"]]});

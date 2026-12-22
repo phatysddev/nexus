@@ -1899,6 +1899,11 @@ mod tests {
             "ollama_then_general",
             true,
         );
+        let runtime = NexusRuntime::at(runtime.paths().clone(), Arc::new(Events::default())).unwrap();
+        runtime
+            .brain
+            .write("personal/local-note.md", "# Note\nLocal context")
+            .unwrap();
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .and(body_partial_json(json!({"stream": false})))
@@ -1997,8 +2002,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = NexusPaths::from_root(dir.path());
         std::fs::create_dir_all(paths.agents_dir()).unwrap();
-        let cfg = crate::config::NexusConfig::default();
-        AgentRegistry::seed_defaults_with_config(&paths.agents_dir(), &cfg).unwrap();
+        std::fs::write(
+            paths.agents_dir().join(format!("{}.md", crate::agents::PIXEL_GEN_STYLE)),
+            "---\nname: pixel-gen-style\ndescription: Generates consistent pixel-art game assets that follow the project's Art Bible.\narchetype: generative\ntier: imageGen\nauto_route_enabled: true\nanti_routing_examples:\n  - Recommend a canvas size for a 2D character sprite.\n  - Explain how to choose a limited pixel-art palette.\n  - Walk me through a tutorial on animating a sprite.\n  - Write CSS that scales pixel art without blurring it.\n---\nPixel art prompt",
+        )
+        .unwrap();
+        std::fs::write(
+            paths.agents_dir().join(format!("{}.md", crate::agents::MY_SUBSCRIPTION)),
+            "---\nname: my-subscription\ndescription: Tracks recurring online subscriptions from authorized Gmail receipts and summarizes monthly spend in THB.\nkind: native\ncategory: Personal Finance\nauto_route_enabled: true\ncapabilities:\n  - subscription-audit\n  - receipt-filtering\n  - thb-conversion\nrouting_examples:\n  - ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?\n  - How much do I spend on online subscriptions per month?\n---\nSubscription tracker prompt",
+        )
+        .unwrap();
         std::fs::write(
             paths.agents_dir().join("poster-designer.md"),
             "---\nname: poster-designer\ndescription: ออกแบบโปสเตอร์สไตล์ Dark Tech และงานกราฟิก\narchetype: generative\noutput_type: image_generation\nauto_route_enabled: true\nrouting_tags: [โปสเตอร์, poster, dark tech]\n---\nPoster prompt",
@@ -2007,6 +2020,39 @@ mod tests {
         set_config(&paths, server, 8, false, "ollama_then_general", false);
         let runtime = NexusRuntime::at(paths, Arc::new(Events::default())).unwrap();
         (dir, runtime)
+    }
+
+    #[tokio::test]
+    async fn empty_catalog_fast_paths_without_http_calls() {
+        let server = MockServer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        std::fs::create_dir_all(paths.agents_dir()).unwrap();
+        set_config(&paths, &server, 8, false, "ollama_then_general", false);
+        let runtime = NexusRuntime::at(paths, Arc::new(Events::default())).unwrap();
+
+        assert!(runtime.list_agents().unwrap().is_empty());
+        assert!(runtime.brain.list().unwrap().is_empty());
+        assert!(runtime.list_projects().unwrap().is_empty());
+        assert!(runtime.list_tasks().unwrap().is_empty());
+        assert!(runtime.list_approvals(None).unwrap().is_empty());
+        assert!(runtime.list_chat_threads(None, None).unwrap().is_empty());
+        assert!(runtime.current_config().schedules.is_empty());
+
+        let decision = runtime
+            .preview_agent_route("สร้าง pixel art อัศวิน", false)
+            .await
+            .unwrap();
+        assert_eq!(decision.source, RoutingSource::GeneralFallback);
+        assert_eq!(decision.selected_agent_id, None);
+        assert_eq!(decision.decision_model_used, None);
+        assert_eq!(decision.candidate_count, 0);
+        assert!(
+            decision.latency_ms < 5,
+            "expected <5ms zero-agent short-circuit, got {}ms",
+            decision.latency_ms
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     #[tokio::test]

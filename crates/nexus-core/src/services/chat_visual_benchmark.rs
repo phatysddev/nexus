@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::{Config, NexusConfig, NexusPaths};
+use crate::config::{Config, NexusPaths};
 use crate::scheduler::EventEmitter;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -152,7 +152,11 @@ async fn benchmark_visual_context_and_hi_routing() {
     let dir = tempfile::tempdir().unwrap();
     let paths = NexusPaths::from_root(dir.path());
     paths.ensure_dirs().unwrap();
-    AgentRegistry::seed_defaults_with_config(&paths.agents_dir(), &NexusConfig::default()).unwrap();
+    std::fs::write(
+        paths.agents_dir().join("pixel-gen-style.md"),
+        "---\nname: pixel-gen-style\ndescription: Pixel art generator.\narchetype: generative\ntier: imageGen\nauto_route_enabled: true\n---\nPixel art prompt",
+    )
+    .unwrap();
     std::fs::write(
         paths.config_file(),
         json!({

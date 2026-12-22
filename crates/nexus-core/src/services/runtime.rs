@@ -83,7 +83,7 @@ impl NexusRuntime {
         let brain = Brain::new(config.paths.brain_dir());
         brain.ensure_defaults()?;
 
-        AgentRegistry::seed_defaults_with_config(&config.paths.agents_dir(), &config.config)?;
+        AgentRegistry::ensure_dir(&config.paths.agents_dir())?;
 
         let db = Database::open(&config.paths.database_file())?;
         let (agents, _) = AgentRegistry::load_dir(&config.paths.agents_dir())?;

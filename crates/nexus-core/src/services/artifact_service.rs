@@ -1528,6 +1528,11 @@ mod tests {
         let paths = NexusPaths::from_root(dir.path());
         paths.ensure_dirs().unwrap();
         std::fs::write(
+            paths.agents_dir().join("pixel-gen-style.md"),
+            "---\nname: pixel-gen-style\ndescription: Pixel art generator.\narchetype: generative\ntier: imageGen\n---\nPixel art prompt",
+        )
+        .unwrap();
+        std::fs::write(
             paths.config_file(),
             format!(
                 r#"{{

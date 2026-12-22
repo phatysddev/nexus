@@ -1939,6 +1939,11 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let paths = NexusPaths::from_root(dir.path());
         let rt = NexusRuntime::at(paths.clone(), Arc::new(NoopEvents)).unwrap();
+        std::fs::write(
+            paths.agents_dir().join("pixel-gen-style.md"),
+            "---\nname: pixel-gen-style\ndescription: Pixel art generator.\narchetype: generative\ntier: imageGen\n---\nPixel art prompt",
+        )
+        .unwrap();
         let input = crate::services::RunAgentInput {
             agent_name: "pixel-gen-style".into(),
             local_only: true,

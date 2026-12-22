@@ -1225,16 +1225,9 @@ impl Default for ScheduledJobConfig {
     }
 }
 
-/// Default scheduled proactive jobs.
+/// Default scheduled proactive jobs (empty on clean fresh install).
 pub fn default_scheduled_jobs() -> Vec<ScheduledJobConfig> {
-    vec![ScheduledJobConfig {
-        id: "my-subscription-monthly".into(),
-        label: "Monthly Subscription Receipt Check".into(),
-        agent_id: "my-subscription".into(),
-        cron: "0 0 9 1 * *".into(),
-        prompt: "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?".into(),
-        enabled: true,
-    }]
+    Vec::new()
 }
 
 /// Quiet Hours schedule for suppressing non-urgent OS notifications.

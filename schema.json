@@ -290,16 +290,7 @@
     "schedules": {
       "description": "Proactive scheduled jobs.",
       "type": "array",
-      "default": [
-        {
-          "agentId": "my-subscription",
-          "cron": "0 0 9 1 * *",
-          "enabled": true,
-          "id": "my-subscription-monthly",
-          "label": "Monthly Subscription Receipt Check",
-          "prompt": "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่?"
-        }
-      ],
+      "default": [],
       "items": {
         "$ref": "#/$defs/ScheduledJobConfig"
       }

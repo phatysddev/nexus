@@ -73,7 +73,12 @@ async fn story3_pixel_gen_style_enhances_generates_saves_artifact_and_logs_budge
     let dir = TempDir::new().unwrap();
     write_mock_openai_config(dir.path(), &server.uri());
     let paths = NexusPaths::from_root(dir.path());
-    let runtime = NexusRuntime::at(paths, Arc::new(NoopEvents)).unwrap();
+    let runtime = NexusRuntime::at(paths.clone(), Arc::new(NoopEvents)).unwrap();
+    std::fs::write(
+        paths.agents_dir().join("pixel-gen-style.md"),
+        "---\nname: pixel-gen-style\ndescription: Pixel art generator.\narchetype: generative\ntier: imageGen\n---\nPixel art prompt",
+    )
+    .unwrap();
 
     let blocked = runtime
         .run_agent(RunAgentInput {
@@ -178,7 +183,13 @@ async fn story1_my_subscription_reads_receipts_and_pauses_sheets_at_approval_gat
 
     let dir2 = TempDir::new().unwrap();
     write_mock_openai_config(dir2.path(), &server.uri());
-    let runtime2 = NexusRuntime::at(NexusPaths::from_root(dir2.path()), Arc::new(NoopEvents)).unwrap();
+    let paths2 = NexusPaths::from_root(dir2.path());
+    let runtime2 = NexusRuntime::at(paths2.clone(), Arc::new(NoopEvents)).unwrap();
+    std::fs::write(
+        paths2.agents_dir().join("my-subscription.md"),
+        "---\nname: my-subscription\ndescription: Tracks recurring online subscriptions.\nkind: native\nmcp_servers:\n  - gmail\n  - google-sheets\ntool_permissions:\n  gmail:search_messages: allow\n  gmail:read_message: allow\n  google-sheets:append_rows: ask\n---\nTrack subscriptions.",
+    )
+    .unwrap();
 
     let run = runtime2
         .run_agent(RunAgentInput {
