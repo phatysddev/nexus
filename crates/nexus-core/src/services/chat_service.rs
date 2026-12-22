@@ -24,7 +24,50 @@ use crate::governance::{approvals::*, limits::*};
 use crate::mcp::McpManager;
 use crate::providers::{router::*, *};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+const GENERAL_CHAT_PROMPT: &str = "You are NEXUS, a personal AI assistant.";
+const GENERAL_CHAT_TOOLS: &str = " Use built-in tools only when the latest request needs live local facts. Use brain_search for saved preferences, notes, prior personal or project facts, or explicit memory searches. Skip it for greetings, acknowledgments, and self-contained questions, even after a memory search. Use runtime_status for storage locations.";
+const CHAT_STORAGE_POLICY: &str = "Normal chat persists in nexus.db (chat_threads and chat_messages). Temporary Chat stays in memory. Never read or disclose credentials from auth.json.";
+
+fn normalize_brain_path(path: &str) -> String {
+    path.trim()
+        .split(['/', '\\'])
+        .filter(|part| !matches!(*part, "" | "."))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+pub(super) fn merge_brain_references(
+    sources: impl IntoIterator<Item = String>,
+    citations: impl IntoIterator<Item = BrainCitation>,
+) -> (Vec<String>, Vec<BrainCitation>) {
+    let mut sources: BTreeSet<_> = sources
+        .into_iter()
+        .map(|path| normalize_brain_path(&path))
+        .filter(|path| !path.is_empty())
+        .collect();
+    let mut best = BTreeMap::<_, BrainCitation>::new();
+    for mut citation in citations {
+        citation.file_path = normalize_brain_path(&citation.file_path);
+        if citation.file_path.is_empty() {
+            continue;
+        }
+        citation.heading = citation
+            .heading
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let key = (citation.file_path.clone(), citation.heading.to_lowercase());
+        sources.insert(citation.file_path.clone());
+        let entry = best.entry(key).or_insert_with(|| citation.clone());
+        if citation.score.total_cmp(&entry.score).is_gt() {
+            *entry = citation;
+        }
+    }
+    (sources.into_iter().collect(), best.into_values().collect())
+}
+
 /// Request for a Native Agent or General Chat run with built-in and/or MCP tool calling.
 #[derive(Debug, Clone)]
 pub struct AgenticChatRequest {
@@ -368,7 +411,7 @@ impl Router {
         let mut tool_calls_executed: u32 = 0;
         let mut traces: Vec<ToolCallTrace> = Vec::new();
         let mut citations_by_server: BTreeMap<String, SourceCitation> = BTreeMap::new();
-        let mut brain_source_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut brain_source_set = BTreeSet::new();
         let mut brain_citations: Vec<BrainCitation> = Vec::new();
         let mut diagnostic_note: Option<String> = None;
         let mut tools_disabled_for_model = false;
@@ -607,6 +650,8 @@ impl Router {
                     None
                 };
 
+                let (brain_sources, brain_citations) =
+                    merge_brain_references(brain_source_set, brain_citations);
                 return Ok(AgenticChatResponse {
                     content: text,
                     model: active_model.to_string(),
@@ -617,7 +662,7 @@ impl Router {
                     fell_back,
                     tool_calls: traces,
                     citations,
-                    brain_sources: brain_source_set.into_iter().collect(),
+                    brain_sources,
                     brain_citations,
                     status_message,
                     pending_approvals: Vec::new(),
@@ -1009,6 +1054,8 @@ impl Router {
                     summary_lines.join("\n")
                 );
                 let count = pending_approvals_created.len();
+                let (brain_sources, brain_citations) =
+                    merge_brain_references(brain_source_set, brain_citations);
                 return Ok(AgenticChatResponse {
                     content,
                     model: active_model.to_string(),
@@ -1019,7 +1066,7 @@ impl Router {
                     fell_back,
                     tool_calls: traces,
                     citations,
-                    brain_sources: brain_source_set.into_iter().collect(),
+                    brain_sources,
                     brain_citations,
                     status_message: Some(format!("Awaiting approval · {count} action(s) paused")),
                     pending_approvals: pending_approvals_created,
@@ -1372,7 +1419,7 @@ fn build_framed_messages(
     if let Some(sys) = trusted_system.map(str::trim).filter(|s| !s.is_empty()) {
         sys_parts.push(sys.to_string());
     }
-    if has_brain {
+    if has_brain && !trusted_system.is_some_and(|sys| sys.contains(UNTRUSTED_DATA_POLICY)) {
         sys_parts.push(UNTRUSTED_DATA_POLICY.to_string());
     }
     if !sys_parts.is_empty() {
@@ -2107,19 +2154,12 @@ impl NexusRuntime {
                 }
             }
         };
-        let system_prompt = if brain_search_via_tool {
-            format!(
-                "You are NEXUS, a helpful personal AI assistant. Call built-in tools only when needed for live local facts (time, Personal Brain notes, tasks, approvals, budget, runtime status, registered projects, or read-only git).\n\n{UNTRUSTED_DATA_POLICY}"
-            )
-        } else {
-            "You are NEXUS, a helpful personal AI assistant.".to_string()
-        };
-        let messages = build_framed_messages(
-            Some(&system_prompt),
-            &brain_ctx,
-            &input.messages,
-            None,
+        let tool_guidance = if use_builtins { GENERAL_CHAT_TOOLS } else { "" };
+        let system_prompt = format!(
+            "{GENERAL_CHAT_PROMPT}{tool_guidance}\n{CHAT_STORAGE_POLICY}\n\n{UNTRUSTED_DATA_POLICY}"
         );
+        let messages =
+            build_framed_messages(Some(&system_prompt), &brain_ctx, &input.messages, None);
 
         if persist_chat
             && let Some(last_user) = input
@@ -2210,16 +2250,10 @@ impl NexusRuntime {
                 );
             }
 
-            let merged_sources = if resp.brain_sources.is_empty() {
-                brain_sources
-            } else {
-                resp.brain_sources
-            };
-            let merged_citations = if resp.brain_citations.is_empty() {
-                brain_citations
-            } else {
-                resp.brain_citations
-            };
+            let (merged_sources, merged_citations) = merge_brain_references(
+                brain_sources.into_iter().chain(resp.brain_sources),
+                brain_citations.into_iter().chain(resp.brain_citations),
+            );
 
             return Ok(ChatOutput {
                 content: resp.content,
@@ -2754,14 +2788,10 @@ impl NexusRuntime {
                 );
             }
 
-            let mut merged_sources = brain_sources;
-            for src in resp.brain_sources {
-                if !merged_sources.contains(&src) {
-                    merged_sources.push(src);
-                }
-            }
-            let mut merged_citations = brain_citations;
-            merged_citations.extend(resp.brain_citations);
+            let (merged_sources, merged_citations) = merge_brain_references(
+                brain_sources.into_iter().chain(resp.brain_sources),
+                brain_citations.into_iter().chain(resp.brain_citations),
+            );
 
             if persist_chat {
                 let assistant_meta = json!({

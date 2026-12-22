@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { redactSecrets } from "../../../lib/redact";
-import type { BrainCitation } from "../../../types";
+import { groupBrainReferences } from "../brainReferences";
+import { collapseHomePaths } from "./tableUtils";
 import type { UiMessage } from "../chat";
 import { TraceItems, TraceRow, traceLinkClass } from "./AgentTraceRow";
 
@@ -8,30 +9,18 @@ export function AgentBrainReferences({ msg }: { msg: UiMessage }) {
   const id = useId();
   const [file, setFile] = useState<string>();
   const [section, setSection] = useState<string>();
-  const groups = new Map<string, BrainCitation[]>();
-  for (const citation of msg.brainCitations ?? []) {
-    const citations = groups.get(citation.filePath) ?? [];
-    citations.push(citation);
-    groups.set(citation.filePath, citations);
-  }
-  for (const source of msg.brainSources ?? []) {
-    if (!groups.has(source)) groups.set(source, []);
-  }
+  const groups = groupBrainReferences(msg.brainCitations ?? [], msg.brainSources ?? []);
   if (!groups.size) return null;
 
-  const sections = new Map<string, BrainCitation[]>();
-  for (const citation of (file && groups.get(file)) || []) {
-    const matches = sections.get(citation.heading) ?? [];
-    matches.push(citation);
-    sections.set(citation.heading, matches);
-  }
+  const hits = file ? groups.get(file) : undefined;
+  const selected = section === undefined ? undefined : hits?.get(section);
 
   return (
     <TraceRow label="Brain">
       <TraceItems>
         {[...groups].map(([path, citations]) => {
           const label = redactSecrets(path.split(/[/\\]/).pop() || path);
-          return citations.length ? (
+          return citations.size ? (
             <button
               key={path}
               type="button"
@@ -41,35 +30,35 @@ export function AgentBrainReferences({ msg }: { msg: UiMessage }) {
               className={`font-mono text-left wrap-anywhere tabular-nums ${traceLinkClass}`}
               onClick={() => { setFile(file === path ? undefined : path); setSection(undefined); }}
             >
-              {label}{citations.length > 1 && ` ×${citations.length}`}
+              {label}{citations.size > 1 && ` ×${citations.size}`}
             </button>
           ) : <span key={path} title={redactSecrets(path)} className="font-mono tabular-nums">{label}</span>;
         })}
       </TraceItems>
       <div id={id} hidden={!file} className="mt-0.5">
         <TraceItems>
-          {[...sections.keys()].map((heading) => (
+          {[...(hits ?? [])].map(([key, citation]) => (
             <button
-              key={heading}
+              key={key}
               type="button"
-              aria-expanded={heading === section}
+              aria-expanded={key === section}
               aria-controls={`${id}-matches`}
               className={`text-left wrap-anywhere ${traceLinkClass}`}
-              onClick={() => setSection(heading === section ? undefined : heading)}
+              onClick={() => setSection(key === section ? undefined : key)}
             >
-              {redactSecrets(heading) || "Matched text"}
+              {redactSecrets(citation.heading) || "Matched text"}
             </button>
           ))}
         </TraceItems>
         <ul id={`${id}-matches`} hidden={section === undefined} className="mt-0.5 space-y-1">
-          {section !== undefined && sections.get(section)?.map((citation, index) => (
-            <li key={index} className="wrap-anywhere">
+          {selected && (
+            <li className="wrap-anywhere">
               <span className="text-muted">
-                {citation.matchMode}{Number.isFinite(citation.score) && <> · <span className="font-mono tabular-nums" title={String(citation.score)}>{citation.score.toFixed(2)}</span></>}
+                {selected.matchMode}{Number.isFinite(selected.score) && <> · <span className="font-mono tabular-nums" title={String(selected.score)}>{selected.score.toFixed(2)}</span></>}
               </span>
-              {citation.snippet && <p className="text-secondary">{redactSecrets(citation.snippet)}</p>}
+              {selected.snippet && <p className="text-secondary">{redactSecrets(collapseHomePaths(selected.snippet))}</p>}
             </li>
-          ))}
+          )}
         </ul>
       </div>
     </TraceRow>

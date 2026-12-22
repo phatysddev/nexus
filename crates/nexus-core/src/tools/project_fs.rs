@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::domain::project::Project;
 use crate::domain::prompt_boundary::wrap_untrusted_context;
-use crate::redact::redact;
+use crate::redact::{redact, redact_preserving_lines};
 use crate::storage::safe_fs;
 use crate::storage::sqlite::Database;
 
@@ -35,68 +35,49 @@ const SKIP_DIRS: &[&str] = &[
     "__pycache__",
 ];
 
-/// Returns `true` when `rel_path` matches the secret-file denylist and must never be
-/// read or returned by built-in tools.
-pub fn is_secret_file(rel_path: &Path) -> bool {
-    let normalized: Vec<String> = rel_path
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(seg) => Some(seg.to_string_lossy().to_ascii_lowercase()),
-            _ => None,
-        })
-        .collect();
-    if normalized.is_empty() {
-        return false;
-    }
-
-    // Block `.git/config` and anything inside `.ssh` / `.aws` / `.gnupg`
-    for i in 0..normalized.len() {
-        let seg = normalized[i].as_str();
-        if matches!(seg, ".ssh" | ".aws" | ".gnupg") {
+/// Blocks sensitive path components in every project tool. All `.env.*`
+/// files are blocked, including templates, because their content is unverified.
+pub fn is_secret_or_blocked_path(rel_path: &Path) -> bool {
+    let mut in_git = false;
+    for part in rel_path.components() {
+        let Component::Normal(segment) = part else {
+            continue;
+        };
+        let segment = segment.to_string_lossy().to_ascii_lowercase();
+        let name = segment.trim_end_matches(['.', ' ']);
+        if (in_git && name == "config")
+            || matches!(
+                name,
+                ".ssh"
+                    | ".aws"
+                    | ".gnupg"
+                    | ".env"
+                    | "auth.json"
+                    | "bridge.json"
+                    | "remote-token"
+                    | ".netrc"
+                    | ".npmrc"
+                    | ".pypirc"
+                    | "service-account.json"
+            )
+            || name.starts_with(".env.")
+            || name.ends_with(".env")
+            || ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            || name.contains("credentials")
+            || name.contains("secret")
+            || name.rsplit_once('.').is_some_and(|(_, ext)| {
+                matches!(
+                    ext,
+                    "pem" | "key" | "p12" | "pfx" | "jks" | "keystore" | "der" | "kdbx"
+                )
+            })
+        {
             return true;
         }
-        if seg == ".git" && i + 1 < normalized.len() && normalized[i + 1] == "config" {
-            return true;
-        }
+        in_git = name == ".git";
     }
-
-    let Some(file_name) = normalized.last().map(String::as_str) else {
-        return false;
-    };
-
-    if file_name == ".env"
-        || file_name.starts_with(".env.")
-        || file_name.ends_with(".env")
-        || matches!(
-            file_name,
-            "auth.json"
-                | ".netrc"
-                | ".npmrc"
-                | ".pypirc"
-                | "master.key"
-                | "credentials"
-                | "credentials.json"
-                | "service-account.json"
-        )
-        || file_name.starts_with("id_rsa")
-        || file_name.starts_with("id_ed25519")
-        || file_name.starts_with("id_ecdsa")
-        || file_name.starts_with("id_dsa")
-        || file_name.contains("credentials")
-        || file_name.contains("secret")
-    {
-        return true;
-    }
-
-    if let Some((_, ext)) = file_name.rsplit_once('.')
-        && matches!(
-            ext,
-            "pem" | "key" | "p12" | "pfx" | "jks" | "keystore" | "der" | "kdbx"
-        )
-    {
-        return true;
-    }
-
     false
 }
 
@@ -122,7 +103,7 @@ pub fn resolve_project_root(db: &Database, project_id: &str) -> Result<(Project,
     Ok((project, canonical))
 }
 
-fn validate_relative_path(raw: &str) -> Result<PathBuf, String> {
+pub(super) fn validate_relative_path(raw: &str) -> Result<PathBuf, String> {
     if raw.contains('\0') {
         return Err("invalid path: contains NUL byte".into());
     }
@@ -159,29 +140,38 @@ fn validate_relative_path(raw: &str) -> Result<PathBuf, String> {
 /// symlinks, and secret-denylisted files.
 pub fn resolve_project_file(canonical_root: &Path, rel: &str) -> Result<(PathBuf, PathBuf), String> {
     let clean_rel = validate_relative_path(rel)?;
-    if is_secret_file(&clean_rel) {
-        return Err(format!(
-            "access denied: `{}` matches secret-file denylist",
-            clean_rel.display()
-        ));
-    }
     let candidate = canonical_root.join(&clean_rel);
-    let meta = safe_fs::check(canonical_root, &candidate)
-        .map_err(|_| format!("path rejected outside project root: `{}`", clean_rel.display()))?
-        .ok_or_else(|| format!("file not found: `{}`", clean_rel.display()))?;
+    if is_secret_or_blocked_path(&clean_rel) {
+        return Err("access denied: path matches secret-file denylist".into());
+    }
+    let meta = check_project_path(canonical_root, &clean_rel)
+        .map_err(|_| "access denied: unsafe or sensitive project path".to_string())?
+        .ok_or_else(|| "project file not found".to_string())?;
     if !meta.is_file() {
         return Err(format!("path is not a regular file: `{}`", clean_rel.display()));
     }
-    let resolved = candidate
-        .canonicalize()
-        .map_err(|_| format!("cannot resolve `{}`", clean_rel.display()))?;
-    if !resolved.starts_with(canonical_root) {
-        return Err(format!(
-            "path escapes registered project root: `{}`",
-            clean_rel.display()
-        ));
+    Ok((clean_rel, candidate))
+}
+
+/// Checks both the requested path and its canonical spelling without following
+/// aliases during the eventual read. Missing paths can represent Git deletions.
+pub(super) fn check_project_path(
+    root: &Path,
+    relative: &Path,
+) -> Result<Option<std::fs::Metadata>, ()> {
+    if is_secret_or_blocked_path(relative) {
+        return Err(());
     }
-    Ok((clean_rel, resolved))
+    let target = root.join(relative);
+    let meta = safe_fs::check(root, &target).map_err(|_| ())?;
+    if meta.is_some() {
+        let resolved = target.canonicalize().map_err(|_| ())?;
+        let resolved_rel = resolved.strip_prefix(root).map_err(|_| ())?;
+        if is_secret_or_blocked_path(resolved_rel) {
+            return Err(());
+        }
+    }
+    Ok(meta)
 }
 
 fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> (&str, bool) {
@@ -212,13 +202,14 @@ pub fn read_project_file_bounded(
     let text = String::from_utf8(bytes)
         .map_err(|_| format!("non-UTF-8 file rejected: `{}`", clean_rel.display()))?;
 
+    let text = redact_preserving_lines(&text);
     let all_lines: Vec<&str> = text.lines().collect();
     let total_lines = all_lines.len();
     let start = start_line.unwrap_or(1).max(1);
     if total_lines > 0 && start > total_lines {
         return Ok(json!({
             "projectId": project_id,
-            "path": clean_rel.to_string_lossy(),
+            "path": redact(&clean_rel.to_string_lossy()),
             "startLine": start,
             "endLine": start,
             "totalLines": total_lines,
@@ -252,7 +243,7 @@ pub fn read_project_file_bounded(
 
     Ok(json!({
         "projectId": project_id,
-        "path": clean_rel.to_string_lossy(),
+        "path": redact(&clean_rel.to_string_lossy()),
         "startLine": start,
         "endLine": clamped_end,
         "totalLines": total_lines,
@@ -279,23 +270,16 @@ pub fn search_project_files(
     let search_root = match path_prefix.map(str::trim).filter(|s| !s.is_empty()) {
         Some(prefix) => {
             let clean = validate_relative_path(prefix)?;
-            if is_secret_file(&clean) {
+            if is_secret_or_blocked_path(&clean) {
                 return Err("access denied: path_prefix matches secret-file denylist".into());
             }
-            let target = canonical_root.join(&clean);
-            let meta = safe_fs::check(canonical_root, &target)
-                .map_err(|_| format!("path_prefix rejected outside project root: `{prefix}`"))?
-                .ok_or_else(|| format!("path_prefix not found: `{prefix}`"))?;
-            let resolved = target
-                .canonicalize()
-                .map_err(|_| format!("cannot resolve path_prefix `{prefix}`"))?;
-            if !resolved.starts_with(canonical_root) {
-                return Err("path_prefix escapes registered project root".into());
-            }
+            let meta = check_project_path(canonical_root, &clean)
+                .map_err(|_| "access denied: unsafe or sensitive path_prefix".to_string())?
+                .ok_or_else(|| "path_prefix not found".to_string())?;
             if !meta.is_dir() && !meta.is_file() {
                 return Err("path_prefix must be a file or directory".into());
             }
-            resolved
+            canonical_root.join(clean)
         }
         None => canonical_root.to_path_buf(),
     };
@@ -313,7 +297,10 @@ pub fn search_project_files(
             truncated = true;
             break;
         }
-        if current.is_file() {
+        let Ok(Some(meta)) = safe_fs::check(canonical_root, &current) else {
+            continue;
+        };
+        if meta.is_file() {
             scan_single_file(
                 canonical_root,
                 &current,
@@ -327,7 +314,7 @@ pub fn search_project_files(
         let Ok(entries) = std::fs::read_dir(&current) else {
             continue;
         };
-        let mut sorted: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        let mut sorted: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
         sorted.sort();
         for path in sorted {
             if Instant::now() >= deadline
@@ -337,21 +324,15 @@ pub fn search_project_files(
                 truncated = true;
                 break;
             }
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if safe_fs::link(&meta) {
-                continue;
-            }
             let Ok(rel) = path.strip_prefix(canonical_root) else {
                 continue;
             };
-            if is_secret_file(rel) {
+            let Ok(Some(meta)) = check_project_path(canonical_root, rel) else {
                 continue;
-            }
+            };
             if meta.is_dir() {
                 if let Some(name) = path.file_name().and_then(|n| n.to_str())
-                    && SKIP_DIRS.contains(&name)
+                    && SKIP_DIRS.iter().any(|dir| dir.eq_ignore_ascii_case(name))
                 {
                     continue;
                 }
@@ -391,7 +372,7 @@ fn scan_single_file(
     let Ok(rel) = path.strip_prefix(canonical_root) else {
         return;
     };
-    if is_secret_file(rel) {
+    if !matches!(check_project_path(canonical_root, rel), Ok(Some(meta)) if meta.is_file()) {
         return;
     }
     *files_scanned += 1;
@@ -418,15 +399,15 @@ fn scan_single_file(
     let Ok(text) = String::from_utf8(bytes) else {
         return;
     };
-    for (idx, line) in text.lines().enumerate() {
-        if line.to_ascii_lowercase().contains(needle_lower) {
-            let trimmed = line.trim();
-            let snippet_raw: String = trimmed.chars().take(200).collect();
+    let redacted = redact_preserving_lines(&text);
+    for (idx, (raw, safe)) in text.lines().zip(redacted.lines()).enumerate() {
+        if raw.to_ascii_lowercase().contains(needle_lower) {
+            let snippet: String = safe.trim().chars().take(200).collect();
             matches.push(json!({
                 "path": redact(&rel_str),
                 "kind": "content",
                 "line": idx + 1,
-                "snippet": redact(&snippet_raw),
+                "snippet": snippet,
             }));
             if matches.len() >= limit {
                 return;

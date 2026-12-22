@@ -15,13 +15,7 @@ impl NexusRuntime {
         project: &crate::domain::project::Project,
         run_id: &str,
     ) -> Result<WorktreeManager> {
-        let root = cfg
-            .config
-            .orchestrator
-            .worktree_root
-            .as_ref()
-            .map(|p| cfg.paths.root().join(p))
-            .unwrap_or_else(|| cfg.paths.root().join("worktrees"));
+        let root = cfg.paths.worktrees_dir(&cfg.config.orchestrator);
         let m = crate::orchestrator::worktree::WorktreeManager::create_worktree(
             &root,
             &project.id,

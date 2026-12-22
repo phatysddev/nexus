@@ -86,7 +86,7 @@ pub fn resolve_backups_dir(paths: &NexusPaths, backup_cfg: &BackupConfig) -> Pat
     {
         PathBuf::from(raw)
     } else {
-        paths.root().join("backups")
+        paths.backups_dir()
     }
 }
 

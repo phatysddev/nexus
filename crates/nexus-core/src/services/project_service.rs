@@ -11,7 +11,9 @@ use crate::orchestrator::{
     AdapterConnectionTestResult, AdapterDetectionResult, AdapterOptions, SandboxValidationResult,
     adapter_for,
 };
+use crate::redact::collapse_home_path;
 use crate::storage::agent_store::AgentRegistry;
+use crate::storage::brain_store::{Brain, BrainError};
 use crate::storage::project_repo::detect_git_status;
 
 fn slugify_project_id(raw: &str) -> String {
@@ -34,6 +36,52 @@ fn valid_project_id(id: &str) -> bool {
         && id
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn sync_project_brain_note(
+    brain: &Brain,
+    rel: &str,
+    root_path: &str,
+    name: &str,
+    access: WorkspaceAccess,
+    description: &str,
+    create: bool,
+) -> Result<(), BrainError> {
+    let display_root = collapse_home_path(root_path);
+    match brain.read(rel) {
+        Ok(existing) => {
+            // Older generated notes used this exact field. Preserve user notes
+            // and other fields when shortening it on the next project save.
+            let updated = existing
+                .split_inclusive('\n')
+                .map(|line| {
+                    if line.starts_with("- Root: `") {
+                        collapse_home_path(line)
+                    } else {
+                        line.to_owned()
+                    }
+                })
+                .collect::<String>();
+            if updated != existing {
+                brain.write(rel, &updated)?;
+            }
+        }
+        Err(BrainError::NotFound(_)) if create => {
+            let notes = if description.is_empty() {
+                "Describe repository architecture, audit scope, and conventions here."
+            } else {
+                description
+            };
+            let starter = format!(
+                "# {name}\n\n- Root: `{display_root}`\n- Default Access: `{}`\n\n## Context & Notes\n\n{notes}\n",
+                access.as_str(),
+            );
+            brain.write(rel, &collapse_home_path(&starter))?;
+        }
+        Err(BrainError::NotFound(_)) => {}
+        Err(err) => return Err(err),
+    }
+    Ok(())
 }
 
 impl NexusRuntime {
@@ -97,23 +145,19 @@ impl NexusRuntime {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
 
-        if input.create_brain_doc.unwrap_or(false) {
+        if input.create_brain_doc.unwrap_or(false) || brain_doc.is_some() {
             let rel = brain_doc
                 .clone()
                 .unwrap_or_else(|| format!("projects/{id}.md"));
-            let full_brain = self.brain.resolve(&rel)?;
-            if !full_brain.exists() {
-                let starter = format!(
-                    "# {name}\n\n- Root: `{root_path}`\n- Default Access: `{}`\n\n## Context & Notes\n\n{}\n",
-                    default_access.as_str(),
-                    if description.is_empty() {
-                        "Describe repository architecture, audit scope, and conventions here."
-                    } else {
-                        &description
-                    }
-                );
-                self.brain.write(&rel, &starter)?;
-            }
+            sync_project_brain_note(
+                &self.brain,
+                &rel,
+                &root_path,
+                &name,
+                default_access,
+                &description,
+                input.create_brain_doc.unwrap_or(false),
+            )?;
             brain_doc = Some(rel);
         }
 
@@ -327,5 +371,58 @@ impl NexusRuntime {
             .run_sandbox_validation(workspace_path.as_deref(), access, &opts)
             .await
             .map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_note_shortens_new_and_legacy_root_fields() {
+        let tmp = tempfile::tempdir().unwrap();
+        let brain = Brain::new(tmp.path());
+        for root in [
+            "/Users/fixture-account/workspace/repo",
+            "/home/fixture-account/workspace/repo",
+            r"C:\Users\fixture-account\workspace\repo",
+        ] {
+            let rel = "projects/example.md";
+            sync_project_brain_note(
+                &brain,
+                rel,
+                root,
+                "Example",
+                WorkspaceAccess::ReadOnly,
+                "",
+                true,
+            )
+            .unwrap();
+            let generated = brain.read(rel).unwrap();
+            assert!(
+                generated.contains("- Root: `~/workspace/repo`"),
+                "{generated}"
+            );
+            assert!(!generated.contains("fixture-account"));
+
+            let legacy =
+                format!("# Example\n\n- Root: `{root}`\n\n## Context\nKeep these notes.\n");
+            brain.write(rel, &legacy).unwrap();
+            sync_project_brain_note(
+                &brain,
+                rel,
+                root,
+                "Example",
+                WorkspaceAccess::ReadOnly,
+                "",
+                false,
+            )
+            .unwrap();
+            assert_eq!(
+                brain.read(rel).unwrap(),
+                legacy.replace(root, "~/workspace/repo")
+            );
+            brain.delete(rel).unwrap();
+        }
     }
 }

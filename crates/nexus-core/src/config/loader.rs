@@ -158,6 +158,17 @@ impl NexusPaths {
         let name = if trimmed.is_empty() { "run" } else { trimmed };
         self.run_logs_dir().join(format!("{name}.log"))
     }
+    pub(crate) fn backups_dir(&self) -> PathBuf {
+        self.root.join("backups")
+    }
+    pub(crate) fn worktrees_dir(&self, orchestrator: &OrchestratorConfig) -> PathBuf {
+        self.root.join(
+            orchestrator
+                .worktree_root
+                .as_deref()
+                .unwrap_or(Path::new("worktrees")),
+        )
+    }
     pub fn database_file(&self) -> PathBuf {
         self.root.join("nexus.db")
     }

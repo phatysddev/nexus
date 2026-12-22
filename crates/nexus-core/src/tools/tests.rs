@@ -6,7 +6,10 @@ use tempfile::TempDir;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::config::{AuthStore, NexusConfig, NexusPaths, ProviderConfig, ToolPermission};
+use crate::config::{
+    AuthStore, GoogleOAuthTokens, McpServerConfig, McpServerMode, NexusConfig, NexusPaths,
+    ProviderConfig, ToolPermission,
+};
 use crate::domain::project::{Project, WorkspaceAccess};
 use crate::domain::task::{AcceptanceStatus, AssigneeType, TaskPriority, TaskRecord, TaskStatus};
 use crate::governance::limits::StopSignal;
@@ -115,7 +118,10 @@ async fn general_chat_with_zero_agents_and_zero_mcp_receives_deterministic_built
         .unwrap();
     }
     rt.brain
-        .write("personal/preferences.md", "# Preferences\nI prefer concise Rust answers.\n")
+        .write(
+            "personal/preferences.md",
+            "# Preferences\nI prefer concise Rust answers. See /Users/fixture-account/work and /home/fixture-account/notes.\n\n## Style\nConcise Rust examples.\n",
+        )
         .unwrap();
 
     // First response requests tasks_list + budget_status + brain_search.
@@ -129,7 +135,9 @@ async fn general_chat_with_zero_agents_and_zero_mcp_receives_deterministic_built
                     "tool_calls": [
                         { "id": "c1", "type": "function", "function": { "name": "builtin__tasks_list", "arguments": "{}" } },
                         { "id": "c2", "type": "function", "function": { "name": "builtin__budget_status", "arguments": "{}" } },
-                        { "id": "c3", "type": "function", "function": { "name": "builtin__brain_search", "arguments": "{\"query\":\"concise Rust\"}" } }
+                        { "id": "c3", "type": "function", "function": { "name": "builtin__brain_search", "arguments": "{\"query\":\"concise Rust\"}" } },
+                        { "id": "c4", "type": "function", "function": { "name": "builtin__brain_search", "arguments": "{\"query\":\"Rust answers\"}" } },
+                        { "id": "c5", "type": "function", "function": { "name": "builtin__brain_read", "arguments": "{\"path\":\"personal/preferences.md\"}" } }
                     ]
                 }
             }],
@@ -168,12 +176,32 @@ async fn general_chat_with_zero_agents_and_zero_mcp_receives_deterministic_built
         .unwrap();
 
     assert!(out.content.contains("1 todo task"));
-    assert_eq!(out.tool_calls.len(), 3);
+    assert_eq!(out.tool_calls.len(), 5);
     assert_eq!(out.tool_calls[0].tool_name, "tasks_list");
     assert_eq!(out.tool_calls[1].tool_name, "budget_status");
     assert_eq!(out.tool_calls[2].tool_name, "brain_search");
-    assert!(out.brain_sources.contains(&"personal/preferences.md".to_string()));
-    assert!(!out.brain_citations.is_empty());
+    assert_eq!(out.brain_sources, ["personal/preferences.md"]);
+    assert_eq!(out.brain_citations.len(), 2);
+    assert_ne!(
+        out.brain_citations[0].heading,
+        out.brain_citations[1].heading
+    );
+    assert!(
+        out.brain_citations
+            .iter()
+            .any(|hit| hit.snippet.contains("~/work") && hit.snippet.contains("~/notes"))
+    );
+    let thread = rt
+        .db
+        .lock()
+        .unwrap()
+        .get_chat_thread("conv-phase1")
+        .unwrap()
+        .unwrap();
+    let meta = &thread.messages.last().unwrap().metadata;
+    assert_eq!(meta["brainCitations"].as_array().unwrap().len(), 2);
+    assert_eq!(meta["brainSources"], json!(["personal/preferences.md"]));
+    assert!(!meta.to_string().contains("fixture-account"));
 
     // Verify tool schema order matches builtin_tool_specs() deterministically.
     let all_reqs = server.received_requests().await.unwrap();
@@ -200,6 +228,14 @@ async fn general_chat_with_zero_agents_and_zero_mcp_receives_deterministic_built
     let body1_str = String::from_utf8_lossy(&reqs[1].body);
     assert!(body1_str.contains("Ship Phase 1 built-in tools"));
     assert!(body1_str.contains("untrusted_data"));
+    assert!(body1_str.contains("~/work"));
+    assert!(body1_str.contains("~/notes"));
+    assert!(!body1_str.contains("fixture-account"));
+    let body1: Value = serde_json::from_slice(&reqs[1].body).unwrap();
+    assert_eq!(body0["tools"], body1["tools"]);
+    assert_eq!(body0["messages"][0], body1["messages"][0]);
+    assert_eq!(body0["messages"][0]["role"], "system");
+    assert!(!body0["messages"][0].to_string().contains("~/work"));
 }
 
 #[tokio::test]
@@ -238,6 +274,27 @@ async fn casual_general_chat_turn_does_not_blindly_attach_brain_files() {
     assert!(!req_body.contains("Irrelevant profile secret note"));
 }
 
+const BLOCKED_PROJECT_FILES: &[&str] = &[
+    ".env",
+    ".env.local",
+    ".env.example",
+    ".env.sample",
+    ".env.template",
+    ".EnV.PRODUCTION",
+    "auth.json",
+    "BrIdGe.JsOn",
+    "remote-token",
+    "server.pem",
+    "server.key",
+    "server.p12",
+    "server.pfx",
+    "id_rsa.backup",
+    "id_ed25519.pub",
+    ".npmrc",
+    ".pypirc",
+    "credentials.json",
+];
+
 #[tokio::test]
 async fn project_fs_enforces_containment_denylist_redaction_and_untrusted_boundary() {
     let proj_dir = TempDir::new().unwrap();
@@ -252,12 +309,17 @@ async fn project_fs_enforces_containment_denylist_redaction_and_untrusted_bounda
         "fn main() { let k = \"sk-proj-secretvalue1234567890\"; let g = \"AIzaSyDummyKey1234567890\"; }\n",
     )
     .unwrap();
-    std::fs::write(proj_root.join(".env"), "OPENAI_API_KEY=sk-dotenvsecret123456").unwrap();
-    std::fs::write(proj_root.join("auth.json"), "{\"openai\":\"sk-authjson123456\"}").unwrap();
-    std::fs::write(proj_root.join("server.pem"), "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----").unwrap();
+    for file in BLOCKED_PROJECT_FILES {
+        std::fs::write(proj_root.join(file), "SECRET_TOKEN=fixture-body\n").unwrap();
+    }
+    std::fs::create_dir(proj_root.join(".git")).unwrap();
+    std::fs::write(proj_root.join(".git/config"), "SECRET_TOKEN=fixture-body\n").unwrap();
 
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&outside_secret, proj_root.join("escape_link.txt")).unwrap();
+    {
+        std::os::unix::fs::symlink(&outside_secret, proj_root.join("escape_link.txt")).unwrap();
+        std::os::unix::fs::symlink(".env", proj_root.join("local_alias.txt")).unwrap();
+    }
 
     let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
     {
@@ -314,7 +376,11 @@ async fn project_fs_enforces_containment_denylist_redaction_and_untrusted_bounda
     .is_err());
 
     // Traversal and absolute paths rejected.
-    for bad in ["../outside.txt", "/etc/passwd", ".env", "auth.json", "server.pem"] {
+    for bad in BLOCKED_PROJECT_FILES.iter().copied().chain([
+        "../outside.txt",
+        "/etc/passwd",
+        ".git/config",
+    ]) {
         assert!(
             execute_builtin_tool(
                 &ctx,
@@ -327,17 +393,29 @@ async fn project_fs_enforces_containment_denylist_redaction_and_untrusted_bounda
         );
     }
 
-    // Symlink escape rejected.
     #[cfg(unix)]
-    assert!(
-        execute_builtin_tool(
+    for link in ["escape_link.txt", "local_alias.txt"] {
+        assert!(
+            execute_builtin_tool(
+                &ctx,
+                "project_read_file",
+                &json!({ "project_id": "proj-1", "path": link }),
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    for query in ["SECRET_TOKEN", ".env", "local_alias"] {
+        let blocked = execute_builtin_tool(
             &ctx,
-            "project_read_file",
-            &json!({ "project_id": "proj-1", "path": "escape_link.txt" }),
+            "project_search_files",
+            &json!({ "project_id": "proj-1", "query": query }),
         )
         .await
-        .is_err()
-    );
+        .unwrap();
+        assert_eq!(blocked.payload["matchCount"], 0, "{query}");
+    }
 
     // Search skips secret files and returns bounded untrusted wrapper.
     let search = execute_builtin_tool(
@@ -384,6 +462,27 @@ async fn git_status_diff_redacts_secrets_and_wraps_untrusted_boundary() {
         .unwrap();
     assert!(commit.status.success());
 
+    for file in BLOCKED_PROJECT_FILES {
+        std::fs::write(root.join(file), "discarded-value\n").unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("app.txt", root.join("tracked_alias.txt")).unwrap();
+
+    let add = std::process::Command::new("git")
+        .args(["add", "--force", "--", "."])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(add.status.success());
+    for file in BLOCKED_PROJECT_FILES {
+        std::fs::write(root.join(file), "PRIVATE_FIXTURE_BODY\n").unwrap();
+    }
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(root.join("tracked_alias.txt")).unwrap();
+        std::os::unix::fs::symlink(".env", root.join("tracked_alias.txt")).unwrap();
+    }
+
     // Modify file with a synthetic secret.
     std::fs::write(root.join("app.txt"), "api=sk-gitleaktest1234567890\n").unwrap();
 
@@ -426,6 +525,24 @@ async fn git_status_diff_redacts_secrets_and_wraps_untrusted_boundary() {
     assert!(output.contains("<retrieved_context trust=\"untrusted_data\" source=\"git_status_diff\">"));
     assert!(output.contains("[REDACTED]"));
     assert!(!output.contains("sk-gitleaktest1234567890"));
+    assert!(output.contains("[diff suppressed: sensitive file]"));
+    for file in BLOCKED_PROJECT_FILES {
+        assert!(!output.contains(file), "{output}");
+    }
+    assert!(!output.contains("PRIVATE_FIXTURE_BODY"));
+    assert!(!output.contains("tracked_alias.txt"));
+
+    let stat = execute_builtin_tool(
+        &ctx,
+        "git_status_diff",
+        &json!({ "project_id": "git-proj", "mode": "diff_stat" }),
+    )
+    .await
+    .unwrap();
+    let stat = stat.payload["output"].as_str().unwrap();
+    assert!(stat.contains("app.txt"));
+    assert!(stat.contains("[diff suppressed: sensitive file]"));
+    assert!(!stat.contains(".env"));
 }
 
 #[tokio::test]
@@ -898,4 +1015,133 @@ async fn multi_turn_tool_loop_works_across_gemini_anthropic_and_ollama() {
         .unwrap();
     assert_eq!(oll.content, "Ollama got the time.");
     assert_eq!(oll.tool_calls.len(), 1);
+}
+
+#[tokio::test]
+async fn runtime_status_separates_connector_modes_and_reports_private_storage_layout() {
+    let tmp = TempDir::new().unwrap();
+    let auth_paths = NexusPaths::from_root(tmp.path());
+    let paths = NexusPaths::from_root("/Users/fixture-account/.config/example");
+    let mut config = NexusConfig::default();
+    config.providers.insert(
+        "ollama".into(),
+        ProviderConfig {
+            enabled: Some(false),
+            ..Default::default()
+        },
+    );
+    config.backup.directory = Some("/home/fixture-account/archive".into());
+    config.mcp_servers = [
+        ("gmail", McpServerMode::LiveNative, true),
+        ("google-sheets", McpServerMode::Mock, true),
+        ("google-drive", McpServerMode::Mock, false),
+        ("local-tool", McpServerMode::Stdio, true),
+    ]
+    .into_iter()
+    .map(|(id, mode, enabled)| {
+        let server = McpServerConfig {
+            mode: Some(mode),
+            enabled,
+            ..Default::default()
+        };
+        (id.into(), server)
+    })
+    .collect();
+    let auth = AuthStore::default();
+    let config = crate::config::Config {
+        config,
+        paths: paths.clone(),
+        auth,
+    };
+    let db = Arc::new(Mutex::new(
+        Database::open(&auth_paths.database_file()).unwrap(),
+    ));
+    let router = Arc::new(Router::with_http_client(
+        test_http(),
+        config.config.clone(),
+        BTreeMap::new(),
+        db.clone(),
+    ));
+    let brain = Brain::new(auth_paths.brain_dir());
+    let auth_manager = crate::mcp::GoogleAuthManager::new(auth_paths.auth_file());
+    let mcp =
+        Arc::new(McpManager::from_config(&config.config).with_google_auth(Arc::new(auth_manager)));
+    let ctx = BuiltinToolContext {
+        db: &db,
+        brain: &brain,
+        router: &router,
+        mcp: &mcp,
+        paths: &paths,
+        config: &config,
+        local_only: true,
+        temporary: true,
+    };
+    let result = execute_builtin_tool(&ctx, "runtime_status", &json!({}))
+        .await
+        .unwrap();
+    let servers = &result.payload["mcpServers"];
+    assert_eq!(servers["configured_total"], 4);
+    assert_eq!(servers["enabled_count"], 3);
+    assert_eq!(servers["live_native_connected"], 0);
+    assert_eq!(servers["live_native_unauthenticated"], 1);
+    assert_eq!(servers["stdio_count"], 1);
+    assert_eq!(servers["mock_count"], 1);
+    assert_eq!(servers["disabled_count"], 1);
+    assert!(
+        servers["mock_note"]
+            .as_str()
+            .unwrap()
+            .contains("synthetic offline data")
+    );
+    assert!(result.summary.contains("MCP: 0 live / 1 mock / 1 stdio"));
+    let layout = &result.payload["storage_layout"];
+    for (field, suffix) in [
+        ("config_root", ""),
+        ("config_file", "/config.jsonc"),
+        ("database", "/nexus.db"),
+        ("agents_dir", "/agents"),
+        ("brain_dir", "/brain"),
+        ("artifacts_dir", "/artifacts"),
+        ("logs_dir", "/logs"),
+        ("worktrees_dir", "/worktrees"),
+        ("credential_store", "/auth.json"),
+    ] {
+        assert_eq!(layout[field], format!("~/.config/example{suffix}"));
+    }
+    assert_eq!(layout["backups_dir"], "~/archive");
+    assert_eq!(result.payload["is_temporary_chat"], true);
+    assert!(!result.payload.to_string().contains("fixture-account"));
+
+    AuthStore {
+        google_oauth: Some(GoogleOAuthTokens {
+            access_token: "opaque-fixture-value".into(),
+            expires_at: now_unix() + 600,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+    .save(&auth_paths.auth_file())
+    .unwrap();
+    let connected = execute_builtin_tool(
+        &BuiltinToolContext {
+            temporary: false,
+            ..ctx
+        },
+        "runtime_status",
+        &json!({}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(connected.payload["mcpServers"]["live_native_connected"], 1);
+    assert_eq!(
+        connected.payload["mcpServers"]["live_native_unauthenticated"],
+        0
+    );
+    assert_eq!(connected.payload["is_temporary_chat"], false);
+    assert!(
+        !connected
+            .payload
+            .to_string()
+            .contains("opaque-fixture-value")
+    );
 }

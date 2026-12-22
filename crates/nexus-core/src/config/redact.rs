@@ -11,12 +11,66 @@ use regex::Regex;
 /// Replacement text used for any detected secret.
 pub const REDACTED: &str = "[REDACTED]";
 
+// Match home paths in prose as well as standalone paths, including Windows
+// verbatim paths returned by canonicalize(). Keep any surrounding punctuation.
+static HOME_PATH_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)(^|[^\p{L}\p{N}/\\:._~-])(?:/(?:Users|home)/[^/\\\r\n`"'<>]+/|(?:\\\\\?\\)?[a-z]:[/\\]Users[/\\][^/\\\r\n`"'<>]+[/\\]([^\s`"'<>]*))"#,
+    )
+    .ok()
+});
+
+pub(crate) fn collapse_home_path(raw: &str) -> String {
+    if let Some(pattern) = HOME_PATH_PATTERN.as_ref()
+        && pattern.is_match(raw)
+    {
+        return pattern
+            .replace_all(raw, |parts: &regex::Captures<'_>| {
+                let tail = parts.get(2).map_or("", |m| m.as_str());
+                format!("{}~/{}", &parts[1], tail.replace('\\', "/"))
+            })
+            .into_owned();
+    }
+
+    // Also handle nonstandard local home roots for standalone paths.
+    if (raw.starts_with('/') || cfg!(windows))
+        && !raw.contains(['\r', '\n'])
+        && let Some(dirs) = directories::BaseDirs::new()
+        && let Ok(rest) = std::path::Path::new(raw).strip_prefix(dirs.home_dir())
+    {
+        return if rest.as_os_str().is_empty() {
+            "~".into()
+        } else {
+            format!("~/{}", rest.to_string_lossy().replace('\\', "/"))
+        };
+    }
+
+    raw.to_owned()
+}
+
+pub(crate) fn sanitize_brain_text(raw: &str) -> String {
+    redact(&collapse_home_path(raw)).into_owned()
+}
+
 static PEM_PRIVATE_KEY_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
         r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?)-----END [A-Z0-9 ]*PRIVATE KEY-----",
     )
     .ok()
 });
+
+/// Redacts full multiline blocks before callers select or number individual lines.
+pub(crate) fn redact_preserving_lines(raw: &str) -> String {
+    let pem_safe = PEM_PRIVATE_KEY_PATTERN
+        .as_ref()
+        .map_or(Cow::Borrowed(raw), |pattern| {
+            pattern.replace_all(raw, |matches: &regex::Captures<'_>| {
+                let newlines = matches[0].bytes().filter(|&byte| byte == b'\n').count();
+                format!("{REDACTED}{}", "\n".repeat(newlines))
+            })
+        });
+    redact(&pem_safe).into_owned()
+}
 
 static CONNECTION_STRING_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r#"([A-Za-z][A-Za-z0-9+.\-]{1,20}://[^/\s:@"'<>\\]{1,128}:)([^/\s@"'<>\\]{1,256})(@)"#)

@@ -5,6 +5,7 @@
 //! directory are rejected.
 
 use super::safe_fs;
+use crate::redact::sanitize_brain_text;
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
@@ -210,7 +211,7 @@ impl Brain {
                 Ok(body) => {
                     out.push_str(&format!(
                         "<brain path=\"{rel}\">\n{}\n</brain>\n",
-                        body.trim()
+                        sanitize_brain_text(body.trim())
                     ));
                 }
                 Err(BrainError::NotFound(_)) => {

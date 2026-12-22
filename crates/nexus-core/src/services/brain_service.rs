@@ -8,7 +8,7 @@ use crate::config::{EmbeddingProvider, MemoryConfig, update_memory_config_in_fil
 use crate::domain::brain::{
     BrainCitation, BrainIndexStatus, BrainIndexSyncReport, BrainScope, BrainSearchHit,
 };
-use crate::redact::redact;
+use crate::redact::{redact, sanitize_brain_text};
 use crate::scheduler::RuntimeEvent;
 use crate::storage::brain_index::{
     brain_root_has_markdown, get_brain_index_status, has_brain_index_entries, reindex_all_brain,
@@ -297,7 +297,8 @@ impl NexusRuntime {
                 continue;
             }
             if let Ok(body) = self.brain.read(doc) {
-                let trimmed = body.trim();
+                let safe_body = sanitize_brain_text(&body);
+                let trimmed = safe_body.trim();
                 if trimmed.is_empty() {
                     continue;
                 }
@@ -313,10 +314,7 @@ impl NexusRuntime {
         }
 
         pinned_sections.extend(dynamic_sections);
-        (
-            pinned_sections.join("\n"),
-            sources.into_iter().collect(),
-            citations,
-        )
+        let (sources, citations) = super::chat_service::merge_brain_references(sources, citations);
+        (pinned_sections.join("\n"), sources, citations)
     }
 }

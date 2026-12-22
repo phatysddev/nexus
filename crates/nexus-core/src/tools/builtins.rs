@@ -1,6 +1,7 @@
 //! Phase 1 safe built-in core tools for General Chat and Native Agents.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,14 +10,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::process::Command;
 
-use crate::config::{Config, NexusPaths, ToolPermission};
+use crate::config::{Config, McpServerMode, NexusPaths, ToolPermission};
 use crate::domain::brain::{BrainCitation, BrainScope};
 use crate::domain::prompt_boundary::wrap_untrusted_context;
 use crate::domain::task::{AcceptanceStatus, AssigneeType, TaskPriority, TaskRecord, TaskStatus};
 use crate::mcp::McpManager;
 use crate::providers::ollama::list_ollama_models;
 use crate::providers::router::Router;
-use crate::redact::redact;
+use crate::redact::{collapse_home_path, redact, sanitize_brain_text};
 use crate::storage::agent_store::AgentRegistry;
 use crate::storage::approval_repo::{list_approvals, pending_approval_count};
 use crate::storage::brain_index::{
@@ -26,7 +27,10 @@ use crate::storage::brain_index::{
 use crate::storage::brain_store::Brain;
 use crate::storage::sqlite::{Database, now_unix};
 
-use super::project_fs::{read_project_file_bounded, resolve_project_root, search_project_files};
+use super::project_fs::{
+    check_project_path, read_project_file_bounded, resolve_project_root, search_project_files,
+    validate_relative_path,
+};
 
 pub const BUILTIN_SERVER_ID: &str = "builtin";
 pub const BUILTIN_FN_PREFIX: &str = "builtin__";
@@ -322,27 +326,6 @@ pub fn effective_builtin_permission(
         .unwrap_or(spec.default_permission)
 }
 
-/// Shortens the user's home directory prefix to `~` for safe display.
-fn collapse_home_path(raw: &str) -> String {
-    #[cfg(unix)]
-    let home = std::env::var("HOME").ok();
-    #[cfg(windows)]
-    let home = std::env::var("USERPROFILE").ok();
-    #[cfg(not(any(unix, windows)))]
-    let home: Option<String> = None;
-
-    if let Some(h) = home.filter(|h| !h.is_empty())
-        && let Some(rest) = raw.strip_prefix(&h)
-    {
-        return if rest.is_empty() {
-            "~".to_string()
-        } else {
-            format!("~{rest}")
-        };
-    }
-    raw.to_string()
-}
-
 fn truncate_chars(s: &str, max_chars: usize) -> (String, bool) {
     let mut chars = s.chars();
     let out: String = chars.by_ref().take(max_chars).collect();
@@ -465,8 +448,7 @@ async fn exec_brain_search(
     let mut items = Vec::with_capacity(hits.len());
     for item in hits {
         source_set.insert(item.hit.file_path.clone());
-        let (snippet_raw, _) = truncate_chars(item.content.trim(), 600);
-        let snippet = redact(&snippet_raw).into_owned();
+        let (snippet, _) = truncate_chars(item.content.trim(), 600);
         items.push(json!({
             "path": redact(&item.hit.file_path),
             "heading": redact(&item.hit.heading),
@@ -488,7 +470,7 @@ async fn exec_brain_search(
     );
     Ok(BuiltinToolOutput {
         payload: json!({
-            "query": redact(query),
+            "query": sanitize_brain_text(query),
             "count": count,
             "localOnly": ctx.local_only,
             "matches": wrapped_matches,
@@ -507,21 +489,22 @@ fn exec_brain_read(ctx: &BuiltinToolContext<'_>, args: &Value) -> Result<Builtin
         .brain
         .read(rel)
         .map_err(|e| redact(&e.to_string()).into_owned())?;
-    let redacted = redact(&raw);
-    let (bounded, truncated) = truncate_chars(redacted.as_ref(), MAX_BRAIN_READ_CHARS);
+    let redacted = sanitize_brain_text(&raw);
+    let path = sanitize_brain_text(rel);
+    let (bounded, truncated) = truncate_chars(&redacted, MAX_BRAIN_READ_CHARS);
     Ok(BuiltinToolOutput {
         payload: json!({
-            "path": redact(rel),
+            "path": path,
             "truncated": truncated,
             "content": wrap_untrusted_context("brain_read", &bounded),
         }),
         source_count: Some(1),
         summary: if truncated {
-            format!("Read {rel} (truncated)")
+            format!("Read {path} (truncated)")
         } else {
-            format!("Read {rel}")
+            format!("Read {path}")
         },
-        brain_sources: vec![rel.to_string()],
+        brain_sources: vec![path],
         brain_citations: Vec::new(),
         created_task: None,
     })
@@ -710,8 +693,29 @@ async fn exec_runtime_status(ctx: &BuiltinToolContext<'_>) -> Result<BuiltinTool
     };
 
     let servers = ctx.mcp.list_servers();
-    let mcp_connected = servers.iter().filter(|s| s.status == "connected").count();
-    let mcp_mock = servers.iter().filter(|s| s.synthetic).count();
+    let mut mcp_live = 0;
+    let mut mcp_unauthenticated = 0;
+    let mut mcp_mock = 0;
+    let mut mcp_stdio = 0;
+    let mut mcp_disabled = 0;
+    for server in &servers {
+        if !server.enabled {
+            mcp_disabled += 1;
+            continue;
+        }
+        match server.mode {
+            McpServerMode::LiveNative if server.status == "connected" => mcp_live += 1,
+            McpServerMode::LiveNative => mcp_unauthenticated += 1,
+            McpServerMode::Mock => mcp_mock += 1,
+            McpServerMode::Stdio => mcp_stdio += 1,
+        }
+    }
+
+    let safe_path =
+        |path: &std::path::Path| sanitize_brain_text(&path.to_string_lossy()).replace('\\', "/");
+    let backups_dir =
+        crate::storage::backup::resolve_backups_dir(ctx.paths, &ctx.config.config.backup);
+    let worktrees_dir = ctx.paths.worktrees_dir(&ctx.config.config.orchestrator);
 
     let agent_count = AgentRegistry::load_dir(&ctx.paths.agents_dir())
         .map(|(reg, _)| reg.list().count())
@@ -732,15 +736,42 @@ async fn exec_runtime_status(ctx: &BuiltinToolContext<'_>) -> Result<BuiltinTool
                 "modelsCount": ollama_models_count,
             },
             "mcpServers": {
-                "total": servers.len(),
-                "connected": mcp_connected,
-                "mock": mcp_mock,
+                "configured_total": servers.len(),
+                "enabled_count": servers.len() - mcp_disabled,
+                "live_native_connected": mcp_live,
+                "live_native_unauthenticated": mcp_unauthenticated,
+                "stdio_count": mcp_stdio,
+                "mock_count": mcp_mock,
+                "disabled_count": mcp_disabled,
+                "mock_note": (mcp_mock > 0).then_some(
+                    "Mock connectors return synthetic offline data and are not connected to live accounts."
+                ),
+            },
+            "storage_layout": {
+                "config_root": safe_path(ctx.paths.root()),
+                "config_file": safe_path(&ctx.paths.config_file()),
+                "database": safe_path(&ctx.paths.database_file()),
+                "database_contents": "chat_threads, chat_messages, api_usage, approvals, tasks, audit_log, and derived indexes",
+                "agents_dir": safe_path(&ctx.paths.agents_dir()),
+                "brain_dir": safe_path(&ctx.paths.brain_dir()),
+                "artifacts_dir": safe_path(&ctx.paths.artifacts_dir()),
+                "logs_dir": safe_path(&ctx.paths.logs_dir()),
+                "backups_dir": safe_path(&backups_dir),
+                "worktrees_dir": safe_path(&worktrees_dir),
+                "credential_store": safe_path(&ctx.paths.auth_file()),
+                "credential_store_access": "Credentials are masked in settings and unreadable by chat tools.",
+            },
+            "is_temporary_chat": ctx.temporary,
+            "chat_history": if ctx.temporary {
+                "Temporary Chat is held in memory only. This chat history is not written to the database."
+            } else {
+                "This chat history persists in chat_threads and chat_messages in the database."
             },
             "installedAgents": agent_count,
             "pendingApprovals": pending_approvals,
         }),
         summary: format!(
-            "Ollama: {}, MCP: {mcp_connected}, Agents: {agent_count}, Approvals: {pending_approvals}",
+            "Ollama: {}, MCP: {mcp_live} live / {mcp_mock} mock / {mcp_stdio} stdio ({mcp_unauthenticated} unauthenticated, {mcp_disabled} disabled), Agents: {agent_count}, Approvals: {pending_approvals}",
             if ollama_available { "ok" } else { "offline" }
         ),
         ..Default::default()
@@ -844,6 +875,7 @@ fn exec_project_read_file(
     };
     let payload = read_project_file_bounded(&canonical_root, project_id, rel, start_line, end_line)?;
     let truncated = payload["truncated"].as_bool().unwrap_or(false);
+    let rel = redact(rel);
     Ok(BuiltinToolOutput {
         payload,
         source_count: Some(1),
@@ -891,40 +923,22 @@ async fn exec_git_status_diff(
         resolve_project_root(&db, project_id)?
     };
 
-    let git_args: &[&str] = match mode {
-        "status" => &["status", "--short", "--branch"],
-        "diff_stat" => &["diff", "--stat", "--no-color"],
-        "diff" => &["diff", "--no-color"],
-        other => {
-            return Err(format!(
-                "invalid git mode `{other}` (expected `status`, `diff_stat`, or `diff`)"
-            ));
+    let stdout = tokio::time::timeout(GIT_TIMEOUT, async {
+        match mode {
+            "status" => {
+                run_project_git(
+                    &canonical_root,
+                    &["status", "--short", "--branch", "--", "."],
+                )
+                .await
+            }
+            "diff" | "diff_stat" => safe_project_diff(&canonical_root, mode).await,
+            _ => Err("invalid git mode (expected status, diff_stat, or diff)".into()),
         }
-    };
-
-    let output = tokio::time::timeout(
-        GIT_TIMEOUT,
-        Command::new("git")
-            .args(git_args)
-            .current_dir(&canonical_root)
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .kill_on_drop(true)
-            .output(),
-    )
+    })
     .await
-    .map_err(|_| "git command timed out after 5s".to_string())?
-    .map_err(|e| format!("failed to run git: {}", redact(&e.to_string())))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "git {} failed: {}",
-            mode,
-            redact(stderr.trim()).chars().take(300).collect::<String>()
-        ));
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    .map_err(|_| "git command timed out after 5s".to_string())??;
+    let stdout = String::from_utf8_lossy(&stdout);
     let redacted = redact(&stdout);
     let (bounded, truncated) = truncate_utf8_bytes(redacted.as_ref(), MAX_GIT_OUTPUT_BYTES);
     Ok(BuiltinToolOutput {
@@ -941,4 +955,81 @@ async fn exec_git_status_diff(
         },
         ..Default::default()
     })
+}
+
+async fn run_project_git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let output = Command::new("git")
+        .args(["--literal-pathspecs", "-c", "core.fsmonitor=false"])
+        .args(args)
+        .current_dir(root)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|e| format!("failed to run git: {}", redact(&e.to_string())))?;
+    if !output.status.success() {
+        // Git diagnostics can include the contents or path of a rejected file.
+        return Err(format!("git command failed ({})", output.status));
+    }
+    Ok(output.stdout)
+}
+
+async fn safe_project_diff(root: &Path, mode: &str) -> Result<Vec<u8>, String> {
+    let options = [
+        "diff",
+        "--relative",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--ignore-submodules=all",
+    ];
+    let mut list_args = options.to_vec();
+    list_args.extend(["--raw", "-z", "--"]);
+    let list = run_project_git(root, &list_args).await?;
+    let list = list.strip_suffix(&[0]).unwrap_or(&list);
+    let mut fields = list
+        .split(|&byte| byte == 0)
+        .filter(|field| !field.is_empty());
+    let mut diff_args = options.to_vec();
+    diff_args.push(if mode == "diff_stat" {
+        "--stat"
+    } else {
+        "--patch"
+    });
+    diff_args.extend(["--diff-filter=AMD", "--"]);
+    let base_arg_count = diff_args.len();
+    let mut suppressed = false;
+
+    // Enumerate metadata only. Git receives a literal allowlist after both
+    // old/new modes and the live path pass the regular-file policy.
+    while let Some(header) = fields.next() {
+        let Some(name) = fields.next() else {
+            return Err("git returned malformed diff metadata".into());
+        };
+        let modes_ok = std::str::from_utf8(header).is_ok_and(|header| {
+            let mut fields = header.trim_start_matches(':').split_ascii_whitespace();
+            matches!(fields.next(), Some("000000" | "100644" | "100755"))
+                && matches!(fields.next(), Some("000000" | "100644" | "100755"))
+        });
+        if modes_ok
+            && let Ok(name) = std::str::from_utf8(name)
+            && let Ok(rel) = validate_relative_path(name)
+            && name == name.trim()
+            && check_project_path(root, &rel).is_ok_and(|meta| meta.is_none_or(|m| m.is_file()))
+        {
+            diff_args.push(name);
+        } else {
+            suppressed = true;
+        }
+    }
+
+    let mut output = Vec::new();
+    if suppressed {
+        output.extend_from_slice(b"[diff suppressed: sensitive file]\n");
+    }
+    if diff_args.len() > base_arg_count {
+        output.extend(run_project_git(root, &diff_args).await?);
+    }
+    Ok(output)
 }

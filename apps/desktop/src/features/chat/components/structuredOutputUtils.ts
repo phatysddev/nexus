@@ -1,6 +1,7 @@
 import { redactSecrets } from "../../../lib/redact";
 import type { BrainCitation, SourceCitation, ToolCallTrace } from "../../../types";
 import type { CitationDetailItem, SummaryMetric, UiMessage } from "../chat";
+import { groupBrainReferences } from "../brainReferences";
 import { collapseHomePaths } from "./tableUtils";
 
 export type CitationIconKind = "mail" | "book-open" | "table" | "folder" | "calendar" | "file-text";
@@ -147,15 +148,7 @@ function addDetailItem(group: MutableGroup, raw: CitationDetailItem) {
 }
 
 function mergeBrainSources(map: Map<string, MutableGroup>, citations: BrainCitation[], sources: string[]) {
-  const byFile = new Map<string, BrainCitation[]>();
-  for (const hit of citations) {
-    const file = hit.filePath?.trim();
-    if (file) byFile.set(file, [...(byFile.get(file) ?? []), hit]);
-  }
-  for (const source of sources) {
-    const file = source?.trim();
-    if (file && !byFile.has(file)) byFile.set(file, []);
-  }
+  const byFile = groupBrainReferences(citations, sources);
   if (byFile.size === 0) return;
 
   const group = ensureGroup(map, classifyById("brain"));
@@ -164,7 +157,7 @@ function mergeBrainSources(map: Map<string, MutableGroup>, citations: BrainCitat
     const full = redactSecrets(filePath);
     const collapsed = collapseHomePaths(full);
     const basename = collapsed.split(/[/\\]/).pop() || collapsed;
-    const headings = [...new Set(hits.map((h) => sanitizeDisplayText(h.heading)).filter(Boolean))];
+    const headings = [...new Set([...hits.values()].map((h) => sanitizeDisplayText(h.heading)).filter(Boolean))];
     const meta = headings.length > 0
       ? headings.length > 2 ? `${headings.slice(0, 2).join(" · ")} · +${headings.length - 2} more` : headings.join(" · ")
       : collapsed !== basename ? collapsed : undefined;
@@ -172,7 +165,7 @@ function mergeBrainSources(map: Map<string, MutableGroup>, citations: BrainCitat
       id: `brain:${group.itemMap.size}`,
       title: basename,
       meta,
-      count: Math.max(hits.length, 1),
+      count: Math.max(hits.size, 1),
       isFile: true,
       hoverTitle: full,
       path: full,

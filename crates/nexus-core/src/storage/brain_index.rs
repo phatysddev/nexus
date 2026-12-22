@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
 
 use rusqlite::{OptionalExtension, params};
@@ -18,15 +18,65 @@ use crate::domain::brain::{
     BrainIndexStatus, BrainIndexSyncReport, BrainMatchMode, BrainScope, BrainSearchHit,
 };
 use crate::providers::Router;
-use crate::redact::redact;
+use crate::redact::{redact, sanitize_brain_text};
 use crate::storage::brain_store::Brain;
 use crate::storage::sqlite::{Database, DbError, now_unix};
 
 const RRF_K: f32 = 60.0;
 const MIN_VECTOR_COSINE_SIM: f32 = 0.42;
 
-fn is_trivial_short_query(trimmed: &str) -> bool {
-    !trimmed.contains(char::is_whitespace) && trimmed.chars().count() <= 4
+static SEARCH_TOKEN: LazyLock<Option<regex::Regex>> = LazyLock::new(|| {
+    regex::Regex::new(r"[\p{L}\p{N}_][\p{L}\p{M}\p{N}_]*(?:-+[\p{L}\p{N}_][\p{L}\p{M}\p{N}_]*)*")
+        .ok()
+});
+
+// Count letters and digits without combining marks so short queries in
+// scripts such as Thai get the same early lexical check.
+static SHORT_WORD: LazyLock<Option<regex::Regex>> =
+    LazyLock::new(|| regex::Regex::new(r"^(?:[\p{L}\p{N}]\p{M}*){1,4}$").ok());
+
+fn search_tokens(text: &str) -> impl Iterator<Item = &str> {
+    SEARCH_TOKEN.iter().flat_map(move |pattern| {
+        pattern
+            .find_iter(text)
+            .map(|m| m.as_str())
+            .filter(|token| token.chars().any(char::is_alphanumeric))
+    })
+}
+
+fn is_identifier(token: &str) -> bool {
+    token.contains(['-', '_']) || token.chars().any(|c| c.is_ascii_digit())
+}
+
+fn keyword_quality(query: &BTreeMap<String, bool>, row: &ChunkRow, bm25: f32) -> Option<f32> {
+    if !bm25.is_finite() || bm25 >= 0.0 {
+        return None;
+    }
+    let heading = row.heading.to_lowercase();
+    let body = row.content.to_lowercase();
+    let tokens: HashSet<_> = search_tokens(&heading)
+        .chain(search_tokens(&body))
+        .collect();
+    let matched = query
+        .keys()
+        .filter(|token| tokens.contains(token.as_str()))
+        .count();
+    let coverage = matched as f32 / query.len() as f32;
+    if query
+        .iter()
+        .any(|(token, exact)| *exact && !tokens.contains(token.as_str()))
+        || coverage < 0.5
+    {
+        return None;
+    }
+    let strength = -bm25 / query.len() as f32;
+    // FTS5 floors IDF near zero for common terms and in small indexes.
+    // Multiple meaningful terms can establish coverage there, but a lone
+    // partial term must also carry useful BM25 evidence.
+    if matched == 1 && query.len() > 1 && strength < 0.1 {
+        return None;
+    }
+    Some(coverage * (0.43 + 0.57 * strength / (1.0 + strength)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,6 +339,28 @@ pub fn build_fts5_query(raw: &str) -> Option<String> {
     Some(quoted.join(" OR "))
 }
 
+/// Converts a user search query into safe SQLite FTS5 terms. Identifier
+/// phrases are required and are checked literally against the candidate text.
+fn brain_fts_query(tokens: &BTreeMap<String, bool>) -> Option<String> {
+    let mut required = Vec::new();
+    let mut optional = Vec::new();
+    for (token, exact) in tokens {
+        let phrase = format!("\"{token}\"");
+        if *exact {
+            required.push(phrase);
+        } else {
+            optional.push(phrase);
+        }
+    }
+    if !required.is_empty() {
+        Some(required.join(" AND "))
+    } else if !optional.is_empty() {
+        Some(optional.join(" OR "))
+    } else {
+        None
+    }
+}
+
 fn make_snippet(content: &str, query: &str, max_chars: usize) -> String {
     let compact = content.split_whitespace().collect::<Vec<_>>().join(" ");
     let total = compact.chars().count();
@@ -297,8 +369,7 @@ fn make_snippet(content: &str, query: &str, max_chars: usize) -> String {
     }
 
     let lower = compact.to_lowercase();
-    let first_match_byte = query
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
+    let first_match_byte = search_tokens(query)
         .filter(|tok| tok.chars().count() >= 2)
         .filter_map(|tok| lower.find(&tok.to_lowercase()))
         .min();
@@ -462,7 +533,7 @@ fn collect_disk_brain_files(brain: &Brain) -> Result<Vec<DiskBrainFile>, NexusEr
     let docs = brain.list()?;
     let mut out = Vec::with_capacity(docs.len());
     for doc in docs {
-        let content = brain.read(&doc.path)?;
+        let content = sanitize_brain_text(&brain.read(&doc.path)?);
         let full = brain.resolve(&doc.path)?;
         let mtime = super::safe_fs::open(brain.root(), &full)?
             .metadata()
@@ -1003,8 +1074,31 @@ pub async fn search_brain_with_contents(
         return Ok(Vec::new());
     }
 
+    let mut query_tokens: BTreeMap<_, _> = search_tokens(trimmed)
+        .map(|token| (token.to_lowercase(), is_identifier(token)))
+        .collect();
+    // In natural-language questions, short glue words should not dilute
+    // coverage of the longer terms. Keep them in short queries such as
+    // "C compiler", and always keep literal identifiers.
+    if query_tokens
+        .keys()
+        .filter(|word| word.chars().count() >= 4)
+        .take(2)
+        .count()
+        == 2
+    {
+        query_tokens.retain(|word, exact| *exact || word.chars().count() >= 4);
+    }
+    let Some(fts_query) = brain_fts_query(&query_tokens) else {
+        return Ok(Vec::new());
+    };
+    let exact_query = query_tokens.values().any(|&exact| exact);
+    let short_query = query_tokens.len() == 1
+        && query_tokens
+            .first_key_value()
+            .is_some_and(|(word, _)| SHORT_WORD.as_ref().is_some_and(|re| re.is_match(word)));
     let top_k = top_k_override.unwrap_or(config.memory.top_k).max(1);
-    let candidate_limit = (top_k * 6).max(30);
+    let candidate_limit = top_k.saturating_mul(6).clamp(30, i64::MAX as usize);
     let scope_filter: Option<HashSet<BrainScope>> = scopes
         .filter(|s| !s.is_empty())
         .map(|s| s.iter().copied().collect());
@@ -1018,32 +1112,41 @@ pub async fn search_brain_with_contents(
         (has_vec && dim.is_some(), dim, model)
     };
 
-    // Run local FTS5 first (< 1ms) so ultra-short queries without keyword hits can
-    // skip a blocking cloud embedding HTTP roundtrip unless already cached.
-    let fts_query = build_fts5_query(trimmed);
-    let fts_hits: Vec<(i64, f32)> = (|| -> Result<Vec<(i64, f32)>, DbError> {
-        let Some(ref fq) = fts_query else {
-            return Ok(Vec::new());
-        };
+    let in_scope = |row: &ChunkRow| scope_filter.as_ref().is_none_or(|s| s.contains(&row.scope));
+
+    // Check lexical evidence first so short queries without a match can
+    // avoid an embedding request.
+    let (mut fts_hits, mut rows_by_id) = (|| -> Result<_, DbError> {
         let guard = db.lock().unwrap_or_else(|e| e.into_inner());
         let conn = guard.conn();
-        let mut hits = Vec::new();
         let mut stmt = conn.prepare(
             "SELECT rowid, bm25(brain_chunks_fts) AS rank
              FROM brain_chunks_fts
              WHERE brain_chunks_fts MATCH ?1
-             ORDER BY rank ASC
+             ORDER BY rank ASC, rowid ASC
              LIMIT ?2",
         )?;
-        if let Ok(rows) = stmt.query_map(params![fq, candidate_limit as i64], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)? as f32))
-        }) {
-            for pair in rows.flatten() {
-                hits.push(pair);
-            }
-        }
-        Ok(hits)
+        let candidates = stmt
+            .query_map(params![fts_query, candidate_limit as i64], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, f32>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(DbError::from)?;
+        let ids: Vec<_> = candidates.iter().map(|(id, _)| *id).collect();
+        let rows = fetch_chunk_rows(conn, &ids)?;
+        let hits: Vec<_> = candidates
+            .into_iter()
+            .filter_map(|(id, bm25)| {
+                let row = rows.get(&id).filter(|row| in_scope(row))?;
+                let score = keyword_quality(&query_tokens, row, bm25)?;
+                (score >= config.memory.min_score).then_some((id, score))
+            })
+            .collect();
+        Ok((hits, rows))
     })()?;
+    if exact_query && fts_hits.is_empty() {
+        return Ok(Vec::new());
+    }
 
     let semantic_allowed = config.memory.semantic_search_enabled
         && config.memory.embedding_provider != EmbeddingProvider::Disabled
@@ -1057,7 +1160,7 @@ pub async fn search_brain_with_contents(
         None
     };
 
-    let skip_remote_embed = fts_hits.is_empty() && is_trivial_short_query(trimmed);
+    let skip_remote_embed = fts_hits.is_empty() && short_query;
     let query_embedding = if let Some(vec) = cached_query_vec {
         Some(vec)
     } else if !skip_remote_embed && semantic_allowed {
@@ -1087,173 +1190,90 @@ pub async fn search_brain_with_contents(
         None
     };
 
-    let (vec_hits, rows_by_id) = (|| -> Result<_, DbError> {
-        let guard = db.lock().unwrap_or_else(|e| e.into_inner());
-        let conn = guard.conn();
-
-        let mut vec_hits: Vec<(i64, f32)> = Vec::new();
-        if let Some(ref qvec) = query_embedding {
-            let blob = embedding_to_le_bytes(qvec);
+    let mut vec_hits = Vec::new();
+    if let Some(qvec) = query_embedding {
+        let min_cosine = config.memory.min_score.max(if skip_remote_embed {
+            0.75
+        } else {
+            MIN_VECTOR_COSINE_SIM
+        });
+        (|| -> Result<(), DbError> {
+            let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+            let conn = guard.conn();
+            let blob = embedding_to_le_bytes(&qvec);
             let mut stmt = conn.prepare(
                 "SELECT chunk_id, distance
                  FROM brain_chunks_vec
                  WHERE embedding MATCH ?1 AND k = ?2",
             )?;
             let rows = stmt.query_map(params![blob, candidate_limit as i64], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)? as f32))
+                Ok((r.get::<_, i64>(0)?, r.get::<_, f32>(1)?))
             })?;
-            for r in rows {
-                let (id, dist) = r?;
-                if dist.is_finite() && (1.0 - dist) >= MIN_VECTOR_COSINE_SIM {
-                    vec_hits.push((id, dist));
+            let exact_ids: HashSet<_> = fts_hits.iter().map(|(id, _)| *id).collect();
+            for row in rows {
+                let (id, distance) = row?;
+                let cosine = 1.0 - distance;
+                if cosine.is_finite()
+                    && cosine >= min_cosine
+                    && (!exact_query || exact_ids.contains(&id))
+                {
+                    vec_hits.push((id, cosine.min(1.0)));
                 }
             }
-        }
-
-        let mut all_ids: Vec<i64> = Vec::with_capacity(vec_hits.len() + fts_hits.len());
-        let mut seen = HashSet::new();
-        for &(id, _) in &vec_hits {
-            if seen.insert(id) {
-                all_ids.push(id);
-            }
-        }
-        for &(id, _) in &fts_hits {
-            if seen.insert(id) {
-                all_ids.push(id);
-            }
-        }
-
-        let rows_by_id = fetch_chunk_rows(conn, &all_ids)?;
-        Ok((vec_hits, rows_by_id))
-    })()?;
-
-    // Filter candidates by scope BEFORE computing RRF ranks so scopes get fair ranking.
-    let filtered_vec: Vec<(i64, f32)> = vec_hits
-        .into_iter()
-        .filter(|(id, _)| {
-            let Some(row) = rows_by_id.get(id) else {
-                return false;
-            };
-            scope_filter
-                .as_ref()
-                .map(|s| s.contains(&row.scope))
-                .unwrap_or(true)
-        })
-        .collect();
-
-    let filtered_fts: Vec<(i64, f32)> = fts_hits
-        .into_iter()
-        .filter(|(id, _)| {
-            let Some(row) = rows_by_id.get(id) else {
-                return false;
-            };
-            scope_filter
-                .as_ref()
-                .map(|s| s.contains(&row.scope))
-                .unwrap_or(true)
-        })
-        .collect();
-
-    #[derive(Default)]
-    struct FusionAcc {
-        vec_rank: Option<usize>,
-        vec_distance: Option<f32>,
-        fts_rank: Option<usize>,
+            let ids: Vec<_> = vec_hits.iter().map(|(id, _)| *id).collect();
+            rows_by_id.extend(fetch_chunk_rows(conn, &ids)?);
+            Ok(())
+        })()?;
+        vec_hits.retain(|(id, _)| rows_by_id.get(id).is_some_and(in_scope));
     }
 
-    let mut acc: BTreeMap<i64, FusionAcc> = BTreeMap::new();
-    for (rank, (id, dist)) in filtered_vec.iter().enumerate() {
-        let entry = acc.entry(*id).or_default();
-        entry.vec_rank = Some(rank);
-        entry.vec_distance = Some(*dist);
+    // Weight reciprocal ranks by their underlying evidence. Rank affects
+    // ordering only. Report cosine / lexical quality or their mean separately.
+    let quality_order =
+        |a: &(i64, f32), b: &(i64, f32)| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0));
+    vec_hits.sort_by(quality_order);
+    fts_hits.sort_by(quality_order);
+    let mut candidates = BTreeMap::new();
+    for (rank, (id, score)) in vec_hits.into_iter().enumerate() {
+        let (vector, _, order) = candidates.entry(id).or_insert((None, None, 0.0));
+        *vector = Some(score);
+        *order += score / (RRF_K + rank as f32 + 1.0);
     }
-    for (rank, (id, _bm25)) in filtered_fts.iter().enumerate() {
-        let entry = acc.entry(*id).or_default();
-        entry.fts_rank = Some(rank);
+    for (rank, (id, score)) in fts_hits.into_iter().enumerate() {
+        let (_, keyword, order) = candidates.entry(id).or_insert((None, None, 0.0));
+        *keyword = Some(score);
+        *order += score / (RRF_K + rank as f32 + 1.0);
     }
-
-    let max_rrf = 2.0 / (RRF_K + 1.0);
-    let min_score = config.memory.min_score;
-    let mut ranked: Vec<(f32, BrainSearchHitWithContent)> = Vec::new();
-
-    for (id, entry) in acc {
+    let mut ranked = Vec::new();
+    for (id, (vector, keyword, order)) in candidates {
         let Some(row) = rows_by_id.get(&id) else {
             continue;
         };
-        let rrf_vec = entry
-            .vec_rank
-            .map(|r| 1.0 / (RRF_K + r as f32 + 1.0))
-            .unwrap_or(0.0);
-        let rrf_fts = entry
-            .fts_rank
-            .map(|r| 1.0 / (RRF_K + r as f32 + 1.0))
-            .unwrap_or(0.0);
-        let rrf_raw = rrf_vec + rrf_fts;
-        let rrf_norm = (rrf_raw / max_rrf).clamp(0.0, 1.0);
-
-        let match_mode = match (entry.vec_rank.is_some(), entry.fts_rank.is_some()) {
-            (true, true) => BrainMatchMode::Hybrid,
-            (true, false) => BrainMatchMode::Vector,
-            (false, true) => BrainMatchMode::Keyword,
-            (false, false) => continue,
+        let (score, match_mode) = match (vector, keyword) {
+            (Some(cosine), Some(lexical)) => ((cosine + lexical) / 2.0, BrainMatchMode::Hybrid),
+            (Some(cosine), None) => (cosine, BrainMatchMode::Vector),
+            (None, Some(lexical)) => (lexical, BrainMatchMode::Keyword),
+            (None, None) => continue,
         };
-
-        let score = match match_mode {
-            BrainMatchMode::Hybrid => {
-                let cosine_sim = entry
-                    .vec_distance
-                    .map(|d| (1.0 - d).clamp(0.0, 1.0))
-                    .unwrap_or(0.0);
-                (0.5 * rrf_norm + 0.5 * cosine_sim)
-                    .max(rrf_norm * 0.85)
-                    .clamp(0.0, 1.0)
-            }
-            BrainMatchMode::Keyword => rrf_norm,
-            BrainMatchMode::Vector => {
-                let cosine_sim = entry
-                    .vec_distance
-                    .map(|d| (1.0 - d).clamp(0.0, 1.0))
-                    .unwrap_or(0.0);
-                if cosine_sim < MIN_VECTOR_COSINE_SIM {
-                    0.0
-                } else {
-                    cosine_sim
-                }
-            }
-        };
-
-        if score < min_score {
-            continue;
-        }
-
-        let sort_key = rrf_raw
-            + match match_mode {
-                BrainMatchMode::Hybrid => 0.05,
-                _ => 0.0,
-            };
-
+        let content = sanitize_brain_text(&row.content);
         ranked.push((
-            sort_key,
+            order,
             BrainSearchHitWithContent {
                 hit: BrainSearchHit {
-                    file_path: row.file_path.clone(),
+                    file_path: sanitize_brain_text(&row.file_path),
                     scope: row.scope,
-                    heading: row.heading.clone(),
-                    snippet: make_snippet(&row.content, trimmed, 240),
-                    score: (score * 1000.0).round() / 1000.0,
+                    heading: sanitize_brain_text(&row.heading),
+                    snippet: make_snippet(&content, trimmed, 240),
+                    score,
                     match_mode,
                 },
-                content: row.content.clone(),
+                content,
                 token_estimate: row.token_estimate.max(1),
             },
         ));
     }
 
-    ranked.sort_by(|a, b| {
-        b.0.partial_cmp(&a.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.1.hit.file_path.cmp(&b.1.hit.file_path))
-    });
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
 
     let max_tokens = config.memory.max_context_tokens.max(1);
     let mut used_tokens = 0usize;
@@ -1322,7 +1342,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn brain_search_drops_unrelated_chunks_for_hi_and_matches_relevant_query() {
+    async fn brain_search_skips_uncached_short_greeting_and_rejects_weak_cosine() {
         clear_embedding_cache();
         let dir = tempfile::tempdir().unwrap();
         let brain = Brain::new(dir.path().join("brain"));
@@ -1342,7 +1362,7 @@ mod tests {
                 let input = body["input"].as_str().unwrap_or("").to_lowercase();
                 // Even if an embedding endpoint returns a weakly correlated vector (~0.34 cosine),
                 // the similarity cutoff must drop unrelated chunks.
-                let vec = if input.contains("pixel") || input.contains("palette") {
+                let vec = if input.contains("pixel") || input.contains("game art bible") {
                     vec![0.98, 0.20, 0.0]
                 } else {
                     vec![0.15, 0.988, 0.0]
@@ -1364,13 +1384,22 @@ mod tests {
             .await
             .unwrap();
 
-        let hi_hits = search_brain(&db, &router, &cfg, "hi", None, Some(5), false)
+        let calls_before = server.received_requests().await.unwrap().len();
+        let greeting_hits = search_brain(&db, &router, &cfg, "สวัสดี", None, Some(5), false)
             .await
             .unwrap();
-        assert!(
-            hi_hits.is_empty(),
-            "expected zero unrelated chunks for 'hi', got {hi_hits:?}"
+        assert!(greeting_hits.is_empty(), "{greeting_hits:?}");
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            calls_before
         );
+
+        // Low cosine is rejected even with a warm query-embedding cache.
+        router.embed_query_text("สวัสดี", None, false).await.unwrap();
+        let cached_greeting = search_brain(&db, &router, &cfg, "สวัสดี", None, Some(5), false)
+            .await
+            .unwrap();
+        assert!(cached_greeting.is_empty(), "{cached_greeting:?}");
 
         let art_hits = search_brain(&db, &router, &cfg, "pixel art palette", None, Some(5), false)
             .await
@@ -1381,6 +1410,64 @@ mod tests {
                 .iter()
                 .all(|h| h.file_path == "projects/game-art-bible.md")
         );
+    }
+
+    #[tokio::test]
+    async fn identifier_search_requires_literal_match_even_with_strong_vectors() {
+        let dir = tempfile::tempdir().unwrap();
+        let brain = Brain::new(dir.path().join("brain"));
+        brain.ensure_defaults().unwrap();
+        brain
+            .write(
+                "personal/identifier.md",
+                "# Reference\nCircuit-Panel-607 and unit_code_21\n",
+            )
+            .unwrap();
+        brain
+            .write(
+                "projects/adjacent.md",
+                "# Circuit Panel\nCircuit Panel 607 and unit code 21\n",
+            )
+            .unwrap();
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/embeddings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{ "embedding": [1.0, 0.0, 0.0] }],
+                "usage": { "prompt_tokens": 5 }
+            })))
+            .mount(&server)
+            .await;
+        let cfg = openai_embed_config(&server.uri());
+        let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+        let keys = BTreeMap::from([("openai".into(), "test-key".into())]);
+        let router = Router::with_http_client(test_http(), cfg.clone(), keys, db.clone());
+        reindex_all_brain(&brain, &db, &router, &cfg, false)
+            .await
+            .unwrap();
+
+        for query in ["circuit-panel-607", "UNIT_CODE_21"] {
+            let hits = search_brain(&db, &router, &cfg, query, None, Some(5), false)
+                .await
+                .unwrap();
+            assert_eq!(hits.len(), 1, "{hits:?}");
+            assert_eq!(hits[0].file_path, "personal/identifier.md");
+            assert_eq!(hits[0].match_mode, BrainMatchMode::Hybrid);
+            assert!(hits[0].score < 0.8, "{hits:?}");
+        }
+        let hits = search_brain(
+            &db,
+            &router,
+            &cfg,
+            "circuit-panel-606",
+            None,
+            Some(5),
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(hits.is_empty(), "{hits:?}");
     }
 
     #[tokio::test]
