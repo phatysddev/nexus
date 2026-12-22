@@ -9,7 +9,8 @@ import { ApprovalNotice } from "./ApprovalNotice";
 import { CitationChips } from "./CitationChips";
 import { CompanionBriefing } from "./CompanionBriefing";
 import { GoalExecutionCard } from "./GoalExecutionCard";
-import { ImageArtifactCard } from "./ImageArtifactCard";
+import { ChatImageShowcase } from "./ChatImageShowcase";
+import { ChatImageSkeleton } from "./ChatImageSkeleton";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { TimelineTime } from "./TimelineTime";
 
@@ -65,24 +66,24 @@ function AssistantBody({ model, message }: { model: ChatModel; message: UiMessag
       <GoalExecutionCard model={model} msg={message} />
       <ApprovalNotice model={model} msg={message} />
       <CitationChips msg={message} />
-      <ImageArtifactCard model={model} msg={message} />
+      <ChatImageShowcase model={model} msg={message} />
     </>
   );
 }
 
 export function MessageStream({ model, runtimeOnline }: { model: ChatModel; runtimeOnline: boolean }) {
-  const { activity, agents, clearActivity, endRef, expandSummaryByDefault, messages, sending, submitPrompt } = model;
+  const { activity, agents, clearActivity, messageScrollRef, expandSummaryByDefault, messages, sending, submitPrompt } = model;
   const turns = activity ? [...messages, activity] : messages;
   if (turns.length === 0 && !sending) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6">
+      <div ref={messageScrollRef} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-none px-6">
         <CompanionBriefing model={model} runtimeOnline={runtimeOnline} />
       </div>
     );
   }
 
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-6">
+    <div ref={messageScrollRef} className="relative min-h-0 flex-1 overflow-y-auto overscroll-y-none px-6 py-6">
       <div className="mx-auto max-w-3xl space-y-6">
         {turns.map((turn, index) => {
           const message = "role" in turn ? turn : undefined;
@@ -98,6 +99,19 @@ export function MessageStream({ model, runtimeOnline }: { model: ChatModel; runt
           const autoRouted = route?.selectedAgentId && (route.source === "decision_model" || route.source === "local_vector");
           const prompt = message?.sourcePrompt;
           const failure = currentActivity?.failure;
+          const agentKind = agent?.archetype ?? route?.selectedAgentKind ?? undefined;
+          const showImageSkeleton = Boolean(
+            currentActivity && !failure && !currentActivity.streamingContent &&
+            (currentActivity.kind === "variants" || agentKind === "generative"),
+          );
+          const expectedCount = currentActivity?.kind === "variants"
+            ? (agent?.variantDefaults?.count ?? agent?.imagesPerRun ?? 4)
+            : agent?.outputType === "asset_variants"
+              ? (agent?.variantDefaults?.count ?? agent?.imagesPerRun ?? 4)
+              : (agent?.imagesPerRun ?? 1);
+          const expectedAspectRatio = currentActivity?.kind === "variants"
+            ? (agent?.variantDefaults?.aspect_ratio ?? agent?.aspectRatio)
+            : (agent?.aspectRatio ?? agent?.variantDefaults?.aspect_ratio);
 
           return (
             <div key={turn.id}>
@@ -115,7 +129,7 @@ export function MessageStream({ model, runtimeOnline }: { model: ChatModel; runt
                   agents={agents}
                   agentName={agentName}
                   progress={currentActivity && !failure && !currentActivity.streamingContent
-                    ? runProgress(currentActivity, agentName, agent?.archetype ?? route?.selectedAgentKind ?? undefined) : undefined}
+                    ? runProgress(currentActivity, agentName, agentKind) : undefined}
                   notice={failure ? failureNotice(failure) : message && completedNotice(message)}
                   onGeneral={!sending && prompt && autoRouted
                     ? () => void submitPrompt(prompt, { general: true }) : undefined}
@@ -130,13 +144,14 @@ export function MessageStream({ model, runtimeOnline }: { model: ChatModel; runt
                     <AssistantBody model={model} message={message} />
                   ) : currentActivity?.streamingContent ? (
                     <MarkdownMessage content={currentActivity.streamingContent} />
+                  ) : showImageSkeleton ? (
+                    <ChatImageSkeleton count={expectedCount} aspectRatio={expectedAspectRatio} />
                   ) : undefined}
                 </AgentOutputFrame>
               )}
             </div>
           );
         })}
-        <div ref={endRef} />
       </div>
     </div>
   );

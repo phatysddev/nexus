@@ -33,3 +33,66 @@
     animation: none;
   }
 }
+
+.chat-image-checkerboard {
+  position: relative;
+  background-color: var(--surface-recessed);
+}
+
+.chat-image-checkerboard::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.32;
+  background-image:
+    linear-gradient(45deg, var(--border-subtle) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--border-subtle) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--border-subtle) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--border-subtle) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.chat-image-pixelated {
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
+}
+
+.chat-lightbox-backdrop {
+  background-color: var(--overlay-scrim);
+  background-image: linear-gradient(var(--overlay-scrim), var(--overlay-scrim));
+}
+
+@keyframes chat-image-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.chat-image-skeleton-shimmer {
+  background-color: var(--surface-recessed);
+  background-image: linear-gradient(
+    90deg,
+    var(--surface-recessed) 25%,
+    var(--bg-surface-elevated) 50%,
+    var(--surface-recessed) 75%
+  );
+  background-size: 200% 100%;
+  animation: chat-image-shimmer 2s ease-in-out infinite;
+}
+
+[data-reduce-motion="true"] .chat-image-skeleton-shimmer {
+  animation: none;
+  background-image: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-image-skeleton-shimmer {
+    animation: none;
+    background-image: none;
+  }
+}

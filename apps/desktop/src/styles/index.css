@@ -13,6 +13,12 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  html,
+  body {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--border-strong) transparent;

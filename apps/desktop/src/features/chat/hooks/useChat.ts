@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { VariantArtifactOutput } from "../../../types";
+import { useToast } from "../../../app/ToastProvider";
 import {
   isTauriRuntime,
   listOllamaModels,
@@ -41,9 +41,10 @@ export function useChat({
   const [attachedImages, setAttachedImages] = useState<AttachedImage[]>([]);
   const [autoRoute, setAutoRoute] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const { copiedId, previewImage, setPreviewImage, handleCopyPath, handleReveal, handleExportArtifact } =
+  const toast = useToast();
+  const { copiedId, handleCopyPath, handleReveal, handleExportArtifact } =
     useArtifacts(setError);
-  const endRef = useRef<HTMLDivElement | null>(null);
+  const messageScrollRef = useRef<HTMLDivElement | null>(null);
   const attachmentGeneration = useRef(0);
 
   const inTauri = isTauriRuntime();
@@ -77,7 +78,10 @@ export function useChat({
   });
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({
+    const messageScroll = messageScrollRef.current;
+    // A descendant scrollIntoView can also scroll the enclosing desktop shell.
+    messageScroll?.scrollTo({
+      top: messageScroll.scrollHeight,
       behavior: document.documentElement.dataset.reduceMotion === "true" ? "auto" : "smooth",
     });
   }, [messages.length, activity]);
@@ -154,17 +158,15 @@ export function useChat({
     setAttachedImages((prev) => prev.filter((a) => a.id !== id));
   }
 
-  function handleUseVariantAsReference(variant: VariantArtifactOutput) {
-    const name = variant.filePath.split(/[/\\]/).pop() ?? `variant-${variant.variantIndex + 1}.png`;
-    setAttachedImages((prev) => [
-      ...prev,
-      {
-        id: newId(),
-        filename: name,
-        dataUrl: variant.imageDataUrl,
-        filePath: variant.filePath,
-      },
-    ]);
+  function handleUseImageAsReference(image: { imageDataUrl: string; filePath?: string | null; filename?: string | null }) {
+    const key = image.filePath || image.imageDataUrl;
+    const filename = image.filename ?? image.filePath?.split(/[/\\]/).pop() ?? "reference.png";
+    setAttachedImages((prev) => (
+      prev.some((item) => (item.filePath || item.dataUrl) === key)
+        ? prev
+        : [...prev, { id: newId(), filename, dataUrl: image.imageDataUrl, filePath: image.filePath || undefined }]
+    ));
+    toast.success("Attached as reference image");
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -233,10 +235,10 @@ export function useChat({
     expandSummaryByDefault, enterToSend,
     onOpenApprovals, onOpenTasks, messages, setDraft, draft,
     attachedImages, handleAttachFiles, handleRemoveAttachment,
-    handleUseVariantAsReference, handleGenerateMoreVariants, handleExportArtifact,
+    handleUseImageAsReference, handleGenerateMoreVariants, handleExportArtifact,
     selectedModel, setSelectedModel, sending, setError,
-    error, copiedId, setPreviewImage, previewImage,
-    endRef, activeAgent, enabledAgents, headerImageModel,
+    error, copiedId,
+    messageScrollRef, activeAgent, enabledAgents, headerImageModel,
     modelChoices, submitPrompt, handleKeyDown,
     autoRoute, setAutoRoute, activity, clearActivity, projects,
     agents,

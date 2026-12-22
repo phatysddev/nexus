@@ -54,7 +54,7 @@ export function Composer({ model }: { model: ChatModel }) {
   }
 
   return (
-    <div className="bg-canvas px-6 pb-5 pt-2">
+    <div className="shrink-0 bg-canvas px-6 pb-5 pt-2">
       <div className="relative mx-auto max-w-3xl">
         {mention && matches.length > 0 && (
           <div id="agent-mentions" role="listbox" aria-label="Mention an agent"

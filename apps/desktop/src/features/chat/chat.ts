@@ -32,10 +32,13 @@ export interface UiMessage {
   requestedTier?: string;
   runId?: string;
   imageModel?: string | null;
+  imageMimeType?: string | null;
   enhancedPrompt?: string | null;
   imageDataUrl?: string | null;
   artifactPath?: string | null;
   variants?: VariantArtifactOutput[];
+  exifStripped?: boolean;
+  variantLineageLabel?: string | null;
   brainSources?: string[];
   brainCitations?: BrainCitation[];
   inputTokens?: number;

@@ -212,7 +212,7 @@ function AppShell() {
   }
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-canvas text-primary">
+    <div className="flex h-full w-full overflow-hidden bg-canvas text-primary">
       {/* Layer 1: Fixed Left Sidebar */}
       <div
         id="app-sidebar"

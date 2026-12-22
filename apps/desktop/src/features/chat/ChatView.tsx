@@ -3,7 +3,6 @@ import { redactSecrets } from "../../lib/redact";
 import { type ChatViewProps } from "./chat";
 import { ChatHeader } from "./components/ChatHeader";
 import { Composer } from "./components/Composer";
-import { ImageLightbox } from "./components/ImageLightbox";
 import { MessageStream } from "./components/MessageStream";
 import { useChat } from "./hooks/useChat";
 
@@ -33,9 +32,6 @@ export function ChatView(props: ChatViewProps) {
 
       {/* Composer */}
       <Composer model={model} />
-
-      {/* Lightbox Modal */}
-      <ImageLightbox model={model} />
     </div>
   );
 }

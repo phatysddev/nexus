@@ -22,7 +22,11 @@ interface ChatRequests {
 
 type TurnResponse = Omit<UiMessage, "id" | "role" | "sourcePrompt" | "createdAt">;
 
-function variantResponse(result: GenerateVariantsOutput, content: string): TurnResponse {
+function variantResponse(
+  result: GenerateVariantsOutput,
+  content: string,
+  variantLineageLabel?: string | null,
+): TurnResponse {
   return {
     agent: result.agent,
     content,
@@ -30,6 +34,8 @@ function variantResponse(result: GenerateVariantsOutput, content: string): TurnR
     imageModel: result.model,
     enhancedPrompt: result.promptUsed,
     variants: result.variants,
+    exifStripped: result.exifStripped,
+    variantLineageLabel: variantLineageLabel ?? null,
     costUsd: result.costUsd,
     fellBack: result.fellBack,
     statusMessage: result.statusMessage,
@@ -51,10 +57,12 @@ function chatResponse(result: ChatOutput): TurnResponse {
     requestedTier: result.requestedTier || undefined,
     runId: variantsRun?.runId,
     imageModel: agentRun?.imageModel ?? variantsRun?.model,
+    imageMimeType: agentRun?.imageMimeType ?? null,
     enhancedPrompt: agentRun?.enhancedPrompt ?? variantsRun?.promptUsed,
     imageDataUrl: agentRun?.imageDataUrl,
     artifactPath: agentRun?.artifactPath ?? goalResult?.artifactPath,
     variants: variantsRun?.variants,
+    exifStripped: variantsRun ? variantsRun.exifStripped : undefined,
     brainSources: result.brainSources,
     brainCitations: result.brainCitations,
     inputTokens: hasChatUsage ? result.inputTokens : undefined,
@@ -149,9 +157,10 @@ export function useChatRequests({
         localOnly: localOnlyActive,
         temporary: temporaryChat,
       });
+      const lineageLabel = refPath?.split(/[/\\]/).pop() ?? null;
       return variantResponse(result, result.pendingApprovals.length > 0
         ? "Cloud image transfer paused at the Approval Gate."
-        : `Generated ${result.variants.length} additional asset variant(s).`);
+        : `Generated ${result.variants.length} additional asset variant(s).`, lineageLabel);
     });
   }
 
@@ -185,9 +194,13 @@ export function useChatRequests({
           localOnly: localOnlyActive,
           temporary: temporaryChat,
         });
+        const firstRef = currentAttachments[0]?.filename;
+        const lineageLabel = firstRef
+          ? (currentAttachments.length > 1 ? `${firstRef} (+${currentAttachments.length - 1} ref)` : firstRef)
+          : null;
         return variantResponse(result, result.pendingApprovals.length > 0
           ? "Private reference image transfer paused at the Approval Gate."
-          : `Generated ${result.variants.length} asset variant(s) (EXIF stripped: ${result.exifStripped ? "yes" : "no"}).`);
+          : `Generated ${result.variants.length} asset variant(s) (EXIF stripped: ${result.exifStripped ? "yes" : "no"}).`, lineageLabel);
       }
 
       return chatResponse(await sendChat({

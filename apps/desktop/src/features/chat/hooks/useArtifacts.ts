@@ -5,10 +5,6 @@ import { isTauriRuntime, pickSavePath, revealArtifact, saveArtifactAs } from "..
 export function useArtifacts(setError: (message: string) => void) {
   const toast = useToast();
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [previewImage, setPreviewImage] = useState<{
-    url: string;
-    title: string;
-  } | null>(null);
 
   async function handleReveal(path: string) {
     try {
@@ -47,5 +43,5 @@ export function useArtifacts(setError: (message: string) => void) {
     }
   }
 
-  return { copiedId, previewImage, setPreviewImage, handleCopyPath, handleReveal, handleExportArtifact };
+  return { copiedId, handleCopyPath, handleReveal, handleExportArtifact };
 }
