@@ -96,3 +96,21 @@ pub fn update_privacy_settings(
 ) -> Result<PrivacySettings, String> {
     state.0.update_privacy_settings(input).map_err(ipc_error)
 }
+
+#[tauri::command]
+pub fn get_builtin_tools_settings(
+    state: State<'_, AppState>,
+) -> Result<BuiltinToolsSettings, String> {
+    state.0.get_builtin_tools_settings().map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn update_builtin_tools_settings(
+    state: State<'_, AppState>,
+    input: UpdateBuiltinToolsSettingsInput,
+) -> Result<BuiltinToolsSettings, String> {
+    state
+        .0
+        .update_builtin_tools_settings(input)
+        .map_err(ipc_error)
+}

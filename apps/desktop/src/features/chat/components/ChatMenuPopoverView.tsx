@@ -58,6 +58,9 @@ export function ChatMenuPopoverView({
     headerImageModel,
     autoRoute,
     setAutoRoute,
+    builtinToolsEnabled,
+    builtinToolsSaving,
+    handleToggleBuiltinTools,
   } = model;
 
   const autoModel = localOnlyActive
@@ -174,6 +177,20 @@ export function ChatMenuPopoverView({
               }}
               disabled={sending}
               label="Auto-route agents"
+              hideLabel
+            />
+          </ControlRow>
+
+          <ControlRow
+            compact
+            label="Built-in tools"
+            description="Brain, tasks, projects & status in General Chat"
+          >
+            <Switch
+              checked={builtinToolsEnabled}
+              onChange={(next) => void handleToggleBuiltinTools(next)}
+              disabled={sending || builtinToolsSaving}
+              label="Built-in tools"
               hideLabel
             />
           </ControlRow>

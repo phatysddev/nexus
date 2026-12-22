@@ -49,6 +49,21 @@
           "timeoutMs": 5000,
           "topK": 8
         },
+        "builtinToolPolicies": {
+          "approvals_list": "allow",
+          "brain_read": "allow",
+          "brain_search": "allow",
+          "budget_status": "allow",
+          "git_status_diff": "allow",
+          "project_read_file": "allow",
+          "project_search_files": "allow",
+          "projects_list": "allow",
+          "runtime_status": "allow",
+          "tasks_create": "ask",
+          "tasks_list": "allow",
+          "time_now": "allow"
+        },
+        "enableBuiltinTools": true,
         "sessionIdleResetHours": 24
       }
     },
@@ -505,6 +520,32 @@
             "timeoutMs": 5000,
             "topK": 8
           }
+        },
+        "builtinToolPolicies": {
+          "description": "Per-tool permission overrides (`allow` | `ask` | `deny`) for built-in core tools.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ToolPermission"
+          },
+          "default": {
+            "approvals_list": "allow",
+            "brain_read": "allow",
+            "brain_search": "allow",
+            "budget_status": "allow",
+            "git_status_diff": "allow",
+            "project_read_file": "allow",
+            "project_search_files": "allow",
+            "projects_list": "allow",
+            "runtime_status": "allow",
+            "tasks_create": "ask",
+            "tasks_list": "allow",
+            "time_now": "allow"
+          }
+        },
+        "enableBuiltinTools": {
+          "description": "Enable governed local-first built-in tools in General Chat and Native Agents.",
+          "type": "boolean",
+          "default": true
         },
         "sessionIdleResetHours": {
           "description": "Hours of inactivity after which a fresh chat session starts (`0` disables auto-reset; non-zero clamped `1..=720`).",

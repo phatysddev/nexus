@@ -133,6 +133,17 @@ pub fn classify_tool_approval(
                 RiskLevel::Medium,
             )
         }
+        ("builtin", "tasks_create") => {
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Untitled Task");
+            (
+                "Create local NEXUS task".into(),
+                format!("NEXUS Tasks · {title}"),
+                RiskLevel::Medium,
+            )
+        }
         _ => (
             format!("Execute {server_id}:{tool_name}"),
             format!("MCP · {server_id}"),
@@ -230,6 +241,24 @@ pub fn build_approval_payload(server_id: &str, tool_name: &str, args: &Value) ->
             }
             rows
         }
+        ("builtin", "tasks_create") => {
+            let fields = [
+                ("title", "Title"),
+                ("priority", "Priority"),
+                ("project_id", "Project"),
+                ("description", "Description"),
+            ];
+            let mut rows = Vec::new();
+            for (key, label) in fields {
+                if let Some(val) = args.get(key).filter(|v| !v.is_null()) {
+                    let rendered = format_preview_value(val);
+                    if !rendered.is_empty() {
+                        rows.push(json!([label, rendered]));
+                    }
+                }
+            }
+            rows
+        }
         _ => {
             if let Some(values) = args.get("values").and_then(Value::as_array) {
                 values.clone()
@@ -254,7 +283,7 @@ pub fn build_approval_payload(server_id: &str, tool_name: &str, args: &Value) ->
 }
 
 /// Executable approval payloads are internal and never serialized into approval DTOs.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub(crate) enum ApprovalExecution {
     Mcp {
@@ -267,6 +296,34 @@ pub(crate) enum ApprovalExecution {
         target_key: String,
         project_id: Option<String>,
     },
+    Builtin {
+        arguments: Value,
+        local_only: bool,
+        project_id: Option<String>,
+    },
+}
+
+pub(crate) fn queue_builtin_approval_in_generation(
+    db: &Database,
+    input: NewApproval,
+    arguments: Value,
+    project_id: Option<String>,
+    local_only: bool,
+    stop_generation: u64,
+) -> Result<ApprovalRecord, DbError> {
+    if !arguments.is_object() {
+        return Err(DbError::InvalidApprovalArguments);
+    }
+    queue_execution_in_generation(
+        db,
+        input,
+        ApprovalExecution::Builtin {
+            arguments,
+            local_only,
+            project_id,
+        },
+        stop_generation,
+    )
 }
 
 pub(crate) fn queue_mcp_approval(
@@ -367,6 +424,9 @@ impl ClaimedApproval {
                     project_id,
                     ..
                 }) => (project_id.as_deref(), target_key.clone()),
+                Some(ApprovalExecution::Builtin { .. }) => {
+                    return Err("Scoped approval is not supported for built-in mutating actions; use Approve Once.".into());
+                }
                 None => return Err("Submit a new request to create a scoped approval".into()),
             };
             let rule = super::scoped::build_scoped_rule(&record, project_id, config)?;

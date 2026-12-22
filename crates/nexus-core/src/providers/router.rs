@@ -133,6 +133,23 @@ impl RouterError {
             _ => false,
         }
     }
+
+    /// Returns `true` when an HTTP 400/422 indicates the target model does not support tool calling.
+    pub fn is_tool_unsupported_error(&self) -> bool {
+        match self {
+            RouterError::Http { status, body, .. } if matches!(*status, 400 | 422) => {
+                let lower = body.to_ascii_lowercase();
+                lower.contains("does not support tools")
+                    || lower.contains("tool calling is not supported")
+                    || lower.contains("tools are not supported")
+                    || lower.contains("function calling is not enabled")
+                    || lower.contains("function calling is not supported")
+                    || lower.contains("unknown field \"tools\"")
+                    || lower.contains("unexpected field: tools")
+            }
+            _ => false,
+        }
+    }
 }
 
 fn clean(s: &str, limit: usize) -> String {
@@ -2421,6 +2438,9 @@ mod tests {
                         "gmail:search_messages".into(),
                         ToolPermission::Allow,
                     )]),
+                    enable_builtin_tools: false,
+                    builtin_tool_policies: BTreeMap::new(),
+                    temporary: false,
                     max_tool_calls: 5,
                     execution_budget_usd: Some(0.50),
                     background: false,
@@ -2491,6 +2511,9 @@ mod tests {
                     messages: vec![ChatMessage::user("loop")],
                     mcp_servers: vec!["gmail".into()],
                     tool_permissions: BTreeMap::new(),
+                    enable_builtin_tools: false,
+                    builtin_tool_policies: BTreeMap::new(),
+                    temporary: false,
                     max_tool_calls: 0,
                     execution_budget_usd: Some(1.0),
                     background: false,
@@ -2520,6 +2543,9 @@ mod tests {
                     messages: vec![ChatMessage::user("expensive")],
                     mcp_servers: vec!["gmail".into()],
                     tool_permissions: BTreeMap::new(),
+                    enable_builtin_tools: false,
+                    builtin_tool_policies: BTreeMap::new(),
+                    temporary: false,
                     max_tool_calls: 5,
                     execution_budget_usd: Some(0.001),
                     background: false,
@@ -2592,6 +2618,9 @@ mod tests {
                 "google-sheets:append_rows".into(),
                 ToolPermission::Ask,
             )]),
+            enable_builtin_tools: false,
+            builtin_tool_policies: BTreeMap::new(),
+            temporary: false,
             max_tool_calls: 5,
             execution_budget_usd: Some(0.50),
             background: false,

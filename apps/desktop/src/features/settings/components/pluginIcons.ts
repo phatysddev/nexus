@@ -1,4 +1,4 @@
-import { Calendar, FolderOpen, GitBranch, HardDrive, Image as ImageIcon, Mail, Plug, Sheet, Terminal } from "lucide-react";
+import { BookOpen, Calendar, CheckSquare, Clock, FolderOpen, GitBranch, HardDrive, Image as ImageIcon, Mail, Plug, Sheet, Terminal } from "lucide-react";
 import { type LocalToolItem } from "../plugins";
 
 export function cloudIcon(id: string) {
@@ -19,5 +19,11 @@ export function localToolIcon(icon: LocalToolItem["icon"]) {
       return GitBranch;
     case "image":
       return ImageIcon;
+    case "brain":
+      return BookOpen;
+    case "tasks":
+      return CheckSquare;
+    case "system":
+      return Clock;
   }
 }

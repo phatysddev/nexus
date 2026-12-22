@@ -1086,10 +1086,7 @@ mod tests {
         .await;
         Mock::given(method("POST")).and(path("/chat/completions"))
             .and(body_partial_json(json!({"model": "mock-chat"})))
-            .respond_with(ResponseTemplate::new(200).set_body_raw(
-                "data: {\"choices\":[{\"delta\":{\"content\":\"Omen can teleport.\"}}]}\n\ndata: [DONE]\n\n",
-                "text/event-stream",
-            )).expect(1).mount(&server).await;
+            .respond_with(completion("Omen can teleport.")).expect(1).mount(&server).await;
         let result = runtime
             .chat(chat_turn("visual-thread", "ตัวละครนี้มีสกิลอะไรบ้าง"))
             .await

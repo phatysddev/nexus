@@ -25,7 +25,7 @@ use crate::mcp::McpManager;
 use crate::providers::{router::*, *};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-/// Request for a Native Agent run with MCP tool calling and execution limits.
+/// Request for a Native Agent or General Chat run with built-in and/or MCP tool calling.
 #[derive(Debug, Clone)]
 pub struct AgenticChatRequest {
     pub agent_id: Option<String>,
@@ -39,6 +39,9 @@ pub struct AgenticChatRequest {
     pub messages: Vec<ChatMessage>,
     pub mcp_servers: Vec<String>,
     pub tool_permissions: BTreeMap<String, ToolPermission>,
+    pub enable_builtin_tools: bool,
+    pub builtin_tool_policies: BTreeMap<String, ToolPermission>,
+    pub temporary: bool,
     pub max_tool_calls: u32,
     pub execution_budget_usd: Option<f64>,
     pub background: bool,
@@ -58,6 +61,8 @@ pub struct AgenticChatResponse {
     pub fell_back: bool,
     pub tool_calls: Vec<ToolCallTrace>,
     pub citations: Vec<SourceCitation>,
+    pub brain_sources: Vec<String>,
+    pub brain_citations: Vec<BrainCitation>,
     pub status_message: Option<String>,
     pub pending_approvals: Vec<ApprovalRecord>,
 }
@@ -93,9 +98,22 @@ impl Router {
         stop: &StopSignal,
         stop_generation: u64,
     ) -> Result<AgenticChatResponse, RouterError> {
+        self.chat_with_builtins_in_generation(req, mcp, None, max_duration_mins, stop, stop_generation)
+            .await
+    }
+
+    pub(crate) async fn chat_with_builtins_in_generation(
+        &self,
+        req: AgenticChatRequest,
+        mcp: &McpManager,
+        builtin_ctx: Option<&crate::tools::BuiltinToolContext<'_>>,
+        max_duration_mins: Option<u32>,
+        stop: &StopSignal,
+        stop_generation: u64,
+    ) -> Result<AgenticChatResponse, RouterError> {
         with_deadline(
             max_duration_mins,
-            self.run_turns(req, mcp, stop, stop_generation),
+            self.run_turns(req, mcp, builtin_ctx, stop, stop_generation),
         )
         .await
         .map_err(|_| RouterError::DeadlineExceeded(max_duration_mins.unwrap_or_default()))?
@@ -105,6 +123,7 @@ impl Router {
         &self,
         req: AgenticChatRequest,
         mcp: &McpManager,
+        builtin_ctx: Option<&crate::tools::BuiltinToolContext<'_>>,
         stop: &StopSignal,
         stop_generation: u64,
     ) -> Result<AgenticChatResponse, RouterError> {
@@ -125,16 +144,65 @@ impl Router {
             local_only,
         )?;
 
-        // Discover tools from configured MCP servers and build a sanitized function table.
+        // Discover built-in tools (static deterministic order) and MCP tools.
         struct ToolBinding {
+            is_builtin: bool,
             server_id: String,
             tool_name: String,
             description: String,
             input_schema: Value,
             permission: ToolPermission,
+            mutating: bool,
         }
 
-        let mut bindings: BTreeMap<String, ToolBinding> = BTreeMap::new();
+        let mut ordered_tools: Vec<(String, ToolBinding)> = Vec::new();
+        let mut binding_index: BTreeMap<String, usize> = BTreeMap::new();
+
+        if req.enable_builtin_tools && builtin_ctx.is_some() {
+            for spec in crate::tools::builtin_tool_specs() {
+                let effective = crate::tools::effective_builtin_permission(
+                    spec,
+                    &req.builtin_tool_policies,
+                );
+                let agent_override = req
+                    .tool_permissions
+                    .get(&format!("{}:{}", crate::tools::BUILTIN_SERVER_ID, spec.name))
+                    .or_else(|| req.tool_permissions.get(spec.name))
+                    .copied();
+                let permission = match (effective, agent_override) {
+                    (ToolPermission::Deny, _) | (_, Some(ToolPermission::Deny)) => {
+                        ToolPermission::Deny
+                    }
+                    (ToolPermission::Ask, _) | (_, Some(ToolPermission::Ask)) => {
+                        ToolPermission::Ask
+                    }
+                    _ => ToolPermission::Allow,
+                };
+                if permission == ToolPermission::Deny {
+                    continue;
+                }
+                if req.temporary && spec.mutating {
+                    continue;
+                }
+                let fn_name = crate::tools::builtin_fn_name(spec.name);
+                let idx = ordered_tools.len();
+                ordered_tools.push((
+                    fn_name.clone(),
+                    ToolBinding {
+                        is_builtin: true,
+                        server_id: crate::tools::BUILTIN_SERVER_ID.to_string(),
+                        tool_name: spec.name.to_string(),
+                        description: spec.description.to_string(),
+                        input_schema: (spec.input_schema)(),
+                        permission,
+                        mutating: spec.mutating,
+                    },
+                ));
+                binding_index.insert(fn_name, idx);
+            }
+        }
+
+        let mut mcp_bindings: BTreeMap<String, ToolBinding> = BTreeMap::new();
         for server_id in &req.mcp_servers {
             if stop.stopped() {
                 return Err(RouterError::Stopped);
@@ -165,50 +233,89 @@ impl Router {
                     server_id.replace('-', "_"),
                     tool.name.replace('-', "_")
                 );
-                bindings.insert(
+                mcp_bindings.insert(
                     fn_name,
                     ToolBinding {
+                        is_builtin: false,
                         server_id: server_id.clone(),
                         tool_name: tool.name,
                         description: tool.description,
                         input_schema: tool.input_schema,
                         permission,
+                        mutating: permission != ToolPermission::Allow,
                     },
                 );
             }
         }
+        for (fn_name, binding) in mcp_bindings {
+            if let std::collections::btree_map::Entry::Vacant(entry) = binding_index.entry(fn_name) {
+                let idx = ordered_tools.len();
+                ordered_tools.push((entry.key().clone(), binding));
+                entry.insert(idx);
+            }
+        }
 
-        let openai_tools: Vec<Value> = bindings
+        let format_desc = |b: &ToolBinding| -> String {
+            if b.is_builtin {
+                if b.permission == ToolPermission::Ask {
+                    format!("[builtin | ask] {}", b.description)
+                } else {
+                    format!("[builtin] {}", b.description)
+                }
+            } else {
+                format!(
+                    "[{}:{} | policy: {}] {}",
+                    b.server_id,
+                    b.tool_name,
+                    b.permission.as_str(),
+                    b.description
+                )
+            }
+        };
+
+        let openai_tools: Vec<Value> = ordered_tools
             .iter()
             .map(|(fn_name, b)| {
                 json!({
                     "type": "function",
                     "function": {
                         "name": fn_name,
-                        "description": format!("[{}:{} | policy: {}] {}", b.server_id, b.tool_name, b.permission.as_str(), b.description),
+                        "description": format_desc(b),
                         "parameters": b.input_schema,
                     }
                 })
             })
             .collect();
 
-        let gemini_decls: Vec<Value> = bindings
+        let gemini_decls: Vec<Value> = ordered_tools
             .iter()
             .map(|(fn_name, b)| {
-                json!({
-                    "name": fn_name,
-                    "description": format!("[{}:{} | policy: {}] {}", b.server_id, b.tool_name, b.permission.as_str(), b.description),
-                    "parameters": b.input_schema,
-                })
+                let has_props = b
+                    .input_schema
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .is_some_and(|m| !m.is_empty());
+                if has_props {
+                    json!({
+                        "name": fn_name,
+                        "description": format_desc(b),
+                        "parameters": b.input_schema,
+                    })
+                } else {
+                    json!({
+                        "name": fn_name,
+                        "description": format_desc(b),
+                    })
+                }
             })
             .collect();
 
-        let anthropic_tools: Vec<Value> = bindings
+        let anthropic_tools: Vec<Value> = ordered_tools
             .iter()
             .map(|(fn_name, b)| {
                 json!({
                     "name": fn_name,
-                    "description": format!("[{}:{} | policy: {}] {}", b.server_id, b.tool_name, b.permission.as_str(), b.description),
+                    "description": format_desc(b),
                     "input_schema": b.input_schema,
                 })
             })
@@ -261,6 +368,10 @@ impl Router {
         let mut tool_calls_executed: u32 = 0;
         let mut traces: Vec<ToolCallTrace> = Vec::new();
         let mut citations_by_server: BTreeMap<String, SourceCitation> = BTreeMap::new();
+        let mut brain_source_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut brain_citations: Vec<BrainCitation> = Vec::new();
+        let mut diagnostic_note: Option<String> = None;
+        let mut tools_disabled_for_model = false;
         let run_id = req
             .run_id
             .clone()
@@ -268,7 +379,7 @@ impl Router {
         let agent_id = req
             .agent_id
             .clone()
-            .unwrap_or_else(|| "native-agent".to_string());
+            .unwrap_or_else(|| "general-chat".to_string());
         let project_name = req
             .project_name
             .clone()
@@ -284,12 +395,27 @@ impl Router {
                     "Outbound call to `{active_model}` blocked by Local-only privacy mode."
                 )));
             }
+            let active_openai_tools: &[Value] = if tools_disabled_for_model {
+                &[]
+            } else {
+                &openai_tools
+            };
+            let active_gemini_decls: &[Value] = if tools_disabled_for_model {
+                &[]
+            } else {
+                &gemini_decls
+            };
+            let active_anthropic_tools: &[Value] = if tools_disabled_for_model {
+                &[]
+            } else {
+                &anthropic_tools
+            };
             let step_res = match active_model.provider.as_str() {
                 "openai" => {
                     self.openai_tool_turn(
                         &active_model,
                         &openai_messages,
-                        &openai_tools,
+                        active_openai_tools,
                         req.temperature,
                     )
                     .await
@@ -299,7 +425,7 @@ impl Router {
                         &active_model,
                         &system_prompt,
                         &gemini_contents,
-                        &gemini_decls,
+                        active_gemini_decls,
                         req.temperature,
                     )
                     .await
@@ -309,7 +435,7 @@ impl Router {
                         &active_model,
                         &system_prompt,
                         &anthropic_messages,
-                        &anthropic_tools,
+                        active_anthropic_tools,
                         req.temperature,
                     )
                     .await
@@ -318,7 +444,7 @@ impl Router {
                     self.ollama_tool_turn(
                         &active_model,
                         &openai_messages,
-                        &openai_tools,
+                        active_openai_tools,
                         req.temperature,
                     )
                     .await
@@ -328,6 +454,52 @@ impl Router {
 
             let turn_out = match step_res {
                 Ok(out) => out,
+                Err(err)
+                    if turn == 0
+                        && !tools_disabled_for_model
+                        && !ordered_tools.is_empty()
+                        && err.is_tool_unsupported_error() =>
+                {
+                    tracing::info!(
+                        model = %crate::redact::redact(&active_model.to_string()),
+                        "model rejected tool schemas; retrying turn without tools"
+                    );
+                    tools_disabled_for_model = true;
+                    diagnostic_note = Some(
+                        "Model does not support tool calling; answered without tools.".to_string(),
+                    );
+                    match active_model.provider.as_str() {
+                        "openai" => {
+                            self.openai_tool_turn(&active_model, &openai_messages, &[], req.temperature)
+                                .await?
+                        }
+                        "gemini" => {
+                            self.gemini_tool_turn(
+                                &active_model,
+                                &system_prompt,
+                                &gemini_contents,
+                                &[],
+                                req.temperature,
+                            )
+                            .await?
+                        }
+                        "anthropic" => {
+                            self.anthropic_tool_turn(
+                                &active_model,
+                                &system_prompt,
+                                &anthropic_messages,
+                                &[],
+                                req.temperature,
+                            )
+                            .await?
+                        }
+                        "ollama" => {
+                            self.ollama_tool_turn(&active_model, &openai_messages, &[], req.temperature)
+                                .await?
+                        }
+                        other => return Err(RouterError::UnsupportedProvider(other.to_string())),
+                    }
+                }
                 Err(err) if local_only => {
                     return Err(match err {
                         e @ RouterError::LocalOnlyPolicyBlocked(_) => e,
@@ -348,7 +520,7 @@ impl Router {
                                     self.openai_tool_turn(
                                         &active_model,
                                         &openai_messages,
-                                        &openai_tools,
+                                        active_openai_tools,
                                         req.temperature,
                                     )
                                     .await?
@@ -358,7 +530,7 @@ impl Router {
                                         &active_model,
                                         &system_prompt,
                                         &gemini_contents,
-                                        &gemini_decls,
+                                        active_gemini_decls,
                                         req.temperature,
                                     )
                                     .await?
@@ -368,7 +540,7 @@ impl Router {
                                         &active_model,
                                         &system_prompt,
                                         &anthropic_messages,
-                                        &anthropic_tools,
+                                        active_anthropic_tools,
                                         req.temperature,
                                     )
                                     .await?
@@ -377,7 +549,7 @@ impl Router {
                                     self.ollama_tool_turn(
                                         &active_model,
                                         &openai_messages,
-                                        &openai_tools,
+                                        active_openai_tools,
                                         req.temperature,
                                     )
                                     .await?
@@ -422,17 +594,18 @@ impl Router {
 
             if let Some(text) = maybe_text {
                 let citations: Vec<SourceCitation> = citations_by_server.into_values().collect();
-                let status_message =
-                    if let Some(gmail_cit) = citations.iter().find(|c| c.server_id == "gmail") {
-                        Some(format!(
-                            "Analyzing authorized Gmail receipts · {} sources",
-                            gmail_cit.count
-                        ))
-                    } else if !traces.is_empty() {
-                        Some(format!("Executed {} MCP tool call(s)", traces.len()))
-                    } else {
-                        None
-                    };
+                let status_message = if let Some(note) = diagnostic_note {
+                    Some(note)
+                } else if let Some(gmail_cit) = citations.iter().find(|c| c.server_id == "gmail") {
+                    Some(format!(
+                        "Analyzing authorized Gmail receipts · {} sources",
+                        gmail_cit.count
+                    ))
+                } else if !traces.is_empty() {
+                    Some(format!("Executed {} tool call(s)", traces.len()))
+                } else {
+                    None
+                };
 
                 return Ok(AgenticChatResponse {
                     content: text,
@@ -444,6 +617,8 @@ impl Router {
                     fell_back,
                     tool_calls: traces,
                     citations,
+                    brain_sources: brain_source_set.into_iter().collect(),
+                    brain_citations,
                     status_message,
                     pending_approvals: Vec::new(),
                 });
@@ -473,8 +648,143 @@ impl Router {
                 tool_calls_executed += 1;
                 limits.check_calls(tool_calls_executed)?;
 
-                let tool_payload = if let Some(binding) = bindings.get(&fn_name) {
-                    match binding.permission {
+                let tool_payload = if let Some((_, binding)) =
+                    binding_index.get(&fn_name).map(|&idx| &ordered_tools[idx])
+                {
+                    if binding.is_builtin {
+                        if req.temporary && binding.mutating {
+                            traces.push(ToolCallTrace {
+                                server_id: binding.server_id.clone(),
+                                tool_name: binding.tool_name.clone(),
+                                status: "denied".into(),
+                                source_count: None,
+                                summary: "Blocked in Temporary Chat".into(),
+                            });
+                            json!({
+                                "error": "temporary_chat_blocked",
+                                "message": format!("Tool `{}` is disabled while Temporary Chat is active.", binding.tool_name)
+                            })
+                        } else {
+                            match binding.permission {
+                                ToolPermission::Deny => {
+                                    traces.push(ToolCallTrace {
+                                        server_id: binding.server_id.clone(),
+                                        tool_name: binding.tool_name.clone(),
+                                        status: "denied".into(),
+                                        source_count: None,
+                                        summary: "Blocked by deny policy".into(),
+                                    });
+                                    json!({
+                                        "error": "permission_denied",
+                                        "message": format!("Built-in tool `{}` is denied by policy.", binding.tool_name)
+                                    })
+                                }
+                                ToolPermission::Ask => {
+                                    let (action_label, destination, risk_level) =
+                                        classify_tool_approval(
+                                            &binding.server_id,
+                                            &binding.tool_name,
+                                            &args,
+                                        );
+                                    let payload_json = build_approval_payload(
+                                        &binding.server_id,
+                                        &binding.tool_name,
+                                        &args,
+                                    );
+                                    let approval = queue_builtin_approval_in_generation(
+                                        &self.db(),
+                                        NewApproval {
+                                            run_id: run_id.clone(),
+                                            agent_id: agent_id.clone(),
+                                            project_name: project_name.clone(),
+                                            server_id: binding.server_id.clone(),
+                                            tool_name: binding.tool_name.clone(),
+                                            action_label,
+                                            destination,
+                                            risk_level,
+                                            payload_json,
+                                        },
+                                        args,
+                                        req.project_id.clone(),
+                                        local_only,
+                                        stop_generation,
+                                    )?;
+                                    traces.push(ToolCallTrace {
+                                        server_id: binding.server_id.clone(),
+                                        tool_name: binding.tool_name.clone(),
+                                        status: "approval_required".into(),
+                                        source_count: None,
+                                        summary: format!(
+                                            "Paused — queued Approval #{}",
+                                            approval.id
+                                        ),
+                                    });
+                                    pending_approvals_created.push(approval);
+                                    json!({
+                                        "error": "approval_required",
+                                        "message": format!("Built-in tool `{}` requires user approval before execution.", binding.tool_name)
+                                    })
+                                }
+                                ToolPermission::Allow => {
+                                    if let Some(ctx) = builtin_ctx {
+                                        match crate::tools::execute_builtin_tool(
+                                            ctx,
+                                            &binding.tool_name,
+                                            &args,
+                                        )
+                                        .await
+                                        {
+                                            Ok(out) => {
+                                                for src in out.brain_sources {
+                                                    brain_source_set.insert(src);
+                                                }
+                                                brain_citations.extend(out.brain_citations);
+                                                if binding.mutating {
+                                                    let _ = crate::storage::audit_repo::insert_structured_audit_log(
+                                                        &self.db(),
+                                                        crate::storage::audit_repo::NewAuditLogEntry {
+                                                            approval_id: None,
+                                                            actor: agent_id.clone(),
+                                                            action: format!("builtin:{}", binding.tool_name),
+                                                            tool_name: Some(format!("{}:{}", binding.server_id, binding.tool_name)),
+                                                            destination: Some("local".into()),
+                                                            project_id: req.project_id.clone(),
+                                                            run_id: Some(run_id.clone()),
+                                                            risk_level: "low".into(),
+                                                            outcome: "allowed".into(),
+                                                            details_json: json!({ "summary": out.summary }).to_string(),
+                                                        },
+                                                    );
+                                                }
+                                                traces.push(ToolCallTrace {
+                                                    server_id: binding.server_id.clone(),
+                                                    tool_name: binding.tool_name.clone(),
+                                                    status: "ok".into(),
+                                                    source_count: out.source_count,
+                                                    summary: out.summary,
+                                                });
+                                                out.payload
+                                            }
+                                            Err(err) => {
+                                                let msg = crate::redact::redact(&err).into_owned();
+                                                traces.push(ToolCallTrace {
+                                                    server_id: binding.server_id.clone(),
+                                                    tool_name: binding.tool_name.clone(),
+                                                    status: "error".into(),
+                                                    source_count: None,
+                                                    summary: msg.clone(),
+                                                });
+                                                json!({ "error": "tool_execution_failed", "message": msg })
+                                            }
+                                        }
+                                    } else {
+                                        json!({ "error": "builtin_unavailable", "message": "Built-in tool context unavailable." })
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        match binding.permission {
                         ToolPermission::Deny => {
                             traces.push(ToolCallTrace {
                                 server_id: binding.server_id.clone(),
@@ -646,6 +956,7 @@ impl Router {
                             }
                         }
                     }
+                    }
                 } else {
                     json!({ "error": "unknown_tool", "message": format!("Unknown tool `{fn_name}`") })
                 };
@@ -708,6 +1019,8 @@ impl Router {
                     fell_back,
                     tool_calls: traces,
                     citations,
+                    brain_sources: brain_source_set.into_iter().collect(),
+                    brain_citations,
                     status_message: Some(format!("Awaiting approval · {count} action(s) paused")),
                     pending_approvals: pending_approvals_created,
                 });
@@ -895,10 +1208,10 @@ pub(super) fn build_assistant_metadata(prompt: &str, out: &ChatOutput) -> Value 
         "outputTokens": has_chat_usage.then_some(out.output_tokens),
         "costUsd": variants_run.map(|r| r.cost_usd).or_else(|| has_chat_usage.then_some(out.cost_usd)),
         "fellBack": out.fell_back,
-        "statusMessage": agent_run.and_then(|r| r.status_message.as_deref()).or_else(|| variants_run.and_then(|r| r.status_message.as_deref())),
-        "toolCalls": agent_run.map(|r| &r.tool_calls),
-        "citations": agent_run.map(|r| &r.citations),
-        "pendingApprovals": pending_approvals,
+        "statusMessage": agent_run.and_then(|r| r.status_message.as_deref()).or_else(|| variants_run.and_then(|r| r.status_message.as_deref())).or(out.status_message.as_deref()),
+        "toolCalls": agent_run.map(|r| r.tool_calls.as_slice()).unwrap_or(out.tool_calls.as_slice()),
+        "citations": agent_run.map(|r| r.citations.as_slice()).unwrap_or(out.citations.as_slice()),
+        "pendingApprovals": if pending_approvals.is_empty() { out.pending_approvals.iter().collect::<Vec<_>>() } else { pending_approvals },
         "goalResult": goal_result,
         "routingDecision": out.routing_decision,
         "needsProject": out.needs_project,
@@ -967,6 +1280,14 @@ pub struct ChatOutput {
     pub variants_run: Option<GenerateVariantsOutput>,
     pub goal_result: Option<crate::domain::task::GoalDispatchResult>,
     pub needs_project: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCallTrace>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub citations: Vec<SourceCitation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_approvals: Vec<ApprovalRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ttft_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1404,13 +1725,23 @@ impl NexusRuntime {
                 },
             );
         }
+        let brain_search_enabled_via_tool = cfg.config.chat.enable_builtin_tools
+            && cfg
+                .config
+                .chat
+                .builtin_tool_policies
+                .get("brain_search")
+                .copied()
+                .unwrap_or(ToolPermission::Allow)
+                != ToolPermission::Deny;
         let may_use_general_chat = recent.is_empty()
             && input.reference_uploads.is_empty()
             && !explicit_agent_selected
             && !super::agent_router::prompt_mentions_agent(&prompt);
+        let should_prefetch_brain = may_use_general_chat && !brain_search_enabled_via_tool;
         let pinned_profile = [PROFILE_DOC.to_string()];
 
-        let (decision, prefetched_brain) = if may_use_general_chat {
+        let (decision, prefetched_brain) = if should_prefetch_brain {
             tokio::select! {
                 biased;
                 _ = fence.token.cancelled() => return Err(crate::NexusError::EmergencyStopped("Chat routing stopped".into())),
@@ -1738,6 +2069,17 @@ impl NexusRuntime {
             Some(t) => Tier::parse(t).ok_or_else(|| format!("unknown tier `{t}`"))?,
             None => Tier::Primary,
         };
+        let cfg = crate::config::Config::load(self.paths().clone())?;
+        let use_builtins = cfg.config.chat.enable_builtin_tools;
+        let brain_search_via_tool = use_builtins
+            && cfg
+                .config
+                .chat
+                .builtin_tool_policies
+                .get("brain_search")
+                .copied()
+                .unwrap_or(ToolPermission::Allow)
+                != ToolPermission::Deny;
 
         let latest_user_query = input
             .messages
@@ -1747,21 +2089,32 @@ impl NexusRuntime {
             .map(|m| m.content.clone())
             .unwrap_or_default();
 
-        let (brain_ctx, brain_sources, brain_citations) = match prefetched_brain {
-            Some(prefetched) => prefetched,
-            None => {
-                self.retrieve_brain_context(
-                    &latest_user_query,
-                    None,
-                    &[PROFILE_DOC.to_string()],
-                    input.local_only,
-                    None,
-                )
-                .await
+        let (brain_ctx, brain_sources, brain_citations) = if brain_search_via_tool {
+            (String::new(), Vec::new(), Vec::new())
+        } else {
+            match prefetched_brain {
+                Some(prefetched) => prefetched,
+                None => {
+                    self.retrieve_brain_context(
+                        &latest_user_query,
+                        None,
+                        &[PROFILE_DOC.to_string()],
+                        input.local_only,
+                        None,
+                    )
+                    .await
+                }
             }
         };
+        let system_prompt = if brain_search_via_tool {
+            format!(
+                "You are NEXUS, a helpful personal AI assistant. Call built-in tools only when needed for live local facts (time, Personal Brain notes, tasks, approvals, budget, runtime status, registered projects, or read-only git).\n\n{UNTRUSTED_DATA_POLICY}"
+            )
+        } else {
+            "You are NEXUS, a helpful personal AI assistant.".to_string()
+        };
         let messages = build_framed_messages(
-            Some("You are NEXUS, a helpful personal AI assistant."),
+            Some(&system_prompt),
             &brain_ctx,
             &input.messages,
             None,
@@ -1786,6 +2139,106 @@ impl NexusRuntime {
                     cost_usd: 0.0,
                 },
             );
+        }
+
+        if use_builtins {
+            let fence = self.stop_controller.fence();
+            let router = self.router();
+            let mcp = self.mcp();
+            let local_only = input.local_only || cfg.config.privacy.is_local_only_enforced();
+            let builtin_ctx = crate::tools::BuiltinToolContext {
+                db: &self.db,
+                brain: &self.brain,
+                router: &router,
+                mcp: &mcp,
+                paths: self.paths(),
+                config: &cfg,
+                local_only,
+                temporary: input.temporary,
+            };
+            let max_calls = cfg.config.governance.max_tool_calls.clamp(1, 6);
+            let run_id = format!("Chat #{:04}", now_unix() % 10000);
+            let resp = router
+                .chat_with_builtins_in_generation(
+                    AgenticChatRequest {
+                        agent_id: Some("general-chat".to_string()),
+                        run_id: Some(run_id),
+                        project_name: None,
+                        project_id: input.project_id.clone(),
+                        tier,
+                        model: input.model.clone().filter(|m| !m.trim().is_empty()),
+                        temperature: None,
+                        messages,
+                        mcp_servers: Vec::new(),
+                        tool_permissions: BTreeMap::new(),
+                        enable_builtin_tools: true,
+                        builtin_tool_policies: cfg.config.chat.builtin_tool_policies.clone(),
+                        temporary: input.temporary,
+                        max_tool_calls: max_calls,
+                        execution_budget_usd: None,
+                        background: false,
+                        local_only,
+                    },
+                    &mcp,
+                    Some(&builtin_ctx),
+                    None,
+                    &StopSignal::from_fence(&fence),
+                    fence.generation,
+                )
+                .await?;
+            self.stop_controller.check_generation(fence.generation)?;
+
+            for approval in &resp.pending_approvals {
+                self.events.emit(RuntimeEvent::ApprovalCreated(approval));
+            }
+            if !resp.pending_approvals.is_empty() {
+                self.events.emit(RuntimeEvent::ActivityUpdated);
+            }
+
+            if persist_chat {
+                maybe_store_message(
+                    &self.db,
+                    input.temporary,
+                    PendingMessage {
+                        conversation_id: &input.conversation_id,
+                        role: "assistant",
+                        content: &resp.content,
+                        model: Some(&resp.model),
+                        agent: None,
+                        cost_usd: resp.cost_usd,
+                    },
+                );
+            }
+
+            let merged_sources = if resp.brain_sources.is_empty() {
+                brain_sources
+            } else {
+                resp.brain_sources
+            };
+            let merged_citations = if resp.brain_citations.is_empty() {
+                brain_citations
+            } else {
+                resp.brain_citations
+            };
+
+            return Ok(ChatOutput {
+                content: resp.content,
+                model: resp.model,
+                requested_tier: resp.requested_tier.as_str().to_string(),
+                tier: resp.tier.as_str().to_string(),
+                brain_sources: merged_sources,
+                brain_citations: merged_citations,
+                input_tokens: resp.usage.input_tokens,
+                cached_tokens: resp.usage.cached_tokens,
+                output_tokens: resp.usage.output_tokens,
+                cost_usd: resp.cost_usd,
+                fell_back: resp.fell_back,
+                tool_calls: resp.tool_calls,
+                citations: resp.citations,
+                pending_approvals: resp.pending_approvals,
+                status_message: resp.status_message,
+                ..Default::default()
+            });
         }
 
         let mut req = ChatRequest::new(tier, messages);
@@ -2189,11 +2642,22 @@ impl NexusRuntime {
         self.stop_controller.check_generation(fence.generation)?;
 
         if agent.archetype() == AgentArchetype::Native && !agent.meta.mcp_servers.is_empty() {
+            let loaded_cfg = crate::config::Config::load(self.paths().clone())?;
             let mcp = self.mcp();
             let router = self.router();
+            let builtin_ctx = crate::tools::BuiltinToolContext {
+                db: &self.db,
+                brain: &self.brain,
+                router: &router,
+                mcp: &mcp,
+                paths: self.paths(),
+                config: &loaded_cfg,
+                local_only,
+                temporary: input.temporary,
+            };
             let run_id = format!("Run #{:04}", now_unix() % 10000);
             let resp = router
-                .chat_with_controls_in_generation(
+                .chat_with_builtins_in_generation(
                     AgenticChatRequest {
                         agent_id: Some(agent.name.clone()),
                         run_id: Some(run_id),
@@ -2211,12 +2675,20 @@ impl NexusRuntime {
                         messages,
                         mcp_servers: agent.meta.mcp_servers.clone(),
                         tool_permissions: agent.meta.tool_permissions.clone(),
+                        enable_builtin_tools: loaded_cfg.config.chat.enable_builtin_tools,
+                        builtin_tool_policies: loaded_cfg
+                            .config
+                            .chat
+                            .builtin_tool_policies
+                            .clone(),
+                        temporary: input.temporary,
                         max_tool_calls: agent.meta.max_tool_calls.unwrap_or(8),
                         execution_budget_usd: agent.meta.execution_budget_usd,
                         background: false,
                         local_only,
                     },
                     &mcp,
+                    Some(&builtin_ctx),
                     agent.meta.max_duration_mins,
                     &StopSignal::from_fence(&fence),
                     fence.generation,
@@ -2276,14 +2748,23 @@ impl NexusRuntime {
                 );
             }
 
+            let mut merged_sources = brain_sources;
+            for src in resp.brain_sources {
+                if !merged_sources.contains(&src) {
+                    merged_sources.push(src);
+                }
+            }
+            let mut merged_citations = brain_citations;
+            merged_citations.extend(resp.brain_citations);
+
             if persist_chat {
                 let assistant_meta = json!({
                     "sourcePrompt": input.prompt,
                     "agent": agent.name,
                     "model": resp.model,
                     "tier": resp.tier.as_str(),
-                    "brainSources": brain_sources,
-                    "brainCitations": brain_citations,
+                    "brainSources": merged_sources,
+                    "brainCitations": merged_citations,
                     "inputTokens": resp.usage.input_tokens,
                     "cachedTokens": resp.usage.cached_tokens,
                     "outputTokens": resp.usage.output_tokens,
@@ -2320,8 +2801,8 @@ impl NexusRuntime {
                 image_data_url: None,
                 artifact_path: None,
                 artifact_id: None,
-                brain_sources,
-                brain_citations: brain_citations.clone(),
+                brain_sources: merged_sources,
+                brain_citations: merged_citations,
                 input_tokens: resp.usage.input_tokens,
                 cached_tokens: resp.usage.cached_tokens,
                 output_tokens: resp.usage.output_tokens,

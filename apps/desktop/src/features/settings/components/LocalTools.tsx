@@ -1,60 +1,190 @@
-import { PolicyBadge, StatusPill } from "../../../components/ui";
+import { PolicyBadge, Select, StatusPill, Switch } from "../../../components/ui";
+import { type ToolPermission } from "../../../types";
 import { type PluginsConnectionsModel } from "../hooks/usePluginsConnections";
 import { localToolIcon } from "./pluginIcons";
 
+function toActionPolicy(perm: ToolPermission) {
+  if (perm === "allow") return "allowed" as const;
+  if (perm === "deny") return "denied" as const;
+  return "ask" as const;
+}
+
 export function LocalTools({ model }: { model: PluginsConnectionsModel }) {
-  const { filteredLocalTools } = model;
+  const {
+    filteredLocalTools,
+    builtinTools,
+    savingBuiltins,
+    handleToggleBuiltinTools,
+    handleSetBuiltinToolPolicy,
+  } = model;
+  const generalTools = filteredLocalTools.filter((t) => t.scope === "general_chat");
+  const externalTools = filteredLocalTools.filter((t) => t.scope === "external_only");
+  const enabled = builtinTools?.enableBuiltinTools ?? true;
+
   return (
-    <section className="space-y-3">
-      <div className="flex items-center justify-between">
-        <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-          LOCAL TOOLS
-        </h2>
-        <span className="text-[11px] text-muted">
-          Built-in Rust host capabilities
-        </span>
-      </div>
-
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-        {filteredLocalTools.map((tool) => {
-          const Icon = localToolIcon(tool.icon);
-          return (
-            <div
-              key={tool.id}
-              className="flex flex-col justify-between rounded-xl border border-border-subtle bg-surface p-4"
-            >
-              <div className="flex items-start gap-3">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-canvas text-mint">
-                  <Icon className="h-4 w-4" strokeWidth={1.75} />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium text-primary">
-                      {tool.label}
-                    </span>
-                    <StatusPill tone="mint" dot label="Built-in" />
-                  </div>
-                  <p className="mt-1 text-[13px] text-secondary">
-                    {tool.description}
-                  </p>
-                </div>
-              </div>
-
-              <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border-subtle pt-2.5">
-                {tool.policies.map((p) => (
-                  <div
-                    key={p.label}
-                    className="inline-flex items-center gap-1.5 text-[11px] text-secondary"
-                  >
-                    <span className="text-muted">{p.label}:</span>
-                    <PolicyBadge policy={p.policy} />
-                  </div>
-                ))}
-              </div>
+    <div className="space-y-5">
+      {generalTools.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                ACTIVE GENERAL CHAT TOOLS
+              </h2>
+              <p className="mt-0.5 text-[12px] text-secondary">
+                Governed local-first Rust capabilities available with 0 MCP servers.
+              </p>
             </div>
-          );
-        })}
-      </div>
-    </section>
+            {builtinTools && (
+              <Switch
+                checked={enabled}
+                disabled={savingBuiltins}
+                onChange={(next) => void handleToggleBuiltinTools(next)}
+                label={enabled ? "Enabled in General Chat" : "Disabled in General Chat"}
+              />
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {generalTools.map((tool) => {
+              const Icon = localToolIcon(tool.icon);
+              return (
+                <div
+                  key={tool.id}
+                  className="flex flex-col justify-between rounded-xl border border-border-subtle bg-surface p-4"
+                >
+                  <div className="flex items-start gap-3">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-canvas text-mint">
+                      <Icon className="h-4 w-4" strokeWidth={1.75} />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium text-primary">
+                          {tool.label}
+                        </span>
+                        <StatusPill
+                          tone={enabled ? "mint" : "neutral"}
+                          dot
+                          label={enabled ? "Built-in" : "Off"}
+                        />
+                      </div>
+                      <p className="mt-1 text-[13px] text-secondary">
+                        {tool.description}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border-subtle pt-2.5">
+                    {tool.policies.map((p) => (
+                      <div
+                        key={p.label}
+                        className="inline-flex items-center gap-1.5 text-[11px] text-secondary"
+                      >
+                        <span className="text-muted">{p.label}:</span>
+                        <PolicyBadge policy={p.policy} />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {builtinTools && builtinTools.tools.length > 0 && (
+            <div className="divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-surface">
+              {builtinTools.tools.map((tool) => (
+                <div
+                  key={tool.name}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-medium text-primary">
+                        {tool.name}
+                      </span>
+                      <PolicyBadge policy={toActionPolicy(tool.permission)} />
+                      {tool.mutating && (
+                        <span className="text-[11px] text-amber">Mutating</span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-[12px] text-secondary">
+                      {tool.description}
+                    </p>
+                  </div>
+                  <Select
+                    ariaLabel={`Policy for ${tool.name}`}
+                    size="sm"
+                    align="right"
+                    className="w-28"
+                    disabled={savingBuiltins}
+                    value={tool.permission}
+                    onChange={(val) =>
+                      void handleSetBuiltinToolPolicy(tool.name, val as ToolPermission)
+                    }
+                    options={[
+                      { value: "allow", label: "Allow", dot: "mint" },
+                      { value: "ask", label: "Ask", dot: "amber" },
+                      { value: "deny", label: "Deny", dot: "danger" },
+                    ]}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {externalTools.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+              EXTERNAL-AGENT &amp; FUTURE TOOLS
+            </h2>
+            <span className="text-[11px] text-muted">
+              Not exposed in General Chat
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {externalTools.map((tool) => {
+              const Icon = localToolIcon(tool.icon);
+              return (
+                <div
+                  key={tool.id}
+                  className="flex flex-col justify-between rounded-xl border border-border-subtle bg-surface p-4"
+                >
+                  <div className="flex items-start gap-3">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-canvas text-secondary">
+                      <Icon className="h-4 w-4" strokeWidth={1.75} />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium text-primary">
+                          {tool.label}
+                        </span>
+                        <StatusPill tone="neutral" label="External agents" />
+                      </div>
+                      <p className="mt-1 text-[13px] text-secondary">
+                        {tool.description}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border-subtle pt-2.5">
+                    {tool.policies.map((p) => (
+                      <div
+                        key={p.label}
+                        className="inline-flex items-center gap-1.5 text-[11px] text-secondary"
+                      >
+                        <span className="text-muted">{p.label}:</span>
+                        <PolicyBadge policy={p.policy} />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+    </div>
   );
 }

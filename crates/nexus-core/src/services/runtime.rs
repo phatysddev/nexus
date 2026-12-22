@@ -68,8 +68,8 @@ pub struct NexusRuntime {
 
     pub(super) temporary_approval_threads: Mutex<VecDeque<(i64, String)>>,
     pub(super) temporary_visual_turns: Mutex<VecDeque<(String, serde_json::Value)>>,
-    pub(super) brain: Brain,
-    pub(super) db: Arc<Mutex<Database>>,
+    pub(crate) brain: Brain,
+    pub(crate) db: Arc<Mutex<Database>>,
     pub(super) router: Arc<Router>,
 }
 
@@ -213,10 +213,10 @@ impl NexusRuntime {
     pub(super) fn reload(&self) -> Config {
         self.refresh().config.clone()
     }
-    pub(super) fn mcp(&self) -> Arc<McpManager> {
+    pub(crate) fn mcp(&self) -> Arc<McpManager> {
         self.refresh().mcp.clone()
     }
-    pub(super) fn router(&self) -> Arc<Router> {
+    pub(crate) fn router(&self) -> Arc<Router> {
         self.live
             .read()
             .unwrap_or_else(|e| e.into_inner())

@@ -1,3 +1,23 @@
+export interface BuiltinToolInfo {
+  name: string;
+  label: string;
+  category: string;
+  description: string;
+  defaultPermission: ToolPermission;
+  permission: ToolPermission;
+  mutating: boolean;
+}
+
+export interface BuiltinToolsSettings {
+  enableBuiltinTools: boolean;
+  tools: BuiltinToolInfo[];
+}
+
+export interface UpdateBuiltinToolsSettingsInput {
+  enableBuiltinTools?: boolean;
+  policies?: Record<string, ToolPermission>;
+}
+
 export interface ToolCallTrace {
   serverId: string;
   toolName: string;

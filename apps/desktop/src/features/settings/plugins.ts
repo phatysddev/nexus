@@ -20,7 +20,8 @@ export interface LocalToolItem {
   id: string;
   label: string;
   description: string;
-  icon: "filesystem" | "terminal" | "git" | "image";
+  icon: "filesystem" | "terminal" | "git" | "image" | "brain" | "tasks" | "system";
+  scope: "general_chat" | "external_only";
   policies: { label: string; policy: ActionPolicy }[];
 }
 
@@ -28,34 +29,76 @@ export const COMING_LATER_CLOUD: ComingSoonPlugin[] = [];
 
 export const LOCAL_TOOLS: LocalToolItem[] = [
   {
-    id: "filesystem",
-    label: "Filesystem",
+    id: "brain",
+    label: "Personal Brain",
     description:
-      "Read and write Markdown files inside scoped project directories and ~/.config/nexus/.",
-    icon: "filesystem",
+      "On-demand semantic/FTS5 search and bounded Markdown reads inside brain/.",
+    icon: "brain",
+    scope: "general_chat",
     policies: [
+      { label: "Search", policy: "allowed" },
       { label: "Read", policy: "allowed" },
-      { label: "Write", policy: "ask" },
     ],
+  },
+  {
+    id: "tasks-approvals",
+    label: "Tasks & Approvals",
+    description:
+      "List local tasks and redacted approvals; create todo tasks with governed approval.",
+    icon: "tasks",
+    scope: "general_chat",
+    policies: [
+      { label: "List", policy: "allowed" },
+      { label: "Create", policy: "ask" },
+    ],
+  },
+  {
+    id: "projects-ro",
+    label: "Projects & Git (Read-only)",
+    description:
+      "List registered projects, bounded file reads/search (secret-filtered), and read-only git status/diff.",
+    icon: "git",
+    scope: "general_chat",
+    policies: [
+      { label: "Read / Search", policy: "allowed" },
+      { label: "Diff", policy: "allowed" },
+    ],
+  },
+  {
+    id: "runtime-budget",
+    label: "Runtime, Budget & Clock",
+    description:
+      "Local timestamp, runtime health counts (zero secrets), and billing-cycle spend vs caps.",
+    icon: "system",
+    scope: "general_chat",
+    policies: [{ label: "Inspect", policy: "allowed" }],
+  },
+  {
+    id: "filesystem",
+    label: "Filesystem (Write)",
+    description:
+      "Write Markdown and source files inside isolated External Agent worktrees.",
+    icon: "filesystem",
+    scope: "external_only",
+    policies: [{ label: "Write", policy: "ask" }],
   },
   {
     id: "terminal",
     label: "Terminal",
     description:
-      "Execute local shell commands and build/test pipelines inside governed workspaces.",
+      "Execute local shell commands and build/test pipelines inside governed External Agent workspaces.",
     icon: "terminal",
+    scope: "external_only",
     policies: [{ label: "Execute", policy: "ask" }],
   },
   {
-    id: "git",
-    label: "Git",
+    id: "git-write",
+    label: "Git (Write / Push)",
     description:
-      "Inspect repository status, branches, diffs, and isolated git-worktree sandboxes.",
+      "Branch mutations, commits, and worktree merges governed by External Agent approvals.",
     icon: "git",
-    policies: [
-      { label: "Read", policy: "allowed" },
-      { label: "Write", policy: "ask" },
-    ],
+    scope: "external_only",
+    policies: [{ label: "Write", policy: "ask" }],
   },
   {
     id: "image-generation",
@@ -63,6 +106,7 @@ export const LOCAL_TOOLS: LocalToolItem[] = [
     description:
       "Generate style-consistent visual assets via configured OpenAI & Gemini image models.",
     icon: "image",
+    scope: "external_only",
     policies: [{ label: "Generate", policy: "allowed" }],
   },
 ];

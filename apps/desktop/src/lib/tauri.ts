@@ -51,6 +51,7 @@ import type {
   UploadReferenceImageInput,
 } from "../types/chat";
 import type {
+  BuiltinToolsSettings,
   GoogleAuthStatus,
   GoogleOAuthCompletedEvent,
   McpConnectionTestResult,
@@ -58,6 +59,7 @@ import type {
   McpServerSummary,
   McpTool,
   NativeSyntheticTestRequest,
+  UpdateBuiltinToolsSettingsInput,
   NativeSyntheticTestResult,
   StartGoogleOAuthInput,
   StartGoogleOAuthResponse,
@@ -307,6 +309,11 @@ interface Commands {
   test_remote_runtime: Command<RemoteRuntimeTestResult, { id: string }>;
   get_privacy_settings: Command<PrivacySettings>;
   update_privacy_settings: Command<PrivacySettings, { input: PrivacySettings }>;
+  get_builtin_tools_settings: Command<BuiltinToolsSettings>;
+  update_builtin_tools_settings: Command<
+    BuiltinToolsSettings,
+    { input: UpdateBuiltinToolsSettingsInput }
+  >;
   hide_quickbar: Command<void>;
   handoff_to_main: Command<
     void,
@@ -909,6 +916,16 @@ export async function updatePrivacySettings(
   input: PrivacySettings,
 ): Promise<PrivacySettings> {
   return invoke("update_privacy_settings", { input });
+}
+
+export async function getBuiltinToolsSettings(): Promise<BuiltinToolsSettings> {
+  return invoke("get_builtin_tools_settings");
+}
+
+export async function updateBuiltinToolsSettings(
+  input: UpdateBuiltinToolsSettingsInput,
+): Promise<BuiltinToolsSettings> {
+  return invoke("update_builtin_tools_settings", { input });
 }
 
 export async function hideQuickbar(): Promise<void> {

@@ -16,6 +16,7 @@ pub mod providers;
 pub mod scheduler;
 pub mod services;
 pub mod storage;
+pub mod tools;
 
 pub use error::NexusError;
 pub use services::runtime::NexusRuntime;

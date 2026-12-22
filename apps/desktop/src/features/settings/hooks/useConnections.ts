@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  type BuiltinToolsSettings,
   type GoogleAuthStatus,
   type McpConnectionTestResult,
   type McpServerSummary,
   type McpTool,
+  type ToolPermission,
 } from "../../../types";
 import {
+  getBuiltinToolsSettings,
   getGoogleAuthStatus,
   isTauriRuntime,
   listMcpServers,
   subscribe,
   testMcpConnection,
+  updateBuiltinToolsSettings,
 } from "../api";
 import {
   EMPTY_GOOGLE_AUTH_STATUS,
@@ -27,6 +31,8 @@ export function useConnections() {
   const [googleAuth, setGoogleAuth] = useState<GoogleAuthStatus>(
     EMPTY_GOOGLE_AUTH_STATUS,
   );
+  const [builtinTools, setBuiltinTools] = useState<BuiltinToolsSettings | null>(null);
+  const [savingBuiltins, setSavingBuiltins] = useState(false);
   const [loading, setLoading] = useState(inTauri);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -65,12 +71,14 @@ export function useConnections() {
     setLoading(true);
     setLoadError(null);
     try {
-      const [list, authStatus] = await Promise.all([
+      const [list, authStatus, builtins] = await Promise.all([
         listMcpServers(),
         getGoogleAuthStatus().catch(() => EMPTY_GOOGLE_AUTH_STATUS),
+        getBuiltinToolsSettings().catch(() => null),
       ]);
       setServers(list);
       setGoogleAuth(authStatus);
+      setBuiltinTools(builtins);
     } catch (err) {
       setLoadError(String(err));
     } finally {
@@ -147,8 +155,31 @@ export function useConnections() {
     }
   }
 
+  async function handleToggleBuiltinTools(enableBuiltinTools: boolean) {
+    if (!inTauri) return;
+    setSavingBuiltins(true);
+    try {
+      const updated = await updateBuiltinToolsSettings({ enableBuiltinTools });
+      setBuiltinTools(updated);
+    } finally {
+      setSavingBuiltins(false);
+    }
+  }
+
+  async function handleSetBuiltinToolPolicy(name: string, permission: ToolPermission) {
+    if (!inTauri) return;
+    setSavingBuiltins(true);
+    try {
+      const updated = await updateBuiltinToolsSettings({ policies: { [name]: permission } });
+      setBuiltinTools(updated);
+    } finally {
+      setSavingBuiltins(false);
+    }
+  }
+
   return {
     inTauri, setServers, servers, googleAuth, setGoogleAuth, loading,
+    builtinTools, savingBuiltins, handleToggleBuiltinTools, handleSetBuiltinToolPolicy,
     loadError, activeTab, setActiveTab, searchQuery,
     setSearchQuery, testingId, switchingModeId, setSwitchingModeId,
     testResults, googleModalOpen, setGoogleModalOpen, oauthPending,

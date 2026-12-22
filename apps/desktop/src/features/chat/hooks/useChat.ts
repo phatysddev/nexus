@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useToast } from "../../../app/ToastProvider";
-import { isTauriRuntime, listOllamaModels } from "../api";
+import {
+  getBuiltinToolsSettings,
+  isTauriRuntime,
+  listOllamaModels,
+  updateBuiltinToolsSettings,
+} from "../api";
 import { type ChatViewProps, newId } from "../chat";
 import { useChatSession } from "../context/ChatSessionContext";
 import { useArtifacts } from "./useArtifacts";
@@ -55,12 +60,35 @@ export function useChat({
   } = session;
 
   const [ollamaModelIds, setOllamaModelIds] = useState<string[]>([]);
+  const [builtinToolsEnabled, setBuiltinToolsEnabled] = useState(true);
+  const [builtinToolsSaving, setBuiltinToolsSaving] = useState(false);
   const toast = useToast();
   const { copiedId, handleCopyPath, handleReveal, handleExportArtifact } =
     useArtifacts(setError);
   const messageScrollRef = useRef<HTMLDivElement | null>(null);
 
   const inTauri = isTauriRuntime();
+  useEffect(() => {
+    if (!inTauri) return;
+    void getBuiltinToolsSettings()
+      .then((res) => setBuiltinToolsEnabled(res.enableBuiltinTools))
+      .catch(() => {});
+  }, [inTauri]);
+
+  async function handleToggleBuiltinTools(next: boolean) {
+    setBuiltinToolsEnabled(next);
+    if (!inTauri) return;
+    setBuiltinToolsSaving(true);
+    try {
+      const updated = await updateBuiltinToolsSettings({ enableBuiltinTools: next });
+      setBuiltinToolsEnabled(updated.enableBuiltinTools);
+    } catch (err) {
+      setBuiltinToolsEnabled(!next);
+      setError(String(err));
+    } finally {
+      setBuiltinToolsSaving(false);
+    }
+  }
   const localOnlyActive = Boolean(
     privacy?.localOnlyRequests || privacy?.cloudModelUsage === false,
   );
@@ -204,6 +232,7 @@ export function useChat({
     sessionIdleResetHours, expiredPreviousThread,
     handleSwitchThread, handleDeleteThread, handleToggleTemporary,
     handleNewChat, handleReveal, handleCopyPath,
+    builtinToolsEnabled, builtinToolsSaving, handleToggleBuiltinTools,
   };
 }
 

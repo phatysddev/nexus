@@ -26,6 +26,10 @@ export interface ChatOutput {
   variantsRun: GenerateVariantsOutput | null;
   goalResult: GoalDispatchResult | null;
   needsProject: boolean;
+  toolCalls?: ToolCallTrace[];
+  citations?: SourceCitation[];
+  pendingApprovals?: ApprovalRecord[];
+  statusMessage?: string | null;
   ttftMs?: number;
   totalMs?: number;
   threadId?: string | null;

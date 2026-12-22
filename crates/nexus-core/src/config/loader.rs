@@ -1140,12 +1140,12 @@ pub fn update_external_adapter_config_in_file_with_env(
     update_config_sections_with_env(path, &updates, env)
 }
 
-/// Updates the auto-routing settings in `config.jsonc`.
+/// Updates the auto-routing settings in `config.jsonc` while preserving other `chat` fields.
 pub fn update_auto_routing_in_file(
     path: &Path,
     settings: &AutoRoutingConfig,
 ) -> Result<NexusConfig> {
-    let existing_idle_hours = safe_fs::text(path, path)
+    let existing_chat = safe_fs::text(path, path)
         .ok()
         .and_then(|text| {
             jsonc_parser::parse_to_serde_value::<serde_json::Value>(
@@ -1154,18 +1154,49 @@ pub fn update_auto_routing_in_file(
             )
             .ok()
         })
-        .and_then(|v| {
-            v.get("chat")
-                .and_then(|c| c.get("sessionIdleResetHours"))
-                .and_then(|h| h.as_u64())
-                .and_then(|h| u32::try_from(h).ok())
-        })
-        .unwrap_or(DEFAULT_CHAT_SESSION_IDLE_RESET_HOURS);
+        .and_then(|v| v.get("chat").cloned())
+        .and_then(|c| serde_json::from_value::<ChatConfig>(c).ok())
+        .unwrap_or_default();
     let chat = serde_json::to_value(ChatConfig {
         auto_routing: settings.clone(),
-        session_idle_reset_hours: existing_idle_hours,
+        session_idle_reset_hours: existing_chat.session_idle_reset_hours,
+        enable_builtin_tools: existing_chat.enable_builtin_tools,
+        builtin_tool_policies: existing_chat.builtin_tool_policies,
     })
     .map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    update_config_sections_with_env(path, &[("chat", chat)], &|k| std::env::var(k).ok())
+}
+
+/// Updates `chat.enableBuiltinTools` and `chat.builtinToolPolicies` in `config.jsonc`
+/// while preserving `chat.autoRouting`, `chat.sessionIdleResetHours`, and `{env:...}` placeholders.
+pub fn update_builtin_tools_in_file(
+    path: &Path,
+    enable_builtin_tools: bool,
+    builtin_tool_policies: &BTreeMap<String, ToolPermission>,
+) -> Result<NexusConfig> {
+    let mut existing_chat = safe_fs::text(path, path)
+        .ok()
+        .and_then(|text| {
+            jsonc_parser::parse_to_serde_value::<serde_json::Value>(
+                &text,
+                &jsonc_parser::ParseOptions::default(),
+            )
+            .ok()
+        })
+        .and_then(|v| v.get("chat").cloned())
+        .and_then(|c| serde_json::from_value::<ChatConfig>(c).ok())
+        .unwrap_or_default();
+    existing_chat.enable_builtin_tools = enable_builtin_tools;
+    existing_chat.builtin_tool_policies = default_builtin_tool_policies();
+    for (name, perm) in builtin_tool_policies {
+        if existing_chat.builtin_tool_policies.contains_key(name) {
+            existing_chat.builtin_tool_policies.insert(name.clone(), *perm);
+        }
+    }
+    let chat = serde_json::to_value(existing_chat).map_err(|e| ConfigError::Serialize {
         what: CONFIG_FILE,
         message: e.to_string(),
     })?;

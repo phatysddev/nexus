@@ -2,6 +2,7 @@ export {
   deleteChatThread,
   generateAssetVariants,
   getApprovalDeliveries,
+  getBuiltinToolsSettings,
   getChatThread,
   getOverviewSummary,
   isTauriRuntime,
@@ -21,4 +22,5 @@ export {
   saveArtifactAs,
   sendChat,
   subscribe,
+  updateBuiltinToolsSettings,
 } from "../../lib/tauri";

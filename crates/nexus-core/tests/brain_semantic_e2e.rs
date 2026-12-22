@@ -652,6 +652,9 @@ async fn chat_and_planner_retrieve_targeted_memories_and_respect_temporary_mode(
         "memory": {
             "semanticSearchEnabled": true,
             "embeddingProvider": "disabled"
+        },
+        "chat": {
+            "enableBuiltinTools": false
         }
     });
     fs::create_dir_all(dir.path()).unwrap();

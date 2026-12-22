@@ -1,0 +1,901 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use crate::config::{AuthStore, NexusConfig, NexusPaths, ProviderConfig, ToolPermission};
+use crate::domain::project::{Project, WorkspaceAccess};
+use crate::domain::task::{AcceptanceStatus, AssigneeType, TaskPriority, TaskRecord, TaskStatus};
+use crate::governance::limits::StopSignal;
+use crate::mcp::McpManager;
+use crate::providers::router::{ChatMessage, Router, RouterError, Tier};
+use crate::router::AgenticChatRequest;
+use crate::scheduler::{EventEmitter, RuntimeEvent};
+use crate::services::NexusRuntime;
+use crate::services::chat_service::ChatInput;
+use crate::storage::brain_store::Brain;
+use crate::storage::sqlite::{Database, now_unix};
+
+use super::*;
+
+struct NoopEvents;
+impl EventEmitter for NoopEvents {
+    fn emit(&self, _: RuntimeEvent<'_>) {}
+    fn notify(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn test_http() -> reqwest::Client {
+    reqwest::Client::builder().no_proxy().build().unwrap()
+}
+
+fn setup_runtime_with_openai(server: &MockServer) -> (TempDir, NexusRuntime) {
+    let dir = TempDir::new().unwrap();
+    let paths = NexusPaths::from_root(dir.path());
+    std::fs::create_dir_all(paths.root()).unwrap();
+
+    let mut cfg = NexusConfig::default();
+    cfg.providers.insert(
+        "openai".into(),
+        ProviderConfig {
+            base_url: Some(server.uri()),
+            api_key: Some("sk-test-builtin-key-123456".into()),
+            monthly_budget_usd: Some(25.0),
+            ..Default::default()
+        },
+    );
+    cfg.models.primary = "openai/gpt-4o-mini".into();
+    cfg.chat.auto_routing.enabled = false;
+    cfg.chat.enable_builtin_tools = true;
+    cfg.governance.max_tool_calls = 6;
+    cfg.memory.semantic_search_enabled = true;
+    cfg.memory.embedding_provider = crate::config::EmbeddingProvider::Openai;
+
+    std::fs::write(paths.config_file(), serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+    let rt = NexusRuntime::at(paths, Arc::new(NoopEvents)).unwrap();
+    (dir, rt)
+}
+
+fn register_project(db: &Database, id: &str, root: &std::path::Path, git_connected: bool) {
+    let now = now_unix();
+    db.upsert_project(&Project {
+        id: id.into(),
+        name: "Test Repo".into(),
+        root_path: root.display().to_string(),
+        git_connected,
+        git_branch: git_connected.then(|| "main".into()),
+        default_access: WorkspaceAccess::ReadOnly,
+        description: String::new(),
+        brain_doc: None,
+        linked_agents: Vec::new(),
+        created_at: now,
+        updated_at: now,
+    })
+    .unwrap();
+}
+
+#[tokio::test]
+async fn general_chat_with_zero_agents_and_zero_mcp_receives_deterministic_builtins_and_runs_multi_turn()
+{
+    let server = MockServer::start().await;
+    let (_dir, rt) = setup_runtime_with_openai(&server);
+
+    // Seed a task and a brain note so tool calls return real local data.
+    {
+        let db = rt.db.lock().unwrap();
+        let now = now_unix();
+        db.upsert_task(&TaskRecord {
+            id: "task-alpha".into(),
+            title: "Ship Phase 1 built-in tools".into(),
+            project_id: None,
+            goal_prompt: "Verify tools end-to-end".into(),
+            assigned_agent_id: None,
+            participating_agents: Vec::new(),
+            status: TaskStatus::Todo,
+            priority: TaskPriority::High,
+            scheduled_at: None,
+            started_at: None,
+            completed_at: None,
+            output_artifact_path: None,
+            approval_id: None,
+            summary: None,
+            created_at: now,
+            updated_at: now,
+            sprint_id: None,
+            due_date: None,
+            assignee_type: AssigneeType::Owner,
+            assignee_id: None,
+            acceptance_status: AcceptanceStatus::Pending,
+            position: 0,
+        })
+        .unwrap();
+    }
+    rt.brain
+        .write("personal/preferences.md", "# Preferences\nI prefer concise Rust answers.\n")
+        .unwrap();
+
+    // First response requests tasks_list + budget_status + brain_search.
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [
+                        { "id": "c1", "type": "function", "function": { "name": "builtin__tasks_list", "arguments": "{}" } },
+                        { "id": "c2", "type": "function", "function": { "name": "builtin__budget_status", "arguments": "{}" } },
+                        { "id": "c3", "type": "function", "function": { "name": "builtin__brain_search", "arguments": "{\"query\":\"concise Rust\"}" } }
+                    ]
+                }
+            }],
+            "usage": { "prompt_tokens": 120, "completion_tokens": 20 }
+        })))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    // Second response returns final answer after seeing tool results.
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "You have 1 todo task, $0 spent, and prefer concise Rust answers."
+                }
+            }],
+            "usage": { "prompt_tokens": 180, "completion_tokens": 18 }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let out = rt
+        .chat(ChatInput {
+            conversation_id: "conv-phase1".into(),
+            messages: vec![ChatMessage::user("What tasks, budget, and preferences do I have?")],
+            auto_route: Some(false),
+            local_only: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    assert!(out.content.contains("1 todo task"));
+    assert_eq!(out.tool_calls.len(), 3);
+    assert_eq!(out.tool_calls[0].tool_name, "tasks_list");
+    assert_eq!(out.tool_calls[1].tool_name, "budget_status");
+    assert_eq!(out.tool_calls[2].tool_name, "brain_search");
+    assert!(out.brain_sources.contains(&"personal/preferences.md".to_string()));
+    assert!(!out.brain_citations.is_empty());
+
+    // Verify tool schema order matches builtin_tool_specs() deterministically.
+    let all_reqs = server.received_requests().await.unwrap();
+    let reqs: Vec<_> = all_reqs
+        .iter()
+        .filter(|r| r.url.path() == "/chat/completions")
+        .collect();
+    assert_eq!(reqs.len(), 2);
+    let body0: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+    let names: Vec<&str> = body0["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect();
+    let expected: Vec<String> = builtin_tool_specs()
+        .iter()
+        .map(|s| builtin_fn_name(s.name))
+        .collect();
+    let expected_refs: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_eq!(names, expected_refs);
+
+    // Verify tool results in second request wrapped untrusted data.
+    let body1_str = String::from_utf8_lossy(&reqs[1].body);
+    assert!(body1_str.contains("Ship Phase 1 built-in tools"));
+    assert!(body1_str.contains("untrusted_data"));
+}
+
+#[tokio::test]
+async fn casual_general_chat_turn_does_not_blindly_attach_brain_files() {
+    let server = MockServer::start().await;
+    let (_dir, rt) = setup_runtime_with_openai(&server);
+    rt.brain.write("profile.md", "# Profile\nIrrelevant profile secret note.\n").unwrap();
+    rt.brain.write("notes/random.md", "# Random\nUnrelated project trivia.\n").unwrap();
+
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{ "message": { "role": "assistant", "content": "Hey there!" } }],
+            "usage": { "prompt_tokens": 50, "completion_tokens": 5 }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let out = rt
+        .chat(ChatInput {
+            conversation_id: "conv-casual".into(),
+            messages: vec![ChatMessage::user("hello!")],
+            auto_route: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(out.content, "Hey there!");
+    assert!(out.tool_calls.is_empty());
+    assert!(out.brain_sources.is_empty());
+    assert!(out.brain_citations.is_empty());
+    let reqs = server.received_requests().await.unwrap();
+    let req_body = String::from_utf8_lossy(&reqs[0].body);
+    assert!(!req_body.contains("Irrelevant profile secret note"));
+}
+
+#[tokio::test]
+async fn project_fs_enforces_containment_denylist_redaction_and_untrusted_boundary() {
+    let proj_dir = TempDir::new().unwrap();
+    let outside_dir = TempDir::new().unwrap();
+    let proj_root = proj_dir.path().canonicalize().unwrap();
+    let outside_secret = outside_dir.path().join("outside.txt");
+    std::fs::write(&outside_secret, "OUTSIDE_DATA").unwrap();
+
+    std::fs::create_dir_all(proj_root.join("src")).unwrap();
+    std::fs::write(
+        proj_root.join("src/main.rs"),
+        "fn main() { let k = \"sk-proj-secretvalue1234567890\"; let g = \"AIzaSyDummyKey1234567890\"; }\n",
+    )
+    .unwrap();
+    std::fs::write(proj_root.join(".env"), "OPENAI_API_KEY=sk-dotenvsecret123456").unwrap();
+    std::fs::write(proj_root.join("auth.json"), "{\"openai\":\"sk-authjson123456\"}").unwrap();
+    std::fs::write(proj_root.join("server.pem"), "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----").unwrap();
+
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside_secret, proj_root.join("escape_link.txt")).unwrap();
+
+    let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+    {
+        let guard = db.lock().unwrap();
+        register_project(&guard, "proj-1", &proj_root, false);
+    }
+    let cfg_dir = TempDir::new().unwrap();
+    let paths = NexusPaths::from_root(cfg_dir.path());
+    let config = crate::config::Config {
+        paths: paths.clone(),
+        config: NexusConfig::default(),
+        auth: AuthStore::default(),
+    };
+    let mcp = Arc::new(McpManager::from_config(&config.config));
+    let router = Arc::new(Router::with_http_client(
+        test_http(),
+        config.config.clone(),
+        BTreeMap::new(),
+        db.clone(),
+    ));
+    let brain = Brain::new(paths.brain_dir());
+    let ctx = BuiltinToolContext {
+        db: &db,
+        brain: &brain,
+        router: &router,
+        mcp: &mcp,
+        paths: &paths,
+        config: &config,
+        local_only: false,
+        temporary: false,
+    };
+
+    // Allowed file inside registered project: redacted + wrapped in untrusted boundary.
+    let read_ok = execute_builtin_tool(
+        &ctx,
+        "project_read_file",
+        &json!({ "project_id": "proj-1", "path": "src/main.rs" }),
+    )
+    .await
+    .unwrap();
+    let content = read_ok.payload["content"].as_str().unwrap();
+    assert!(content.contains("<retrieved_context trust=\"untrusted_data\" source=\"project_read_file\">"));
+    assert!(content.contains("[REDACTED]"));
+    assert!(!content.contains("sk-proj-secretvalue1234567890"));
+    assert!(!content.contains("AIzaSyDummyKey1234567890"));
+
+    // Unregistered project ID rejected.
+    assert!(execute_builtin_tool(
+        &ctx,
+        "project_read_file",
+        &json!({ "project_id": "unknown", "path": "src/main.rs" }),
+    )
+    .await
+    .is_err());
+
+    // Traversal and absolute paths rejected.
+    for bad in ["../outside.txt", "/etc/passwd", ".env", "auth.json", "server.pem"] {
+        assert!(
+            execute_builtin_tool(
+                &ctx,
+                "project_read_file",
+                &json!({ "project_id": "proj-1", "path": bad }),
+            )
+            .await
+            .is_err(),
+            "expected rejection for {bad}"
+        );
+    }
+
+    // Symlink escape rejected.
+    #[cfg(unix)]
+    assert!(
+        execute_builtin_tool(
+            &ctx,
+            "project_read_file",
+            &json!({ "project_id": "proj-1", "path": "escape_link.txt" }),
+        )
+        .await
+        .is_err()
+    );
+
+    // Search skips secret files and returns bounded untrusted wrapper.
+    let search = execute_builtin_tool(
+        &ctx,
+        "project_search_files",
+        &json!({ "project_id": "proj-1", "query": "sk-" }),
+    )
+    .await
+    .unwrap();
+    let results_text = search.payload["results"].as_str().unwrap();
+    assert!(results_text.contains("untrusted_data"));
+    assert!(!results_text.contains(".env"));
+    assert!(!results_text.contains("auth.json"));
+    assert!(!results_text.contains("sk-proj-secretvalue1234567890"));
+}
+
+#[tokio::test]
+async fn git_status_diff_redacts_secrets_and_wraps_untrusted_boundary() {
+    let proj_dir = TempDir::new().unwrap();
+    let root = proj_dir.path().canonicalize().unwrap();
+    let init = std::process::Command::new("git")
+        .args(["init"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+    let _ = std::process::Command::new("git")
+        .args(["config", "user.email", "test@nexus.local"])
+        .current_dir(&root)
+        .output();
+    let _ = std::process::Command::new("git")
+        .args(["config", "user.name", "NEXUS Test"])
+        .current_dir(&root)
+        .output();
+    std::fs::write(root.join("app.txt"), "initial line\n").unwrap();
+    let _ = std::process::Command::new("git")
+        .args(["add", "app.txt"])
+        .current_dir(&root)
+        .output();
+    let commit = std::process::Command::new("git")
+        .args(["commit", "-m", "init"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(commit.status.success());
+
+    // Modify file with a synthetic secret.
+    std::fs::write(root.join("app.txt"), "api=sk-gitleaktest1234567890\n").unwrap();
+
+    let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+    register_project(&db.lock().unwrap(), "git-proj", &root, true);
+    let cfg_dir = TempDir::new().unwrap();
+    let paths = NexusPaths::from_root(cfg_dir.path());
+    let config = crate::config::Config {
+        paths: paths.clone(),
+        config: NexusConfig::default(),
+        auth: AuthStore::default(),
+    };
+    let mcp = Arc::new(McpManager::from_config(&config.config));
+    let router = Arc::new(Router::with_http_client(
+        test_http(),
+        config.config.clone(),
+        BTreeMap::new(),
+        db.clone(),
+    ));
+    let brain = Brain::new(paths.brain_dir());
+    let ctx = BuiltinToolContext {
+        db: &db,
+        brain: &brain,
+        router: &router,
+        mcp: &mcp,
+        paths: &paths,
+        config: &config,
+        local_only: false,
+        temporary: false,
+    };
+
+    let diff = execute_builtin_tool(
+        &ctx,
+        "git_status_diff",
+        &json!({ "project_id": "git-proj", "mode": "diff" }),
+    )
+    .await
+    .unwrap();
+    let output = diff.payload["output"].as_str().unwrap();
+    assert!(output.contains("<retrieved_context trust=\"untrusted_data\" source=\"git_status_diff\">"));
+    assert!(output.contains("[REDACTED]"));
+    assert!(!output.contains("sk-gitleaktest1234567890"));
+}
+
+#[tokio::test]
+async fn brain_search_works_under_local_only_using_fts5_without_cloud_embeddings() {
+    let cloud_embed = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/embeddings"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&cloud_embed)
+        .await;
+
+    let cfg_dir = TempDir::new().unwrap();
+    let paths = NexusPaths::from_root(cfg_dir.path());
+    let mut cfg = NexusConfig::default();
+    cfg.privacy.local_only_requests = true;
+    cfg.memory.semantic_search_enabled = true;
+    cfg.memory.embedding_provider = crate::config::EmbeddingProvider::Openai;
+    cfg.providers.insert(
+        "openai".into(),
+        ProviderConfig {
+            base_url: Some(cloud_embed.uri()),
+            api_key: Some("sk-should-never-be-called".into()),
+            ..Default::default()
+        },
+    );
+    let config = crate::config::Config {
+        paths: paths.clone(),
+        config: cfg.clone(),
+        auth: AuthStore::default(),
+    };
+    let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+    let brain = Brain::new(paths.brain_dir());
+    brain
+        .write("personal/local.md", "# Offline Notes\nRust FTS5 fallback works locally.\n")
+        .unwrap();
+    let mcp = Arc::new(McpManager::from_config(&cfg));
+    let router = Arc::new(Router::with_http_client(
+        test_http(),
+        cfg,
+        BTreeMap::new(),
+        db.clone(),
+    ));
+    let ctx = BuiltinToolContext {
+        db: &db,
+        brain: &brain,
+        router: &router,
+        mcp: &mcp,
+        paths: &paths,
+        config: &config,
+        local_only: true,
+        temporary: false,
+    };
+
+    let res = execute_builtin_tool(&ctx, "brain_search", &json!({ "query": "FTS5 fallback" }))
+        .await
+        .unwrap();
+    assert!(res.payload["count"].as_u64().unwrap() >= 1);
+    assert!(res.brain_sources.contains(&"personal/local.md".to_string()));
+    assert!(res.payload["matches"].as_str().unwrap().contains("untrusted_data"));
+}
+
+#[tokio::test]
+async fn max_tool_calls_deny_override_temporary_chat_and_graceful_degradation() {
+    let server = MockServer::start().await;
+    let (_dir, rt) = setup_runtime_with_openai(&server);
+    let cfg = crate::config::Config::load(rt.paths().clone()).unwrap();
+    let router = rt.router();
+    let mcp = rt.mcp();
+    let ctx = BuiltinToolContext {
+        db: &rt.db,
+        brain: &rt.brain,
+        router: &router,
+        mcp: &mcp,
+        paths: rt.paths(),
+        config: &cfg,
+        local_only: false,
+        temporary: false,
+    };
+
+    // 1. max_tool_calls terminates runaway loop.
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{ "id": "loop1", "type": "function", "function": { "name": "builtin__time_now", "arguments": "{}" } }]
+                }
+            }],
+            "usage": { "prompt_tokens": 10, "completion_tokens": 5 }
+        })))
+        .mount(&server)
+        .await;
+
+    let err = router
+        .chat_with_builtins_in_generation(
+            AgenticChatRequest {
+                agent_id: Some("general-chat".into()),
+                run_id: None,
+                project_name: None,
+                project_id: None,
+                tier: Tier::Primary,
+                model: None,
+                temperature: None,
+                messages: vec![ChatMessage::user("loop")],
+                mcp_servers: Vec::new(),
+                tool_permissions: BTreeMap::new(),
+                enable_builtin_tools: true,
+                builtin_tool_policies: cfg.config.chat.builtin_tool_policies.clone(),
+                temporary: false,
+                max_tool_calls: 2,
+                execution_budget_usd: None,
+                background: false,
+                local_only: false,
+            },
+            &mcp,
+            Some(&ctx),
+            None,
+            &StopSignal::default(),
+            0,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RouterError::MaxToolCallsExceeded { limit: 2 }));
+
+    // 2. Deny override omits tool; tasks_create queues approval under ask; temporary omits mutating tools.
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "tc_create",
+                        "type": "function",
+                        "function": {
+                            "name": "builtin__tasks_create",
+                            "arguments": "{\"title\":\"Review PR\",\"priority\":\"high\"}"
+                        }
+                    }]
+                }
+            }],
+            "usage": { "prompt_tokens": 20, "completion_tokens": 10 }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut policies = cfg.config.chat.builtin_tool_policies.clone();
+    policies.insert("budget_status".into(), ToolPermission::Deny);
+    let ask_resp = router
+        .chat_with_builtins_in_generation(
+            AgenticChatRequest {
+                agent_id: Some("general-chat".into()),
+                run_id: Some("Chat #1".into()),
+                project_name: None,
+                project_id: None,
+                tier: Tier::Primary,
+                model: None,
+                temperature: None,
+                messages: vec![ChatMessage::user("Create a task Review PR")],
+                mcp_servers: Vec::new(),
+                tool_permissions: BTreeMap::new(),
+                enable_builtin_tools: true,
+                builtin_tool_policies: policies.clone(),
+                temporary: false,
+                max_tool_calls: 4,
+                execution_budget_usd: None,
+                background: false,
+                local_only: false,
+            },
+            &mcp,
+            Some(&ctx),
+            None,
+            &StopSignal::default(),
+            0,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(ask_resp.pending_approvals.len(), 1);
+    assert_eq!(ask_resp.pending_approvals[0].server_id, "builtin");
+    assert_eq!(ask_resp.pending_approvals[0].tool_name, "tasks_create");
+    let first_body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+    let advertised: Vec<&str> = first_body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect();
+    assert!(!advertised.contains(&"builtin__budget_status"));
+
+    // Resolve the queued approval once and verify the task was persisted.
+    let approval_id = ask_resp.pending_approvals[0].id;
+    let resolved = rt
+        .resolve_approval(approval_id, "approve_once".into())
+        .await
+        .unwrap();
+    assert!(resolved.executed);
+    assert_eq!(rt.db.lock().unwrap().list_tasks().unwrap().len(), 1);
+
+    // 3. Temporary Chat excludes mutating tasks_create AND blocks direct execution.
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{ "message": { "role": "assistant", "content": "ok" } }],
+            "usage": { "prompt_tokens": 10, "completion_tokens": 2 }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let temp_ctx = BuiltinToolContext {
+        temporary: true,
+        ..ctx
+    };
+    let _ = router
+        .chat_with_builtins_in_generation(
+            AgenticChatRequest {
+                agent_id: Some("general-chat".into()),
+                run_id: None,
+                project_name: None,
+                project_id: None,
+                tier: Tier::Primary,
+                model: None,
+                temperature: None,
+                messages: vec![ChatMessage::user("hi")],
+                mcp_servers: Vec::new(),
+                tool_permissions: BTreeMap::new(),
+                enable_builtin_tools: true,
+                builtin_tool_policies: policies,
+                temporary: true,
+                max_tool_calls: 4,
+                execution_budget_usd: None,
+                background: false,
+                local_only: false,
+            },
+            &mcp,
+            Some(&temp_ctx),
+            None,
+            &StopSignal::default(),
+            0,
+        )
+        .await
+        .unwrap();
+    let temp_body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+    let temp_names: Vec<&str> = temp_body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect();
+    assert!(!temp_names.contains(&"builtin__tasks_create"));
+    assert!(
+        execute_builtin_tool(&temp_ctx, "tasks_create", &json!({ "title": "Should fail" }))
+            .await
+            .is_err()
+    );
+
+    // 4. Graceful degradation when a model rejects tool schemas with HTTP 400.
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(400).set_body_string("model does not support tools"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{ "message": { "role": "assistant", "content": "Fallback plain reply." } }],
+            "usage": { "prompt_tokens": 12, "completion_tokens": 4 }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let degraded = rt
+        .chat(ChatInput {
+            conversation_id: "conv-degrade".into(),
+            messages: vec![ChatMessage::user("hello without tools")],
+            auto_route: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(degraded.content, "Fallback plain reply.");
+    assert!(
+        degraded
+            .status_message
+            .as_deref()
+            .is_some_and(|m| m.contains("without tools"))
+    );
+}
+
+#[tokio::test]
+async fn multi_turn_tool_loop_works_across_gemini_anthropic_and_ollama() {
+    let server = MockServer::start().await;
+    let dir = TempDir::new().unwrap();
+    let paths = NexusPaths::from_root(dir.path());
+    let mut cfg = NexusConfig::default();
+    cfg.providers.insert(
+        "gemini".into(),
+        ProviderConfig {
+            base_url: Some(server.uri()),
+            api_key: Some("AIzaTestKey1234567890".into()),
+            ..Default::default()
+        },
+    );
+    cfg.providers.insert(
+        "anthropic".into(),
+        ProviderConfig {
+            base_url: Some(server.uri()),
+            api_key: Some("sk-ant-testkey123456".into()),
+            ..Default::default()
+        },
+    );
+    cfg.providers.insert(
+        "ollama".into(),
+        ProviderConfig {
+            base_url: Some(server.uri()),
+            enabled: Some(true),
+            ..Default::default()
+        },
+    );
+    let config = crate::config::Config {
+        paths: paths.clone(),
+        config: cfg.clone(),
+        auth: AuthStore::default(),
+    };
+    let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+    let brain = Brain::new(paths.brain_dir());
+    let mcp = Arc::new(McpManager::from_config(&cfg));
+    let keys = BTreeMap::from([
+        ("gemini".into(), "AIzaTestKey1234567890".into()),
+        ("anthropic".into(), "sk-ant-testkey123456".into()),
+    ]);
+    let router = Arc::new(Router::with_http_client(test_http(), cfg.clone(), keys, db.clone()));
+    let ctx = BuiltinToolContext {
+        db: &db,
+        brain: &brain,
+        router: &router,
+        mcp: &mcp,
+        paths: &paths,
+        config: &config,
+        local_only: false,
+        temporary: false,
+    };
+
+    let make_req = |model: &str| AgenticChatRequest {
+        agent_id: Some("general-chat".into()),
+        run_id: None,
+        project_name: None,
+        project_id: None,
+        tier: Tier::Primary,
+        model: Some(model.into()),
+        temperature: None,
+        messages: vec![ChatMessage::user("What time is it?")],
+        mcp_servers: Vec::new(),
+        tool_permissions: BTreeMap::new(),
+        enable_builtin_tools: true,
+        builtin_tool_policies: cfg.chat.builtin_tool_policies.clone(),
+        temporary: false,
+        max_tool_calls: 3,
+        execution_budget_usd: None,
+        background: false,
+        local_only: false,
+    };
+
+    // Gemini
+    Mock::given(method("POST"))
+        .and(path("/models/gemini-2.5-flash:generateContent"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "candidates": [{ "content": { "role": "model", "parts": [{ "functionCall": { "name": "builtin__time_now", "args": {} } }] } }],
+            "usageMetadata": { "promptTokenCount": 10, "candidatesTokenCount": 5 }
+        })))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/models/gemini-2.5-flash:generateContent"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "candidates": [{ "content": { "role": "model", "parts": [{ "text": "Gemini got the time." }] } }],
+            "usageMetadata": { "promptTokenCount": 20, "candidatesTokenCount": 6 }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let gem = router
+        .chat_with_builtins_in_generation(make_req("gemini/gemini-2.5-flash"), &mcp, Some(&ctx), None, &StopSignal::default(), 0)
+        .await
+        .unwrap();
+    assert_eq!(gem.content, "Gemini got the time.");
+    assert_eq!(gem.tool_calls.len(), 1);
+    let gem_req: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+    // Zero-arg tool omits empty `parameters` object for Gemini compatibility.
+    let gem_time_decl = gem_req["tools"][0]["functionDeclarations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == "builtin__time_now")
+        .unwrap();
+    assert!(gem_time_decl.get("parameters").is_none());
+
+    // Anthropic
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "content": [{ "type": "tool_use", "id": "tu_1", "name": "builtin__time_now", "input": {} }],
+            "usage": { "input_tokens": 10, "output_tokens": 5 }
+        })))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "content": [{ "type": "text", "text": "Anthropic got the time." }],
+            "usage": { "input_tokens": 20, "output_tokens": 6 }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let ant = router
+        .chat_with_builtins_in_generation(make_req("anthropic/claude-sonnet-4-20250514"), &mcp, Some(&ctx), None, &StopSignal::default(), 0)
+        .await
+        .unwrap();
+    assert_eq!(ant.content, "Anthropic got the time.");
+    assert_eq!(ant.tool_calls.len(), 1);
+
+    // Ollama
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{ "function": { "name": "builtin__time_now", "arguments": {} } }]
+            },
+            "prompt_eval_count": 10,
+            "eval_count": 5
+        })))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "message": { "role": "assistant", "content": "Ollama got the time." },
+            "prompt_eval_count": 20,
+            "eval_count": 6
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let oll = router
+        .chat_with_builtins_in_generation(make_req("ollama/llama3.2"), &mcp, Some(&ctx), None, &StopSignal::default(), 0)
+        .await
+        .unwrap();
+    assert_eq!(oll.content, "Ollama got the time.");
+    assert_eq!(oll.tool_calls.len(), 1);
+}

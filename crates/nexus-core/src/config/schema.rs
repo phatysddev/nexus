@@ -68,6 +68,23 @@ fn default_session_idle_reset_hours() -> u32 {
     DEFAULT_CHAT_SESSION_IDLE_RESET_HOURS
 }
 
+pub fn default_builtin_tool_policies() -> BTreeMap<String, ToolPermission> {
+    BTreeMap::from([
+        ("time_now".into(), ToolPermission::Allow),
+        ("brain_search".into(), ToolPermission::Allow),
+        ("brain_read".into(), ToolPermission::Allow),
+        ("tasks_list".into(), ToolPermission::Allow),
+        ("tasks_create".into(), ToolPermission::Ask),
+        ("approvals_list".into(), ToolPermission::Allow),
+        ("runtime_status".into(), ToolPermission::Allow),
+        ("budget_status".into(), ToolPermission::Allow),
+        ("projects_list".into(), ToolPermission::Allow),
+        ("project_read_file".into(), ToolPermission::Allow),
+        ("project_search_files".into(), ToolPermission::Allow),
+        ("git_status_diff".into(), ToolPermission::Allow),
+    ])
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct ChatConfig {
@@ -76,6 +93,12 @@ pub struct ChatConfig {
     #[serde(default = "default_session_idle_reset_hours")]
     #[schemars(range(min = 0, max = 720))]
     pub session_idle_reset_hours: u32,
+    /// Enable governed local-first built-in tools in General Chat and Native Agents.
+    #[serde(default = "default_true")]
+    pub enable_builtin_tools: bool,
+    /// Per-tool permission overrides (`allow` | `ask` | `deny`) for built-in core tools.
+    #[serde(default = "default_builtin_tool_policies")]
+    pub builtin_tool_policies: BTreeMap<String, ToolPermission>,
 }
 
 impl Default for ChatConfig {
@@ -83,6 +106,8 @@ impl Default for ChatConfig {
         Self {
             auto_routing: AutoRoutingConfig::default(),
             session_idle_reset_hours: DEFAULT_CHAT_SESSION_IDLE_RESET_HOURS,
+            enable_builtin_tools: true,
+            builtin_tool_policies: default_builtin_tool_policies(),
         }
     }
 }
@@ -326,6 +351,9 @@ impl NexusConfig {
         auto.low_confidence_threshold = auto.low_confidence_threshold.clamp(0.0, 1.0);
         if self.chat.session_idle_reset_hours > 0 {
             self.chat.session_idle_reset_hours = self.chat.session_idle_reset_hours.clamp(1, 720);
+        }
+        for (tool, perm) in default_builtin_tool_policies() {
+            self.chat.builtin_tool_policies.entry(tool).or_insert(perm);
         }
     }
 

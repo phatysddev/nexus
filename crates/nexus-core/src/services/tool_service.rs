@@ -281,6 +281,9 @@ impl NexusRuntime {
             {
                 self.resolve_cloud_image_transfer_approval(id, parsed, scoped_config.as_ref())
                     .await
+            } else if approval.server_id == crate::tools::BUILTIN_SERVER_ID {
+                self.resolve_builtin_approval(id, parsed, scoped_config.as_ref())
+                    .await
             } else {
                 let (agents, _) = AgentRegistry::load_dir(&self.config.paths.agents_dir())?;
                 let agent_denies = agents.get(&approval.agent_id).is_ok_and(|agent| {
@@ -580,6 +583,151 @@ impl NexusRuntime {
     ) -> Result<String, crate::NexusError> {
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         crate::storage::audit_repo::export_audit_log(&db, &query, &format).map_err(Into::into)
+    }
+
+    async fn resolve_builtin_approval(
+        &self,
+        id: i64,
+        decision: ApprovalDecision,
+        scoped_config: Option<&crate::domain::approval::ScopedApprovalConfigInput>,
+    ) -> Result<ApprovalResolutionResult, crate::NexusError> {
+        let claimed = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            crate::governance::approvals::ClaimedApproval::claim(&db, id, decision, scoped_config)?
+        };
+        if decision == ApprovalDecision::Deny {
+            let approval = {
+                let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                claimed.finish(&db, None)?
+            };
+            return Ok(ApprovalResolutionResult {
+                approval,
+                executed: false,
+                execution_outcome: "Denied by owner.".into(),
+                tool_result: None,
+                delivery: None,
+            });
+        }
+        if self
+            .stop_controller
+            .check_generation(claimed.stop_generation)
+            .is_err()
+        {
+            let approval = {
+                let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                claimed.finish_with_status(
+                    &db,
+                    ApprovalStatus::EmergencyStopped,
+                    Some("emergency_stopped"),
+                )?
+            };
+            return Ok(ApprovalResolutionResult {
+                approval,
+                executed: false,
+                execution_outcome: "Cancelled by Emergency Stop.".into(),
+                tool_result: None,
+                delivery: None,
+            });
+        }
+
+        let Some(crate::governance::approvals::ApprovalExecution::Builtin {
+            arguments,
+            local_only,
+            ..
+        }) = claimed.execution.clone()
+        else {
+            let approval = {
+                let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                claimed.finish(&db, Some("missing executable built-in tool arguments"))?
+            };
+            return Ok(ApprovalResolutionResult {
+                approval,
+                executed: false,
+                execution_outcome: "Missing executable built-in tool arguments.".into(),
+                tool_result: None,
+                delivery: None,
+            });
+        };
+
+        let cfg = crate::config::Config::load(self.paths().clone())?;
+        let tool_name = claimed.record.tool_name.clone();
+        if cfg
+            .config
+            .chat
+            .builtin_tool_policies
+            .get(&tool_name)
+            .copied()
+            == Some(ToolPermission::Deny)
+        {
+            let approval = {
+                let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                claimed.finish(&db, Some("blocked by deny policy"))?
+            };
+            return Ok(ApprovalResolutionResult {
+                approval,
+                executed: false,
+                execution_outcome: format!("Built-in tool `{tool_name}` is now denied by policy."),
+                tool_result: None,
+                delivery: None,
+            });
+        }
+
+        let live_local_only = local_only || cfg.config.privacy.is_local_only_enforced();
+        let router = self.router();
+        let mcp = self.mcp();
+        let ctx = crate::tools::BuiltinToolContext {
+            db: &self.db,
+            brain: &self.brain,
+            router: &router,
+            mcp: &mcp,
+            paths: self.paths(),
+            config: &cfg,
+            local_only: live_local_only,
+            temporary: false,
+        };
+        match crate::tools::execute_builtin_tool(&ctx, &tool_name, &arguments).await {
+            Ok(out) => {
+                if let Some(ref task) = out.created_task {
+                    self.events.emit(RuntimeEvent::TaskUpdated(task));
+                }
+                let approval = {
+                    let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                    claimed.finish(&db, None)?
+                };
+                let mut delivery = ApprovalDelivery::new(&approval, out.summary.clone());
+                delivery.structured_output = Some(out.payload.clone());
+                Ok(ApprovalResolutionResult {
+                    approval,
+                    executed: true,
+                    execution_outcome: out.summary,
+                    tool_result: Some(crate::mcp::McpToolCallResult {
+                        server_id: crate::tools::BUILTIN_SERVER_ID.to_string(),
+                        tool_name,
+                        content: vec![serde_json::json!({
+                            "type": "text",
+                            "text": out.payload.to_string(),
+                        })],
+                        structured: Some(out.payload),
+                        is_error: false,
+                    }),
+                    delivery: Some(delivery),
+                })
+            }
+            Err(err) => {
+                let safe_err = redact(&err).into_owned();
+                let approval = {
+                    let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                    claimed.finish(&db, Some(&safe_err))?
+                };
+                Ok(ApprovalResolutionResult {
+                    approval,
+                    executed: false,
+                    execution_outcome: safe_err,
+                    tool_result: None,
+                    delivery: None,
+                })
+            }
+        }
     }
 }
 

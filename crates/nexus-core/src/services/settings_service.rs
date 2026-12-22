@@ -1,8 +1,9 @@
 use super::{NexusRuntime, err_str};
 use crate::config::{
     AuthStore, BudgetConfig, BudgetLimitAction, KeySource, MemoryConfig, ModelTiers,
-    NotificationsConfig, PrivacyConfig, RoutingConfig, update_budget_in_file,
-    update_notifications_in_file, update_privacy_routing_in_file, update_provider_in_file,
+    NotificationsConfig, PrivacyConfig, RoutingConfig, ToolPermission, update_budget_in_file,
+    update_builtin_tools_in_file, update_notifications_in_file, update_privacy_routing_in_file,
+    update_provider_in_file,
 };
 use crate::providers::ollama::OllamaModelsResult;
 use crate::providers::router::{ProviderTestResult, list_ollama_models, resolve_model_id};
@@ -115,7 +116,71 @@ pub struct NotificationTestResult {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuiltinToolsSettings {
+    pub enable_builtin_tools: bool,
+    pub tools: Vec<crate::tools::BuiltinToolInfo>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateBuiltinToolsSettingsInput {
+    pub enable_builtin_tools: Option<bool>,
+    #[serde(default)]
+    pub policies: std::collections::BTreeMap<String, ToolPermission>,
+}
+
 impl NexusRuntime {
+    pub fn get_builtin_tools_settings(&self) -> Result<BuiltinToolsSettings, crate::NexusError> {
+        let cfg = self.reload();
+        let policies = &cfg.config.chat.builtin_tool_policies;
+        let tools = crate::tools::builtin_tool_specs()
+            .iter()
+            .map(|spec| crate::tools::BuiltinToolInfo {
+                name: spec.name.to_string(),
+                label: spec.label.to_string(),
+                category: spec.category.to_string(),
+                description: spec.description.to_string(),
+                default_permission: spec.default_permission,
+                permission: crate::tools::effective_builtin_permission(spec, policies),
+                mutating: spec.mutating,
+            })
+            .collect();
+        Ok(BuiltinToolsSettings {
+            enable_builtin_tools: cfg.config.chat.enable_builtin_tools,
+            tools,
+        })
+    }
+
+    pub fn update_builtin_tools_settings(
+        &self,
+        input: UpdateBuiltinToolsSettingsInput,
+    ) -> Result<BuiltinToolsSettings, crate::NexusError> {
+        let cfg = self.reload();
+        let next_enabled = input
+            .enable_builtin_tools
+            .unwrap_or(cfg.config.chat.enable_builtin_tools);
+        let mut next_policies = cfg.config.chat.builtin_tool_policies.clone();
+        for (name, perm) in input.policies {
+            if crate::tools::find_builtin_tool(&name).is_some() {
+                next_policies.insert(name, perm);
+            }
+        }
+        update_builtin_tools_in_file(
+            &cfg.paths.config_file(),
+            next_enabled,
+            &next_policies,
+        )?;
+        self.refresh();
+        self.push_runtime_log(
+            "INFO",
+            "nexus_core::tools",
+            &format!("Updated built-in tools settings (enabled={next_enabled})"),
+        );
+        self.get_builtin_tools_settings()
+    }
+
     pub fn get_budget_status(&self) -> Result<Vec<BudgetStatus>, crate::NexusError> {
         let cfg = self.reload();
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
