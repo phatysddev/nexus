@@ -508,6 +508,28 @@ impl Database {
         Ok(())
     }
 
+    pub(crate) fn latest_chat_command_output(
+        &self,
+        thread_id: &str,
+        local_only: bool,
+    ) -> Result<Option<Value>> {
+        let raw: Option<String> = self.conn.query_row(
+            "SELECT json_extract(d.delivery_json, '$.structuredOutput')
+             FROM approval_deliveries d
+             JOIN approvals a ON a.id = d.approval_id
+             JOIN chat_approval_messages link ON link.approval_id = a.id
+             JOIN chat_messages m ON m.id = link.message_id
+             WHERE m.thread_id = ?1 AND a.server_id = 'builtin'
+               AND a.tool_name = 'shell_run' AND a.status = 'approved_once'
+               AND (?2 OR json_extract(d.delivery_json, '$.structuredOutput.localOnly') = 0)
+             ORDER BY a.resolved_at DESC, a.id DESC LIMIT 1",
+            rusqlite::params![thread_id, local_only],
+            |row| row.get(0),
+        ).optional()?.flatten();
+        raw.map(|json| serde_json::from_str(&json)
+            .map_err(|_| super::sqlite::DbError::InvalidApprovalDelivery)).transpose()
+    }
+
     pub(crate) fn approval_delivery(&self, id: i64) -> Result<Option<ApprovalDelivery>> {
         load_delivery(&self.conn, id)
     }

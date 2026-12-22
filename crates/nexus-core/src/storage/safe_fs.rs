@@ -253,6 +253,9 @@ pub(crate) fn temp(root: &Path, p: &Path) -> io::Result<NamedTempFile> {
 pub(crate) fn publish(root: &Path, p: &Path, file: NamedTempFile) -> io::Result<()> {
     publish_with_mode(root, p, file, false)
 }
+pub(crate) fn publish_new(root: &Path, p: &Path, file: NamedTempFile) -> io::Result<()> {
+    publish_with_mode(root, p, file, true)
+}
 fn publish_with_mode(
     root: &Path,
     p: &Path,
@@ -294,7 +297,7 @@ pub(crate) fn write(root: &Path, p: &Path, data: impl AsRef<[u8]>) -> io::Result
 pub(crate) fn write_new(root: &Path, p: &Path, data: impl AsRef<[u8]>) -> io::Result<()> {
     let mut file = temp(root, p)?;
     file.write_all(data.as_ref())?;
-    publish_with_mode(root, p, file, true)
+    publish_new(root, p, file)
 }
 
 pub(crate) fn remove(root: &Path, p: &Path) -> io::Result<()> {

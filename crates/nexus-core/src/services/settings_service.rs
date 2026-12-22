@@ -2,7 +2,7 @@ use super::{NexusRuntime, err_str};
 use crate::config::{
     AuthStore, BudgetConfig, BudgetLimitAction, CatalogModel, KeySource, MemoryConfig, ModelTiers,
     NotificationsConfig, PrivacyConfig, ProviderModelEntry, RoutingConfig, ToolPermission,
-    normalize_catalog, update_budget_in_file, update_builtin_tools_in_file,
+    normalize_catalog, update_budget_in_file, update_chat_tools_in_file,
     update_notifications_in_file, update_privacy_routing_in_file, update_provider_in_file,
     validate_model_slot,
 };
@@ -149,6 +149,7 @@ pub struct NotificationTestResult {
 #[serde(rename_all = "camelCase")]
 pub struct BuiltinToolsSettings {
     pub enable_builtin_tools: bool,
+    pub enable_coding_tools: bool,
     pub tools: Vec<crate::tools::BuiltinToolInfo>,
 }
 
@@ -156,6 +157,7 @@ pub struct BuiltinToolsSettings {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateBuiltinToolsSettingsInput {
     pub enable_builtin_tools: Option<bool>,
+    pub enable_coding_tools: Option<bool>,
     #[serde(default)]
     pub policies: std::collections::BTreeMap<String, ToolPermission>,
 }
@@ -166,6 +168,7 @@ impl NexusRuntime {
         let policies = &cfg.config.chat.builtin_tool_policies;
         let tools = crate::tools::builtin_tool_specs()
             .iter()
+            .chain(crate::tools::coding::SPECS)
             .map(|spec| crate::tools::BuiltinToolInfo {
                 name: spec.name.to_string(),
                 label: spec.label.to_string(),
@@ -182,6 +185,7 @@ impl NexusRuntime {
             .collect();
         Ok(BuiltinToolsSettings {
             enable_builtin_tools: cfg.config.chat.enable_builtin_tools,
+            enable_coding_tools: cfg.config.chat.enable_coding_tools,
             tools,
         })
     }
@@ -196,13 +200,21 @@ impl NexusRuntime {
             .unwrap_or(cfg.config.chat.enable_builtin_tools);
         let mut next_policies = cfg.config.chat.builtin_tool_policies.clone();
         for (name, perm) in input.policies {
-            if crate::tools::find_builtin_tool(&name).is_some() {
+            let bare = name.strip_prefix("builtin:").unwrap_or(&name);
+            if crate::tools::coding::is_coding_tool(bare) {
+                if perm == ToolPermission::Allow {
+                    return Err("Coding tools require Ask or Deny policy.".into());
+                }
+                next_policies.remove(&format!("builtin:{bare}"));
+                next_policies.insert(bare.to_owned(), perm);
+            } else if crate::tools::find_builtin_tool(&name).is_some() {
                 next_policies.insert(name, perm);
             }
         }
-        update_builtin_tools_in_file(
+        update_chat_tools_in_file(
             &cfg.paths.config_file(),
             next_enabled,
+            input.enable_coding_tools,
             &next_policies,
         )?;
         self.refresh();

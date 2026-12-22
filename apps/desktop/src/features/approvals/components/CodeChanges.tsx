@@ -4,13 +4,23 @@ import { DiffPreview } from "../../../components/ui/DiffPreview";
 import type { ApprovalRecord, WorktreeDiff, WorktreeStrategy } from "../../../types";
 import type { ApprovalsModel } from "../hooks/useApprovals";
 
+export function parseCodeChanges(item: ApprovalRecord): WorktreeDiff | null {
+  try {
+    const diff: WorktreeDiff = JSON.parse(item.payloadJson);
+    return Array.isArray(diff?.files) && typeof diff.preview === "string" ? diff : null;
+  } catch {
+    return null;
+  }
+}
+
+export function CodeChangesPreview({ diff }: { diff: WorktreeDiff }) {
+  return <DiffPreview diff={diff} />;
+}
+
 export function CodeChanges({ item, model }: { item: ApprovalRecord; model: ApprovalsModel }) {
   const [strategy, setStrategy] = useState<WorktreeStrategy>("keep_branch");
-  let diff: WorktreeDiff;
-  try {
-    diff = JSON.parse(item.payloadJson);
-    if (!Array.isArray(diff.files) || typeof diff.preview !== "string") throw Error();
-  } catch {
+  const diff = parseCodeChanges(item);
+  if (!diff) {
     return <p className="p-4 text-danger">Code preview unavailable. Inspect this worktree in Projects.</p>;
   }
   const blocked = diff.files.some(file => file.status === "deleted");
@@ -43,7 +53,7 @@ export function CodeChanges({ item, model }: { item: ApprovalRecord; model: Appr
         ))}
         <div className="flex items-center justify-between"><dt className="text-muted">Risk</dt><dd><StatusPill tone="amber" label="High Risk · Local Code Write" /></dd></div>
       </dl>
-      <DiffPreview diff={diff} />
+      <CodeChangesPreview diff={diff} />
     </InspectorPanel>
   );
 }

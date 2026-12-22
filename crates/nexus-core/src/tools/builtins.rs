@@ -442,14 +442,17 @@ const BUILTIN_SPECS: &[BuiltinToolSpec] = &[
     },
 ];
 
-/// Returns all Phase 1 built-in tool specs in deterministic static order.
+/// Returns Phase 1 and Phase 2A built-in specs in deterministic static order.
 pub fn builtin_tool_specs() -> &'static [BuiltinToolSpec] {
     BUILTIN_SPECS
 }
 
 /// Finds a built-in tool spec by its bare tool name (e.g. `"brain_search"`).
 pub fn find_builtin_tool(name: &str) -> Option<&'static BuiltinToolSpec> {
-    BUILTIN_SPECS.iter().find(|s| s.name == name)
+    BUILTIN_SPECS
+        .iter()
+        .chain(super::coding::SPECS)
+        .find(|s| s.name == name)
 }
 
 /// Returns the LLM function name for a built-in tool (`builtin__<name>`).
@@ -463,11 +466,14 @@ pub fn effective_builtin_permission(
     overrides: &BTreeMap<String, ToolPermission>,
 ) -> ToolPermission {
     let scoped_key = format!("{BUILTIN_SERVER_ID}:{}", spec.name);
-    overrides
-        .get(&scoped_key)
-        .or_else(|| overrides.get(spec.name))
-        .copied()
-        .unwrap_or(spec.default_permission)
+    let scoped = overrides.get(&scoped_key);
+    let bare = overrides.get(spec.name);
+    if super::coding::is_coding_tool(spec.name)
+        && scoped.into_iter().chain(bare).any(|policy| *policy != ToolPermission::Ask)
+    {
+        return ToolPermission::Deny;
+    }
+    scoped.or(bare).copied().unwrap_or(spec.default_permission)
 }
 
 /// Resolves the effective permission for a built-in tool given user policy overrides
@@ -543,6 +549,13 @@ pub async fn execute_builtin_tool(
     tool_name: &str,
     args: &Value,
 ) -> Result<BuiltinToolOutput, BuiltinToolError> {
+    if super::coding::is_coding_tool(tool_name) {
+        return Err(if ctx.temporary {
+            super::coding::TEMPORARY_BLOCK
+        } else {
+            "Coding tools execute only through Approve once."
+        }.into());
+    }
     match tool_name {
         "time_now" => Ok(exec_time_now()),
         "brain_search" => exec_brain_search(ctx, args).await.map_err(Into::into),

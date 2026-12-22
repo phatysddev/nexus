@@ -38,17 +38,16 @@ const SKIP_DIRS: &[&str] = &[
 /// Blocks sensitive path components in every project tool. All `.env.*`
 /// files are blocked, including templates, because their content is unverified.
 pub fn is_secret_or_blocked_path(rel_path: &Path) -> bool {
-    let mut in_git = false;
     for part in rel_path.components() {
         let Component::Normal(segment) = part else {
             continue;
         };
         let segment = segment.to_string_lossy().to_ascii_lowercase();
         let name = segment.trim_end_matches(['.', ' ']);
-        if (in_git && name == "config")
-            || matches!(
+        if matches!(
                 name,
-                ".ssh"
+                ".git"
+                    | ".ssh"
                     | ".aws"
                     | ".gnupg"
                     | ".env"
@@ -76,7 +75,6 @@ pub fn is_secret_or_blocked_path(rel_path: &Path) -> bool {
         {
             return true;
         }
-        in_git = name == ".git";
     }
     false
 }
@@ -103,7 +101,7 @@ pub fn resolve_project_root(db: &Database, project_id: &str) -> Result<(Project,
     Ok((project, canonical))
 }
 
-pub(super) fn validate_relative_path(raw: &str) -> Result<PathBuf, String> {
+pub(crate) fn validate_relative_path(raw: &str) -> Result<PathBuf, String> {
     if raw.contains('\0') {
         return Err("invalid path: contains NUL byte".into());
     }
@@ -155,7 +153,7 @@ pub fn resolve_project_file(canonical_root: &Path, rel: &str) -> Result<(PathBuf
 
 /// Checks both the requested path and its canonical spelling without following
 /// aliases during the eventual read. Missing paths can represent Git deletions.
-pub(super) fn check_project_path(
+pub(crate) fn check_project_path(
     root: &Path,
     relative: &Path,
 ) -> Result<Option<std::fs::Metadata>, ()> {

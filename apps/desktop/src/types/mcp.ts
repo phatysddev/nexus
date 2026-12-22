@@ -10,11 +10,13 @@ export interface BuiltinToolInfo {
 
 export interface BuiltinToolsSettings {
   enableBuiltinTools: boolean;
+  enableCodingTools: boolean;
   tools: BuiltinToolInfo[];
 }
 
 export interface UpdateBuiltinToolsSettingsInput {
   enableBuiltinTools?: boolean;
+  enableCodingTools?: boolean;
   policies?: Record<string, ToolPermission>;
 }
 

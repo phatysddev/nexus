@@ -282,8 +282,11 @@ impl NexusRuntime {
                 self.resolve_cloud_image_transfer_approval(id, parsed, scoped_config.as_ref())
                     .await
             } else if approval.server_id == crate::tools::BUILTIN_SERVER_ID {
-                self.resolve_builtin_approval(id, parsed, scoped_config.as_ref())
-                    .await
+                if crate::tools::coding::is_coding_tool(&approval.tool_name) {
+                    self.resolve_coding_approval(id, parsed).await
+                } else {
+                    self.resolve_builtin_approval(id, parsed, scoped_config.as_ref()).await
+                }
             } else {
                 let (agents, _) = AgentRegistry::load_dir(&self.config.paths.agents_dir())?;
                 let agent_denies = agents.get(&approval.agent_id).is_ok_and(|agent| {
@@ -345,6 +348,14 @@ impl NexusRuntime {
         };
 
         {
+            let mut details = serde_json::json!({ "executed": res.executed });
+            if res.approval.tool_name == crate::tools::coding::SHELL_RUN
+                && let Some(output) = res.tool_result.as_ref().and_then(|result| result.structured.as_ref())
+            {
+                details["exitCode"] = output["exitCode"].clone();
+                details["durationMs"] = output["durationMs"].clone();
+                details["timedOut"] = output["timedOut"].clone();
+            }
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
             let _ = crate::storage::audit_repo::insert_structured_audit_log(
                 &db,
@@ -361,7 +372,7 @@ impl NexusRuntime {
                     run_id: Some(res.approval.run_id.clone()),
                     risk_level: res.approval.risk_level.as_str().into(),
                     outcome: res.approval.status.as_str().into(),
-                    details_json: serde_json::json!({ "executed": res.executed }).to_string(),
+                    details_json: details.to_string(),
                 },
             );
         }

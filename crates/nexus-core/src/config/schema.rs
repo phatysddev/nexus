@@ -84,7 +84,22 @@ pub fn default_builtin_tool_policies() -> BTreeMap<String, ToolPermission> {
         ("brain_write".into(), ToolPermission::Ask),
         ("tasks_update".into(), ToolPermission::Ask),
         ("image_generate".into(), ToolPermission::Allow),
+        ("project_write_file".into(), ToolPermission::Ask),
+        ("shell_run".into(), ToolPermission::Ask),
     ])
+}
+
+fn builtin_tool_policy_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "object",
+        "properties": {
+            "project_write_file": { "enum": ["ask", "deny"], "default": "ask" },
+            "shell_run": { "enum": ["ask", "deny"], "default": "ask" },
+            "builtin:project_write_file": { "enum": ["ask", "deny"] },
+            "builtin:shell_run": { "enum": ["ask", "deny"] }
+        },
+        "additionalProperties": generator.subschema_for::<ToolPermission>()
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -98,8 +113,12 @@ pub struct ChatConfig {
     /// Enable governed local-first built-in tools in General Chat and Native Agents.
     #[serde(default = "default_true")]
     pub enable_builtin_tools: bool,
+    /// Expose approval-only project writes and command inspection in General Chat.
+    #[serde(default)]
+    pub enable_coding_tools: bool,
     /// Per-tool permission overrides (`allow` | `ask` | `deny`) for built-in core tools.
     #[serde(default = "default_builtin_tool_policies")]
+    #[schemars(schema_with = "builtin_tool_policy_schema")]
     pub builtin_tool_policies: BTreeMap<String, ToolPermission>,
 }
 
@@ -109,6 +128,7 @@ impl Default for ChatConfig {
             auto_routing: AutoRoutingConfig::default(),
             session_idle_reset_hours: DEFAULT_CHAT_SESSION_IDLE_RESET_HOURS,
             enable_builtin_tools: true,
+            enable_coding_tools: false,
             builtin_tool_policies: default_builtin_tool_policies(),
         }
     }

@@ -1174,6 +1174,7 @@ pub fn update_auto_routing_in_file(
         auto_routing: settings.clone(),
         session_idle_reset_hours: existing_chat.session_idle_reset_hours,
         enable_builtin_tools: existing_chat.enable_builtin_tools,
+        enable_coding_tools: existing_chat.enable_coding_tools,
         builtin_tool_policies: existing_chat.builtin_tool_policies,
     })
     .map_err(|e| ConfigError::Serialize {
@@ -1190,6 +1191,15 @@ pub fn update_builtin_tools_in_file(
     enable_builtin_tools: bool,
     builtin_tool_policies: &BTreeMap<String, ToolPermission>,
 ) -> Result<NexusConfig> {
+    update_chat_tools_in_file(path, enable_builtin_tools, None, builtin_tool_policies)
+}
+
+pub(crate) fn update_chat_tools_in_file(
+    path: &Path,
+    enable_builtin_tools: bool,
+    enable_coding_tools: Option<bool>,
+    builtin_tool_policies: &BTreeMap<String, ToolPermission>,
+) -> Result<NexusConfig> {
     let mut existing_chat = safe_fs::text(path, path)
         .ok()
         .and_then(|text| {
@@ -1203,9 +1213,12 @@ pub fn update_builtin_tools_in_file(
         .and_then(|c| serde_json::from_value::<ChatConfig>(c).ok())
         .unwrap_or_default();
     existing_chat.enable_builtin_tools = enable_builtin_tools;
+    if let Some(enabled) = enable_coding_tools {
+        existing_chat.enable_coding_tools = enabled;
+    }
     existing_chat.builtin_tool_policies = default_builtin_tool_policies();
     for (name, perm) in builtin_tool_policies {
-        if crate::tools::find_builtin_tool(name).is_some() {
+        if crate::tools::find_builtin_tool(name.strip_prefix("builtin:").unwrap_or(name)).is_some() {
             existing_chat.builtin_tool_policies.insert(name.clone(), *perm);
         }
     }

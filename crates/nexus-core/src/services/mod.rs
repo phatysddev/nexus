@@ -28,6 +28,7 @@ pub mod settings_service;
 pub use settings_service::*;
 pub mod task_service;
 pub mod tool_service;
+mod coding_approval;
 pub use tool_service::*;
 mod worker;
 pub mod worktree_service;

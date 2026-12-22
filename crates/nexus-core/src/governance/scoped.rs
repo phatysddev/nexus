@@ -52,6 +52,9 @@ pub fn scoped_guardrail_reason(
     if effective_policy == ToolPermission::Deny {
         return Some("scoped approvals cannot override an explicit deny policy");
     }
+    if server_id == "builtin" && crate::tools::coding::is_coding_tool(tool_name) {
+        return Some("coding tools require approval for each action");
+    }
     if local_only && is_cloud_action {
         return Some("scoped approvals cannot bypass localOnlyRequests privacy policy");
     }

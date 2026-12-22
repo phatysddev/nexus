@@ -9,10 +9,10 @@ function toActionPolicy(perm: ToolPermission) {
   return "ask" as const;
 }
 
-type ToolGroupKey = "Read" | "Internal Write" | "Creative";
+type ToolGroupKey = "Read" | "Internal Write" | "Creative" | "Coding";
 
 function groupForTool(tool: BuiltinToolInfo): ToolGroupKey {
-  if (tool.category === "Creative") return "Creative";
+  if (tool.category === "Creative" || tool.category === "Coding") return tool.category;
   if (tool.mutating) return "Internal Write";
   return "Read";
 }
@@ -29,7 +29,7 @@ export function LocalTools({ model }: { model: PluginsConnectionsModel }) {
   const externalTools = filteredLocalTools.filter((t) => t.scope === "external_only");
   const enabled = builtinTools?.enableBuiltinTools ?? true;
   const groupedBuiltins: { label: ToolGroupKey; items: BuiltinToolInfo[] }[] = (
-    ["Read", "Internal Write", "Creative"] as const
+    ["Read", "Internal Write", "Creative", "Coding"] as const
   )
     .map((label) => ({
       label,
@@ -128,7 +128,15 @@ export function LocalTools({ model }: { model: PluginsConnectionsModel }) {
                               {tool.name}
                             </span>
                             <PolicyBadge policy={toActionPolicy(tool.permission)} />
-                            {tool.mutating && (
+                            {group.label === "Coding" ? (
+                              <span className="text-[11px] text-secondary">
+                                {tool.permission === "deny"
+                                  ? "Denied"
+                                  : enabled && builtinTools?.enableCodingTools
+                                    ? "Active (Ask)"
+                                    : "Opt-in · Approval required"}
+                              </span>
+                            ) : tool.mutating && (
                               <span className="text-[11px] text-amber">Mutating</span>
                             )}
                           </div>
@@ -147,7 +155,9 @@ export function LocalTools({ model }: { model: PluginsConnectionsModel }) {
                             void handleSetBuiltinToolPolicy(tool.name, val as ToolPermission)
                           }
                           options={[
-                            { value: "allow", label: "Allow", dot: "mint" },
+                            ...(group.label === "Coding" ? [] : [
+                              { value: "allow", label: "Allow", dot: "mint" } as const,
+                            ]),
                             { value: "ask", label: "Ask", dot: "amber" },
                             { value: "deny", label: "Deny", dot: "danger" },
                           ]}

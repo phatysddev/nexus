@@ -61,6 +61,8 @@ export function ChatMenuPopoverView({
     builtinToolsEnabled,
     builtinToolsSaving,
     handleToggleBuiltinTools,
+    codingToolsEnabled,
+    handleToggleCodingTools,
   } = model;
 
   const autoModel = localOnlyActive
@@ -192,6 +194,16 @@ export function ChatMenuPopoverView({
               onChange={(next) => void handleToggleBuiltinTools(next)}
               disabled={sending || builtinToolsSaving}
               label="Built-in tools"
+              hideLabel
+            />
+          </ControlRow>
+
+          <ControlRow compact label="Coding tools (write & run)" description="Approval required">
+            <Switch
+              checked={codingToolsEnabled && builtinToolsEnabled && !temporaryChat}
+              onChange={(next) => void handleToggleCodingTools(next)}
+              disabled={sending || builtinToolsSaving || !builtinToolsEnabled || temporaryChat}
+              label="Coding tools (write & run)"
               hideLabel
             />
           </ControlRow>

@@ -1,4 +1,5 @@
 import { CodeChanges } from "./CodeChanges";
+import { CodingApprovalPreview, isCodingApproval } from "./CodingApprovalPreview";
 import { ImageTransferPreview } from "./ImageTransferPreview";
 import { AlertTriangle, Check, X } from "lucide-react";
 import { InspectorPanel, StatusPill } from "../../../components/ui";
@@ -37,9 +38,11 @@ export function ApprovalInspector({ model }: { model: ApprovalsModel }) {
           <StatusPill
             tone={activeItem.riskLevel === "high" ? "amber" : "neutral"}
             label={
-              activeItem.riskLevel === "high"
-                ? "High Risk · External Write"
-                : "Medium Risk"
+              isCodingApproval(activeItem)
+                ? `High Risk · ${activeItem.actionLabel}`
+                : activeItem.riskLevel === "high"
+                  ? "High Risk · External Write"
+                  : "Medium Risk"
             }
           />
         )
@@ -74,7 +77,9 @@ export function ApprovalInspector({ model }: { model: ApprovalsModel }) {
         )
       }
     >
-      {!activeItem || !parsedPayload ? (
+      {activeItem && isCodingApproval(activeItem) ? (
+        <CodingApprovalPreview item={activeItem} />
+      ) : !activeItem || !parsedPayload ? (
         <p className="text-[13px] text-secondary">
           When an approval item is selected, this inspector shows requesting
           agent, Run ID, destination, redacted Data Preview, and policy

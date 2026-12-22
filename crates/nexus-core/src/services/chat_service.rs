@@ -206,7 +206,11 @@ impl Router {
         let mut binding_index: BTreeMap<String, usize> = BTreeMap::new();
 
         if req.enable_builtin_tools && let Some(ctx) = builtin_ctx {
-            for spec in crate::tools::builtin_tool_specs() {
+            let coding_specs = crate::tools::coding::SPECS.iter().filter(|_| {
+                req.agent_id.as_deref() == Some(GENERAL_CHAT_AGENT_ID)
+                    && ctx.config.config.chat.enable_coding_tools
+            });
+            for spec in crate::tools::builtin_tool_specs().iter().chain(coding_specs) {
                 let effective = crate::tools::effective_builtin_permission_with_config(
                     spec,
                     &ctx.config.config,
@@ -296,6 +300,11 @@ impl Router {
             }
         }
         for (fn_name, binding) in mcp_bindings {
+            if fn_name.strip_prefix(crate::tools::BUILTIN_FN_PREFIX)
+                .is_some_and(crate::tools::coding::is_coding_tool)
+            {
+                continue;
+            }
             if let std::collections::btree_map::Entry::Vacant(entry) = binding_index.entry(fn_name) {
                 let idx = ordered_tools.len();
                 ordered_tools.push((entry.key().clone(), binding));
@@ -701,7 +710,50 @@ impl Router {
                 tool_calls_executed += 1;
                 limits.check_calls(tool_calls_executed)?;
 
-                let tool_payload = if let Some((_, binding)) =
+                let coding_name = fn_name.strip_prefix(crate::tools::BUILTIN_FN_PREFIX)
+                    .filter(|name| crate::tools::coding::is_coding_tool(name));
+                let tool_payload = if let Some(name) = coding_name {
+                    let result = if req.temporary || builtin_ctx.is_some_and(|ctx| ctx.temporary) {
+                        Err(crate::tools::coding::TEMPORARY_BLOCK.into())
+                    } else if binding_index.contains_key(&fn_name) && let Some(ctx) = builtin_ctx {
+                        crate::tools::coding::queue(
+                            &self.db(),
+                            &ctx.config.config.chat,
+                            name,
+                            args,
+                            &run_id,
+                            stop_generation,
+                            local_only,
+                        )
+                    } else {
+                        Err("This coding tool is disabled or denied. Check Coding tools and Local Tools in settings.".into())
+                    };
+                    let (status, summary, payload) = match result {
+                        Ok(approval) => {
+                            let summary = format!("Paused — queued Approval #{}", approval.id);
+                            pending_approvals_created.push(approval);
+                            ("approval_required", summary, json!({
+                                "error": "approval_required",
+                                "message": "This coding action requires Approve once before execution."
+                            }))
+                        }
+                        Err(err) => {
+                            let summary = err.to_string();
+                            ("denied", summary.clone(), json!({
+                                "error": if req.temporary { "temporary_chat_blocked" } else { "coding_action_blocked" },
+                                "message": summary,
+                            }))
+                        }
+                    };
+                    traces.push(ToolCallTrace {
+                        server_id: crate::tools::BUILTIN_SERVER_ID.into(),
+                        tool_name: name.into(),
+                        status: status.into(),
+                        summary,
+                        source_count: None,
+                    });
+                    payload
+                } else if let Some((_, binding)) =
                     binding_index.get(&fn_name).map(|&idx| &ordered_tools[idx])
                 {
                     if binding.is_builtin {
@@ -2267,6 +2319,17 @@ impl NexusRuntime {
         );
         let mut messages =
             build_framed_messages(Some(&system_prompt), &brain_ctx, &input.messages, None);
+        if use_builtins && cfg.config.chat.enable_coding_tools && !input.temporary
+            && let Some(index) = messages.iter().rposition(|entry| entry.role == Role::User)
+        {
+            let latest = self.db.lock().unwrap_or_else(|e| e.into_inner())
+                .latest_chat_command_output(&input.conversation_id, router.is_local_only(input.local_only))?;
+            if let Some(output) = latest {
+                messages.insert(index, ChatMessage::user(
+                    crate::domain::prompt_boundary::wrap_untrusted_tool_output(&output.to_string()),
+                ));
+            }
+        }
         if !recent.is_empty()
             && let Some(index) = messages.iter().rposition(|entry| entry.role == Role::User)
         {

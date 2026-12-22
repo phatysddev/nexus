@@ -3,6 +3,7 @@ import type { ApprovalRecord, WorktreeDiff } from "../../../types";
 import { formatUsd } from "../../../lib/format";
 import { redactSecrets } from "../../../lib/redact";
 import { parsePayload } from "../../approvals/approvals";
+import { CodingApprovalPreview, isCodingApproval } from "../../approvals/components/CodingApprovalPreview";
 import { ChatDataTable } from "./ChatDataTable";
 import { toSafeImageSrc } from "./imageShowcaseUtils";
 
@@ -41,6 +42,12 @@ export function approvalAsk(approval: ApprovalRecord): { verb: string; target: s
   }
   if (approval.serverId === "builtin" && approval.toolName === "image_generate") {
     return { verb: "Generate via", target: redactSecrets(approval.destination) };
+  }
+  if (isCodingApproval(approval)) {
+    return {
+      verb: approval.toolName === "shell_run" ? "Run command in" : "Write to",
+      target: redactSecrets(approval.destination),
+    };
   }
   const rows = parsePayload(approval.payloadJson).rows.length;
   return { verb: "Write to", target: redactSecrets(approval.destination), count: rows ? `${rows} rows` : undefined };
@@ -99,6 +106,16 @@ export function InlineApprovalPreview({ approval, pixelated, onOpen }: { approva
             {redactSecrets(diff.preview)}
           </pre>
         )}
+        <OpenLink onOpen={onOpen} />
+      </div>
+    );
+  }
+
+  if (isCodingApproval(approval)) {
+    return (
+      <div className="space-y-1.5">
+        <Meta parts={[risk, approval.actionLabel]} />
+        <CodingApprovalPreview item={approval} />
         <OpenLink onOpen={onOpen} />
       </div>
     );

@@ -55,7 +55,9 @@ fn command(dir: &Path) -> Command {
         .current_dir(dir)
         .args([
             "-c",
-            "core.hooksPath=/dev/null",
+            if cfg!(windows) { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" },
+            "-c",
+            "commit.gpgSign=false",
             "-c",
             "core.fsmonitor=false",
             "-c",
@@ -84,6 +86,31 @@ fn string(p: &Path) -> Result<&str> {
     p.to_str().ok_or("Invalid workspace path".into())
 }
 impl WorktreeManager {
+    /// A coding approval grants a file edit. Git filters would additionally
+    /// grant execution of commands from the repository or user's Git config.
+    pub(crate) async fn check_coding_filters(repo: &Path) -> Result<()> {
+        let config = command(repo)
+            .args(["config", "--name-only", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$"])
+            .output()
+            .await?;
+        match config.status.code() {
+            Some(1) if config.stderr.is_empty() => Ok(()),
+            Some(0) => Err("This repository configures external Git filters. Use a checkout without external filters for governed coding writes.".into()),
+            _ => Err("Unable to verify Git filter configuration.".into()),
+        }
+    }
+
+    pub(crate) async fn verify_coding_blob(&self, diff: &Diff, path: &Path, bytes: &[u8]) -> Result<()> {
+        let path = string(path)?.replace(std::path::MAIN_SEPARATOR, "/");
+        let names = git(&self.repo, &["diff", "--no-renames", "--name-only", "-z", &self.base, &diff.tree]).await?;
+        if names.strip_suffix(&[0]) != Some(path.as_bytes())
+            || git(&self.path, &["cat-file", "--filters", &format!("{}:{path}", diff.tree)]).await? != bytes
+        {
+            return Err("Git did not stage the exact approved file bytes.".into());
+        }
+        Ok(())
+    }
+
     pub async fn create_worktree(
         root: &Path,
         project: &str,
@@ -184,7 +211,16 @@ impl WorktreeManager {
         value(&self.path, &["write-tree"]).await
     }
     pub async fn inspect_diff(&self) -> Result<Diff> {
-        let tree = self.snapshot().await?;
+        self.inspect_tree(self.snapshot().await?).await
+    }
+    pub(crate) async fn inspect_coding_diff(&self, path: &Path) -> Result<Diff> {
+        self.validate().await?;
+        Self::check_coding_filters(&self.path).await?;
+        let path = string(path)?.replace(std::path::MAIN_SEPARATOR, "/");
+        git(&self.path, &["--literal-pathspecs", "add", "--force", "--", &path]).await?;
+        self.inspect_tree(value(&self.path, &["write-tree"]).await?).await
+    }
+    async fn inspect_tree(&self, tree: String) -> Result<Diff> {
         let stats = git(
             &self.path,
             &["diff", "--no-renames", "--numstat", "-z", &self.base, &tree],

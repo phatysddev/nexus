@@ -398,6 +398,7 @@ pub fn build_approval_payload(server_id: &str, tool_name: &str, args: &Value) ->
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub(crate) enum ApprovalExecution {
+    Coding(crate::tools::coding::CodingExecution),
     Mcp {
         arguments: Value,
         local_only: bool,
@@ -536,7 +537,7 @@ impl ClaimedApproval {
                     project_id,
                     ..
                 }) => (project_id.as_deref(), target_key.clone()),
-                Some(ApprovalExecution::Builtin { .. }) => {
+                Some(ApprovalExecution::Builtin { .. } | ApprovalExecution::Coding(_)) => {
                     return Err("Scoped approval is not supported for built-in mutating actions; use Approve Once.".into());
                 }
                 None => return Err("Submit a new request to create a scoped approval".into()),
@@ -845,22 +846,36 @@ pub(crate) fn queue_diff_in_generation(
     d: &crate::orchestrator::worktree::Diff,
     stop_generation: u64,
 ) -> Result<ApprovalRecord, DbError> {
+    queue_worktree_review(db, run, agent, project, d, stop_generation, None)
+}
+
+pub(crate) fn queue_worktree_review(
+    db: &Database,
+    run: &str,
+    agent: &str,
+    project: &str,
+    d: &crate::orchestrator::worktree::Diff,
+    stop_generation: u64,
+    coding_fence: Option<crate::tools::coding::CodingReviewFence>,
+) -> Result<ApprovalRecord, DbError> {
     let tx = db.conn().unchecked_transaction()?;
-    let item = create_approval_in_generation(
-        db,
-        NewApproval {
-            run_id: run.into(),
-            agent_id: agent.into(),
-            project_name: redact(project).into_owned(),
-            server_id: "worktree".into(),
-            tool_name: "git_diff".into(),
-            action_label: "Local Code Write".into(),
-            destination: d.branch.clone(),
-            risk_level: RiskLevel::High,
-            payload_json: json!(d).to_string(),
-        },
-        stop_generation,
-    )?;
+    let input = NewApproval {
+        run_id: run.into(),
+        agent_id: agent.into(),
+        project_name: redact(project).into_owned(),
+        server_id: "worktree".into(),
+        tool_name: "git_diff".into(),
+        action_label: "Local Code Write".into(),
+        destination: d.branch.clone(),
+        risk_level: RiskLevel::High,
+        payload_json: json!(d).to_string(),
+    };
+    let item = if let Some(fence) = coding_fence {
+        let payload = serde_json::to_value(fence).map_err(|_| DbError::InvalidApprovalArguments)?;
+        create_executable_approval_in_generation(db, input, &payload, stop_generation)?
+    } else {
+        create_approval_in_generation(db, input, stop_generation)?
+    };
     db.review_tree(run, d, item.id)?;
     tx.commit()?;
     Ok(item)

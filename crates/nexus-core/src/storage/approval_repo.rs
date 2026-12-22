@@ -100,6 +100,20 @@ pub(crate) fn claimed_execution_args(
         .transpose()
 }
 
+pub(crate) fn coding_review_fence(
+    db: &Database,
+    id: i64,
+) -> Result<crate::tools::coding::CodingReviewFence, DbError> {
+    let raw: Option<String> = db.conn().query_row(
+        "SELECT execution_args_json FROM approvals
+         WHERE id = ?1 AND status = 'pending' AND server_id = 'worktree' AND tool_name = 'git_diff'",
+        [id],
+        |row| row.get(0),
+    )?;
+    raw.and_then(|value| serde_json::from_str(&value).ok())
+        .ok_or(DbError::InvalidApprovalArguments)
+}
+
 pub(crate) fn claim_approval(db: &Database, id: i64, key: &str) -> Result<(), DbError> {
     let affected = db.conn().execute(
         "UPDATE approvals SET status = 'executing', idempotency_key = ?2

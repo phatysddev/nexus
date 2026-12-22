@@ -59,14 +59,17 @@
           "image_generate": "allow",
           "project_read_file": "allow",
           "project_search_files": "allow",
+          "project_write_file": "ask",
           "projects_list": "allow",
           "runtime_status": "allow",
+          "shell_run": "ask",
           "tasks_create": "ask",
           "tasks_list": "allow",
           "tasks_update": "ask",
           "time_now": "allow"
         },
         "enableBuiltinTools": true,
+        "enableCodingTools": false,
         "sessionIdleResetHours": 24
       }
     },
@@ -547,6 +550,34 @@
         "builtinToolPolicies": {
           "description": "Per-tool permission overrides (`allow` | `ask` | `deny`) for built-in core tools.",
           "type": "object",
+          "properties": {
+            "builtin:project_write_file": {
+              "enum": [
+                "ask",
+                "deny"
+              ]
+            },
+            "builtin:shell_run": {
+              "enum": [
+                "ask",
+                "deny"
+              ]
+            },
+            "project_write_file": {
+              "default": "ask",
+              "enum": [
+                "ask",
+                "deny"
+              ]
+            },
+            "shell_run": {
+              "default": "ask",
+              "enum": [
+                "ask",
+                "deny"
+              ]
+            }
+          },
           "additionalProperties": {
             "$ref": "#/$defs/ToolPermission"
           },
@@ -560,8 +591,10 @@
             "image_generate": "allow",
             "project_read_file": "allow",
             "project_search_files": "allow",
+            "project_write_file": "ask",
             "projects_list": "allow",
             "runtime_status": "allow",
+            "shell_run": "ask",
             "tasks_create": "ask",
             "tasks_list": "allow",
             "tasks_update": "ask",
@@ -572,6 +605,11 @@
           "description": "Enable governed local-first built-in tools in General Chat and Native Agents.",
           "type": "boolean",
           "default": true
+        },
+        "enableCodingTools": {
+          "description": "Expose approval-only project writes and command inspection in General Chat.",
+          "type": "boolean",
+          "default": false
         },
         "sessionIdleResetHours": {
           "description": "Hours of inactivity after which a fresh chat session starts (`0` disables auto-reset; non-zero clamped `1..=720`).",

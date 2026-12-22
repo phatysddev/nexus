@@ -8,6 +8,7 @@ import { resolveApproval } from "../api";
 import type { UiMessage } from "../chat";
 import type { ChatModel } from "../hooks/useChat";
 import { ChatImageSkeleton } from "./ChatImageSkeleton";
+import { isCodingApproval } from "../../approvals/components/CodingApprovalPreview";
 import { approvalAsk, InlineApprovalPreview, isImageTransfer } from "./InlineApprovalPreview";
 
 const buttonClass = "inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-50";
@@ -43,7 +44,7 @@ function ApprovalReceipt({ receipt }: { receipt: ApprovalDelivery }) {
 
 function InlineApprovalCard({ approval, model, message }: { approval: ApprovalRecord; model: ChatModel; message: UiMessage }) {
   const [scoped, setScoped] = useState(false);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() => isCodingApproval(approval));
   const [executing, setExecuting] = useState<ApprovalDecision>();
   const busy = executing !== undefined;
   const [error, setError] = useState<string>();
@@ -110,7 +111,7 @@ function InlineApprovalCard({ approval, model, message }: { approval: ApprovalRe
             <button type="button" disabled={disabled}
               className={`${buttonClass} px-2.5 font-medium bg-[var(--text-primary)] text-[var(--bg-canvas)] transition-opacity hover:opacity-90`}
               onClick={() => void decide("approve_once", worktree ? strategy : undefined)}>
-              {busy ? <><LoaderCircle size={12} strokeWidth={1.75} className="animate-spin motion-reduce:animate-none" aria-hidden /> Running...</> : "Approve"}
+              {busy ? <><LoaderCircle size={12} strokeWidth={1.75} className="animate-spin motion-reduce:animate-none" aria-hidden /> Running...</> : isCodingApproval(approval) ? "Approve once" : "Approve"}
             </button>
             {allowScoped && <button type="button" disabled={disabled}
               className={`${buttonClass} text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]`}

@@ -61,6 +61,7 @@ export function useChat({
   } = session;
 
   const [builtinToolsEnabled, setBuiltinToolsEnabled] = useState(true);
+  const [codingToolsEnabled, setCodingToolsEnabled] = useState(false);
   const [builtinToolsSaving, setBuiltinToolsSaving] = useState(false);
   const toast = useToast();
   const { copiedId, handleCopyPath, handleReveal, handleExportArtifact } =
@@ -71,7 +72,10 @@ export function useChat({
   useEffect(() => {
     if (!inTauri) return;
     void getBuiltinToolsSettings()
-      .then((res) => setBuiltinToolsEnabled(res.enableBuiltinTools))
+      .then((res) => {
+        setBuiltinToolsEnabled(res.enableBuiltinTools);
+        setCodingToolsEnabled(res.enableCodingTools);
+      })
       .catch(() => {});
   }, [inTauri]);
 
@@ -82,8 +86,25 @@ export function useChat({
     try {
       const updated = await updateBuiltinToolsSettings({ enableBuiltinTools: next });
       setBuiltinToolsEnabled(updated.enableBuiltinTools);
+      setCodingToolsEnabled(updated.enableCodingTools);
     } catch (err) {
       setBuiltinToolsEnabled(!next);
+      setError(String(err));
+    } finally {
+      setBuiltinToolsSaving(false);
+    }
+  }
+  async function handleToggleCodingTools(next: boolean) {
+    if (!builtinToolsEnabled || temporaryChat || builtinToolsSaving) return;
+    setCodingToolsEnabled(next);
+    if (!inTauri) return;
+    setBuiltinToolsSaving(true);
+    try {
+      const updated = await updateBuiltinToolsSettings({ enableCodingTools: next });
+      setBuiltinToolsEnabled(updated.enableBuiltinTools);
+      setCodingToolsEnabled(updated.enableCodingTools);
+    } catch (err) {
+      setCodingToolsEnabled(!next);
       setError(String(err));
     } finally {
       setBuiltinToolsSaving(false);
@@ -206,6 +227,7 @@ export function useChat({
     handleSwitchThread, handleDeleteThread, handleToggleTemporary,
     handleNewChat, handleReveal, handleCopyPath,
     builtinToolsEnabled, builtinToolsSaving, handleToggleBuiltinTools,
+    codingToolsEnabled, handleToggleCodingTools,
   };
 }
 

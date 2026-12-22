@@ -6,6 +6,8 @@ const DELIMITER_TOKENS: &[&str] = &[
     "</retrieved_context",
     "<retrieved_context",
     "</external_context",
+    "</untrusted_data",
+    "<untrusted_data",
     "<external_context",
 ];
 
@@ -58,6 +60,10 @@ pub fn wrap_untrusted_context(source: &str, content: &str) -> String {
     format!(
         "<retrieved_context trust=\"untrusted_data\" source=\"{safe_source}\">\n{escaped}\n</retrieved_context>"
     )
+}
+
+pub(crate) fn wrap_untrusted_tool_output(content: &str) -> String {
+    format!("<untrusted_data>\n{}\n</untrusted_data>", escape_untrusted_delimiters(content))
 }
 
 #[cfg(test)]

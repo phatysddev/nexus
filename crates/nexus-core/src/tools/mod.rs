@@ -1,6 +1,7 @@
 //! Governed, local-first built-in core tools available to General Chat and Native Agents.
 
 pub mod builtins;
+pub(crate) mod coding;
 mod creative;
 pub mod project_fs;
 
