@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ArrowUpRight, Check, LoaderCircle, ShieldAlert, SlidersHorizontal, X } from "lucide-react";
+import { Check, ChevronRight, LoaderCircle, X } from "lucide-react";
 import { Select } from "../../../components/ui";
 import type { ApprovalDecision, ApprovalDelivery, ApprovalRecord, ScopedApprovalConfigInput, WorktreeStrategy } from "../../../types";
 import { redactSecrets } from "../../../lib/redact";
@@ -8,9 +8,9 @@ import { resolveApproval } from "../api";
 import type { UiMessage } from "../chat";
 import type { ChatModel } from "../hooks/useChat";
 import { ChatImageSkeleton } from "./ChatImageSkeleton";
-import { InlineApprovalPreview, isImageTransfer } from "./InlineApprovalPreview";
+import { approvalAsk, InlineApprovalPreview, isImageTransfer } from "./InlineApprovalPreview";
 
-const buttonClass = "inline-flex min-h-7 items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-50";
+const buttonClass = "inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-50";
 const excludedFromScope = /delete_project_files|delete project files|filesystem:delete|delete_file|send_email|delete_email|git_push|git:push|git push/i;
 
 function ApprovalReceipt({ receipt }: { receipt: ApprovalDelivery }) {
@@ -20,18 +20,19 @@ function ApprovalReceipt({ receipt }: { receipt: ApprovalDelivery }) {
     approved ? "Approved once" : receipt.status === "denied" ? "Denied" :
       receipt.status === "emergency_stopped" ? "Emergency stopped" : "Execution failed";
   const Icon = approved ? Check : X;
+  const subject = approved ? receipt.destination : receipt.actionLabel;
   return (
-    <div className={`my-2.5 border-l-2 pl-2.5 text-[11px] text-[var(--text-muted)] ${approved ? "border-[var(--accent-mint)]" : failed ? "border-[var(--status-danger)]" : "border-[var(--text-muted)]"}`}
+    <div className="my-1.5 border-l border-[var(--border-subtle)] pl-3 text-[12px] text-[var(--text-muted)]"
       role={failed ? "alert" : "status"}>
-      <div className="flex flex-wrap items-center gap-x-1.5 text-[var(--text-secondary)]">
-        <Icon size={12} strokeWidth={1.75} aria-hidden />
-        <span className="font-medium">{status}</span><span>· {redactSecrets(receipt.actionLabel)}</span>
-        {approved && <span className="break-all">· {redactSecrets(receipt.destination)}</span>}
+      <div className="flex min-w-0 items-center gap-1.5">
+        <Icon strokeWidth={1.75} aria-hidden
+          className={`inline h-3.5 w-3.5 shrink-0 ${approved ? "text-[var(--accent-mint)]" : "text-[var(--status-danger)]"}`} />
+        <span className="truncate">{status} · <span className="font-mono text-[11.5px]">{redactSecrets(subject)}</span></span>
       </div>
-      {failed && receipt.error && <p className="mt-1 break-words text-[var(--status-danger)]">{redactSecrets(receipt.error)}</p>}
-      {approved && receipt.artifacts.length === 0 && receipt.summaryText && <p className="mt-1">{redactSecrets(receipt.summaryText)}</p>}
+      {failed && receipt.error && <p className="mt-0.5 break-words text-[11.5px] text-[var(--status-danger)]">{redactSecrets(receipt.error)}</p>}
+      {approved && receipt.artifacts.length === 0 && receipt.summaryText && <p className="mt-0.5 text-[11.5px]">{redactSecrets(receipt.summaryText)}</p>}
       {approved && receipt.structuredOutput != null && (
-        <details className="mt-1">
+        <details className="mt-0.5 text-[11.5px]">
           <summary className="cursor-pointer hover:text-[var(--text-primary)]">Execution result</summary>
           <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono">{redactSecrets(JSON.stringify(receipt.structuredOutput, null, 2))}</pre>
         </details>
@@ -42,6 +43,7 @@ function ApprovalReceipt({ receipt }: { receipt: ApprovalDelivery }) {
 
 function InlineApprovalCard({ approval, model, message }: { approval: ApprovalRecord; model: ChatModel; message: UiMessage }) {
   const [scoped, setScoped] = useState(false);
+  const [open, setOpen] = useState(false);
   const [executing, setExecuting] = useState<ApprovalDecision>();
   const busy = executing !== undefined;
   const [error, setError] = useState<string>();
@@ -69,52 +71,59 @@ function InlineApprovalCard({ approval, model, message }: { approval: ApprovalRe
     }
   }
 
+  const ask = approvalAsk(approval);
+  const target = <span className="font-mono text-[12px] text-[var(--text-primary)]">{ask.target}</span>;
+
   return (
     <>
-      <section aria-label={redactSecrets(approval.actionLabel)}
-        className="my-2.5 rounded-xl border border-[var(--border-subtle)] border-l-2 border-l-[var(--status-amber)] bg-[var(--surface-recessed)] px-3.5 py-3">
-        <div className="flex flex-wrap items-start justify-between gap-2 text-xs">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <ShieldAlert size={14} strokeWidth={1.75} className="shrink-0 text-[var(--status-amber)]" aria-hidden />
-            <span className="font-medium text-[var(--text-primary)]">{redactSecrets(approval.actionLabel)}</span>
-            <span className="text-[11px] text-[var(--text-muted)]">{disabled ? "Executing…" : "Awaiting approval"}</span>
-          </div>
-          <span className={`text-[11px] ${approval.riskLevel === "high" ? "text-[var(--status-danger)]" : "text-[var(--status-amber)]"}`}>
-            {approval.riskLevel === "high" ? "High Risk" : "Medium Risk"}
-          </span>
+      <section aria-label={redactSecrets(approval.actionLabel)} aria-busy={disabled}
+        className="my-2 space-y-2 border-l-2 border-[var(--status-amber)] pl-3">
+        <div className="flex items-baseline justify-between gap-3 text-[13px]">
+          <p className="min-w-0 break-words text-[var(--text-secondary)]">
+            {ask.verb} {target}
+            {ask.count && <span className="text-[var(--text-muted)]"> · {ask.count}</span>}
+            {approval.riskLevel === "high" && <span className="text-[11.5px] text-[var(--status-danger)]"> · High risk</span>}
+          </p>
+          <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}
+            className="inline-flex shrink-0 items-center gap-1 rounded-sm text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]">
+            Details
+            <ChevronRight strokeWidth={1.75} aria-hidden style={{ width: 11, height: 11 }}
+              className={`transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
+          </button>
         </div>
-        <InlineApprovalPreview approval={approval} pixelated={/pixel.art/i.test(message.sourcePrompt ?? "")} />
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5">
-          <div className="flex flex-wrap items-center gap-1.5">
+        {open && (
+          <div className="space-y-2 pb-1 pt-0.5 text-[11.5px] text-[var(--text-muted)]">
+            <InlineApprovalPreview approval={approval} pixelated={/pixel.art/i.test(message.sourcePrompt ?? "")}
+              onOpen={model.onOpenApprovals} />
+          </div>
+        )}
+        {disabled ? (
+          <div role="status" className="flex items-center gap-1.5 text-[12px] text-[var(--text-muted)]">
+            <span aria-hidden className="agent-routing-pulse inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-mint)]" />
+            Running · <span className="font-mono text-[11.5px]">{ask.target}</span>…
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
             {worktree && <Select ariaLabel="Worktree strategy" size="sm" value={strategy} disabled={disabled}
               onChange={(value) => setStrategy(value === "keep_branch" ? "keep_branch" : "apply_patch")}
               options={[{ value: "apply_patch", label: "Apply patch" }, { value: "keep_branch", label: "Keep branch" }]} />}
-            <button type="button" disabled={disabled} className={`${buttonClass} bg-[var(--status-amber)] text-[var(--status-amber-text)] hover:opacity-90`}
+            <button type="button" disabled={disabled}
+              className={`${buttonClass} px-2.5 font-medium bg-[var(--text-primary)] text-[var(--bg-canvas)] transition-opacity hover:opacity-90`}
               onClick={() => void decide("approve_once", worktree ? strategy : undefined)}>
-              {disabled ? <LoaderCircle size={13} strokeWidth={1.75} className="animate-spin motion-reduce:animate-none" aria-hidden /> : <Check size={13} strokeWidth={1.75} aria-hidden />}
-              {disabled ? "Executing…" : "Approve once"}
+              {busy ? <><LoaderCircle size={12} strokeWidth={1.75} className="animate-spin motion-reduce:animate-none" aria-hidden /> Running...</> : "Approve"}
             </button>
             {allowScoped && <button type="button" disabled={disabled}
-              className={`${buttonClass} border border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]`}
-              onClick={() => setScoped(true)}>
-              <SlidersHorizontal size={13} strokeWidth={1.75} aria-hidden /> Scoped approval
-            </button>}
+              className={`${buttonClass} text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]`}
+              onClick={() => setScoped(true)}>Scoped</button>}
             <button type="button" disabled={disabled}
               className={`${buttonClass} text-[var(--text-muted)] hover:text-[var(--status-danger)]`}
               onClick={() => void decide("deny")}>Deny</button>
           </div>
-          {model.onOpenApprovals && <button type="button" disabled={disabled}
-            className={`${buttonClass} text-[var(--text-muted)] hover:text-[var(--text-primary)]`}
-            onClick={model.onOpenApprovals}>
-            Open in Approvals <ArrowUpRight size={12} strokeWidth={1.75} aria-hidden />
-          </button>}
-        </div>
-        {error && <p role="alert" className="mt-2 border-l-2 border-[var(--status-danger)] pl-2 text-[11px] text-[var(--status-danger)]">{error}</p>}
+        )}
+        {error && <p role="alert" className="text-[11.5px] text-[var(--status-danger)]">{error}</p>}
       </section>
       {disabled && image && executing !== "deny" && (
-        <div role="status" className="my-2.5 text-[11px] text-[var(--text-muted)]">
-          <span className="text-[var(--accent-mint)]" aria-hidden>● </span>
-          {redactSecrets(approval.agentId)} · {message.routingDecision?.useRecentArtifact ? "Editing image…" : "Generating image…"}
+        <div className="my-2" aria-label={message.routingDecision?.useRecentArtifact ? "Editing image" : "Generating image"}>
           <ChatImageSkeleton count={1} />
         </div>
       )}

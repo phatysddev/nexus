@@ -1,6 +1,7 @@
 import { redactSecrets } from "../../../lib/redact";
 import type { AgentSummary } from "../../../types";
 import type { UiMessage } from "../chat";
+import { AgentArtifactTrace } from "./AgentArtifactTrace";
 import { AgentBrainReferences } from "./AgentBrainReferences";
 import { AgentCopyButton } from "./AgentCopyButton";
 import { AgentGovernanceTrace } from "./AgentGovernanceTrace";
@@ -27,7 +28,7 @@ function tokenCount(value: number | undefined) {
 }
 
 export function getExecutionDetails(message: UiMessage) {
-  const models = [...new Set([message.model, message.imageModel].filter((model): model is string => Boolean(model)))];
+  const models = [...new Set([message.imageModel, message.model].filter((model): model is string => Boolean(model)))];
   const input = tokenCount(message.inputTokens);
   const cached = tokenCount(message.cachedTokens);
   const output = tokenCount(message.outputTokens);
@@ -97,7 +98,10 @@ export function AgentExecutionSummary({
             {models.flatMap((model) => {
               const provider = model.split("/")[0];
               const location = provider === "ollama" ? "Local" : cloudProviders.has(provider) ? "Cloud" : null;
-              return [<ModelName key={model} model={model} />, location && <span key={`${model}-location`}>{location}</span>];
+              const enhancer = Boolean(message.imageModel && model === message.model && model !== message.imageModel);
+              return [enhancer
+                ? <span key={model}><span className="text-muted">prompt: </span><ModelName model={model} /></span>
+                : <ModelName key={model} model={model} />, location && <span key={`${model}-location`}>{location}</span>];
             })}
             {tokenParts.length > 0 && (
               <span title={tokenParts.join(" / ")} className="font-mono tabular-nums">
@@ -121,6 +125,7 @@ export function AgentExecutionSummary({
         </TraceRow>
       )}
       {decision && <AgentRoutingBreakdown decision={decision} agents={agents} />}
+      <AgentArtifactTrace message={message} />
       <AgentBrainReferences msg={message} />
       <AgentGovernanceTrace message={message} />
       {message.statusMessage && <TraceRow label="Status"><span className="wrap-anywhere text-muted">{redactSecrets(message.statusMessage)}</span></TraceRow>}

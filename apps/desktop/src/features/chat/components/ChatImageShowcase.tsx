@@ -4,7 +4,7 @@ import { redactSecrets } from "../../../lib/redact";
 import type { UiMessage } from "../chat";
 import type { ChatModel } from "../hooks/useChat";
 import { ImageLightboxModal } from "./ImageLightboxModal";
-import { buildCaptionParts, normalizeMessageImages, type ImageDimensions, type ShowcaseImageItem } from "./imageShowcaseUtils";
+import { normalizeMessageImages, type ImageDimensions, type ShowcaseImageItem } from "./imageShowcaseUtils";
 import "./agentOutput.css";
 
 const barActionClass =
@@ -36,14 +36,12 @@ export function ChatImageShowcase({ model, msg }: { model: ChatModel; msg: UiMes
   const active = images[safeIndex];
   const hasMultiple = images.length > 1;
   const isCopied = copiedId === `${msg.id}:${active.id}`;
-  const captionParts = buildCaptionParts(active, safeIndex, images.length, dimensionsById[active.id]);
   const lineageLabel = msg.editedFrom || msg.variantLineageLabel;
   function selectVariant(index: number) {
     setActiveIndex(index);
     const artifactId = images[index]?.artifactId;
     if (artifactId) model.selectActiveArtifact(msg.id, artifactId);
   }
-  const fullPathTitle = active.filePath ? redactSecrets(active.filePath) : undefined;
 
   const stepVariant = (delta: number) => {
     if (hasMultiple) selectVariant((safeIndex + delta + images.length) % images.length);
@@ -178,12 +176,6 @@ export function ChatImageShowcase({ model, msg }: { model: ChatModel; msg: UiMes
               </button>
             );
           })}
-        </div>
-      )}
-
-      {captionParts.length > 0 && (
-        <div className="mt-2 truncate font-mono text-[11px] tabular-nums text-muted" title={fullPathTitle}>
-          {captionParts.join(" · ")}
         </div>
       )}
 

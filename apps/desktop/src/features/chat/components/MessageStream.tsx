@@ -11,6 +11,7 @@ import { GoalExecutionCard } from "./GoalExecutionCard";
 import { ChatImageShowcase } from "./ChatImageShowcase";
 import { ChatImageSkeleton } from "./ChatImageSkeleton";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { normalizeMessageImages } from "./imageShowcaseUtils";
 import { TimelineTime } from "./TimelineTime";
 
 function completedNotice(message: UiMessage): AgentRunNotice | undefined {
@@ -43,12 +44,22 @@ function runProgress(activity: ChatRunActivity, agentName?: string, kind?: Agent
   return { label: agentName ? `${agentName} · ${phase}` : phase, startedAt: activity.startedAt };
 }
 
+const imageReceipt = /^\s*(?:Generated image via|Edited image via|Generated \d+ (?:image )?variants via)\b[^\n]*$/gim;
+
+function visibleContent(message: UiMessage) {
+  if (!normalizeMessageImages(message).length) return message.content;
+  return message.content.replace(imageReceipt, "").trim();
+}
+
+const approvalPause = /^[^\n]*paused at the Approval Gate\.?$/i;
+
 function AssistantBody({ model, message }: { model: ChatModel; message: UiMessage }) {
   return (
     <>
-      {message.content && !message.editedFrom &&
+      {visibleContent(message) && !message.editedFrom &&
         !(message.approvalOutcomes?.length && message.runId && message.imageModel) &&
-        <ChatMarkdown content={message.content} />}
+        !((message.pendingApprovals?.length || message.approvalOutcomes?.length) && approvalPause.test(message.content.trim())) &&
+        <ChatMarkdown content={visibleContent(message)} />}
       {message.needsProject && model.projects.length > 0 && (
         <div className="mt-2.5 flex max-w-xs items-center gap-2 text-xs text-secondary">
           <span className="shrink-0">Project workspace</span>

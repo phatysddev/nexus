@@ -1,4 +1,4 @@
-import { ImageIcon } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import type { ApprovalRecord, WorktreeDiff } from "../../../types";
 import { redactSecrets } from "../../../lib/redact";
 import { parsePayload } from "../../approvals/approvals";
@@ -23,29 +23,52 @@ type TransferPreview = {
   images: Array<{ id: string; filename: string; previewDataUrl?: string }>;
 };
 
-const detailClass = "mt-1.5 border-t border-[var(--border-subtle)] pt-1.5";
-const summaryClass = "cursor-pointer text-[var(--text-secondary)] hover:text-[var(--text-primary)]";
+/** Calm one-line ask: verb + monospace target + optional count. */
+export function approvalAsk(approval: ApprovalRecord): { verb: string; target: string; count?: string } {
+  if (isImageTransfer(approval)) return { verb: "Send reference image to", target: redactSecrets(approval.destination) };
+  if (approval.serverId === "worktree") {
+    const diff = parseJson<WorktreeDiff>(approval.payloadJson);
+    return { verb: "Apply changes to", target: redactSecrets(diff.branch ?? approval.destination) };
+  }
+  const rows = parsePayload(approval.payloadJson).rows.length;
+  return { verb: "Write to", target: redactSecrets(approval.destination), count: rows ? `${rows} rows` : undefined };
+}
 
-export function InlineApprovalPreview({ approval, pixelated }: { approval: ApprovalRecord; pixelated: boolean }) {
+function shortId(id?: string) {
+  return id ? redactSecrets(id.length > 10 ? id.slice(0, 8) : id) : undefined;
+}
+
+function Meta({ parts }: { parts: Array<string | false | undefined> }) {
+  return <div className="break-words">{parts.filter(Boolean).join(" · ")}</div>;
+}
+
+function OpenLink({ onOpen }: { onOpen?: () => void }) {
+  if (!onOpen) return null;
+  return (
+    <button type="button" onClick={onOpen}
+      className="inline-flex items-center gap-0.5 rounded-sm text-[var(--text-muted)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]">
+      Open in Approvals <ArrowUpRight size={11} strokeWidth={1.75} aria-hidden />
+    </button>
+  );
+}
+
+export function InlineApprovalPreview({ approval, pixelated, onOpen }: { approval: ApprovalRecord; pixelated: boolean; onOpen?: () => void }) {
+  const risk = approval.riskLevel === "high" ? "High risk" : "Medium risk";
+
   if (isImageTransfer(approval)) {
     const payload = parseJson<TransferPreview>(approval.payloadJson);
     const first = Array.isArray(payload.images) ? payload.images[0] : undefined;
     const src = toSafeImageSrc(first?.previewDataUrl);
+    const imageSrc = src?.startsWith("data:image/") ? src : undefined;
     return (
-      <div className="mt-2 flex items-center gap-2.5">
-        <div className="flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
-          {src?.startsWith("data:image/") ? (
-            <img src={src} alt={redactSecrets(first?.filename || "Reference image")}
-              className={`size-full object-contain ${pixelated ? "chat-image-pixelated" : ""}`} />
-          ) : <ImageIcon size={14} strokeWidth={1.75} aria-hidden />}
-        </div>
-        <div className="min-w-0 text-[11px] text-[var(--text-muted)]">
-          <div className="truncate font-mono text-[var(--text-primary)]">{redactSecrets(approval.destination)}</div>
-          <div className="flex flex-wrap items-center gap-x-2">
-            <span>Local artifact → Cloud</span>
-            {payload.exifStripped && <span className="text-[var(--accent-mint)]">EXIF stripped</span>}
-            {first?.id && <code title={redactSecrets(first.id)} className="max-w-40 truncate">{redactSecrets(first.id)}</code>}
-          </div>
+      <div className="flex items-center gap-2.5">
+        {imageSrc && (
+          <img src={imageSrc} alt={redactSecrets(first?.filename || "Reference image")}
+            className={`h-9 w-9 shrink-0 rounded-md object-contain ${pixelated ? "chat-image-pixelated" : ""}`} />
+        )}
+        <div className="min-w-0 space-y-0.5">
+          <Meta parts={["Cloud Image Transfer", risk, payload.exifStripped && "EXIF stripped", shortId(first?.id)]} />
+          <OpenLink onOpen={onOpen} />
         </div>
       </div>
     );
@@ -54,13 +77,15 @@ export function InlineApprovalPreview({ approval, pixelated }: { approval: Appro
   if (approval.serverId === "worktree") {
     const diff = parseJson<WorktreeDiff>(approval.payloadJson);
     return (
-      <div className="mt-2 text-[11px] text-[var(--text-muted)]">
-        <span className="font-mono">{redactSecrets(diff.branch ?? approval.destination)}</span>
-        {" · "}{diff.files?.length ?? 0} files · +{diff.insertions ?? 0} / −{diff.deletions ?? 0}
-        {diff.preview && <details className={detailClass}>
-          <summary className={summaryClass}>View diff</summary>
-          <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap font-mono">{redactSecrets(diff.preview)}</pre>
-        </details>}
+      <div className="space-y-1.5">
+        <Meta parts={[redactSecrets(diff.branch ?? approval.destination), `${diff.files?.length ?? 0} files`,
+          `+${diff.insertions ?? 0} / −${diff.deletions ?? 0}`, risk]} />
+        {diff.preview && (
+          <pre className="max-h-48 overflow-auto whitespace-pre-wrap font-mono text-[11px] text-[var(--text-secondary)]">
+            {redactSecrets(diff.preview)}
+          </pre>
+        )}
+        <OpenLink onOpen={onOpen} />
       </div>
     );
   }
@@ -71,15 +96,11 @@ export function InlineApprovalPreview({ approval, pixelated }: { approval: Appro
   const headers = Array.from({ length: columns }, (_, index) =>
     columns === 2 ? (index === 0 ? "Field" : "Value") : `Column ${index + 1}`);
   return (
-    <div className="mt-2 text-[11px] text-[var(--text-muted)]">
-      <div className="break-words">
-        Destination · {redactSecrets(approval.destination)}{preview.rows.length ? ` · ${preview.rows.length} preview rows` : ""}
-      </div>
-      <span>Excluded · {preview.excludedSecrets.map(redactSecrets).join(", ")}</span>
-      {rows.length > 0 && <details className={detailClass}>
-        <summary className={summaryClass}>Preview data</summary>
-        <ChatDataTable headers={headers} rows={rows.map((row) => row.slice(0, columns))} />
-      </details>}
+    <div className="space-y-1.5">
+      <Meta parts={["MCP Data Preview", risk, preview.rows.length > 0 && `${preview.rows.length} preview rows`,
+        preview.excludedSecrets.length > 0 && `Excluded ${preview.excludedSecrets.map(redactSecrets).join(", ")}`]} />
+      {rows.length > 0 && <ChatDataTable headers={headers} rows={rows.map((row) => row.slice(0, columns))} />}
+      <OpenLink onOpen={onOpen} />
     </div>
   );
 }
