@@ -1,5 +1,5 @@
-import { ChevronRight, Settings } from "lucide-react";
-import { NexusLogo, StatusPill } from "../components/ui";
+import { NexusLogo } from "../components/ui";
+import { AccountMenu } from "./AccountMenu";
 import {
   LIBRARY_NAV,
   type NavItem,
@@ -14,6 +14,13 @@ interface SidebarProps {
   onOpenSettings: (section?: SettingsSection) => void;
   version?: string | null;
   pendingApprovals?: number;
+  runtimeOnline?: boolean;
+  showRuntimeWarningDot?: boolean;
+  localOnlyActive?: boolean;
+  sidebarOpen?: boolean;
+  displayName?: string;
+  workspaceName?: string;
+  avatarUrl?: string | null;
 }
 
 function SidebarNavRow({
@@ -64,13 +71,20 @@ export function Sidebar({
   onOpenSettings,
   version,
   pendingApprovals = 0,
+  runtimeOnline = true,
+  showRuntimeWarningDot = false,
+  localOnlyActive = false,
+  sidebarOpen = true,
+  displayName,
+  workspaceName,
+  avatarUrl,
 }: SidebarProps) {
   const displayVersion = version ? `v${version}` : "v0.5.0";
 
   return (
     <aside className="flex w-[220px] shrink-0 select-none flex-col border-r border-border-subtle bg-sidebar">
       {/* Header */}
-      <div className="space-y-3 border-b border-border-subtle px-4 py-4">
+      <div data-tauri-drag-region className="px-4 pb-2 pt-4">
         <div className="flex items-center gap-2.5">
           <NexusLogo size={32} variant="badge" />
           <div className="min-w-0">
@@ -82,17 +96,10 @@ export function Sidebar({
             </div>
           </div>
         </div>
-
-        <StatusPill
-          tone="mint"
-          dot
-          label="Local runtime · Online"
-          className="w-full justify-start"
-        />
       </div>
 
       {/* Primary Navigation */}
-      <div className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
+      <div className="flex-1 space-y-5 overflow-y-auto px-3 pb-3 pt-3">
         <div>
           <div className="mb-1.5 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
             WORKSPACE
@@ -128,50 +135,17 @@ export function Sidebar({
       </div>
 
       {/* Pinned Footer */}
-      <div className="mt-auto space-y-2 border-t border-border-subtle p-3">
-        <button
-          type="button"
-          onClick={() => onOpenSettings()}
-          className={`group relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors ${
-            activeRoute === "settings"
-              ? "highlight-top bg-mint-bg font-medium text-primary before:absolute before:bottom-1.5 before:left-0 before:top-1.5 before:w-[2px] before:rounded-full before:bg-mint"
-              : "text-secondary hover:bg-surface-elevated hover:text-primary"
-          }`}
-        >
-          <Settings
-            className={`h-4 w-4 shrink-0 ${
-              activeRoute === "settings"
-                ? "text-mint"
-                : "text-muted group-hover:text-secondary"
-            }`}
-            strokeWidth={1.75}
-          />
-          <span>Settings</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onOpenSettings("profile")}
-          className="flex w-full items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface px-2.5 py-2 text-left transition-colors hover:border-border-strong hover:bg-surface-elevated"
-        >
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-mint/40 bg-mint-bg text-[11px] font-semibold text-mint">
-              N
-            </div>
-            <div className="min-w-0">
-              <div className="truncate text-xs font-medium text-primary">
-                Local User
-              </div>
-              <div className="truncate text-[11px] text-muted">
-                Personal Workspace
-              </div>
-            </div>
-          </div>
-          <ChevronRight
-            className="h-3.5 w-3.5 shrink-0 text-muted"
-            strokeWidth={1.75}
-          />
-        </button>
+      <div className="mt-auto px-2.5 pb-2.5 pt-1">
+        <AccountMenu
+          displayName={displayName}
+          workspaceName={workspaceName}
+          avatarUrl={avatarUrl}
+          runtimeOnline={runtimeOnline}
+          showRuntimeWarningDot={showRuntimeWarningDot}
+          localOnlyActive={localOnlyActive}
+          sidebarOpen={sidebarOpen}
+          onOpenSettings={onOpenSettings}
+        />
       </div>
     </aside>
   );

@@ -94,11 +94,13 @@ export function ShortcutRecorder({
             type="text"
             readOnly
             value={recording ? "Press key combo…" : draft}
+            data-shortcut-recorder={recording ? "true" : undefined}
             onFocus={() => setRecording(true)}
             onBlur={() => setRecording(false)}
             onKeyDown={(e) => {
               if (!recording) return;
               e.preventDefault();
+              e.stopPropagation();
               if (e.key === "Escape") {
                 setRecording(false);
                 return;

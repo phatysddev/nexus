@@ -12,6 +12,7 @@ import {
   getPendingApprovalCount,
   getPreferences,
   getProvidersStatus,
+  getRuntimeStatus,
   isTauriRuntime,
   listAgents,
   listMemories,
@@ -25,6 +26,7 @@ import type {
   PreferencesConfig,
   Project,
   ProvidersStatus,
+  RuntimeStatus,
 } from "../types";
 import { CommandPalette } from "./CommandPalette";
 import { MainRouter } from "./MainRouter";
@@ -46,6 +48,8 @@ interface ShellInnerProps {
   budget: BudgetStatus[];
   providersStatus: ProvidersStatus | null;
   pendingApprovals: number;
+  runtimeOnline: boolean;
+  showRuntimeWarningDot: boolean;
   refreshAgents: () => Promise<void>;
   refreshMemories: () => Promise<void>;
   refreshProjects: () => Promise<void>;
@@ -67,6 +71,8 @@ function AppShellContent({
   budget,
   providersStatus,
   pendingApprovals,
+  runtimeOnline,
+  showRuntimeWarningDot,
   refreshAgents,
   refreshMemories,
   refreshProjects,
@@ -115,8 +121,39 @@ function AppShellContent({
     });
   }, [inTauri, setActiveRoute, setDraftInput, setSelectedAgent]);
 
+  const handleOpenSettings = useCallback(
+    (section?: SettingsSection) => {
+      if (activeRoute !== "settings") {
+        setLastNonSettingsRoute(activeRoute);
+      }
+      if (section) setSettingsSection(section);
+      setPaletteOpen(false);
+      setActiveRoute("settings");
+    },
+    [activeRoute, setActiveRoute, setSettingsSection],
+  );
+
   useEffect(() => {
+    const isMac =
+      typeof navigator !== "undefined" &&
+      /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
+
     function onKeyDown(e: KeyboardEvent) {
+      if (e.defaultPrevented) return;
+      if (
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement.closest('[data-shortcut-recorder="true"]')
+      ) {
+        return;
+      }
+
+      const primaryMod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (primaryMod && !e.altKey && !e.shiftKey && e.key === ",") {
+        e.preventDefault();
+        handleOpenSettings();
+        return;
+      }
+
       if (!(e.metaKey || e.ctrlKey)) return;
       const key = e.key.toLowerCase();
       if (key === "k") {
@@ -126,14 +163,11 @@ function AppShellContent({
         e.preventDefault();
         startNewConversation();
         setActiveRoute("chat");
-      } else if (key === ",") {
-        e.preventDefault();
-        setActiveRoute("settings");
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [setActiveRoute, startNewConversation]);
+  }, [handleOpenSettings, setActiveRoute, startNewConversation]);
 
   function handleNavigate(route: RouteId) {
     if (route === "agents" && studioRoute()) {
@@ -141,11 +175,6 @@ function AppShellContent({
       window.dispatchEvent(new PopStateEvent("popstate"));
     }
     setActiveRoute(route);
-  }
-
-  function handleOpenSettings(section?: SettingsSection) {
-    if (section) setSettingsSection(section);
-    setActiveRoute("settings");
   }
 
   function handleChatWithAgent(name: string) {
@@ -168,6 +197,10 @@ function AppShellContent({
             onOpenSettings={handleOpenSettings}
             version={coreVersion}
             pendingApprovals={pendingApprovals}
+            runtimeOnline={runtimeOnline}
+            showRuntimeWarningDot={showRuntimeWarningDot}
+            localOnlyActive={localOnlyActive}
+            sidebarOpen={sidebarOpen}
           />
         </div>
       )}
@@ -250,8 +283,20 @@ function AppShell() {
   const [budget, setBudget] = useState<BudgetStatus[]>([]);
   const [providersStatus, setProvidersStatus] = useState<ProvidersStatus | null>(null);
   const [pendingApprovals, setPendingApprovals] = useState<number>(0);
+  const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null);
+  const [runtimeCheckFailed, setRuntimeCheckFailed] = useState(false);
 
   const inTauri = isTauriRuntime();
+
+  const refreshRuntimeStatus = useCallback(async () => {
+    if (!inTauri) return;
+    try {
+      setRuntimeStatus(await getRuntimeStatus());
+      setRuntimeCheckFailed(false);
+    } catch {
+      setRuntimeCheckFailed(true);
+    }
+  }, [inTauri]);
 
   const refreshAgents = useCallback(async () => {
     if (!inTauri) return;
@@ -288,6 +333,7 @@ function AppShell() {
   const refreshTelemetry = useCallback(async (savedProviders?: ProvidersStatus) => {
     if (!inTauri) return;
     if (savedProviders) setProvidersStatus(savedProviders);
+    void refreshRuntimeStatus();
     try {
       const [b, p, count] = await Promise.all([
         getBudgetStatus(),
@@ -300,7 +346,7 @@ function AppShell() {
     } catch {
       // Handled per-view.
     }
-  }, [inTauri]);
+  }, [inTauri, refreshRuntimeStatus]);
 
   useEffect(() => {
     applyPreferencesToDocument(preferences);
@@ -342,6 +388,9 @@ function AppShell() {
 
     const unlistenCreated = subscribe("approval:created", refreshApprovals);
     const unlistenResolved = subscribe("approval:resolved", refreshApprovals);
+    const unlistenRuntime = subscribe("runtime:status", () => {
+      void refreshRuntimeStatus();
+    });
     const timer = window.setInterval(() => {
       void refreshTelemetry();
     }, 30_000);
@@ -349,6 +398,7 @@ function AppShell() {
       window.clearInterval(timer);
       unlistenCreated();
       unlistenResolved();
+      unlistenRuntime();
     };
   }, [
     inTauri,
@@ -356,8 +406,16 @@ function AppShell() {
     refreshApprovals,
     refreshMemories,
     refreshProjects,
+    refreshRuntimeStatus,
     refreshTelemetry,
   ]);
+
+  const runtimeOnline = runtimeStatus ? runtimeStatus.running : Boolean(coreVersion);
+  const showRuntimeWarningDot = inTauri
+    ? runtimeStatus !== null
+      ? !runtimeStatus.running
+      : runtimeCheckFailed
+    : !runtimeOnline;
 
   return (
     <ChatSessionProvider
@@ -382,6 +440,8 @@ function AppShell() {
         budget={budget}
         providersStatus={providersStatus}
         pendingApprovals={pendingApprovals}
+        runtimeOnline={runtimeOnline}
+        showRuntimeWarningDot={showRuntimeWarningDot}
         refreshAgents={refreshAgents}
         refreshMemories={refreshMemories}
         refreshProjects={refreshProjects}
