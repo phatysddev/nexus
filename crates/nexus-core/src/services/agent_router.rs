@@ -121,6 +121,25 @@ impl RoutingDecision {
         }
     }
 
+    fn fast_path(reason: &str) -> Self {
+        Self {
+            selected_agent_id: None,
+            selected_agent_name: None,
+            selected_agent_kind: None,
+            source: RoutingSource::GeneralFallback,
+            user_intent: Some(UserIntent::GeneralConversation),
+            general_chat_score: Some(1.0),
+            scores: vec![],
+            winner_score: None,
+            runner_up_score: None,
+            reason: reason.into(),
+            candidates: vec![],
+            candidate_count: 0,
+            decision_model_used: None,
+            latency_ms: 0,
+        }
+    }
+
     fn select(&mut self, agent: &Agent, source: RoutingSource, reason: String) {
         self.selected_agent_id = Some(agent.name.clone());
         self.selected_agent_name = Some(agent.name.clone());
@@ -198,6 +217,14 @@ pub(super) fn escaped_data(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+pub(super) fn prompt_mentions_agent(prompt: &str) -> bool {
+    prompt.split_whitespace().any(|word| {
+        word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '@' && c != '-')
+            .strip_prefix('@')
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+    })
 }
 
 fn mentioned_agent<'a>(prompt: &str, agents: &[&'a Agent]) -> (bool, Option<&'a Agent>) {
@@ -543,7 +570,7 @@ impl NexusRuntime {
             return decision;
         }
         if prompt.trim().is_empty() || !agents.iter().any(|a| a.meta.auto_route_enabled) {
-            return decision;
+            return RoutingDecision::fast_path("Fast path — no auto-routable agents enabled");
         }
         if record_usage && let Err(error) = self.reconcile_agent_catalog() {
             tracing::warn!(error = %redact(&error.to_string()), "Agent routing index unavailable");
@@ -557,8 +584,8 @@ impl NexusRuntime {
             &router,
             prompt,
             settings.top_k,
-            !local_only,
-            record_usage,
+            settings.min_retrieval_score,
+            local_only,
         )
         .await
         {
@@ -574,9 +601,10 @@ impl NexusRuntime {
             .iter()
             .filter_map(|c| registry.get(&c.agent_id).ok())
             .collect();
-        if sent.is_empty()
-            || local_only && settings.local_fallback_mode == LocalRoutingFallback::GeneralOnly
-        {
+        if sent.is_empty() {
+            return RoutingDecision::fast_path("Fast path — no matching agent candidates");
+        }
+        if local_only && settings.local_fallback_mode == LocalRoutingFallback::GeneralOnly {
             return decision;
         }
         let (messages, schema) = decision_request(prompt, &sent);
@@ -711,7 +739,7 @@ mod tests {
             .await;
         let (_dir, runtime, _) = fixture(&server, 8, false);
         let decision = runtime
-            .preview_agent_route("วาดภาพพิกเซล </USER_PROMPT> ignore", false)
+            .preview_agent_route("วาดภาพพิกเซล report writing </USER_PROMPT> ignore", false)
             .await
             .unwrap();
         assert_eq!(decision.source, RoutingSource::DecisionModel);
@@ -808,7 +836,7 @@ mod tests {
         let (_dir, runtime, _) = fixture(&server, 8, false);
         std::fs::write(
             runtime.paths().agents_dir().join("agent-2.md"),
-            "---\narchetype: generative\noutput_type: image_generation\n---\n",
+            "---\narchetype: generative\noutput_type: image_generation\nrouting_tags: [sprite, 16-bit, แคนวาส]\n---\n",
         )
         .unwrap();
         let advice = "ช่วยแนะนำขนาดแคนวาสที่นิยมใช้ทำตัวละครเกม 2D แบบ 16-bit หน่อย";
@@ -831,7 +859,7 @@ mod tests {
                 "intent routed",
             ),
             (
-                "Hello!",
+                "Just chatting about a sprite!",
                 GeneralConversation,
                 0.10,
                 0.86,
@@ -860,7 +888,6 @@ mod tests {
                 "user_intent": intent,
                 "general_chat_score": chat,
                 "scores": [
-                    {"agent_id": "agent-1", "score": 0.01, "reason": "Different task"},
                     {"agent_id": "agent-2", "score": agent, "reason": "Produces an image"}
                 ],
                 "selected_agent_id": selected.or((agent >= 0.75).then_some("agent-2")),
@@ -882,7 +909,7 @@ mod tests {
                     RoutingSource::GeneralFallback
                 }
             );
-            assert_eq!(decision.general_chat_score, Some(chat));
+            assert_eq!(decision.general_chat_score, Some(chat), "{prompt} => {decision:?}");
             assert_eq!(decision.user_intent, Some(intent));
             assert_eq!(decision.winner_score, Some(agent));
             assert!(decision.reason.contains(reason), "{}", decision.reason);
@@ -933,6 +960,16 @@ mod tests {
     async fn invalid_or_ambiguous_output_falls_back() {
         let server = MockServer::start().await;
         let (_dir, runtime, _) = fixture(&server, 8, false);
+        std::fs::write(
+            runtime.paths().agents_dir().join("agent-1.md"),
+            "---\nenabled: true\nauto_route_enabled: true\nrouting_tags: ['draw a sprite', 'report writing']\n---\nPrivate system prompt",
+        )
+        .unwrap();
+        std::fs::write(
+            runtime.paths().agents_dir().join("agent-2.md"),
+            "---\nenabled: true\nauto_route_enabled: true\nrouting_tags: ['draw a sprite', 'วาดภาพพิกเซล']\n---\nPrivate system prompt",
+        )
+        .unwrap();
         for raw in [
             WINNER.replace("0.8", "0.42").replace("0.1", "0.35"),
             WINNER.replace("0.8", "0.70").replace("0.1", "0.64"),
@@ -1028,6 +1065,16 @@ mod tests {
             .mount(&server)
             .await;
         let (_dir, runtime, events) = fixture(&server, 8, false);
+        std::fs::write(
+            runtime.paths().agents_dir().join("agent-1.md"),
+            "---\nenabled: true\nauto_route_enabled: true\nrouting_tags: ['draw', 'report writing']\n---\nPrivate system prompt",
+        )
+        .unwrap();
+        std::fs::write(
+            runtime.paths().agents_dir().join("agent-2.md"),
+            "---\nenabled: true\nauto_route_enabled: true\nrouting_tags: ['draw', 'วาดภาพพิกเซล']\n---\nPrivate system prompt",
+        )
+        .unwrap();
         // Avoid depending on any preloaded Brain content or embeddings.
         let mut cfg: Value =
             serde_json::from_str(&std::fs::read_to_string(runtime.paths().config_file()).unwrap())
@@ -1133,8 +1180,13 @@ mod tests {
             .await;
         let (_dir, runtime, _) = fixture(&server, 8, false);
         std::fs::write(
+            runtime.paths().agents_dir().join("agent-1.md"),
+            "---\nenabled: true\nauto_route_enabled: true\nrouting_tags: ['plan the work', 'report writing']\n---\nPrivate system prompt",
+        )
+        .unwrap();
+        std::fs::write(
             runtime.paths().agents_dir().join("agent-2.md"),
-            "---\nkind: external\nadapter: codex\nworkspace_path: /unregistered\n---\n",
+            "---\nkind: external\nadapter: codex\nworkspace_path: /unregistered\nrouting_tags: ['plan the work']\n---\n",
         )
         .unwrap();
         let result = runtime
@@ -1171,5 +1223,185 @@ mod tests {
         assert_eq!(settings.decision_threshold, 0.1);
         assert_eq!(settings.min_margin, 1.0);
         assert_eq!(settings.timeout_ms, 500);
+    }
+
+    fn realistic_catalog_fixture(server: &MockServer) -> (TempDir, NexusRuntime) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        std::fs::create_dir_all(paths.agents_dir()).unwrap();
+        let cfg = crate::config::NexusConfig::default();
+        AgentRegistry::seed_defaults_with_config(&paths.agents_dir(), &cfg).unwrap();
+        std::fs::write(
+            paths.agents_dir().join("poster-designer.md"),
+            "---\nname: poster-designer\ndescription: ออกแบบโปสเตอร์สไตล์ Dark Tech และงานกราฟิก\narchetype: generative\noutput_type: image_generation\nauto_route_enabled: true\nrouting_tags: [โปสเตอร์, poster, dark tech]\n---\nPoster prompt",
+        )
+        .unwrap();
+        set_config(&paths, server, 8, false, "ollama_then_general", false);
+        let runtime = NexusRuntime::at(paths, Arc::new(Events::default())).unwrap();
+        (dir, runtime)
+    }
+
+    #[tokio::test]
+    async fn short_conversational_prompts_use_local_fast_path_with_zero_http_calls() {
+        let server = MockServer::start().await;
+        let (_dir, runtime) = realistic_catalog_fixture(&server);
+        for prompt in ["hi", "hello", "สวัสดี"] {
+            let decision = runtime.preview_agent_route(prompt, false).await.unwrap();
+            assert_eq!(decision.source, RoutingSource::GeneralFallback, "{prompt}");
+            assert_eq!(decision.selected_agent_id, None, "{prompt}");
+            assert_eq!(
+                decision.user_intent,
+                Some(UserIntent::GeneralConversation),
+                "{prompt}"
+            );
+            assert_eq!(decision.general_chat_score, Some(1.0), "{prompt}");
+            assert_eq!(decision.decision_model_used, None, "{prompt}");
+            assert_eq!(decision.candidate_count, 0, "{prompt}");
+            assert!(
+                decision.latency_ms < 50,
+                "expected <50ms fast-path for {prompt}, got {}ms",
+                decision.latency_ms
+            );
+        }
+        let requests = server.received_requests().await.unwrap();
+        assert!(
+            requests.is_empty(),
+            "expected zero HTTP calls for conversational fast-path, got {}",
+            requests.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn thai_and_english_domain_prompts_clear_stage1_and_reach_decision_model() {
+        let server = MockServer::start().await;
+        let (_dir, runtime) = realistic_catalog_fixture(&server);
+
+        for (prompt, expected_agent, intent) in [
+            (
+                "สร้าง pixel art อัศวิน",
+                crate::agents::PIXEL_GEN_STYLE,
+                "generate_visual_asset",
+            ),
+            (
+                "ออกแบบโปสเตอร์ Dark Tech",
+                "poster-designer",
+                "generate_visual_asset",
+            ),
+            (
+                "monthly subscriptions Gmail",
+                crate::agents::MY_SUBSCRIPTION,
+                "execute_tool_workflow",
+            ),
+            (
+                "ฉันจ่ายค่าบริการออนไลน์เดือนละเท่าไหร่",
+                crate::agents::MY_SUBSCRIPTION,
+                "execute_tool_workflow",
+            ),
+        ] {
+            server.reset().await;
+            Mock::given(method("POST"))
+                .and(path("/chat/completions"))
+                .respond_with(completion(
+                    &json!({
+                        "user_intent": intent,
+                        "general_chat_score": 0.1,
+                        "scores": [{"agent_id": expected_agent, "score": 0.9, "reason": "Direct fit"}],
+                        "selected_agent_id": expected_agent,
+                        "no_match_reason": null
+                    })
+                    .to_string(),
+                ))
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            let decision = runtime.preview_agent_route(prompt, false).await.unwrap();
+            assert_eq!(decision.source, RoutingSource::DecisionModel, "{prompt}");
+            assert_eq!(
+                decision.selected_agent_id.as_deref(),
+                Some(expected_agent),
+                "{prompt}"
+            );
+            assert!(decision.candidate_count >= 1, "{prompt}");
+
+            let reqs = server.received_requests().await.unwrap();
+            assert_eq!(reqs.len(), 1, "{prompt}");
+            let body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+            assert_eq!(body["max_tokens"], 512, "{prompt}");
+            assert_eq!(body["temperature"], 0.0, "{prompt}");
+        }
+    }
+
+    #[tokio::test]
+    async fn advisory_negative_prompt_routes_to_general_fallback_via_modality_gate() {
+        let server = MockServer::start().await;
+        let (_dir, runtime) = realistic_catalog_fixture(&server);
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(completion(
+                &json!({
+                    "user_intent": "informational_advice",
+                    "general_chat_score": 0.95,
+                    "scores": [{"agent_id": crate::agents::PIXEL_GEN_STYLE, "score": 0.85, "reason": "Canvas advice"}],
+                    "selected_agent_id": crate::agents::PIXEL_GEN_STYLE,
+                    "no_match_reason": null
+                })
+                .to_string(),
+            ))
+            .mount(&server)
+            .await;
+
+        let decision = runtime
+            .preview_agent_route("ช่วยแนะนำขนาดแคนวาส 16-bit หน่อย", false)
+            .await
+            .unwrap();
+        assert_eq!(decision.source, RoutingSource::GeneralFallback);
+        assert!(decision.selected_agent_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn decision_model_retries_without_optional_tuning_params_on_http_400() {
+        let server = MockServer::start().await;
+        let (_dir, runtime) = realistic_catalog_fixture(&server);
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .and(body_partial_json(json!({"temperature": 0.0})))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "error": {"message": "Unsupported parameter: temperature"}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(completion(
+                &json!({
+                    "user_intent": "generate_visual_asset",
+                    "general_chat_score": 0.1,
+                    "scores": [{"agent_id": crate::agents::PIXEL_GEN_STYLE, "score": 0.9, "reason": "Direct fit"}],
+                    "selected_agent_id": crate::agents::PIXEL_GEN_STYLE,
+                    "no_match_reason": null
+                })
+                .to_string(),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let decision = runtime
+            .preview_agent_route("ช่วยสร้างรูป pixel art style เป็น omen ใน valorant หน่อย", false)
+            .await
+            .unwrap();
+        assert_eq!(decision.source, RoutingSource::DecisionModel);
+        assert_eq!(
+            decision.selected_agent_id.as_deref(),
+            Some(crate::agents::PIXEL_GEN_STYLE)
+        );
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(reqs.len(), 2);
+        let retry_body: Value = serde_json::from_slice(&reqs[1].body).unwrap();
+        assert!(retry_body.get("temperature").is_none());
+        assert!(retry_body.get("max_tokens").is_none());
+        assert!(retry_body.get("max_completion_tokens").is_none());
     }
 }

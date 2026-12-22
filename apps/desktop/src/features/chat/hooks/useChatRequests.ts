@@ -68,6 +68,8 @@ function chatResponse(result: ChatOutput): TurnResponse {
     pendingApprovals: agentRun?.pendingApprovals ?? variantsRun?.pendingApprovals ??
       (goalResult?.pendingApproval ? [goalResult.pendingApproval] : []),
     goalResult: goalResult ?? undefined,
+    ttftMs: result.ttftMs,
+    totalMs: result.totalMs,
   };
 }
 
@@ -81,12 +83,22 @@ export function useChatRequests({
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    return subscribe("chat:agent_routed", (event) => {
+    const stopRouted = subscribe("chat:agent_routed", (event) => {
       if (event.conversationId !== conversationId) return;
       setActivity((current) => current && !current.failure && current.kind !== "variants"
         ? { ...current, routingDecision: event.routingDecision }
         : current);
     });
+    const stopDelta = subscribe("chat:delta", (event) => {
+      if (event.conversationId !== conversationId || !event.delta) return;
+      setActivity((current) => current && !current.failure && current.kind !== "variants"
+        ? { ...current, streamingContent: (current.streamingContent ?? "") + event.delta }
+        : current);
+    });
+    return () => {
+      stopRouted();
+      stopDelta();
+    };
   }, [conversationId]);
 
   async function runTurn(

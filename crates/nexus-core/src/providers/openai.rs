@@ -1,4 +1,5 @@
-use super::{router::decode_b64, *};
+use super::{router::StructuredOptions, router::decode_b64, *};
+use crate::redact::redact;
 use serde_json::json;
 pub(super) struct OpenAi<'a>(pub &'a Router);
 impl ChatProvider for OpenAi<'_> {
@@ -7,9 +8,49 @@ impl ChatProvider for OpenAi<'_> {
         model: &ModelRef,
         messages: &[ChatMessage],
     ) -> Result<(String, Usage), RouterError> {
-        self.0.openai_chat(model, messages, None).await
+        self.0
+            .openai_chat(model, messages, None, StructuredOptions::default())
+            .await
     }
 }
+
+fn apply_openai_options(body: &mut Value, model: &str, opts: StructuredOptions) {
+    let lower = model.to_ascii_lowercase();
+    if lower.starts_with("gpt-5.") {
+        if let Some(max_tokens) = opts.max_tokens {
+            body["max_completion_tokens"] = json!(max_tokens);
+        }
+        if opts.disable_thinking {
+            body["reasoning_effort"] = json!("none");
+        }
+    } else if lower.starts_with("gpt-5") {
+        if let Some(max_tokens) = opts.max_tokens {
+            body["max_completion_tokens"] = json!(max_tokens);
+        }
+        if opts.disable_thinking {
+            body["reasoning_effort"] = json!("minimal");
+        }
+    } else if lower.starts_with("o1") || lower.starts_with("o3") || lower.starts_with("o4") {
+        if let Some(max_tokens) = opts.max_tokens {
+            body["max_completion_tokens"] = json!(max_tokens);
+        }
+        if opts.disable_thinking {
+            body["reasoning_effort"] = json!("low");
+        }
+    } else if lower.starts_with("gpt-6") {
+        if let Some(max_tokens) = opts.max_tokens {
+            body["max_completion_tokens"] = json!(max_tokens);
+        }
+    } else {
+        if let Some(max_tokens) = opts.max_tokens {
+            body["max_tokens"] = json!(max_tokens);
+        }
+        if let Some(temp) = opts.temperature {
+            body["temperature"] = json!(temp);
+        }
+    }
+}
+
 impl Router {
     // --- OpenAI ----------------------------------------------------------------
 
@@ -22,6 +63,7 @@ impl Router {
         model: &ModelRef,
         messages: &[ChatMessage],
         schema: Option<&Value>,
+        opts: StructuredOptions,
     ) -> Result<(String, Usage), RouterError> {
         let mut body = json!({ "model": model.model, "messages": messages });
         if let Some(schema) = schema {
@@ -30,6 +72,7 @@ impl Router {
                 "json_schema": {"name": "agent_routing", "strict": true, "schema": schema}
             });
         }
+        apply_openai_options(&mut body, &model.model, opts);
         let url = format!("{}/chat/completions", self.base_url("openai")?);
         let v = self
             .post_json(model, url, self.openai_auth()?, &body)
@@ -46,6 +89,105 @@ impl Router {
             output_tokens: v["usage"]["completion_tokens"].as_u64().unwrap_or(0),
         };
         Ok((content, usage))
+    }
+
+    /// Streams SSE chunks from OpenAI `/chat/completions` (`stream: true`), invoking
+    /// `on_delta` immediately as tokens arrive. Falls back to single-response JSON
+    /// parsing when a proxy or mock replies with `application/json`.
+    pub async fn openai_chat_stream(
+        &self,
+        model: &ModelRef,
+        messages: &[ChatMessage],
+        mut on_delta: impl FnMut(&str),
+    ) -> Result<(String, Usage), RouterError> {
+        let body = json!({
+            "model": model.model,
+            "messages": messages,
+            "stream": true,
+            "stream_options": { "include_usage": true },
+        });
+        let url = format!("{}/chat/completions", self.base_url("openai")?);
+        let auth = self.openai_auth()?;
+        let mut resp = self
+            .post_stream_headers(model, url, &[auth], &body)
+            .await?;
+
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let limit = self.config.runtime.error_body_limit;
+
+        if content_type.contains("application/json") {
+            let text = resp.text().await.map_err(|e| RouterError::Network {
+                model: model.to_string(),
+                message: redact(&e.to_string()).chars().take(limit).collect(),
+            })?;
+            let v: Value =
+                serde_json::from_str(&text).map_err(|e| RouterError::InvalidResponse {
+                    model: model.to_string(),
+                    message: redact(&e.to_string()).chars().take(limit).collect(),
+                })?;
+            let content = v["choices"][0]["message"]["content"]
+                .as_str()
+                .ok_or_else(|| Self::invalid(model, "missing choices[0].message.content"))?
+                .to_string();
+            if !content.is_empty() {
+                on_delta(&content);
+            }
+            let usage = Usage {
+                input_tokens: v["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
+                cached_tokens: v["usage"]["prompt_tokens_details"]["cached_tokens"]
+                    .as_u64()
+                    .unwrap_or(0),
+                output_tokens: v["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+            };
+            return Ok((content, usage));
+        }
+
+        let mut buffer = String::new();
+        let mut full_text = String::new();
+        let mut usage = Usage::default();
+
+        while let Some(chunk) = resp.chunk().await.map_err(|e| RouterError::Network {
+            model: model.to_string(),
+            message: redact(&e.to_string()).chars().take(limit).collect(),
+        })? {
+            buffer.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(pos) = buffer.find('\n') {
+                let line = buffer[..pos].trim().to_string();
+                buffer.drain(..=pos);
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let data = data.trim();
+                if data.is_empty() || data == "[DONE]" {
+                    continue;
+                }
+                let Ok(val) = serde_json::from_str::<Value>(data) else {
+                    continue;
+                };
+                if let Some(delta) = val["choices"][0]["delta"]["content"].as_str()
+                    && !delta.is_empty()
+                {
+                    full_text.push_str(delta);
+                    on_delta(delta);
+                }
+                if let Some(u) = val.get("usage").filter(|u| !u.is_null()) {
+                    usage.input_tokens = u["prompt_tokens"].as_u64().unwrap_or(usage.input_tokens);
+                    usage.cached_tokens = u["prompt_tokens_details"]["cached_tokens"]
+                        .as_u64()
+                        .unwrap_or(usage.cached_tokens);
+                    usage.output_tokens = u["completion_tokens"]
+                        .as_u64()
+                        .unwrap_or(usage.output_tokens);
+                }
+            }
+        }
+
+        Ok((full_text, usage))
     }
 
     pub(crate) async fn openai_tool_turn(
@@ -280,4 +422,119 @@ fn build_openai_edits_multipart(
     }
     body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
     body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{NexusConfig, ProviderConfig};
+    use crate::db::Database;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn test_router(server: &MockServer) -> Router {
+        let mut cfg = NexusConfig::default();
+        cfg.providers.insert(
+            "openai".into(),
+            ProviderConfig {
+                base_url: Some(server.uri()),
+                monthly_budget_usd: Some(20.0),
+                ..Default::default()
+            },
+        );
+        let keys = BTreeMap::from([("openai".into(), "sk-test-openai-key".into())]);
+        let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+        Router::with_http_client(
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+            cfg,
+            keys,
+            db,
+        )
+    }
+
+    #[tokio::test]
+    async fn openai_chat_stream_and_low_latency_structured_options() {
+        let server = MockServer::start().await;
+        let router = test_router(&server);
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"lo!\"}}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"prompt_tokens_details\":{\"cached_tokens\":4},\"completion_tokens\":2}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let model = ModelRef::parse("openai/gpt-4o-mini").unwrap();
+        let mut deltas = Vec::new();
+        let (text, usage) = router
+            .openai_chat_stream(&model, &[ChatMessage::user("hi")], |d| {
+                deltas.push(d.to_string())
+            })
+            .await
+            .unwrap();
+        assert_eq!(text, "Hello!");
+        assert_eq!(deltas, vec!["Hel", "lo!"]);
+        assert_eq!(usage.input_tokens, 10);
+        assert_eq!(usage.cached_tokens, 4);
+        assert_eq!(usage.output_tokens, 2);
+
+        server.reset().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{"message": {"content": "{}"}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 1}
+            })))
+            .expect(3)
+            .mount(&server)
+            .await;
+
+        let schema = json!({"type": "object"});
+        let opts = StructuredOptions {
+            max_tokens: Some(512),
+            temperature: Some(0.0),
+            disable_thinking: true,
+        };
+        router
+            .openai_chat(&model, &[ChatMessage::user("hi")], Some(&schema), opts)
+            .await
+            .unwrap();
+        let gpt5 = ModelRef::parse("openai/gpt-5-mini").unwrap();
+        router
+            .openai_chat(&gpt5, &[ChatMessage::user("hi")], Some(&schema), opts)
+            .await
+            .unwrap();
+        let gpt54 = ModelRef::parse("openai/gpt-5.4-mini").unwrap();
+        router
+            .openai_chat(&gpt54, &[ChatMessage::user("hi")], Some(&schema), opts)
+            .await
+            .unwrap();
+
+        let reqs = server.received_requests().await.unwrap();
+        let b1: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+        assert_eq!(b1["max_tokens"], 512);
+        assert_eq!(b1["temperature"], 0.0);
+        assert!(b1.get("reasoning_effort").is_none());
+
+        let b2: Value = serde_json::from_slice(&reqs[1].body).unwrap();
+        assert_eq!(b2["max_completion_tokens"], 512);
+        assert_eq!(b2["reasoning_effort"], "minimal");
+        assert!(b2.get("temperature").is_none());
+
+        let b3: Value = serde_json::from_slice(&reqs[2].body).unwrap();
+        assert_eq!(b3["max_completion_tokens"], 512);
+        assert_eq!(b3["reasoning_effort"], "none");
+        assert!(b3.get("temperature").is_none());
+    }
 }

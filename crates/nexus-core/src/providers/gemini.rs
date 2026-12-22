@@ -1,4 +1,5 @@
-use super::{router::decode_b64, *};
+use super::{router::StructuredOptions, router::decode_b64, *};
+use crate::redact::redact;
 use serde_json::json;
 pub(super) struct Gemini<'a>(pub &'a Router);
 impl ChatProvider for Gemini<'_> {
@@ -7,7 +8,9 @@ impl ChatProvider for Gemini<'_> {
         model: &ModelRef,
         messages: &[ChatMessage],
     ) -> Result<(String, Usage), RouterError> {
-        self.0.gemini_chat(model, messages, None).await
+        self.0
+            .gemini_chat(model, messages, None, StructuredOptions::default())
+            .await
     }
 }
 impl Router {
@@ -21,16 +24,19 @@ impl Router {
         ))
     }
 
+    fn gemini_stream_url(&self, model: &ModelRef) -> Result<String, RouterError> {
+        Ok(format!(
+            "{}/models/{}:streamGenerateContent?alt=sse",
+            self.base_url("gemini")?,
+            model.model
+        ))
+    }
+
     fn gemini_auth(&self) -> Result<(&'static str, String), RouterError> {
         Ok(("x-goog-api-key", self.key("gemini")?.to_string()))
     }
 
-    pub(super) async fn gemini_chat(
-        &self,
-        model: &ModelRef,
-        messages: &[ChatMessage],
-        schema: Option<&Value>,
-    ) -> Result<(String, Usage), RouterError> {
+    fn build_gemini_body(messages: &[ChatMessage]) -> Value {
         let system: Vec<&str> = messages
             .iter()
             .filter(|m| m.role == Role::System)
@@ -49,13 +55,37 @@ impl Router {
             })
             .collect();
         let mut body = json!({ "contents": contents });
-        if let Some(schema) = schema {
-            body["generationConfig"] = json!({
-                "responseMimeType": "application/json", "responseJsonSchema": schema
-            });
-        }
         if !system.is_empty() {
             body["systemInstruction"] = json!({ "parts": [{ "text": system.join("\n\n") }] });
+        }
+        body
+    }
+
+    pub(super) async fn gemini_chat(
+        &self,
+        model: &ModelRef,
+        messages: &[ChatMessage],
+        schema: Option<&Value>,
+        opts: StructuredOptions,
+    ) -> Result<(String, Usage), RouterError> {
+        let mut body = Self::build_gemini_body(messages);
+        let mut gen_cfg = serde_json::Map::new();
+        if let Some(schema) = schema {
+            gen_cfg.insert("responseMimeType".into(), json!("application/json"));
+            gen_cfg.insert("responseJsonSchema".into(), schema.clone());
+        }
+        if let Some(max_tokens) = opts.max_tokens {
+            gen_cfg.insert("maxOutputTokens".into(), json!(max_tokens));
+        }
+        if let Some(temp) = opts.temperature {
+            gen_cfg.insert("temperature".into(), json!(temp));
+        }
+        let lower_model = model.model.to_ascii_lowercase();
+        if opts.disable_thinking && lower_model.contains("2.5") && lower_model.contains("flash") {
+            gen_cfg.insert("thinkingConfig".into(), json!({ "thinkingBudget": 0 }));
+        }
+        if !gen_cfg.is_empty() {
+            body["generationConfig"] = Value::Object(gen_cfg);
         }
         let v = self
             .post_json(model, self.gemini_url(model)?, self.gemini_auth()?, &body)
@@ -74,6 +104,105 @@ impl Router {
                 .unwrap_or(0),
         };
         Ok((content, usage))
+    }
+
+    /// Streams SSE chunks from Gemini `:streamGenerateContent?alt=sse`, invoking
+    /// `on_delta` immediately as text parts arrive. Falls back to JSON parsing when
+    /// a proxy or mock replies with `application/json`.
+    pub async fn gemini_chat_stream(
+        &self,
+        model: &ModelRef,
+        messages: &[ChatMessage],
+        mut on_delta: impl FnMut(&str),
+    ) -> Result<(String, Usage), RouterError> {
+        let body = Self::build_gemini_body(messages);
+        let auth = self.gemini_auth()?;
+        let mut resp = self
+            .post_stream_headers(model, self.gemini_stream_url(model)?, &[auth], &body)
+            .await?;
+
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let limit = self.config.runtime.error_body_limit;
+
+        if content_type.contains("application/json") {
+            let text = resp.text().await.map_err(|e| RouterError::Network {
+                model: model.to_string(),
+                message: redact(&e.to_string()).chars().take(limit).collect(),
+            })?;
+            let v: Value =
+                serde_json::from_str(&text).map_err(|e| RouterError::InvalidResponse {
+                    model: model.to_string(),
+                    message: redact(&e.to_string()).chars().take(limit).collect(),
+                })?;
+            let parts = v["candidates"][0]["content"]["parts"]
+                .as_array()
+                .ok_or_else(|| Self::invalid(model, "missing candidates[0].content.parts"))?;
+            let content: String = parts.iter().filter_map(|p| p["text"].as_str()).collect();
+            if !content.is_empty() {
+                on_delta(&content);
+            }
+            let usage = Usage {
+                input_tokens: v["usageMetadata"]["promptTokenCount"].as_u64().unwrap_or(0),
+                cached_tokens: v["usageMetadata"]["cachedContentTokenCount"]
+                    .as_u64()
+                    .unwrap_or(0),
+                output_tokens: v["usageMetadata"]["candidatesTokenCount"]
+                    .as_u64()
+                    .unwrap_or(0),
+            };
+            return Ok((content, usage));
+        }
+
+        let mut buffer = String::new();
+        let mut full_text = String::new();
+        let mut usage = Usage::default();
+
+        while let Some(chunk) = resp.chunk().await.map_err(|e| RouterError::Network {
+            model: model.to_string(),
+            message: redact(&e.to_string()).chars().take(limit).collect(),
+        })? {
+            buffer.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(pos) = buffer.find('\n') {
+                let line = buffer[..pos].trim().to_string();
+                buffer.drain(..=pos);
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let data = data.trim();
+                if data.is_empty() || data == "[DONE]" {
+                    continue;
+                }
+                let Ok(val) = serde_json::from_str::<Value>(data) else {
+                    continue;
+                };
+                if let Some(parts) = val["candidates"][0]["content"]["parts"].as_array() {
+                    for part in parts {
+                        if let Some(delta) = part["text"].as_str()
+                            && !delta.is_empty()
+                        {
+                            full_text.push_str(delta);
+                            on_delta(delta);
+                        }
+                    }
+                }
+                if let Some(u) = val.get("usageMetadata").filter(|u| !u.is_null()) {
+                    usage.input_tokens = u["promptTokenCount"].as_u64().unwrap_or(usage.input_tokens);
+                    usage.cached_tokens = u["cachedContentTokenCount"]
+                        .as_u64()
+                        .unwrap_or(usage.cached_tokens);
+                    usage.output_tokens = u["candidatesTokenCount"]
+                        .as_u64()
+                        .unwrap_or(usage.output_tokens);
+                }
+            }
+        }
+
+        Ok((full_text, usage))
     }
 
     pub(crate) async fn gemini_tool_turn(
@@ -294,5 +423,104 @@ impl Router {
             .as_u64()
             .unwrap_or_else(|| (input.chars().count().div_ceil(4)).max(1) as u64);
         Ok((vec, tokens))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{NexusConfig, ProviderConfig};
+    use crate::db::Database;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn test_router(server: &MockServer) -> Router {
+        let mut cfg = NexusConfig::default();
+        cfg.providers.insert(
+            "gemini".into(),
+            ProviderConfig {
+                base_url: Some(server.uri()),
+                monthly_budget_usd: Some(20.0),
+                ..Default::default()
+            },
+        );
+        let keys = BTreeMap::from([("gemini".into(), "test-gemini-key".into())]);
+        let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+        Router::with_http_client(
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+            cfg,
+            keys,
+            db,
+        )
+    }
+
+    #[tokio::test]
+    async fn gemini_chat_stream_and_flash_thinking_budget_zero() {
+        let server = MockServer::start().await;
+        let router = test_router(&server);
+        let sse = concat!(
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Sa\"}]}}]}\n\n",
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"wasdee\"}]}}],\"usageMetadata\":{\"promptTokenCount\":12,\"cachedContentTokenCount\":6,\"candidatesTokenCount\":3}}\n\n"
+        );
+        Mock::given(method("POST"))
+            .and(path("/models/gemini-2.5-flash:streamGenerateContent"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let flash = ModelRef::parse("gemini/gemini-2.5-flash").unwrap();
+        let mut deltas = Vec::new();
+        let (text, usage) = router
+            .gemini_chat_stream(&flash, &[ChatMessage::user("hi")], |d| {
+                deltas.push(d.to_string())
+            })
+            .await
+            .unwrap();
+        assert_eq!(text, "Sawasdee");
+        assert_eq!(deltas, vec!["Sa", "wasdee"]);
+        assert_eq!(usage.input_tokens, 12);
+        assert_eq!(usage.cached_tokens, 6);
+        assert_eq!(usage.output_tokens, 3);
+
+        Mock::given(method("POST"))
+            .and(path("/models/gemini-2.5-flash:generateContent"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "candidates": [{"content": {"parts": [{"text": "{}"}]}}],
+                "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 1}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let schema = json!({"type": "object"});
+        router
+            .gemini_chat(
+                &flash,
+                &[ChatMessage::user("hi")],
+                Some(&schema),
+                StructuredOptions {
+                    max_tokens: Some(320),
+                    temperature: Some(0.0),
+                    disable_thinking: true,
+                },
+            )
+            .await
+            .unwrap();
+
+        let reqs = server.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&reqs[1].body).unwrap();
+        assert_eq!(body["generationConfig"]["maxOutputTokens"], 320);
+        assert_eq!(body["generationConfig"]["temperature"], 0.0);
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            0
+        );
     }
 }

@@ -48,6 +48,10 @@ export function AgentRoutingBreakdown({
   const latencyLabel = latency === undefined ? undefined : latency >= 1000
     ? `${(latency / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })}s`
     : `${latency}ms`;
+  const isFastPath = decision.source === "general_fallback"
+    && !decision.decisionModelUsed
+    && decision.candidateCount === 0
+    && generalScore === 1;
 
   return (
     <TraceRow label="Routing">
@@ -55,12 +59,12 @@ export function AgentRoutingBreakdown({
         {winnerName && (
           <span className="text-secondary">
             {winnerName}
-            {winnerScore !== undefined && (
+            {!isFastPath && winnerScore !== undefined && (
               <> <span title={String(winnerScore)} className="font-mono text-mint tabular-nums">{winnerScore.toFixed(2)}</span></>
             )}
           </span>
         )}
-        {decision.userIntent && <span>{decision.userIntent}</span>}
+        {isFastPath ? <span>fast path</span> : decision.userIntent && <span>{decision.userIntent}</span>}
         {latencyLabel && <span title={`${latency} ms`} className="font-mono tabular-nums">{latencyLabel}</span>}
         {visible.map(({ id: candidateId, name, score }) => (
           <span key={candidateId} title={String(score)}>{name} <span className="font-mono tabular-nums">{score.toFixed(2)}</span></span>

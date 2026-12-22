@@ -45,7 +45,17 @@ export function getExecutionDetails(message: UiMessage) {
   const toolLabel = toolCount > 0 ? `${toolCount} ${toolCount === 1 ? "tool" : "tools"}` : undefined;
   const task = message.goalResult?.task;
   const duration = task?.startedAt != null && task.completedAt != null && task.completedAt >= task.startedAt
-    ? `${numberFormat.format(task.completedAt - task.startedAt)}s` : undefined;
+    ? `${numberFormat.format(task.completedAt - task.startedAt)}s`
+    : typeof message.totalMs === "number" && Number.isFinite(message.totalMs)
+      ? (message.totalMs >= 1000
+        ? `${(message.totalMs / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })}s`
+        : `${message.totalMs}ms`)
+      : undefined;
+  const ttft = typeof message.ttftMs === "number" && Number.isFinite(message.ttftMs)
+    ? (message.ttftMs >= 1000
+      ? `${(message.ttftMs / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })}s`
+      : `${message.ttftMs}ms`)
+    : undefined;
   const runIds = [...new Set([
     message.runId,
     ...(message.pendingApprovals ?? []).map((approval) => approval.runId),
@@ -55,11 +65,11 @@ export function getExecutionDetails(message: UiMessage) {
   const hasDecision = decision && (decision.userIntent || decision.decisionModelUsed || decision.scores?.length ||
     decision.candidates?.length || Number.isFinite(decision.generalChatScore) || Number.isFinite(decision.winnerScore) ||
     (decision.source !== "disabled" && (decision.reason || decision.selectedAgentId || decision.latencyMs > 0)));
-  const hasTelemetry = Boolean(models.length || tokenParts.length || cost || duration || runIds.length || message.tier);
+  const hasTelemetry = Boolean(models.length || tokenParts.length || cost || duration || ttft || runIds.length || message.tier);
   if (!hasTelemetry && !toolLabel && !hasDecision && !message.statusMessage && !message.pendingApprovals?.length &&
     !message.brainSources?.length && !message.brainCitations?.length && !message.enhancedPrompt) return undefined;
 
-  return { models, tokenParts, tokenLabel, cost, toolLabel, duration, runIds, hasTelemetry, decision: hasDecision ? decision : undefined };
+  return { models, tokenParts, tokenLabel, cost, toolLabel, duration, ttft, runIds, hasTelemetry, decision: hasDecision ? decision : undefined };
 }
 
 export function AgentExecutionSummary({
@@ -71,7 +81,7 @@ export function AgentExecutionSummary({
   details: NonNullable<ReturnType<typeof getExecutionDetails>>;
   agents: AgentSummary[];
 }) {
-  const { models, tokenParts, tokenLabel, cost, duration, runIds, decision, hasTelemetry } = details;
+  const { models, tokenParts, tokenLabel, cost, duration, ttft, runIds, decision, hasTelemetry } = details;
   const timestamp = message.createdAt && Number.isFinite(new Date(message.createdAt).getTime()) ? new Date(message.createdAt) : null;
 
   return (
@@ -101,6 +111,7 @@ export function AgentExecutionSummary({
                 {timestampFormat.format(timestamp)}
               </time>
             )}
+            {ttft && <span className="font-mono tabular-nums" title={`Time to first token: ${message.ttftMs} ms`}>TTFT {ttft}</span>}
             {duration && <span className="font-mono tabular-nums" title="Execution duration">{duration}</span>}
             {message.tier && <span>{redactSecrets(message.tier)} tier</span>}
             {runIds.map((runId) => (

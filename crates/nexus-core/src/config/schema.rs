@@ -69,6 +69,10 @@ pub struct ChatConfig {
     pub auto_routing: AutoRoutingConfig,
 }
 
+fn default_min_retrieval_score() -> f32 {
+    0.15
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct AutoRoutingConfig {
@@ -79,6 +83,9 @@ pub struct AutoRoutingConfig {
     pub decision_model: Option<String>,
     #[schemars(range(min = 0.1, max = 1.0))]
     pub decision_threshold: f32,
+    #[serde(default = "default_min_retrieval_score")]
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub min_retrieval_score: f32,
     #[schemars(range(min = 500, max = 30000))]
     pub timeout_ms: u64,
     pub local_fallback_mode: LocalRoutingFallback,
@@ -112,6 +119,7 @@ impl Default for AutoRoutingConfig {
             decision_provider: None,
             decision_model: None,
             decision_threshold: 0.65,
+            min_retrieval_score: default_min_retrieval_score(),
             timeout_ms: 5000,
             local_fallback_mode: LocalRoutingFallback::default(),
             use_triage_model: true,
@@ -287,6 +295,7 @@ impl NexusConfig {
         let auto = &mut self.chat.auto_routing;
         auto.top_k = auto.top_k.clamp(1, 20);
         auto.decision_threshold = auto.decision_threshold.clamp(0.1, 1.0);
+        auto.min_retrieval_score = auto.min_retrieval_score.clamp(0.0, 1.0);
         auto.timeout_ms = auto.timeout_ms.clamp(500, 30_000);
         auto.high_confidence_threshold = auto.high_confidence_threshold.clamp(0.1, 1.0);
         auto.min_margin = auto.min_margin.clamp(0.0, 1.0);

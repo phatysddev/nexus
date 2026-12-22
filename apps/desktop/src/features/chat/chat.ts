@@ -50,6 +50,8 @@ export interface UiMessage {
   goalResult?: GoalDispatchResult;
   routingDecision?: RoutingDecision;
   needsProject?: boolean;
+  ttftMs?: number;
+  totalMs?: number;
 }
 
 export interface ChatRunActivity {
@@ -58,6 +60,7 @@ export interface ChatRunActivity {
   requestedAgent?: string;
   kind: "route" | "reply" | "variants";
   routingDecision?: RoutingDecision;
+  streamingContent?: string;
   failure?: string;
 }
 

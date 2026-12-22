@@ -20,6 +20,7 @@ pub enum RuntimeEvent<'a> {
     ActivityUpdated,
     BrainIndexUpdated(&'a BrainIndexSyncReport),
     AgentRouted(crate::services::AgentRoutedEvent<'a>),
+    ChatDelta(crate::services::ChatDeltaEvent<'a>),
     JobCompleted(&'a JobRunRecord),
     TaskUpdated(&'a TaskRecord),
     TaskLog(&'a TaskLogEvent),

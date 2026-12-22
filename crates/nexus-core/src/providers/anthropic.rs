@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::*;
+use super::{router::StructuredOptions, *};
 use crate::redact::redact;
 
 pub(crate) const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -16,7 +16,9 @@ impl ChatProvider for Anthropic<'_> {
         model: &ModelRef,
         messages: &[ChatMessage],
     ) -> Result<(String, Usage), RouterError> {
-        self.0.anthropic_chat(model, messages, None).await
+        self.0
+            .anthropic_chat(model, messages, None, StructuredOptions::default())
+            .await
     }
 }
 
@@ -64,13 +66,17 @@ impl Router {
         model: &ModelRef,
         messages: &[ChatMessage],
         schema: Option<&Value>,
+        opts: StructuredOptions,
     ) -> Result<(String, Usage), RouterError> {
         let (system, conv) = split_system_and_messages(messages);
         let mut body = json!({
             "model": model.model,
-            "max_tokens": DEFAULT_ANTHROPIC_MAX_TOKENS,
+            "max_tokens": opts.max_tokens.unwrap_or(DEFAULT_ANTHROPIC_MAX_TOKENS),
             "messages": conv,
         });
+        if let Some(temp) = opts.temperature {
+            body["temperature"] = json!(temp);
+        }
         if let Some(schema) = schema {
             body["output_config"] = json!({"format": {"type": "json_schema", "schema": schema}});
         }

@@ -115,6 +115,7 @@ interface RuntimeEvents {
   "activity:updated": null;
   "brain:index_updated": BrainIndexSyncReport;
   "chat:agent_routed": { conversationId: string; routingDecision: RoutingDecision };
+  "chat:delta": { conversationId: string; delta: string };
   "job:completed": JobRunRecord;
   "task:updated": TaskRecord;
   "task:log": TaskLogEvent;

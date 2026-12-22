@@ -43,8 +43,9 @@ async fn agents_route_json_reports_scores_and_winner_without_running_agent() {
         ("agent-1", true), ("agent-2", true),
         (nexus_core::agents::PIXEL_GEN_STYLE, false), (nexus_core::agents::MY_SUBSCRIPTION, false),
     ] {
+        let tags = if enabled { "\nrouting_tags: [routing]" } else { "" };
         std::fs::write(paths.agents_dir().join(format!("{id}.md")),
-            format!("---\nenabled: {enabled}\n---\nAgent instructions")).unwrap();
+            format!("---\nenabled: {enabled}{tags}\n---\nAgent instructions")).unwrap();
     }
     std::fs::write(paths.config_file(), json!({
         "providers": {"ollama": {"enabled": true, "baseUrl": server.uri()}},

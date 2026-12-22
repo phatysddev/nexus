@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::*;
+use super::{router::StructuredOptions, *};
 use crate::config::{Config, DEFAULT_OLLAMA_BASE_URL};
 use crate::redact::redact;
 
@@ -17,7 +17,9 @@ impl ChatProvider for Ollama<'_> {
         model: &ModelRef,
         messages: &[ChatMessage],
     ) -> Result<(String, Usage), RouterError> {
-        self.0.ollama_chat(model, messages, None).await
+        self.0
+            .ollama_chat(model, messages, None, StructuredOptions::default())
+            .await
     }
 }
 
@@ -248,6 +250,7 @@ impl Router {
         model: &ModelRef,
         messages: &[ChatMessage],
         schema: Option<&Value>,
+        opts: StructuredOptions,
     ) -> Result<(String, Usage), RouterError> {
         self.ensure_ollama_enabled(model)?;
         let mut body = json!({
@@ -257,6 +260,19 @@ impl Router {
         });
         if let Some(schema) = schema {
             body["format"] = schema.clone();
+        }
+        if opts.disable_thinking {
+            body["think"] = json!(false);
+        }
+        let mut options = serde_json::Map::new();
+        if let Some(temp) = opts.temperature {
+            options.insert("temperature".into(), json!(temp));
+        }
+        if let Some(max_tokens) = opts.max_tokens {
+            options.insert("num_predict".into(), json!(max_tokens));
+        }
+        if !options.is_empty() {
+            body["options"] = Value::Object(options);
         }
         let url = format!("{}/api/chat", self.base_url("ollama")?);
         let v = self.post_json_headers(model, url, &[], &body).await?;

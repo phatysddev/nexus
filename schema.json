@@ -43,6 +43,7 @@
           "enabled": true,
           "localFallbackMode": "ollama_then_general",
           "minMargin": 0.15000000596046448,
+          "minRetrievalScore": 0.15000000596046448,
           "timeoutMs": 5000,
           "topK": 8
         }
@@ -352,6 +353,13 @@
           "maximum": 1.0,
           "minimum": 0.0
         },
+        "minRetrievalScore": {
+          "type": "number",
+          "format": "float",
+          "default": 0.15000000596046448,
+          "maximum": 1.0,
+          "minimum": 0.0
+        },
         "timeoutMs": {
           "type": "integer",
           "format": "uint64",
@@ -460,6 +468,7 @@
             "enabled": true,
             "localFallbackMode": "ollama_then_general",
             "minMargin": 0.15000000596046448,
+            "minRetrievalScore": 0.15000000596046448,
             "timeoutMs": 5000,
             "topK": 8
           }

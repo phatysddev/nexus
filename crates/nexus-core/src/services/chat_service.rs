@@ -789,6 +789,13 @@ pub struct ChatInput {
     pub project_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatDeltaEvent<'a> {
+    pub conversation_id: &'a str,
+    pub delta: &'a str,
+}
+
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatOutput {
@@ -808,6 +815,10 @@ pub struct ChatOutput {
     pub variants_run: Option<GenerateVariantsOutput>,
     pub goal_result: Option<crate::domain::task::GoalDispatchResult>,
     pub needs_project: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_ms: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -907,6 +918,7 @@ fn build_framed_messages(
 
 impl NexusRuntime {
     pub async fn chat(&self, mut input: ChatInput) -> Result<ChatOutput, crate::NexusError> {
+        let turn_started = std::time::Instant::now();
         let fence = self.stop_controller.fence();
         let cfg = crate::config::Config::load(self.paths().clone())?;
         input.local_only |= cfg.config.privacy.is_local_only_enforced();
@@ -916,11 +928,46 @@ impl NexusRuntime {
             .rfind(|m| m.role == Role::User)
             .map(|m| m.content.clone())
             .unwrap_or_default();
-        let decision = tokio::select! {
-            biased;
-            _ = fence.token.cancelled() => return Err(crate::NexusError::EmergencyStopped("Chat routing stopped".into())),
-            decision = self.decide_agent_route(&prompt, input.agent_name.as_deref(),
-                input.auto_route.unwrap_or(true), input.local_only, &cfg, true) => decision,
+        let explicit_agent_selected = input
+            .agent_name
+            .as_deref()
+            .is_some_and(|id| !id.is_empty() && id != "auto");
+        let may_use_general_chat =
+            !explicit_agent_selected && !super::agent_router::prompt_mentions_agent(&prompt);
+        let pinned_profile = [PROFILE_DOC.to_string()];
+
+        let (decision, prefetched_brain) = if may_use_general_chat {
+            tokio::select! {
+                biased;
+                _ = fence.token.cancelled() => return Err(crate::NexusError::EmergencyStopped("Chat routing stopped".into())),
+                (decision, brain) = async {
+                    tokio::join!(
+                        self.decide_agent_route(
+                            &prompt,
+                            input.agent_name.as_deref(),
+                            input.auto_route.unwrap_or(true),
+                            input.local_only,
+                            &cfg,
+                            true,
+                        ),
+                        self.retrieve_brain_context(
+                            &prompt,
+                            None,
+                            &pinned_profile,
+                            input.local_only,
+                            None,
+                        ),
+                    )
+                } => (decision, Some(brain)),
+            }
+        } else {
+            let decision = tokio::select! {
+                biased;
+                _ = fence.token.cancelled() => return Err(crate::NexusError::EmergencyStopped("Chat routing stopped".into())),
+                decision = self.decide_agent_route(&prompt, input.agent_name.as_deref(),
+                    input.auto_route.unwrap_or(true), input.local_only, &cfg, true) => decision,
+            };
+            (decision, None)
         };
         self.stop_controller.check_generation(fence.generation)?;
         self.events
@@ -940,12 +987,14 @@ impl NexusRuntime {
             tokio::select! {
                 biased;
                 _ = fence.token.cancelled() => Err(crate::NexusError::EmergencyStopped("Chat stopped".into())),
-                result = self.general_chat(&input) => result,
+                result = self.general_chat(&input, prefetched_brain, turn_started) => result,
             }
         };
         self.record_chat_routing(&input, &decision, &result);
+        let total_ms = turn_started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
         result.map(|mut response| {
             response.routing_decision = Some(decision);
+            response.total_ms = Some(total_ms);
             response
         })
     }
@@ -1031,7 +1080,7 @@ impl NexusRuntime {
             || automatic && !agent.meta.auto_route_enabled
             || Some(agent.archetype()) != decision.selected_agent_kind
         {
-            return self.general_chat(input).await;
+            return self.general_chat(input, None, std::time::Instant::now()).await;
         }
         if agent.archetype() == AgentArchetype::External {
             if input.temporary {
@@ -1153,7 +1202,12 @@ impl NexusRuntime {
         })
     }
 
-    async fn general_chat(&self, input: &ChatInput) -> Result<ChatOutput, crate::NexusError> {
+    async fn general_chat(
+        &self,
+        input: &ChatInput,
+        prefetched_brain: Option<(String, Vec<String>, Vec<BrainCitation>)>,
+        turn_started: std::time::Instant,
+    ) -> Result<ChatOutput, crate::NexusError> {
         let tier = match input.tier.as_deref() {
             Some(t) => Tier::parse(t).ok_or_else(|| format!("unknown tier `{t}`"))?,
             None => Tier::Primary,
@@ -1167,15 +1221,19 @@ impl NexusRuntime {
             .map(|m| m.content.clone())
             .unwrap_or_default();
 
-        let (brain_ctx, brain_sources, brain_citations) = self
-            .retrieve_brain_context(
-                &latest_user_query,
-                None,
-                &[PROFILE_DOC.to_string()],
-                input.local_only,
-                None,
-            )
-            .await;
+        let (brain_ctx, brain_sources, brain_citations) = match prefetched_brain {
+            Some(prefetched) => prefetched,
+            None => {
+                self.retrieve_brain_context(
+                    &latest_user_query,
+                    None,
+                    &[PROFILE_DOC.to_string()],
+                    input.local_only,
+                    None,
+                )
+                .await
+            }
+        };
         let messages = build_framed_messages(
             Some("You are NEXUS, a helpful personal AI assistant."),
             &brain_ctx,
@@ -1207,7 +1265,26 @@ impl NexusRuntime {
         req.model = input.model.clone().filter(|m| !m.trim().is_empty());
         req.local_only = input.local_only;
 
-        let resp = self.router().chat(req).await?;
+        let mut ttft_ms: Option<u64> = None;
+        let conv_id = input.conversation_id.as_str();
+        let resp = self
+            .router()
+            .chat_stream(req, |delta| {
+                if ttft_ms.is_none() {
+                    ttft_ms = Some(
+                        turn_started
+                            .elapsed()
+                            .as_millis()
+                            .try_into()
+                            .unwrap_or(u64::MAX),
+                    );
+                }
+                self.events.emit(RuntimeEvent::ChatDelta(ChatDeltaEvent {
+                    conversation_id: conv_id,
+                    delta,
+                }));
+            })
+            .await?;
 
         maybe_store_message(
             &self.db,
@@ -1234,6 +1311,7 @@ impl NexusRuntime {
             output_tokens: resp.usage.output_tokens,
             cost_usd: resp.cost_usd,
             fell_back: resp.fell_back,
+            ttft_ms,
             ..Default::default()
         })
     }

@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -150,6 +150,73 @@ fn clean(s: &str, limit: usize) -> String {
 pub(super) type BeforeImageUpload<'a> =
     dyn FnMut(&[ReferenceImageInput]) -> Result<(), RouterError> + Send + 'a;
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct StructuredOptions {
+    pub max_tokens: Option<u32>,
+    pub temperature: Option<f32>,
+    pub disable_thinking: bool,
+}
+
+impl StructuredOptions {
+    pub(crate) fn is_tuned(self) -> bool {
+        self.max_tokens.is_some() || self.temperature.is_some() || self.disable_thinking
+    }
+}
+
+static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static SHARED_NO_REDIRECT_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static SHARED_LOCAL_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn build_pooled_client(
+    builder: reqwest::ClientBuilder,
+    error_body_limit: usize,
+) -> Result<reqwest::Client, RouterError> {
+    builder
+        .timeout(Duration::from_secs(180))
+        .connect_timeout(Duration::from_secs(15))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(8)
+        .tcp_keepalive(Duration::from_secs(30))
+        .build()
+        .map_err(|e| RouterError::Network {
+            model: "-".into(),
+            message: clean(&e.to_string(), error_body_limit),
+        })
+}
+
+fn shared_http_client(error_body_limit: usize) -> Result<reqwest::Client, RouterError> {
+    if let Some(client) = SHARED_HTTP_CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let built = build_pooled_client(reqwest::Client::builder(), error_body_limit)?;
+    let _ = SHARED_HTTP_CLIENT.set(built.clone());
+    Ok(SHARED_HTTP_CLIENT.get().cloned().unwrap_or(built))
+}
+
+fn shared_no_redirect_http_client(error_body_limit: usize) -> Result<reqwest::Client, RouterError> {
+    if let Some(client) = SHARED_NO_REDIRECT_HTTP_CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let built = build_pooled_client(
+        reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()),
+        error_body_limit,
+    )?;
+    let _ = SHARED_NO_REDIRECT_HTTP_CLIENT.set(built.clone());
+    Ok(SHARED_NO_REDIRECT_HTTP_CLIENT
+        .get()
+        .cloned()
+        .unwrap_or(built))
+}
+
+fn shared_local_http_client(error_body_limit: usize) -> Result<reqwest::Client, RouterError> {
+    if let Some(client) = SHARED_LOCAL_HTTP_CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let built = build_pooled_client(crate::config::locality::client(), error_body_limit)?;
+    let _ = SHARED_LOCAL_HTTP_CLIENT.set(built.clone());
+    Ok(SHARED_LOCAL_HTTP_CLIENT.get().cloned().unwrap_or(built))
+}
+
 pub struct Router {
     pub(crate) http: reqwest::Client,
     pub(crate) config: NexusConfig,
@@ -212,18 +279,11 @@ impl Router {
         allow_redirects: bool,
     ) -> Result<Self, RouterError> {
         let error_body_limit = config.runtime.error_body_limit;
-        let builder = reqwest::Client::builder()
-            .timeout(Duration::from_secs(180))
-            .connect_timeout(Duration::from_secs(15));
-        let builder = if allow_redirects {
-            builder
+        let http = if allow_redirects {
+            shared_http_client(error_body_limit)?
         } else {
-            builder.redirect(reqwest::redirect::Policy::none())
+            shared_no_redirect_http_client(error_body_limit)?
         };
-        let http = builder.build().map_err(|e| RouterError::Network {
-            model: "-".into(),
-            message: clean(&e.to_string(), error_body_limit),
-        })?;
         Ok(Self::with_http_client(http, config, keys, db))
     }
 
@@ -259,14 +319,15 @@ impl Router {
         Ok(self.db().budget_status(provider, self.budget())?.level)
     }
 
+    pub(crate) fn local_http_client(&self) -> Result<reqwest::Client, RouterError> {
+        shared_local_http_client(self.config.runtime.error_body_limit)
+    }
+
     fn dispatch_client(&self, model: &ModelRef) -> Result<reqwest::Client, RouterError> {
         if model.provider != "ollama" {
             return Ok(self.http.clone());
         }
-        crate::config::locality::client()
-            .timeout(Duration::from_secs(180))
-            .build()
-            .map_err(|_| Self::invalid(model, "Cannot build local client"))
+        self.local_http_client()
     }
     pub(crate) fn base_url(&self, provider: &str) -> Result<String, RouterError> {
         let url = self
@@ -466,6 +527,106 @@ impl Router {
         })
     }
 
+    /// Streams assistant text deltas via `on_delta`, applying policy checks, fallback
+    /// (only before any delta has been emitted), and usage accounting.
+    pub async fn chat_stream(
+        &self,
+        req: ChatRequest,
+        mut on_delta: impl FnMut(&str),
+    ) -> Result<ChatResponse, RouterError> {
+        let local_only = self.is_local_only(req.local_only);
+        let fallback = self.config.models.fallback.clone();
+        let (tier, model) = self.select_with_policy(
+            req.tier,
+            req.model.as_deref(),
+            &fallback,
+            req.background,
+            local_only,
+        )?;
+        let mut fell_back = tier == Tier::Fallback;
+        let mut emitted = false;
+        let first = {
+            let mut forward = |delta: &str| {
+                if !delta.is_empty() {
+                    emitted = true;
+                    on_delta(delta);
+                }
+            };
+            self.chat_stream_once_with_policy(&model, &req.messages, local_only, &mut forward)
+                .await
+        };
+        let (model, tier, (content, usage)) = match first {
+            Ok(out) => (model, tier, out),
+            Err(err) => {
+                if local_only {
+                    return Err(match err {
+                        e @ RouterError::LocalOnlyPolicyBlocked(_) => e,
+                        other => RouterError::LocalOnlyPolicyBlocked(format!(
+                            "Local-only privacy mode blocked cloud providers and Ollama is unavailable: {other}"
+                        )),
+                    });
+                }
+                if !emitted
+                    && let Some(fb) = self.fallback_for_policy(&err, &model, &fallback, local_only)
+                {
+                    tracing::warn!(error = %crate::redact::redact(&err.to_string()), from = %crate::redact::redact(&model.to_string()), to = %crate::redact::redact(&fb.to_string()), "streaming chat failed before first delta; falling back");
+                    fell_back = true;
+                    let mut forward = |delta: &str| {
+                        if !delta.is_empty() {
+                            on_delta(delta);
+                        }
+                    };
+                    let out = self
+                        .chat_stream_once_with_policy(&fb, &req.messages, local_only, &mut forward)
+                        .await?;
+                    (fb, Tier::Fallback, out)
+                } else {
+                    return Err(err);
+                }
+            }
+        };
+        let rec = self.db().record_usage_with_cache(
+            &model.to_string(),
+            tier.as_str(),
+            "chat",
+            usage.input_tokens,
+            usage.cached_tokens,
+            usage.output_tokens,
+            0,
+        )?;
+        Ok(ChatResponse {
+            content,
+            model: model.to_string(),
+            requested_tier: req.tier,
+            tier,
+            usage,
+            cost_usd: rec.cost_usd,
+            fell_back,
+        })
+    }
+
+    async fn chat_stream_once_with_policy(
+        &self,
+        model: &ModelRef,
+        messages: &[ChatMessage],
+        local_only: bool,
+        on_delta: &mut impl FnMut(&str),
+    ) -> Result<(String, Usage), RouterError> {
+        if self.is_local_only(local_only) && model.provider != "ollama" {
+            return Err(RouterError::LocalOnlyPolicyBlocked(format!(
+                "Outbound call to `{}` blocked by Local-only privacy mode.",
+                model
+            )));
+        }
+        match model.provider.as_str() {
+            "openai" => self.openai_chat_stream(model, messages, on_delta).await,
+            "gemini" => self.gemini_chat_stream(model, messages, on_delta).await,
+            "anthropic" => self.anthropic_chat_stream(model, messages, on_delta).await,
+            "ollama" => self.ollama_chat_stream(model, messages, on_delta).await,
+            other => Err(RouterError::UnsupportedProvider(other.to_string())),
+        }
+    }
+
     async fn chat_once_with_policy(
         &self,
         model: &ModelRef,
@@ -554,12 +715,17 @@ impl Router {
                 provider: model.provider,
             });
         }
-        self.structured_completion(
+        self.structured_completion_with_options(
             model,
             messages,
             schema,
             local_only,
             record_usage.then_some("routing"),
+            StructuredOptions {
+                max_tokens: Some(512),
+                temperature: Some(0.0),
+                disable_thinking: true,
+            },
         )
         .await
     }
@@ -609,26 +775,67 @@ impl Router {
                 provider: model.provider,
             });
         }
-        self.structured_completion(model, messages, schema, local_only, Some(usage_kind))
-            .await
+        self.structured_completion_with_options(
+            model,
+            messages,
+            schema,
+            local_only,
+            Some(usage_kind),
+            StructuredOptions::default(),
+        )
+        .await
     }
 
-    async fn structured_completion(
+    async fn structured_once(
+        &self,
+        model: &ModelRef,
+        messages: &[ChatMessage],
+        schema: &Value,
+        local_only: bool,
+        opts: StructuredOptions,
+    ) -> Result<(String, Usage), RouterError> {
+        match model.provider.as_str() {
+            "ollama" => self.ollama_chat(model, messages, Some(schema), opts).await,
+            "openai" if !local_only => self.openai_chat(model, messages, Some(schema), opts).await,
+            "gemini" if !local_only => self.gemini_chat(model, messages, Some(schema), opts).await,
+            "anthropic" if !local_only => {
+                self.anthropic_chat(model, messages, Some(schema), opts)
+                    .await
+            }
+            other => Err(RouterError::UnsupportedProvider(other.to_owned())),
+        }
+    }
+
+    async fn structured_completion_with_options(
         &self,
         model: ModelRef,
         messages: &[ChatMessage],
         schema: &Value,
         local_only: bool,
         usage_kind: Option<&str>,
+        opts: StructuredOptions,
     ) -> Result<(String, String), RouterError> {
-        let (content, usage) = match model.provider.as_str() {
-            "ollama" => self.ollama_chat(&model, messages, Some(schema)).await?,
-            "openai" if !local_only => self.openai_chat(&model, messages, Some(schema)).await?,
-            "gemini" if !local_only => self.gemini_chat(&model, messages, Some(schema)).await?,
-            "anthropic" if !local_only => {
-                self.anthropic_chat(&model, messages, Some(schema)).await?
+        let (content, usage) = match self
+            .structured_once(&model, messages, schema, local_only, opts)
+            .await
+        {
+            Ok(out) => out,
+            Err(err @ RouterError::Http { status: 400, .. }) if opts.is_tuned() => {
+                tracing::warn!(
+                    model = %redact(&model.to_string()),
+                    error = %redact(&err.to_string()),
+                    "provider rejected optional structured tuning parameters; retrying with defaults"
+                );
+                self.structured_once(
+                    &model,
+                    messages,
+                    schema,
+                    local_only,
+                    StructuredOptions::default(),
+                )
+                .await?
             }
-            other => return Err(RouterError::UnsupportedProvider(other.to_owned())),
+            Err(err) => return Err(err),
         };
         let model = model.to_string();
         if let Some(kind) = usage_kind {

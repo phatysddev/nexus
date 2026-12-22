@@ -23,6 +23,11 @@ use crate::storage::brain_store::Brain;
 use crate::storage::sqlite::{Database, DbError, now_unix};
 
 const RRF_K: f32 = 60.0;
+const MIN_VECTOR_COSINE_SIM: f32 = 0.42;
+
+fn is_trivial_short_query(trimmed: &str) -> bool {
+    !trimmed.contains(char::is_whitespace) && trimmed.chars().count() <= 4
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkdownChunk {
@@ -1013,12 +1018,51 @@ pub async fn search_brain_with_contents(
         (has_vec && dim.is_some(), dim, model)
     };
 
-    let query_embedding = if config.memory.semantic_search_enabled
+    // Run local FTS5 first (< 1ms) so ultra-short queries without keyword hits can
+    // skip a blocking cloud embedding HTTP roundtrip unless already cached.
+    let fts_query = build_fts5_query(trimmed);
+    let fts_hits: Vec<(i64, f32)> = (|| -> Result<Vec<(i64, f32)>, DbError> {
+        let Some(ref fq) = fts_query else {
+            return Ok(Vec::new());
+        };
+        let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = guard.conn();
+        let mut hits = Vec::new();
+        let mut stmt = conn.prepare(
+            "SELECT rowid, bm25(brain_chunks_fts) AS rank
+             FROM brain_chunks_fts
+             WHERE brain_chunks_fts MATCH ?1
+             ORDER BY rank ASC
+             LIMIT ?2",
+        )?;
+        if let Ok(rows) = stmt.query_map(params![fq, candidate_limit as i64], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)? as f32))
+        }) {
+            for pair in rows.flatten() {
+                hits.push(pair);
+            }
+        }
+        Ok(hits)
+    })()?;
+
+    let semantic_allowed = config.memory.semantic_search_enabled
         && config.memory.embedding_provider != EmbeddingProvider::Disabled
-        && vec_ready
-    {
+        && vec_ready;
+    let cached_query_vec = if semantic_allowed {
+        stored_model
+            .as_deref()
+            .and_then(|m| router.cached_embedding_for(m, trimmed, local_only_override))
+            .filter(|v| Some(v.len()) == expected_dim)
+    } else {
+        None
+    };
+
+    let skip_remote_embed = fts_hits.is_empty() && is_trivial_short_query(trimmed);
+    let query_embedding = if let Some(vec) = cached_query_vec {
+        Some(vec)
+    } else if !skip_remote_embed && semantic_allowed {
         match router
-            .embed_text(trimmed, stored_model.as_deref(), local_only_override)
+            .embed_query_text(trimmed, stored_model.as_deref(), local_only_override)
             .await
         {
             Ok(Some(out)) if Some(out.vector.len()) == expected_dim => Some(out.vector),
@@ -1043,9 +1087,7 @@ pub async fn search_brain_with_contents(
         None
     };
 
-    let fts_query = build_fts5_query(trimmed);
-
-    let (vec_hits, fts_hits, rows_by_id) = (|| -> Result<_, DbError> {
+    let (vec_hits, rows_by_id) = (|| -> Result<_, DbError> {
         let guard = db.lock().unwrap_or_else(|e| e.into_inner());
         let conn = guard.conn();
 
@@ -1061,24 +1103,9 @@ pub async fn search_brain_with_contents(
                 Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)? as f32))
             })?;
             for r in rows {
-                vec_hits.push(r?);
-            }
-        }
-
-        let mut fts_hits: Vec<(i64, f32)> = Vec::new();
-        if let Some(ref fq) = fts_query {
-            let mut stmt = conn.prepare(
-                "SELECT rowid, bm25(brain_chunks_fts) AS rank
-                 FROM brain_chunks_fts
-                 WHERE brain_chunks_fts MATCH ?1
-                 ORDER BY rank ASC
-                 LIMIT ?2",
-            )?;
-            if let Ok(rows) = stmt.query_map(params![fq, candidate_limit as i64], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)? as f32))
-            }) {
-                for pair in rows.flatten() {
-                    fts_hits.push(pair);
+                let (id, dist) = r?;
+                if dist.is_finite() && (1.0 - dist) >= MIN_VECTOR_COSINE_SIM {
+                    vec_hits.push((id, dist));
                 }
             }
         }
@@ -1097,7 +1124,7 @@ pub async fn search_brain_with_contents(
         }
 
         let rows_by_id = fetch_chunk_rows(conn, &all_ids)?;
-        Ok((vec_hits, fts_hits, rows_by_id))
+        Ok((vec_hits, rows_by_id))
     })()?;
 
     // Filter candidates by scope BEFORE computing RRF ranks so scopes get fair ranking.
@@ -1172,17 +1199,25 @@ pub async fn search_brain_with_contents(
         };
 
         let score = match match_mode {
-            BrainMatchMode::Hybrid => rrf_norm,
+            BrainMatchMode::Hybrid => {
+                let cosine_sim = entry
+                    .vec_distance
+                    .map(|d| (1.0 - d).clamp(0.0, 1.0))
+                    .unwrap_or(0.0);
+                (0.5 * rrf_norm + 0.5 * cosine_sim)
+                    .max(rrf_norm * 0.85)
+                    .clamp(0.0, 1.0)
+            }
             BrainMatchMode::Keyword => rrf_norm,
             BrainMatchMode::Vector => {
                 let cosine_sim = entry
                     .vec_distance
                     .map(|d| (1.0 - d).clamp(0.0, 1.0))
                     .unwrap_or(0.0);
-                if cosine_sim <= 0.05 {
+                if cosine_sim < MIN_VECTOR_COSINE_SIM {
                     0.0
                 } else {
-                    (0.4 * rrf_norm + 0.6 * cosine_sim).clamp(0.0, 1.0)
+                    cosine_sim
                 }
             }
         };
@@ -1254,4 +1289,132 @@ pub fn brain_root_has_markdown(root: &Path) -> bool {
         })
     }
     walk(root, root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{NexusConfig, ProviderConfig};
+    use crate::providers::embeddings::clear_embedding_cache;
+    use serde_json::json;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn test_http() -> reqwest::Client {
+        reqwest::Client::builder().no_proxy().build().unwrap()
+    }
+
+    fn openai_embed_config(base_url: &str) -> NexusConfig {
+        let mut cfg = NexusConfig::default();
+        cfg.memory.semantic_search_enabled = true;
+        cfg.memory.embedding_provider = EmbeddingProvider::Openai;
+        cfg.memory.embedding_model = Some("openai/text-embedding-3-small".into());
+        cfg.memory.min_score = 0.25;
+        cfg.providers.insert(
+            "openai".into(),
+            ProviderConfig {
+                base_url: Some(base_url.to_string()),
+                monthly_budget_usd: Some(20.0),
+                ..Default::default()
+            },
+        );
+        cfg
+    }
+
+    #[tokio::test]
+    async fn brain_search_drops_unrelated_chunks_for_hi_and_matches_relevant_query() {
+        clear_embedding_cache();
+        let dir = tempfile::tempdir().unwrap();
+        let brain = Brain::new(dir.path().join("brain"));
+        brain.ensure_defaults().unwrap();
+        brain
+            .write(
+                "projects/game-art-bible.md",
+                "# Game Art Bible\n\n## Pixel Art Palette\nUse a crisp 16-colour pixel art palette with top-left lighting.\n",
+            )
+            .unwrap();
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/embeddings"))
+            .respond_with(|req: &wiremock::Request| {
+                let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+                let input = body["input"].as_str().unwrap_or("").to_lowercase();
+                // Even if an embedding endpoint returns a weakly correlated vector (~0.34 cosine),
+                // the similarity cutoff must drop unrelated chunks.
+                let vec = if input.contains("pixel") || input.contains("palette") {
+                    vec![0.98, 0.20, 0.0]
+                } else {
+                    vec![0.15, 0.988, 0.0]
+                };
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "data": [{ "embedding": vec }],
+                    "usage": { "prompt_tokens": 5 }
+                }))
+            })
+            .mount(&server)
+            .await;
+
+        let cfg = openai_embed_config(&server.uri());
+        let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+        let keys = std::collections::BTreeMap::from([("openai".into(), "test-key".into())]);
+        let router = Router::with_http_client(test_http(), cfg.clone(), keys, db.clone());
+
+        reindex_all_brain(&brain, &db, &router, &cfg, false)
+            .await
+            .unwrap();
+
+        let hi_hits = search_brain(&db, &router, &cfg, "hi", None, Some(5), false)
+            .await
+            .unwrap();
+        assert!(
+            hi_hits.is_empty(),
+            "expected zero unrelated chunks for 'hi', got {hi_hits:?}"
+        );
+
+        let art_hits = search_brain(&db, &router, &cfg, "pixel art palette", None, Some(5), false)
+            .await
+            .unwrap();
+        assert!(!art_hits.is_empty(), "expected matching game-art-bible.md chunks");
+        assert!(
+            art_hits
+                .iter()
+                .all(|h| h.file_path == "projects/game-art-bible.md")
+        );
+    }
+
+    #[tokio::test]
+    async fn embedding_lru_cache_avoids_duplicate_http_calls() {
+        clear_embedding_cache();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/embeddings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{ "embedding": [0.1, 0.9, 0.0] }],
+                "usage": { "prompt_tokens": 4 }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let cfg = openai_embed_config(&server.uri());
+        let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+        let keys = std::collections::BTreeMap::from([("openai".into(), "test-key".into())]);
+        let router = Router::with_http_client(test_http(), cfg, keys, db);
+
+        let first = router
+            .embed_query_text("cached pixel palette query", None, false)
+            .await
+            .unwrap()
+            .unwrap();
+        let second = router
+            .embed_query_text("  cached   pixel palette query ", None, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.vector, second.vector);
+        assert_eq!(second.input_tokens, 0);
+        assert_eq!(second.cost_usd, 0.0);
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
 }

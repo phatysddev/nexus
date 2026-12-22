@@ -226,8 +226,12 @@ impl NexusRuntime {
         {
             return (String::new(), Vec::new(), Vec::new());
         }
-        let cfg = self.reload();
-        let mut sections = Vec::new();
+        let cfg = match crate::config::Config::load(self.paths().clone()) {
+            Ok(loaded) => loaded,
+            Err(_) => self.reload(),
+        };
+        let mut pinned_sections = Vec::new();
+        let mut dynamic_sections = Vec::new();
         let mut sources = BTreeSet::new();
         let mut citations = Vec::new();
 
@@ -261,7 +265,7 @@ impl NexusRuntime {
                             crate::domain::brain::BrainMatchMode::Vector => "vector",
                             crate::domain::brain::BrainMatchMode::Keyword => "keyword",
                         };
-                        sections.push(format!(
+                        dynamic_sections.push(format!(
                             "<brain path=\"{}\" heading=\"{}\" match_mode=\"{mode}\" score=\"{:.3}\">\n{}\n</brain>",
                             item.hit.file_path,
                             item.hit.heading,
@@ -280,8 +284,8 @@ impl NexusRuntime {
             }
         }
 
-        // Keep small core pinned context (e.g. profile.md or explicit agent brain docs when
-        // semantic search is disabled or returned no matches for them).
+        // Emit stable pinned docs (especially profile.md) BEFORE dynamic per-turn hits
+        // so provider Prompt Caching hits reliably on the static prefix.
         for doc in pinned_docs {
             if sources.contains(doc) {
                 continue;
@@ -304,12 +308,13 @@ impl NexusRuntime {
                     continue;
                 }
                 sources.insert(doc.clone());
-                sections.push(format!("<brain path=\"{doc}\">\n{trimmed}\n</brain>"));
+                pinned_sections.push(format!("<brain path=\"{doc}\">\n{trimmed}\n</brain>"));
             }
         }
 
+        pinned_sections.extend(dynamic_sections);
         (
-            sections.join("\n"),
+            pinned_sections.join("\n"),
             sources.into_iter().collect(),
             citations,
         )

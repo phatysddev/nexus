@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -11,6 +13,81 @@ use crate::db::BudgetLevel;
 use crate::redact::redact;
 
 use super::{ModelRef, Router, RouterError};
+
+const EMBEDDING_CACHE_CAPACITY: usize = 128;
+
+type CacheKey = (String, String, String);
+
+#[derive(Debug, Default)]
+struct EmbeddingLruCache {
+    entries: VecDeque<(CacheKey, Vec<f32>)>,
+}
+
+impl EmbeddingLruCache {
+    fn get(&mut self, key: &CacheKey) -> Option<Vec<f32>> {
+        let pos = self.entries.iter().position(|(k, _)| k == key)?;
+        let entry = self.entries.remove(pos)?;
+        let vec = entry.1.clone();
+        self.entries.push_back(entry);
+        Some(vec)
+    }
+
+    fn insert(&mut self, key: CacheKey, vector: Vec<f32>) {
+        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key) {
+            self.entries.remove(pos);
+        }
+        while self.entries.len() >= EMBEDDING_CACHE_CAPACITY {
+            self.entries.pop_front();
+        }
+        self.entries.push_back((key, vector));
+    }
+}
+
+static EMBEDDING_CACHE: OnceLock<Mutex<EmbeddingLruCache>> = OnceLock::new();
+
+fn embedding_cache() -> &'static Mutex<EmbeddingLruCache> {
+    EMBEDDING_CACHE.get_or_init(|| Mutex::new(EmbeddingLruCache::default()))
+}
+
+fn cache_key(base_url: &str, model: &str, text: &str) -> CacheKey {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (
+        base_url.trim_end_matches('/').to_string(),
+        model.trim().to_string(),
+        normalized,
+    )
+}
+
+fn cached_embedding(base_url: &str, model: &str, text: &str) -> Option<Vec<f32>> {
+    let key = cache_key(base_url, model, text);
+    if key.2.is_empty() {
+        return None;
+    }
+    embedding_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+}
+
+fn cache_embedding(base_url: &str, model: &str, text: &str, vector: &[f32]) {
+    let key = cache_key(base_url, model, text);
+    if key.2.is_empty() || vector.is_empty() {
+        return;
+    }
+    embedding_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, vector.to_vec());
+}
+
+#[cfg(test)]
+pub(crate) fn clear_embedding_cache() {
+    embedding_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entries
+        .clear();
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmbeddingTarget {
@@ -54,8 +131,8 @@ impl Router {
         }
         let base_url = self.base_url("ollama").ok()?;
         let url = format!("{base_url}/api/tags");
-        let resp = crate::config::locality::client()
-            .build()
+        let resp = self
+            .local_http_client()
             .ok()?
             .get(&url)
             .timeout(Duration::from_secs(2))
@@ -221,18 +298,47 @@ impl Router {
         }
     }
 
+    /// Looks up a cached query embedding scoped to the configured provider base URL
+    /// while strictly enforcing `local_only` policy.
+    pub(crate) fn cached_embedding_for(
+        &self,
+        model: &str,
+        text: &str,
+        local_only_override: bool,
+    ) -> Option<Vec<f32>> {
+        let (provider, _) = model.split_once('/')?;
+        if self.is_local_only(local_only_override) && provider != "ollama" {
+            return None;
+        }
+        let base_url = self.base_url(provider).ok()?;
+        cached_embedding(&base_url, model, text)
+    }
+
     async fn embed_once(
         &self,
         target: &EmbeddingTarget,
         text: &str,
         local_only: bool,
         record_usage: bool,
+        use_cache: bool,
     ) -> Result<EmbeddingOutput, RouterError> {
         if local_only && target.provider != "ollama" {
             return Err(RouterError::LocalOnlyPolicyBlocked(format!(
                 "Outbound embedding call to `{}` blocked by Local-only privacy mode.",
                 target.model
             )));
+        }
+
+        let model_id = target.model.to_string();
+        let base_url = self.base_url(&target.provider).ok().unwrap_or_default();
+        if use_cache && let Some(vector) = cached_embedding(&base_url, &model_id, text) {
+            return Ok(EmbeddingOutput {
+                vector,
+                model: model_id,
+                provider: target.provider.clone(),
+                input_tokens: 0,
+                cost_usd: 0.0,
+            });
         }
 
         match target.provider.as_str() {
@@ -244,10 +350,13 @@ impl Router {
                         "empty embedding vector in Ollama response",
                     ));
                 }
+                if use_cache {
+                    cache_embedding(&base_url, &model_id, text, &vector);
+                }
                 let input_tokens = (text.chars().count().div_ceil(4)).max(1) as u64;
                 Ok(EmbeddingOutput {
                     vector,
-                    model: target.model.to_string(),
+                    model: model_id,
                     provider: "ollama".into(),
                     input_tokens,
                     cost_usd: 0.0,
@@ -255,10 +364,13 @@ impl Router {
             }
             "openai" => {
                 let (vector, input_tokens) = self.openai_embed(&target.model, text).await?;
+                if use_cache {
+                    cache_embedding(&base_url, &model_id, text, &vector);
+                }
                 let cost_usd = if record_usage {
                     self.db()
                         .record_usage(
-                            &target.model.to_string(),
+                            &model_id,
                             "embedding",
                             "embedding",
                             input_tokens,
@@ -271,7 +383,7 @@ impl Router {
                 };
                 Ok(EmbeddingOutput {
                     vector,
-                    model: target.model.to_string(),
+                    model: model_id,
                     provider: "openai".into(),
                     input_tokens,
                     cost_usd,
@@ -279,10 +391,13 @@ impl Router {
             }
             "gemini" => {
                 let (vector, input_tokens) = self.gemini_embed(&target.model, text).await?;
+                if use_cache {
+                    cache_embedding(&base_url, &model_id, text, &vector);
+                }
                 let cost_usd = if record_usage {
                     self.db()
                         .record_usage(
-                            &target.model.to_string(),
+                            &model_id,
                             "embedding",
                             "embedding",
                             input_tokens,
@@ -295,7 +410,7 @@ impl Router {
                 };
                 Ok(EmbeddingOutput {
                     vector,
-                    model: target.model.to_string(),
+                    model: model_id,
                     provider: "gemini".into(),
                     input_tokens,
                     cost_usd,
@@ -521,6 +636,29 @@ impl Router {
         preferred_model: Option<&str>,
         local_only_override: bool,
     ) -> Result<Option<EmbeddingOutput>, RouterError> {
+        self.embed_text_inner(text, preferred_model, local_only_override, false)
+            .await
+    }
+
+    /// Generates a query embedding backed by the bounded 128-entry LRU cache scoped
+    /// to `(provider base_url, model, normalized_query)`.
+    pub(crate) async fn embed_query_text(
+        &self,
+        text: &str,
+        preferred_model: Option<&str>,
+        local_only_override: bool,
+    ) -> Result<Option<EmbeddingOutput>, RouterError> {
+        self.embed_text_inner(text, preferred_model, local_only_override, true)
+            .await
+    }
+
+    async fn embed_text_inner(
+        &self,
+        text: &str,
+        preferred_model: Option<&str>,
+        local_only_override: bool,
+        use_cache: bool,
+    ) -> Result<Option<EmbeddingOutput>, RouterError> {
         if text.trim().is_empty() {
             return Ok(None);
         }
@@ -530,7 +668,10 @@ impl Router {
             .await;
 
         for target in candidates {
-            match self.embed_once(&target, text, local_only, true).await {
+            match self
+                .embed_once(&target, text, local_only, true, use_cache)
+                .await
+            {
                 Ok(out) => return Ok(Some(out)),
                 Err(err) => {
                     tracing::warn!(
@@ -559,8 +700,14 @@ impl Router {
                 "Embedding provider unavailable",
             ));
         }
-        self.embed_once(target, text, self.is_local_only(local_only), record_usage)
-            .await
+        self.embed_once(
+            target,
+            text,
+            self.is_local_only(local_only),
+            record_usage,
+            false,
+        )
+        .await
     }
 
     pub(crate) async fn routing_index_target(&self, local_only: bool) -> Option<EmbeddingTarget> {
@@ -593,33 +740,5 @@ impl Router {
             };
         }
         Some(target)
-    }
-
-    pub(crate) fn routing_query_target(
-        &self,
-        stored: &str,
-        local_only: bool,
-    ) -> Option<EmbeddingTarget> {
-        let local_only = self.is_local_only(local_only);
-        let preferred = self.resolve_embedding_target(local_only)?;
-        let stored = ModelRef::parse(stored).ok()?;
-        if preferred.model == stored {
-            return Some(preferred);
-        }
-        let allowed = if stored.provider == "ollama" {
-            preferred.provider == "ollama"
-                && self
-                    .configured_embedding_override()
-                    .is_none_or(|(provider, _)| provider.as_deref().is_some_and(|p| p != "ollama"))
-        } else {
-            !local_only
-                && self.config.memory.embedding_provider == EmbeddingProvider::Auto
-                && self.configured_embedding_override().is_none()
-                && self.cloud_provider_ready(&stored.provider)
-        };
-        allowed.then(|| EmbeddingTarget {
-            provider: stored.provider.clone(),
-            model: stored,
-        })
     }
 }

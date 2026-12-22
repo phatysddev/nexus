@@ -114,7 +114,7 @@ export function MessageStream({ model, runtimeOnline }: { model: ChatModel; runt
                   message={message}
                   agents={agents}
                   agentName={agentName}
-                  progress={currentActivity && !failure
+                  progress={currentActivity && !failure && !currentActivity.streamingContent
                     ? runProgress(currentActivity, agentName, agent?.archetype ?? route?.selectedAgentKind ?? undefined) : undefined}
                   notice={failure ? failureNotice(failure) : message && completedNotice(message)}
                   onGeneral={!sending && prompt && autoRouted
@@ -126,7 +126,11 @@ export function MessageStream({ model, runtimeOnline }: { model: ChatModel; runt
                   busy={sending}
                   defaultSummaryOpen={expandSummaryByDefault}
                 >
-                  {message && <AssistantBody model={model} message={message} />}
+                  {message ? (
+                    <AssistantBody model={model} message={message} />
+                  ) : currentActivity?.streamingContent ? (
+                    <MarkdownMessage content={currentActivity.streamingContent} />
+                  ) : undefined}
                 </AgentOutputFrame>
               )}
             </div>

@@ -26,6 +26,8 @@ export interface ChatOutput {
   variantsRun: GenerateVariantsOutput | null;
   goalResult: GoalDispatchResult | null;
   needsProject: boolean;
+  ttftMs?: number;
+  totalMs?: number;
 }
 
 type UserIntent =
@@ -60,6 +62,7 @@ export interface AutoRoutingSettings {
   decisionThreshold: number;
   minMargin: number;
   timeoutMs: number;
+  minRetrievalScore?: number;
   localFallbackMode: "ollama_then_general" | "vector_threshold" | "general_only";
 }
 
