@@ -8,6 +8,7 @@ pub mod backup;
 pub mod brain_index;
 pub mod brain_store;
 pub mod brain_watcher;
+pub mod chat_repo;
 pub mod cleanup;
 pub mod maintenance;
 pub mod project_repo;

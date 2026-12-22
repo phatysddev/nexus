@@ -28,6 +28,43 @@ export interface ChatOutput {
   needsProject: boolean;
   ttftMs?: number;
   totalMs?: number;
+  threadId?: string | null;
+}
+
+export interface ChatThreadSummary {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  lastActivityAt: number;
+  messageCount: number;
+  lastAgentId: string | null;
+  lastModelId: string | null;
+  isArchived: boolean;
+}
+
+export interface PersistedChatMessage {
+  id: string;
+  threadId: string;
+  role: string;
+  content: string;
+  metadata: Record<string, unknown>;
+  createdAt: number;
+}
+
+export interface ChatThreadDetail {
+  thread: ChatThreadSummary;
+  messages: PersistedChatMessage[];
+}
+
+export type ActiveSessionStatus = "resumed" | "expired_reset" | "empty";
+
+export interface ActiveSessionResolution {
+  status: ActiveSessionStatus;
+  thread: ChatThreadSummary | null;
+  messages: PersistedChatMessage[];
+  expiredPreviousThread: ChatThreadSummary | null;
+  sessionIdleResetHours: number;
 }
 
 type UserIntent =
@@ -176,6 +213,7 @@ export interface GenerateVariantsOutput {
   variants: VariantArtifactOutput[];
   pendingApprovals: ApprovalRecord[];
   statusMessage: string | null;
+  threadId?: string | null;
 }
 
 export interface ArtifactRecord {

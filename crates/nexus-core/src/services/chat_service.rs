@@ -3,10 +3,15 @@ use super::{
 };
 use super::{NexusRuntime, err_str};
 use crate::domain::brain::BrainCitation;
+use crate::domain::chat::{
+    ActiveSessionResolution, ChatThreadDetail, ChatThreadSummary, PersistedChatMessage,
+};
 use crate::domain::prompt_boundary::{UNTRUSTED_DATA_POLICY, wrap_untrusted_context};
 use crate::scheduler::{NotificationEventKind, RuntimeEvent, record_activity};
 use crate::storage::agent_store::{AgentArchetype, AgentRegistry};
 use crate::storage::brain_store::PROFILE_DOC;
+use crate::storage::chat_repo::NewChatMessage;
+use crate::storage::safe_fs;
 use crate::storage::sqlite::{Database, now_unix};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -769,9 +774,132 @@ fn maybe_store_message(db: &Mutex<Database>, temporary: bool, msg: PendingMessag
     }
 }
 
+const MAX_HYDRATED_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
+
+pub(super) fn new_thread_id() -> String {
+    use rand::Rng;
+    let mut bytes = [0u8; 12];
+    rand::rng().fill_bytes(&mut bytes);
+    let mut out = String::with_capacity(7 + bytes.len() * 2);
+    out.push_str("thread_");
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn infer_image_mime(path: &std::path::Path, explicit: Option<&str>) -> &'static str {
+    if let Some(m) = explicit {
+        let lower = m.to_ascii_lowercase();
+        if lower.contains("jpeg") || lower.contains("jpg") {
+            return "image/jpeg";
+        }
+        if lower.contains("webp") {
+            return "image/webp";
+        }
+        if lower.contains("gif") {
+            return "image/gif";
+        }
+        if lower.contains("png") {
+            return "image/png";
+        }
+    }
+    match path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        _ => "image/png",
+    }
+}
+
+fn strip_variant_data_urls(variants: &[crate::services::VariantArtifactOutput]) -> Vec<Value> {
+    variants
+        .iter()
+        .map(|v| {
+            json!({
+                "artifactId": v.artifact_id,
+                "variantIndex": v.variant_index,
+                "filePath": v.file_path,
+                "revisedPrompt": v.revised_prompt,
+                "costUsd": v.cost_usd,
+            })
+        })
+        .collect()
+}
+
+fn build_assistant_metadata(prompt: &str, out: &ChatOutput) -> Value {
+    let agent_run = out.agent_run.as_ref();
+    let variants_run = out.variants_run.as_ref();
+    let goal_result = out.goal_result.as_ref();
+    let has_chat_usage = !out.model.is_empty()
+        && variants_run.is_none()
+        && goal_result.is_none()
+        && !out.needs_project;
+    let agent = out
+        .routing_decision
+        .as_ref()
+        .and_then(|d| d.selected_agent_id.as_deref())
+        .or_else(|| agent_run.map(|r| r.agent.as_str()))
+        .or_else(|| variants_run.map(|r| r.agent.as_str()));
+    let model = if variants_run.is_some() {
+        None
+    } else if !out.model.is_empty() {
+        Some(out.model.as_str())
+    } else {
+        goal_result.map(|g| g.plan.model_used.as_str())
+    };
+    let pending_approvals: Vec<&ApprovalRecord> = if let Some(run) = agent_run {
+        run.pending_approvals.iter().collect()
+    } else if let Some(run) = variants_run {
+        run.pending_approvals.iter().collect()
+    } else if let Some(approval) = goal_result.and_then(|g| g.pending_approval.as_ref()) {
+        vec![approval]
+    } else {
+        Vec::new()
+    };
+
+    json!({
+        "sourcePrompt": prompt,
+        "agent": agent,
+        "model": model,
+        "tier": if out.tier.is_empty() { None } else { Some(&out.tier) },
+        "requestedTier": if out.requested_tier.is_empty() { None } else { Some(&out.requested_tier) },
+        "runId": variants_run.map(|r| r.run_id.as_str()),
+        "imageModel": agent_run.and_then(|r| r.image_model.as_deref()).or_else(|| variants_run.map(|r| r.model.as_str())),
+        "imageMimeType": agent_run.and_then(|r| r.image_mime_type.as_deref()),
+        "enhancedPrompt": agent_run.and_then(|r| r.enhanced_prompt.as_deref()).or_else(|| variants_run.map(|r| r.prompt_used.as_str())),
+        "artifactPath": agent_run.and_then(|r| r.artifact_path.as_deref()).or_else(|| goal_result.and_then(|g| g.artifact_path.as_deref())),
+        "variants": variants_run.map(|r| strip_variant_data_urls(&r.variants)),
+        "exifStripped": variants_run.map(|r| r.exif_stripped),
+        "brainSources": out.brain_sources,
+        "brainCitations": out.brain_citations,
+        "inputTokens": has_chat_usage.then_some(out.input_tokens),
+        "cachedTokens": has_chat_usage.then_some(out.cached_tokens),
+        "outputTokens": has_chat_usage.then_some(out.output_tokens),
+        "costUsd": variants_run.map(|r| r.cost_usd).or_else(|| has_chat_usage.then_some(out.cost_usd)),
+        "fellBack": out.fell_back,
+        "statusMessage": agent_run.and_then(|r| r.status_message.as_deref()).or_else(|| variants_run.and_then(|r| r.status_message.as_deref())),
+        "toolCalls": agent_run.map(|r| &r.tool_calls),
+        "citations": agent_run.map(|r| &r.citations),
+        "pendingApprovals": pending_approvals,
+        "goalResult": goal_result,
+        "routingDecision": out.routing_decision,
+        "needsProject": out.needs_project,
+        "ttftMs": out.ttft_ms,
+        "totalMs": out.total_ms,
+    })
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatInput {
+    #[serde(alias = "threadId")]
     pub conversation_id: String,
     pub messages: Vec<ChatMessage>,
     pub tier: Option<String>,
@@ -819,6 +947,8 @@ pub struct ChatOutput {
     pub ttft_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -917,21 +1047,160 @@ fn build_framed_messages(
 }
 
 impl NexusRuntime {
+    pub fn resolve_active_chat_session(
+        &self,
+    ) -> Result<ActiveSessionResolution, crate::NexusError> {
+        self.resolve_active_chat_session_at(now_unix())
+    }
+
+    pub fn resolve_active_chat_session_at(
+        &self,
+        now: i64,
+    ) -> Result<ActiveSessionResolution, crate::NexusError> {
+        let cfg = crate::config::Config::load(self.paths().clone())?;
+        let idle_hours = cfg.config.chat.session_idle_reset_hours;
+        let mut resolution = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.resolve_active_chat_session_at(now, idle_hours)?
+        };
+        self.hydrate_message_artifacts(&mut resolution.messages);
+        Ok(resolution)
+    }
+
+    pub fn list_chat_threads(
+        &self,
+        query: Option<String>,
+        limit: Option<usize>,
+    ) -> Result<Vec<ChatThreadSummary>, crate::NexusError> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(db.list_chat_threads(query.as_deref(), limit)?)
+    }
+
+    pub fn get_chat_thread(
+        &self,
+        thread_id: String,
+    ) -> Result<Option<ChatThreadDetail>, crate::NexusError> {
+        let mut detail = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.get_chat_thread(&thread_id)?
+        };
+        if let Some(ref mut d) = detail {
+            self.hydrate_message_artifacts(&mut d.messages);
+        }
+        Ok(detail)
+    }
+
+    pub fn delete_chat_thread(&self, thread_id: String) -> Result<bool, crate::NexusError> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(db.delete_chat_thread(&thread_id)?)
+    }
+
+    fn hydrate_message_artifacts(&self, messages: &mut [PersistedChatMessage]) {
+        let root = self.artifacts_dir();
+        if !root.is_dir() {
+            return;
+        }
+        for msg in messages {
+            if msg.role != "assistant" {
+                continue;
+            }
+            let Some(obj) = msg.metadata.as_object_mut() else {
+                continue;
+            };
+            let mime_hint = obj
+                .get("imageMimeType")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if obj.get("imageDataUrl").and_then(Value::as_str).is_none()
+                && let Some(path_str) = obj.get("artifactPath").and_then(Value::as_str)
+            {
+                let path = std::path::Path::new(path_str);
+                if self.is_safe_contained_path(&root, path)
+                    && let Ok(bytes) = safe_fs::read_bounded(&root, path, MAX_HYDRATED_ARTIFACT_BYTES)
+                {
+                    let mime = infer_image_mime(path, mime_hint.as_deref());
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    obj.insert(
+                        "imageDataUrl".to_string(),
+                        Value::String(format!("data:{mime};base64,{b64}")),
+                    );
+                }
+            }
+            if let Some(Value::Array(variants)) = obj.get_mut("variants") {
+                for variant in variants.iter_mut() {
+                    let Some(v_obj) = variant.as_object_mut() else {
+                        continue;
+                    };
+                    if v_obj.get("imageDataUrl").and_then(Value::as_str).is_some() {
+                        continue;
+                    }
+                    let Some(path_str) = v_obj.get("filePath").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let path = std::path::Path::new(path_str);
+                    if self.is_safe_contained_path(&root, path)
+                        && let Ok(bytes) =
+                            safe_fs::read_bounded(&root, path, MAX_HYDRATED_ARTIFACT_BYTES)
+                    {
+                        let mime = infer_image_mime(path, None);
+                        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                        v_obj.insert(
+                            "imageDataUrl".to_string(),
+                            Value::String(format!("data:{mime};base64,{b64}")),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn persist_chat_message(&self, temporary: bool, msg: NewChatMessage<'_>) {
+        if temporary || msg.thread_id.trim().is_empty() {
+            return;
+        }
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(err) = db.append_chat_message(&msg) {
+            tracing::warn!(error = %err_str(err), "failed to persist chat session message");
+        }
+    }
+
     pub async fn chat(&self, mut input: ChatInput) -> Result<ChatOutput, crate::NexusError> {
         let turn_started = std::time::Instant::now();
         let fence = self.stop_controller.fence();
         let cfg = crate::config::Config::load(self.paths().clone())?;
         input.local_only |= cfg.config.privacy.is_local_only_enforced();
+        if input.conversation_id.trim().is_empty() {
+            input.conversation_id = new_thread_id();
+        }
         let prompt = input
             .messages
             .iter()
             .rfind(|m| m.role == Role::User)
             .map(|m| m.content.clone())
             .unwrap_or_default();
-        let explicit_agent_selected = input
+        let explicit_agent_id = input
             .agent_name
             .as_deref()
-            .is_some_and(|id| !id.is_empty() && id != "auto");
+            .filter(|id| !id.is_empty() && *id != "auto");
+        let explicit_agent_selected = explicit_agent_id.is_some();
+        if !input.temporary && !prompt.trim().is_empty() {
+            let user_meta = json!({
+                "agent": explicit_agent_id,
+            });
+            self.persist_chat_message(
+                false,
+                NewChatMessage {
+                    thread_id: &input.conversation_id,
+                    role: "user",
+                    content: &prompt,
+                    metadata: &user_meta,
+                    agent_id: explicit_agent_id,
+                    model_id: None,
+                    title_hint: Some(&prompt),
+                    now: now_unix(),
+                },
+            );
+        }
         let may_use_general_chat =
             !explicit_agent_selected && !super::agent_router::prompt_mentions_agent(&prompt);
         let pinned_profile = [PROFILE_DOC.to_string()];
@@ -987,7 +1256,7 @@ impl NexusRuntime {
             tokio::select! {
                 biased;
                 _ = fence.token.cancelled() => Err(crate::NexusError::EmergencyStopped("Chat stopped".into())),
-                result = self.general_chat(&input, prefetched_brain, turn_started) => result,
+                result = self.general_chat(&input, prefetched_brain, turn_started, false) => result,
             }
         };
         self.record_chat_routing(&input, &decision, &result);
@@ -995,6 +1264,28 @@ impl NexusRuntime {
         result.map(|mut response| {
             response.routing_decision = Some(decision);
             response.total_ms = Some(total_ms);
+            if !input.temporary {
+                let meta = build_assistant_metadata(&prompt, &response);
+                let agent_id = meta.get("agent").and_then(Value::as_str);
+                let model_id = meta
+                    .get("imageModel")
+                    .and_then(Value::as_str)
+                    .or_else(|| meta.get("model").and_then(Value::as_str));
+                self.persist_chat_message(
+                    false,
+                    NewChatMessage {
+                        thread_id: &input.conversation_id,
+                        role: "assistant",
+                        content: &response.content,
+                        metadata: &meta,
+                        agent_id,
+                        model_id,
+                        title_hint: Some(&prompt),
+                        now: now_unix(),
+                    },
+                );
+                response.thread_id = Some(input.conversation_id.clone());
+            }
             response
         })
     }
@@ -1080,7 +1371,9 @@ impl NexusRuntime {
             || automatic && !agent.meta.auto_route_enabled
             || Some(agent.archetype()) != decision.selected_agent_kind
         {
-            return self.general_chat(input, None, std::time::Instant::now()).await;
+            return self
+                .general_chat(input, None, std::time::Instant::now(), false)
+                .await;
         }
         if agent.archetype() == AgentArchetype::External {
             if input.temporary {
@@ -1151,6 +1444,7 @@ impl NexusRuntime {
                         ..Default::default()
                     },
                     fence,
+                    false,
                 )
                 .await?;
             let content = if result.pending_approvals.is_empty() {
@@ -1183,6 +1477,7 @@ impl NexusRuntime {
                     local_only: input.local_only,
                 },
                 fence,
+                false,
             )
             .await?;
         Ok(ChatOutput {
@@ -1207,6 +1502,7 @@ impl NexusRuntime {
         input: &ChatInput,
         prefetched_brain: Option<(String, Vec<String>, Vec<BrainCitation>)>,
         turn_started: std::time::Instant,
+        persist_chat: bool,
     ) -> Result<ChatOutput, crate::NexusError> {
         let tier = match input.tier.as_deref() {
             Some(t) => Tier::parse(t).ok_or_else(|| format!("unknown tier `{t}`"))?,
@@ -1241,11 +1537,12 @@ impl NexusRuntime {
             None,
         );
 
-        if let Some(last_user) = input
-            .messages
-            .iter()
-            .rev()
-            .find(|m| matches!(m.role, crate::router::Role::User))
+        if persist_chat
+            && let Some(last_user) = input
+                .messages
+                .iter()
+                .rev()
+                .find(|m| matches!(m.role, crate::router::Role::User))
         {
             maybe_store_message(
                 &self.db,
@@ -1286,18 +1583,20 @@ impl NexusRuntime {
             })
             .await?;
 
-        maybe_store_message(
-            &self.db,
-            input.temporary,
-            PendingMessage {
-                conversation_id: &input.conversation_id,
-                role: "assistant",
-                content: &resp.content,
-                model: Some(&resp.model),
-                agent: None,
-                cost_usd: resp.cost_usd,
-            },
-        );
+        if persist_chat {
+            maybe_store_message(
+                &self.db,
+                input.temporary,
+                PendingMessage {
+                    conversation_id: &input.conversation_id,
+                    role: "assistant",
+                    content: &resp.content,
+                    model: Some(&resp.model),
+                    agent: None,
+                    cost_usd: resp.cost_usd,
+                },
+            );
+        }
 
         Ok(ChatOutput {
             content: resp.content,
@@ -1320,6 +1619,7 @@ impl NexusRuntime {
         &self,
         input: RunGenerativeAgentInput,
         fence: StopFence,
+        persist_chat: bool,
     ) -> Result<AgentRunOutput, crate::NexusError> {
         let local_only = input.local_only;
         if local_only {
@@ -1370,17 +1670,21 @@ impl NexusRuntime {
             Some(&input.prompt),
         );
 
-        if let Some(conv_id) = input.conversation_id.as_deref() {
-            maybe_store_message(
-                &self.db,
+        if persist_chat
+            && let Some(conv_id) = input.conversation_id.as_deref()
+        {
+            let user_meta = json!({ "agent": agent_label });
+            self.persist_chat_message(
                 input.temporary,
-                PendingMessage {
-                    conversation_id: conv_id,
+                NewChatMessage {
+                    thread_id: conv_id,
                     role: "user",
                     content: &input.prompt,
-                    model: None,
-                    agent: Some(&agent_label),
-                    cost_usd: 0.0,
+                    metadata: &user_meta,
+                    agent_id: Some(&agent_label),
+                    model_id: None,
+                    title_hint: Some(&input.prompt),
+                    now: now_unix(),
                 },
             );
         }
@@ -1472,17 +1776,37 @@ impl NexusRuntime {
             img.model, enhanced.model
         );
 
-        if let Some(conv_id) = input.conversation_id.as_deref() {
-            maybe_store_message(
-                &self.db,
+        if persist_chat
+            && let Some(conv_id) = input.conversation_id.as_deref()
+        {
+            let assistant_meta = json!({
+                "sourcePrompt": input.prompt,
+                "agent": agent_label,
+                "model": enhanced.model,
+                "tier": enhanced.tier.as_str(),
+                "imageModel": img.model,
+                "imageMimeType": img.mime_type,
+                "enhancedPrompt": final_prompt,
+                "artifactPath": artifact_str,
+                "brainSources": brain_sources,
+                "brainCitations": brain_citations,
+                "inputTokens": enhanced.usage.input_tokens,
+                "cachedTokens": enhanced.usage.cached_tokens,
+                "outputTokens": enhanced.usage.output_tokens,
+                "costUsd": total_cost,
+                "fellBack": fell_back,
+            });
+            self.persist_chat_message(
                 input.temporary,
-                PendingMessage {
-                    conversation_id: conv_id,
+                NewChatMessage {
+                    thread_id: conv_id,
                     role: "assistant",
                     content: &reply_text,
-                    model: Some(&img.model),
-                    agent: Some(&agent_label),
-                    cost_usd: total_cost,
+                    metadata: &assistant_meta,
+                    agent_id: Some(&agent_label),
+                    model_id: Some(&img.model),
+                    title_hint: Some(&input.prompt),
+                    now: now_unix(),
                 },
             );
         }
@@ -1519,7 +1843,7 @@ impl NexusRuntime {
             .config
             .privacy
             .is_local_only_enforced();
-        self.execute_generative_pipeline(input, self.stop_controller.fence())
+        self.execute_generative_pipeline(input, self.stop_controller.fence(), true)
             .await
     }
 
@@ -1527,7 +1851,7 @@ impl NexusRuntime {
         &self,
         input: RunAgentInput,
     ) -> Result<AgentRunOutput, crate::NexusError> {
-        self.run_agent_with_fence(input, self.stop_controller.fence())
+        self.run_agent_with_fence(input, self.stop_controller.fence(), true)
             .await
     }
 
@@ -1535,6 +1859,7 @@ impl NexusRuntime {
         &self,
         input: RunAgentInput,
         fence: StopFence,
+        persist_chat: bool,
     ) -> Result<AgentRunOutput, crate::NexusError> {
         self.stop_controller.check_generation(fence.generation)?;
         let (reg, _errors) = AgentRegistry::load_dir(&self.config.paths.agents_dir())?;
@@ -1564,6 +1889,7 @@ impl NexusRuntime {
                         size: None,
                     },
                     fence,
+                    persist_chat,
                 )
                 .await;
         }
@@ -1585,18 +1911,22 @@ impl NexusRuntime {
             Some(&input.prompt),
         );
 
-        maybe_store_message(
-            &self.db,
-            input.temporary,
-            PendingMessage {
-                conversation_id: &input.conversation_id,
-                role: "user",
-                content: &input.prompt,
-                model: None,
-                agent: Some(&agent.name),
-                cost_usd: 0.0,
-            },
-        );
+        if persist_chat {
+            let user_meta = json!({ "agent": agent.name });
+            self.persist_chat_message(
+                input.temporary,
+                NewChatMessage {
+                    thread_id: &input.conversation_id,
+                    role: "user",
+                    content: &input.prompt,
+                    metadata: &user_meta,
+                    agent_id: Some(&agent.name),
+                    model_id: None,
+                    title_hint: Some(&input.prompt),
+                    now: now_unix(),
+                },
+            );
+        }
 
         let tier = agent
             .meta
@@ -1694,18 +2024,38 @@ impl NexusRuntime {
                 );
             }
 
-            maybe_store_message(
-                &self.db,
-                input.temporary,
-                PendingMessage {
-                    conversation_id: &input.conversation_id,
-                    role: "assistant",
-                    content: &resp.content,
-                    model: Some(&resp.model),
-                    agent: Some(&agent.name),
-                    cost_usd: resp.cost_usd,
-                },
-            );
+            if persist_chat {
+                let assistant_meta = json!({
+                    "sourcePrompt": input.prompt,
+                    "agent": agent.name,
+                    "model": resp.model,
+                    "tier": resp.tier.as_str(),
+                    "brainSources": brain_sources,
+                    "brainCitations": brain_citations,
+                    "inputTokens": resp.usage.input_tokens,
+                    "cachedTokens": resp.usage.cached_tokens,
+                    "outputTokens": resp.usage.output_tokens,
+                    "costUsd": resp.cost_usd,
+                    "fellBack": resp.fell_back,
+                    "statusMessage": resp.status_message,
+                    "toolCalls": resp.tool_calls,
+                    "citations": resp.citations,
+                    "pendingApprovals": resp.pending_approvals,
+                });
+                self.persist_chat_message(
+                    input.temporary,
+                    NewChatMessage {
+                        thread_id: &input.conversation_id,
+                        role: "assistant",
+                        content: &resp.content,
+                        metadata: &assistant_meta,
+                        agent_id: Some(&agent.name),
+                        model_id: Some(&resp.model),
+                        title_hint: Some(&input.prompt),
+                        now: now_unix(),
+                    },
+                );
+            }
 
             return Ok(AgentRunOutput {
                 agent: agent.name,
@@ -1740,18 +2090,34 @@ impl NexusRuntime {
         let resp = self.router().chat(req).await?;
 
         self.stop_controller.check_generation(fence.generation)?;
-        maybe_store_message(
-            &self.db,
-            input.temporary,
-            PendingMessage {
-                conversation_id: &input.conversation_id,
-                role: "assistant",
-                content: &resp.content,
-                model: Some(&resp.model),
-                agent: Some(&agent.name),
-                cost_usd: resp.cost_usd,
-            },
-        );
+        if persist_chat {
+            let assistant_meta = json!({
+                "sourcePrompt": input.prompt,
+                "agent": agent.name,
+                "model": resp.model,
+                "tier": resp.tier.as_str(),
+                "brainSources": brain_sources,
+                "brainCitations": brain_citations,
+                "inputTokens": resp.usage.input_tokens,
+                "cachedTokens": resp.usage.cached_tokens,
+                "outputTokens": resp.usage.output_tokens,
+                "costUsd": resp.cost_usd,
+                "fellBack": resp.fell_back,
+            });
+            self.persist_chat_message(
+                input.temporary,
+                NewChatMessage {
+                    thread_id: &input.conversation_id,
+                    role: "assistant",
+                    content: &resp.content,
+                    metadata: &assistant_meta,
+                    agent_id: Some(&agent.name),
+                    model_id: Some(&resp.model),
+                    title_hint: Some(&input.prompt),
+                    now: now_unix(),
+                },
+            );
+        }
 
         Ok(AgentRunOutput {
             agent: agent.name,
@@ -1874,5 +2240,127 @@ mod tests {
             summary.image_model.as_deref(),
             Some("openai/gpt-image-2.5-sunburst")
         );
+    }
+
+    #[test]
+    fn runtime_session_persistence_idle_rollover_and_temporary_chat_isolation() {
+        use crate::config::NexusPaths;
+        use crate::domain::chat::ActiveSessionStatus;
+        use crate::scheduler::EventEmitter;
+        use std::sync::Arc;
+
+        struct NoopEvents;
+        impl EventEmitter for NoopEvents {
+            fn emit(&self, _event: RuntimeEvent<'_>) {}
+            fn notify(&self, _title: &str, _body: &str) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let rt = NexusRuntime::at(NexusPaths::from_root(dir.path()), Arc::new(NoopEvents)).unwrap();
+
+        // Empty initially.
+        let initial = rt.resolve_active_chat_session_at(1_790_000_000).unwrap();
+        assert_eq!(initial.status, ActiveSessionStatus::Empty);
+        assert_eq!(initial.session_idle_reset_hours, 24);
+
+        // Temporary Chat writes zero rows to chat_threads/chat_messages.
+        rt.persist_chat_message(
+            true,
+            NewChatMessage {
+                thread_id: "temp-thread",
+                role: "user",
+                content: "ephemeral secret prompt",
+                metadata: &json!({}),
+                agent_id: None,
+                model_id: None,
+                title_hint: Some("ephemeral"),
+                now: 1_790_000_000,
+            },
+        );
+        assert_eq!(rt.db.lock().unwrap().chat_thread_count().unwrap(), 0);
+        assert_eq!(rt.db.lock().unwrap().chat_message_count().unwrap(), 0);
+        assert_eq!(
+            rt.resolve_active_chat_session_at(1_790_000_000).unwrap().status,
+            ActiveSessionStatus::Empty
+        );
+
+        // Non-temporary persisted turns record last_activity_at and metadata.
+        let t0 = 1_790_000_000;
+        {
+            let db = rt.db.lock().unwrap();
+            db.append_chat_message(&NewChatMessage {
+                thread_id: "saved-1",
+                role: "user",
+                content: "Summarize my monthly bills",
+                metadata: &json!({ "agent": "general" }),
+                agent_id: None,
+                model_id: None,
+                title_hint: Some("Summarize my monthly bills"),
+                now: t0,
+            })
+            .unwrap();
+            db.append_chat_message(&NewChatMessage {
+                thread_id: "saved-1",
+                role: "assistant",
+                content: "Here is your breakdown",
+                metadata: &json!({
+                    "model": "openai/gpt-6.1-terra",
+                    "inputTokens": 42,
+                    "outputTokens": 18,
+                    "costUsd": 0.0001
+                }),
+                agent_id: None,
+                model_id: Some("openai/gpt-6.1-terra"),
+                title_hint: Some("Summarize my monthly bills"),
+                now: t0 + 30,
+            })
+            .unwrap();
+        }
+
+        // Subsequent Temporary turn must not alter the active persisted session.
+        rt.persist_chat_message(
+            true,
+            NewChatMessage {
+                thread_id: "temp-2",
+                role: "user",
+                content: "private temp message",
+                metadata: &json!({}),
+                agent_id: None,
+                model_id: None,
+                title_hint: None,
+                now: t0 + 60,
+            },
+        );
+        let resumed = rt
+            .resolve_active_chat_session_at(t0 + 30 + 23 * 3600 + 59 * 60)
+            .unwrap();
+        assert_eq!(resumed.status, ActiveSessionStatus::Resumed);
+        assert_eq!(
+            resumed.thread.as_ref().map(|t| t.id.as_str()),
+            Some("saved-1")
+        );
+        assert_eq!(resumed.messages.len(), 2);
+
+        // Past 24h inactivity rolls over while keeping history intact.
+        let expired = rt
+            .resolve_active_chat_session_at(t0 + 30 + 24 * 3600 + 60)
+            .unwrap();
+        assert_eq!(expired.status, ActiveSessionStatus::ExpiredReset);
+        assert!(expired.thread.is_none());
+        assert!(expired.messages.is_empty());
+        assert_eq!(
+            expired.expired_previous_thread.as_ref().map(|t| t.id.as_str()),
+            Some("saved-1")
+        );
+
+        let listed = rt.list_chat_threads(Some("bills".into()), None).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "saved-1");
+
+        assert!(rt.delete_chat_thread("saved-1".into()).unwrap());
+        assert_eq!(rt.db.lock().unwrap().chat_thread_count().unwrap(), 0);
+        assert_eq!(rt.db.lock().unwrap().chat_message_count().unwrap(), 0);
     }
 }

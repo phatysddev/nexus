@@ -22,27 +22,20 @@ const TasksView = lazy(() => import("../features/tasks/TasksView").then(m => ({ 
 interface MainRouterProps {
   route: RouteId;
   settingsSection: SettingsSection;
-  temporaryChat: boolean;
-  onToggleTemporaryChat: (next: boolean) => void;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   preferences?: PreferencesConfig;
-  newChatNonce?: number;
   onPreferencesUpdated?: (next: PreferencesConfig) => void;
   coreVersion?: string | null;
   agents: AgentSummary[];
-  selectedAgent: string | null;
   memories: MemoryEntry[];
   projects: Project[];
   budget: BudgetStatus[];
   providersStatus: ProvidersStatus | null;
   pendingApprovals: number;
-  quickAskDraft?: string | null;
-  onClearQuickAskDraft?: () => void;
   onOpenQuickAsk?: (prompt?: string) => void;
   onNavigate: (route: RouteId) => void;
   onSelectSettingsSection: (section: SettingsSection) => void;
-  onSelectAgent: (name: string | null) => void;
   onChatWithAgent: (name: string) => void;
   onRefreshAgents: () => Promise<void>;
   onRefreshMemories: () => Promise<void>;
@@ -54,27 +47,20 @@ interface MainRouterProps {
 export function MainRouter({
   route,
   settingsSection,
-  temporaryChat,
-  onToggleTemporaryChat,
   sidebarOpen,
   onToggleSidebar,
   preferences,
-  newChatNonce,
   onPreferencesUpdated,
   coreVersion,
   agents,
-  selectedAgent,
   memories,
   projects,
   budget,
   providersStatus,
   pendingApprovals,
-  quickAskDraft,
-  onClearQuickAskDraft,
   onOpenQuickAsk,
   onNavigate,
   onSelectSettingsSection,
-  onSelectAgent,
   onChatWithAgent,
   onRefreshAgents,
   onRefreshMemories,
@@ -107,13 +93,9 @@ export function MainRouter({
       {route === "chat" && (
         <ChatView
           agents={agents}
-          selectedAgent={selectedAgent}
-          onSelectAgent={onSelectAgent}
           models={providersStatus?.models ?? null}
           routing={providersStatus?.routing ?? null}
           privacy={providersStatus?.privacy ?? null}
-          temporaryChat={temporaryChat}
-          onToggleTemporaryChat={onToggleTemporaryChat}
           sidebarOpen={sidebarOpen}
           onToggleSidebar={onToggleSidebar}
           runtimeOnline={Boolean(coreVersion)}
@@ -123,10 +105,6 @@ export function MainRouter({
           }}
           enterToSend={preferences?.chatEnterToSend ?? true}
           expandSummaryByDefault={preferences?.chatExpandSummaryByDefault ?? false}
-          newChatNonce={newChatNonce ?? 0}
-          initialDraft={quickAskDraft}
-          onConsumeInitialDraft={onClearQuickAskDraft}
-          onAfterSend={onRefreshTelemetry}
           onOpenApprovals={() => onNavigate("approvals")}
           onOpenTasks={() => onNavigate("tasks")}
           projects={projects}

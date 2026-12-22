@@ -73,8 +73,22 @@ export function MessageStream({ model, runtimeOnline }: { model: ChatModel; runt
   const { activity, agents, clearActivity, messageScrollRef, expandSummaryByDefault, messages, sending, submitPrompt } = model;
   const turns = activity ? [...messages, activity] : messages;
   if (turns.length === 0 && !sending) {
+    const expiredThread = !model.temporaryChat ? model.expiredPreviousThread : null;
     return (
       <div ref={messageScrollRef} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-none px-6">
+        {expiredThread && (
+          <div className="mx-auto mt-3 flex max-w-xl flex-wrap items-center justify-center gap-x-1.5 gap-y-1 text-center text-[12px] text-muted">
+            <span>Started a fresh session after {model.sessionIdleResetHours}h inactivity</span>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => void model.handleSwitchThread(expiredThread.id)}
+              className="rounded-sm font-medium text-secondary underline decoration-border-strong underline-offset-4 transition-colors hover:text-primary focus-visible:outline-2 focus-visible:outline-mint"
+            >
+              Resume previous
+            </button>
+          </div>
+        )}
         <CompanionBriefing model={model} runtimeOnline={runtimeOnline} />
       </div>
     );

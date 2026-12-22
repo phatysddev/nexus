@@ -97,13 +97,9 @@ export function formatAgentDisplayName(slug: string): string {
 
 export interface ChatViewProps {
   agents: AgentSummary[];
-  selectedAgent: string | null;
-  onSelectAgent: (name: string | null) => void;
   models: ModelTiers | null;
   routing?: RoutingConfig | null;
   privacy?: PrivacyConfig | null;
-  temporaryChat: boolean;
-  onToggleTemporaryChat: (next: boolean) => void;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   runtimeOnline: boolean;
@@ -112,10 +108,6 @@ export interface ChatViewProps {
   expandSummaryByDefault?: boolean;
   showSourceReferences?: boolean;
   onOpenKnowledge?: (filePath?: string) => void;
-  newChatNonce?: number;
-  initialDraft?: string | null;
-  onConsumeInitialDraft?: () => void;
-  onAfterSend: () => Promise<void>;
   onOpenApprovals?: () => void;
   onOpenTasks?: () => void;
   projects?: Project[];

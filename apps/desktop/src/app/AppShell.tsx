@@ -1,4 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
+import { ChatSessionProvider, useChatSession } from "../features/chat/context/ChatSessionContext";
+import {
+  applyPreferencesToDocument,
+  DEFAULT_PREFERENCES,
+  watchSystemTheme,
+} from "../lib/preferences";
 import {
   emergencyStopAll,
   getBudgetStatus,
@@ -12,11 +18,6 @@ import {
   listProjects,
   subscribe,
 } from "../lib/tauri";
-import {
-  applyPreferencesToDocument,
-  DEFAULT_PREFERENCES,
-  watchSystemTheme,
-} from "../lib/preferences";
 import type {
   AgentSummary,
   BudgetStatus,
@@ -31,32 +32,209 @@ import { studioRoute, type RouteId, type SettingsSection } from "./routes";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
 
-function AppShell() {
-  const [activeRoute, setActiveRoute] = useState<RouteId>(() => studioRoute() || window.location.pathname === "/agents" ? "agents" : "chat");
-  const [settingsSection, setSettingsSection] =
-    useState<SettingsSection>("models");
-  const [temporaryChat, setTemporaryChat] = useState(false);
-  const [preferences, setPreferences] = useState<PreferencesConfig>(DEFAULT_PREFERENCES);
-  const [newChatNonce, setNewChatNonce] = useState(0);
-  const [quickAskDraft, setQuickAskDraft] = useState<string | null>(null);
+interface ShellInnerProps {
+  activeRoute: RouteId;
+  setActiveRoute: (route: RouteId) => void;
+  settingsSection: SettingsSection;
+  setSettingsSection: (section: SettingsSection) => void;
+  preferences: PreferencesConfig;
+  setPreferences: (next: PreferencesConfig) => void;
+  coreVersion: string | null;
+  agents: AgentSummary[];
+  memories: MemoryEntry[];
+  projects: Project[];
+  budget: BudgetStatus[];
+  providersStatus: ProvidersStatus | null;
+  pendingApprovals: number;
+  refreshAgents: () => Promise<void>;
+  refreshMemories: () => Promise<void>;
+  refreshProjects: () => Promise<void>;
+  refreshTelemetry: () => Promise<void>;
+  refreshApprovals: () => Promise<void>;
+}
 
-  const [coreVersion, setCoreVersion] = useState<string | null>(null);
-  const [agents, setAgents] = useState<AgentSummary[]>([]);
-  const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
-  const [memories, setMemories] = useState<MemoryEntry[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [budget, setBudget] = useState<BudgetStatus[]>([]);
-  const [providersStatus, setProvidersStatus] =
-    useState<ProvidersStatus | null>(null);
-  const [pendingApprovals, setPendingApprovals] = useState<number>(0);
+function AppShellContent({
+  activeRoute,
+  setActiveRoute,
+  settingsSection,
+  setSettingsSection,
+  preferences,
+  setPreferences,
+  coreVersion,
+  agents,
+  memories,
+  projects,
+  budget,
+  providersStatus,
+  pendingApprovals,
+  refreshAgents,
+  refreshMemories,
+  refreshProjects,
+  refreshTelemetry,
+  refreshApprovals,
+}: ShellInnerProps) {
+  const {
+    temporaryMode,
+    toggleTemporaryMode,
+    setSelectedAgent,
+    setDraftInput,
+    startNewConversation,
+  } = useChatSession();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-
   const inTauri = isTauriRuntime();
   const localOnlyActive = Boolean(
     providersStatus?.privacy?.localOnlyRequests ||
       providersStatus?.privacy?.cloudModelUsage === false,
   );
+
+  useEffect(() => {
+    if (activeRoute !== "chat" && activeRoute !== "agents") setSidebarOpen(true);
+  }, [activeRoute]);
+
+  useEffect(() => {
+    if (!inTauri) return;
+    return subscribe("quickbar:handoff", (payload) => {
+      if (payload.agent) setSelectedAgent(payload.agent);
+      if (payload.prompt) setDraftInput(payload.prompt);
+      setActiveRoute(payload.route as RouteId);
+    });
+  }, [inTauri, setActiveRoute, setDraftInput, setSelectedAgent]);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      } else if (key === "n") {
+        e.preventDefault();
+        startNewConversation();
+        setActiveRoute("chat");
+      } else if (key === ",") {
+        e.preventDefault();
+        setActiveRoute("settings");
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [setActiveRoute, startNewConversation]);
+
+  function handleNavigate(route: RouteId) {
+    if (route === "agents" && studioRoute()) {
+      window.history.replaceState(null, "", "/agents");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }
+    setActiveRoute(route);
+  }
+
+  function handleOpenSettings(section?: SettingsSection) {
+    if (section) setSettingsSection(section);
+    setActiveRoute("settings");
+  }
+
+  function handleChatWithAgent(name: string) {
+    setSelectedAgent(name);
+    setActiveRoute("chat");
+  }
+
+  return (
+    <div className="flex h-full w-full overflow-hidden bg-canvas text-primary">
+      <div
+        id="app-sidebar"
+        inert={!sidebarOpen}
+        aria-hidden={!sidebarOpen}
+        className={`flex shrink-0 overflow-hidden transition-[width] duration-200 ${sidebarOpen ? "w-[220px]" : "w-0"}`}
+      >
+        <Sidebar
+          activeRoute={activeRoute}
+          onNavigate={handleNavigate}
+          onOpenSettings={handleOpenSettings}
+          version={coreVersion}
+          pendingApprovals={pendingApprovals}
+        />
+      </div>
+
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {activeRoute !== "chat" && activeRoute !== "agents" && (
+          <TopBar
+            route={activeRoute}
+            settingsSection={settingsSection}
+            temporaryChat={temporaryMode}
+            localOnlyActive={localOnlyActive}
+            onToggleTemporaryChat={toggleTemporaryMode}
+          />
+        )}
+
+        <MainRouter
+          route={activeRoute}
+          settingsSection={settingsSection}
+          sidebarOpen={sidebarOpen}
+          onToggleSidebar={() => setSidebarOpen((open) => !open)}
+          preferences={preferences}
+          onPreferencesUpdated={(next) => {
+            setPreferences(next);
+            applyPreferencesToDocument(next);
+          }}
+          coreVersion={coreVersion}
+          agents={agents}
+          memories={memories}
+          projects={projects}
+          budget={budget}
+          providersStatus={providersStatus}
+          pendingApprovals={pendingApprovals}
+          onOpenQuickAsk={(prompt) => {
+            if (prompt) setDraftInput(prompt);
+            handleNavigate("chat");
+          }}
+          onNavigate={handleNavigate}
+          onSelectSettingsSection={setSettingsSection}
+          onChatWithAgent={handleChatWithAgent}
+          onRefreshAgents={refreshAgents}
+          onRefreshMemories={refreshMemories}
+          onRefreshProjects={refreshProjects}
+          onRefreshTelemetry={refreshTelemetry}
+          onRefreshApprovals={refreshApprovals}
+        />
+      </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        agents={agents}
+        pendingApprovals={pendingApprovals}
+        onNavigate={handleNavigate}
+        onOpenSettings={handleOpenSettings}
+        onQuickAsk={(prompt, agentName) => {
+          if (agentName) setSelectedAgent(agentName);
+          if (prompt) setDraftInput(prompt);
+          handleNavigate("chat");
+        }}
+        onEmergencyStop={() => {
+          if (inTauri) void emergencyStopAll();
+        }}
+      />
+    </div>
+  );
+}
+
+function AppShell() {
+  const [activeRoute, setActiveRoute] = useState<RouteId>(() =>
+    studioRoute() || window.location.pathname === "/agents" ? "agents" : "chat",
+  );
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("models");
+  const [preferences, setPreferences] = useState<PreferencesConfig>(DEFAULT_PREFERENCES);
+  const [preferencesReady, setPreferencesReady] = useState(false);
+  const [coreVersion, setCoreVersion] = useState<string | null>(null);
+  const [agents, setAgents] = useState<AgentSummary[]>([]);
+  const [memories, setMemories] = useState<MemoryEntry[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [budget, setBudget] = useState<BudgetStatus[]>([]);
+  const [providersStatus, setProvidersStatus] = useState<ProvidersStatus | null>(null);
+  const [pendingApprovals, setPendingApprovals] = useState<number>(0);
+
+  const inTauri = isTauriRuntime();
 
   const refreshAgents = useCallback(async () => {
     if (!inTauri) return;
@@ -127,19 +305,18 @@ function AppShell() {
   }, []);
 
   useEffect(() => {
-    if (activeRoute !== "chat" && activeRoute !== "agents") setSidebarOpen(true);
-  }, [activeRoute]);
-
-  useEffect(() => {
-    if (!inTauri) return;
+    if (!inTauri) {
+      setPreferencesReady(true);
+      return;
+    }
     void getCoreVersion().then(setCoreVersion).catch(() => {});
     void getPreferences()
       .then((prefs) => {
         setPreferences(prefs);
-        setTemporaryChat(prefs.defaultTemporaryChat);
         applyPreferencesToDocument(prefs);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setPreferencesReady(true));
     void refreshAgents().catch(() => {});
     void refreshMemories();
     void refreshProjects();
@@ -147,12 +324,6 @@ function AppShell() {
 
     const unlistenCreated = subscribe("approval:created", refreshApprovals);
     const unlistenResolved = subscribe("approval:resolved", refreshApprovals);
-    const unlistenHandoff = subscribe("quickbar:handoff", (payload) => {
-      if (payload.agent) setSelectedAgent(payload.agent);
-      if (payload.prompt) setQuickAskDraft(payload.prompt);
-      setActiveRoute(payload.route as RouteId);
-    });
-
     const timer = window.setInterval(() => {
       void refreshTelemetry();
     }, 30_000);
@@ -160,7 +331,6 @@ function AppShell() {
       window.clearInterval(timer);
       unlistenCreated();
       unlistenResolved();
-      unlistenHandoff();
     };
   }, [
     inTauri,
@@ -171,130 +341,35 @@ function AppShell() {
     refreshTelemetry,
   ]);
 
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if (!(e.metaKey || e.ctrlKey)) return;
-      const key = e.key.toLowerCase();
-      if (key === "k") {
-        e.preventDefault();
-        setPaletteOpen((prev) => !prev);
-      } else if (key === "n") {
-        e.preventDefault();
-        setNewChatNonce((n) => n + 1);
-        setActiveRoute("chat");
-      } else if (key === ",") {
-        e.preventDefault();
-        setActiveRoute("settings");
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
-
-  function handleNavigate(route: RouteId) {
-    if (route === "agents" && studioRoute()) {
-      window.history.replaceState(null, "", "/agents");
-      window.dispatchEvent(new PopStateEvent("popstate"));
-    }
-    setActiveRoute(route);
-  }
-
-  function handleOpenSettings(section?: SettingsSection) {
-    if (section) {
-      setSettingsSection(section);
-    }
-    setActiveRoute("settings");
-  }
-
-  function handleChatWithAgent(name: string) {
-    setSelectedAgent(name);
-    setActiveRoute("chat");
-  }
-
   return (
-    <div className="flex h-full w-full overflow-hidden bg-canvas text-primary">
-      {/* Layer 1: Fixed Left Sidebar */}
-      <div
-        id="app-sidebar"
-        inert={!sidebarOpen}
-        aria-hidden={!sidebarOpen}
-        className={`flex shrink-0 overflow-hidden transition-[width] duration-200 ${sidebarOpen ? "w-[220px]" : "w-0"}`}
-      >
-      <Sidebar
+    <ChatSessionProvider
+      activeRoute={activeRoute}
+      preferencesReady={preferencesReady}
+      defaultTemporaryChat={preferences.defaultTemporaryChat}
+      privacy={providersStatus?.privacy ?? null}
+      onAfterSend={refreshTelemetry}
+    >
+      <AppShellContent
         activeRoute={activeRoute}
-        onNavigate={handleNavigate}
-        onOpenSettings={handleOpenSettings}
-        version={coreVersion}
-        pendingApprovals={pendingApprovals}
-      />
-      </div>
-
-      {/* Layer 2 & 3: Top Bar + Main Content Router */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {activeRoute !== "chat" && activeRoute !== "agents" && <TopBar
-          route={activeRoute}
-          settingsSection={settingsSection}
-          temporaryChat={temporaryChat}
-          localOnlyActive={localOnlyActive}
-          onToggleTemporaryChat={setTemporaryChat}
-        />}
-
-        <MainRouter
-          route={activeRoute}
-          settingsSection={settingsSection}
-          temporaryChat={temporaryChat}
-          onToggleTemporaryChat={setTemporaryChat}
-          sidebarOpen={sidebarOpen}
-          onToggleSidebar={() => setSidebarOpen((open) => !open)}
-          preferences={preferences}
-          newChatNonce={newChatNonce}
-          onPreferencesUpdated={(next) => {
-            setPreferences(next);
-            applyPreferencesToDocument(next);
-          }}
-          coreVersion={coreVersion}
-          agents={agents}
-          selectedAgent={selectedAgent}
-          memories={memories}
-          projects={projects}
-          budget={budget}
-          providersStatus={providersStatus}
-          pendingApprovals={pendingApprovals}
-          quickAskDraft={quickAskDraft}
-          onClearQuickAskDraft={() => setQuickAskDraft(null)}
-          onOpenQuickAsk={(prompt) => {
-            if (prompt) setQuickAskDraft(prompt);
-            handleNavigate("chat");
-          }}
-          onNavigate={handleNavigate}
-          onSelectSettingsSection={setSettingsSection}
-          onSelectAgent={setSelectedAgent}
-          onChatWithAgent={handleChatWithAgent}
-          onRefreshAgents={refreshAgents}
-          onRefreshMemories={refreshMemories}
-          onRefreshProjects={refreshProjects}
-          onRefreshTelemetry={refreshTelemetry}
-          onRefreshApprovals={refreshApprovals}
-        />
-      </div>
-
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
+        setActiveRoute={setActiveRoute}
+        settingsSection={settingsSection}
+        setSettingsSection={setSettingsSection}
+        preferences={preferences}
+        setPreferences={setPreferences}
+        coreVersion={coreVersion}
         agents={agents}
+        memories={memories}
+        projects={projects}
+        budget={budget}
+        providersStatus={providersStatus}
         pendingApprovals={pendingApprovals}
-        onNavigate={handleNavigate}
-        onOpenSettings={handleOpenSettings}
-        onQuickAsk={(prompt, agentName) => {
-          if (agentName) setSelectedAgent(agentName);
-          if (prompt) setQuickAskDraft(prompt);
-          handleNavigate("chat");
-        }}
-        onEmergencyStop={() => {
-          if (inTauri) void emergencyStopAll();
-        }}
+        refreshAgents={refreshAgents}
+        refreshMemories={refreshMemories}
+        refreshProjects={refreshProjects}
+        refreshTelemetry={refreshTelemetry}
+        refreshApprovals={refreshApprovals}
       />
-    </div>
+    </ChatSessionProvider>
   );
 }
 

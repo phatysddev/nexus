@@ -229,3 +229,53 @@ pub struct ImageVariantResponse {
     pub cost_usd: f64,
     pub fell_back: bool,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatThreadSummary {
+    pub id: String,
+    pub title: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub last_activity_at: i64,
+    pub message_count: u32,
+    pub last_agent_id: Option<String>,
+    pub last_model_id: Option<String>,
+    pub is_archived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedChatMessage {
+    pub id: String,
+    pub thread_id: String,
+    pub role: String,
+    pub content: String,
+    pub metadata: serde_json::Value,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatThreadDetail {
+    pub thread: ChatThreadSummary,
+    pub messages: Vec<PersistedChatMessage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActiveSessionStatus {
+    Resumed,
+    ExpiredReset,
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveSessionResolution {
+    pub status: ActiveSessionStatus,
+    pub thread: Option<ChatThreadSummary>,
+    pub messages: Vec<PersistedChatMessage>,
+    pub expired_previous_thread: Option<ChatThreadSummary>,
+    pub session_idle_reset_hours: u32,
+}

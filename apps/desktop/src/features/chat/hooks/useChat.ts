@@ -1,53 +1,63 @@
 import { useEffect, useRef, useState } from "react";
 import { useToast } from "../../../app/ToastProvider";
-import {
-  isTauriRuntime,
-  listOllamaModels,
-} from "../api";
-import {
-  type AttachedImage,
-  type ChatViewProps,
-  newId,
-  type UiMessage,
-} from "../chat";
+import { isTauriRuntime, listOllamaModels } from "../api";
+import { type ChatViewProps, newId } from "../chat";
+import { useChatSession } from "../context/ChatSessionContext";
 import { useArtifacts } from "./useArtifacts";
-import { useChatRequests } from "./useChatRequests";
 
 export function useChat({
   agents,
-  selectedAgent,
-  onSelectAgent,
   models,
   routing,
   privacy,
-  temporaryChat,
-  onToggleTemporaryChat,
   enterToSend = true,
   expandSummaryByDefault = false,
   showSourceReferences = true,
   onOpenKnowledge,
-  newChatNonce = 0,
-  initialDraft,
-  onConsumeInitialDraft,
-  onAfterSend,
   onOpenApprovals,
   onOpenTasks,
   projects = [],
 }: ChatViewProps) {
-  const [conversationId, setConversationId] = useState<string>(() => newId());
-  const [messages, setMessages] = useState<UiMessage[]>([]);
-  const [threads, setThreads] = useState<{ id: string; messages: UiMessage[] }[]>([]);
-  const [draft, setDraft] = useState("");
-  const [selectedModel, setSelectedModel] = useState<string>("");
+  const session = useChatSession();
+  const {
+    activeThreadId: conversationId,
+    activeThreadTitle,
+    sessionIdleResetHours,
+    messages,
+    draftInput: draft,
+    setDraftInput: setDraft,
+    pendingAttachments: attachedImages,
+    setPendingAttachments: setAttachedImages,
+    attachmentGeneration,
+    isStreaming: sending,
+    activity,
+    clearActivity,
+    error,
+    setError,
+    selectedAgent,
+    setSelectedAgent: onSelectAgent,
+    selectedModel,
+    setSelectedModel,
+    autoRoute,
+    setAutoRoute,
+    temporaryMode: temporaryChat,
+    toggleTemporaryMode: handleToggleTemporary,
+    expiredPreviousThread,
+    threads,
+    threadsLoading,
+    refreshThreads,
+    startNewConversation: handleNewChat,
+    selectThread: handleSwitchThread,
+    deleteThread: handleDeleteThread,
+    submitPrompt,
+    handleGenerateMoreVariants,
+  } = session;
+
   const [ollamaModelIds, setOllamaModelIds] = useState<string[]>([]);
-  const [attachedImages, setAttachedImages] = useState<AttachedImage[]>([]);
-  const [autoRoute, setAutoRoute] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const toast = useToast();
   const { copiedId, handleCopyPath, handleReveal, handleExportArtifact } =
     useArtifacts(setError);
   const messageScrollRef = useRef<HTMLDivElement | null>(null);
-  const attachmentGeneration = useRef(0);
 
   const inTauri = isTauriRuntime();
   const localOnlyActive = Boolean(
@@ -56,8 +66,6 @@ export function useChat({
   const activeAgent = agents.find((a) => a.name === selectedAgent) ?? null;
   const enabledAgents = agents.filter((a) => a.enabled);
 
-  // Match the header pill to the exact resolved image model used by router.rs
-  // (preferring the latest executed imageModel for the active agent if a fallback occurred).
   const latestActiveRunImageModel = activeAgent
     ? [...messages]
         .reverse()
@@ -71,29 +79,13 @@ export function useChat({
   const headerImageModel =
     latestActiveRunImageModel ?? activeAgent?.imageModel ?? null;
 
-  const {
-    sending, activity, clearActivity, submitPrompt, handleGenerateMoreVariants,
-  } = useChatRequests({
-    conversationId, messages, setMessages, setDraft, attachedImages, setAttachedImages,
-    selectedAgent: activeAgent?.name, selectedModel, autoRoute, temporaryChat,
-    localOnlyActive, setError, onAfterSend,
-  });
-
   useEffect(() => {
     const messageScroll = messageScrollRef.current;
-    // A descendant scrollIntoView can also scroll the enclosing desktop shell.
     messageScroll?.scrollTo({
       top: messageScroll.scrollHeight,
       behavior: document.documentElement.dataset.reduceMotion === "true" ? "auto" : "smooth",
     });
   }, [messages.length, activity]);
-
-  useEffect(() => {
-    if (initialDraft) {
-      setDraft(initialDraft);
-      onConsumeInitialDraft?.();
-    }
-  }, [initialDraft, onConsumeInitialDraft]);
 
   useEffect(() => {
     if (!inTauri) return;
@@ -106,7 +98,7 @@ export function useChat({
     if (localOnlyActive && selectedModel && !selectedModel.startsWith("ollama/")) {
       setSelectedModel("");
     }
-  }, [localOnlyActive, selectedModel]);
+  }, [localOnlyActive, selectedModel, setSelectedModel]);
 
   const localChoices = Array.from(
     new Set(
@@ -160,14 +152,27 @@ export function useChat({
     setAttachedImages((prev) => prev.filter((a) => a.id !== id));
   }
 
-  function handleUseImageAsReference(image: { imageDataUrl: string; filePath?: string | null; filename?: string | null }) {
+  function handleUseImageAsReference(image: {
+    imageDataUrl: string;
+    filePath?: string | null;
+    filename?: string | null;
+  }) {
     const key = image.filePath || image.imageDataUrl;
-    const filename = image.filename ?? image.filePath?.split(/[/\\]/).pop() ?? "reference.png";
-    setAttachedImages((prev) => (
+    const filename =
+      image.filename ?? image.filePath?.split(/[/\\]/).pop() ?? "reference.png";
+    setAttachedImages((prev) =>
       prev.some((item) => (item.filePath || item.dataUrl) === key)
         ? prev
-        : [...prev, { id: newId(), filename, dataUrl: image.imageDataUrl, filePath: image.filePath || undefined }]
-    ));
+        : [
+            ...prev,
+            {
+              id: newId(),
+              filename,
+              dataUrl: image.imageDataUrl,
+              filePath: image.filePath || undefined,
+            },
+          ],
+    );
     toast.success("Attached as reference image");
   }
 
@@ -183,55 +188,6 @@ export function useChat({
     }
   }
 
-  function handleNewChat() {
-    if (sending) return;
-    attachmentGeneration.current += 1;
-    saveCurrentThread();
-    setMessages([]);
-    setConversationId(newId());
-    clearActivity();
-    setError(null);
-    setDraft("");
-    setAttachedImages([]);
-  }
-
-  function saveCurrentThread() {
-    if (temporaryChat || messages.length === 0) return;
-    setThreads((previous) => [
-      { id: conversationId, messages },
-      ...previous.filter((thread) => thread.id !== conversationId),
-    ]);
-  }
-
-  function handleSwitchThread(id: string) {
-    if (sending || id === conversationId) return;
-    const thread = threads.find((item) => item.id === id);
-    if (!thread) return;
-    attachmentGeneration.current += 1;
-    saveCurrentThread();
-    setConversationId(thread.id);
-    clearActivity();
-    setMessages(thread.messages);
-    setDraft("");
-    setAttachedImages([]);
-    setError(null);
-    if (temporaryChat) onToggleTemporaryChat(false);
-  }
-
-  function handleToggleTemporary(next: boolean) {
-    if (sending || next === temporaryChat) return;
-    handleNewChat();
-    onToggleTemporaryChat(next);
-  }
-
-  const lastNonceRef = useRef(newChatNonce);
-  useEffect(() => {
-    if (newChatNonce !== lastNonceRef.current) {
-      lastNonceRef.current = newChatNonce;
-      handleNewChat();
-    }
-  }, [newChatNonce]);
-
   return {
     selectedAgent, onSelectAgent, models, routing, localOnlyActive, temporaryChat,
     expandSummaryByDefault, showSourceReferences, onOpenKnowledge, enterToSend,
@@ -239,12 +195,12 @@ export function useChat({
     attachedImages, handleAttachFiles, handleRemoveAttachment,
     handleUseImageAsReference, handleGenerateMoreVariants, handleExportArtifact,
     selectedModel, setSelectedModel, sending, setError,
-    error, copiedId,
-    messageScrollRef, activeAgent, enabledAgents, headerImageModel,
-    modelChoices, submitPrompt, handleKeyDown,
-    autoRoute, setAutoRoute, activity, clearActivity, projects,
-    agents,
-    threads, conversationId, handleSwitchThread, handleToggleTemporary,
+    error, copiedId, messageScrollRef, activeAgent, enabledAgents, headerImageModel,
+    modelChoices, submitPrompt, handleKeyDown, autoRoute, setAutoRoute,
+    activity, clearActivity, projects, agents,
+    threads, threadsLoading, refreshThreads, conversationId, activeThreadTitle,
+    sessionIdleResetHours, expiredPreviousThread,
+    handleSwitchThread, handleDeleteThread, handleToggleTemporary,
     handleNewChat, handleReveal, handleCopyPath,
   };
 }

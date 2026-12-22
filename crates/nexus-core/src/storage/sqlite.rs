@@ -418,6 +418,11 @@ impl Database {
             tx.execute_batch(super::agent_index::SCHEMA)?;
             tx.pragma_update(None, "user_version", 12)?;
         }
+        if version < 13 {
+            tx.execute_batch(super::chat_repo::CHAT_SESSIONS_SCHEMA)?;
+            super::chat_repo::ensure_chat_thread_columns(&tx)?;
+            tx.pragma_update(None, "user_version", 13)?;
+        }
         tx.commit()?;
         Ok(Self {
             conn,

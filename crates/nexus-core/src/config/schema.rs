@@ -23,6 +23,7 @@ pub const DEFAULT_RETIRED_OPENAI_IMAGE_MODEL: &str = "openai/gpt-image-1";
 pub const DEFAULT_ERROR_BODY_LIMIT: usize = 500;
 pub const DEFAULT_MAX_LOG_BYTES_PER_RUN: usize = 2 * 1024 * 1024;
 pub const DEFAULT_GRACEFUL_SHUTDOWN_SECS: u64 = 5;
+pub const DEFAULT_CHAT_SESSION_IDLE_RESET_HOURS: u32 = 24;
 
 /// Alias for [`NexusConfig`] with defaults resolved for runtime consumers.
 pub type ResolvedConfig = NexusConfig;
@@ -63,10 +64,27 @@ pub struct OrchestratorConfig {
     pub adapters: BTreeMap<String, ExternalAdapterConfig>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+fn default_session_idle_reset_hours() -> u32 {
+    DEFAULT_CHAT_SESSION_IDLE_RESET_HOURS
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct ChatConfig {
     pub auto_routing: AutoRoutingConfig,
+    /// Hours of inactivity after which a fresh chat session starts (`0` disables auto-reset; non-zero clamped `1..=720`).
+    #[serde(default = "default_session_idle_reset_hours")]
+    #[schemars(range(min = 0, max = 720))]
+    pub session_idle_reset_hours: u32,
+}
+
+impl Default for ChatConfig {
+    fn default() -> Self {
+        Self {
+            auto_routing: AutoRoutingConfig::default(),
+            session_idle_reset_hours: DEFAULT_CHAT_SESSION_IDLE_RESET_HOURS,
+        }
+    }
 }
 
 fn default_min_retrieval_score() -> f32 {
@@ -300,6 +318,9 @@ impl NexusConfig {
         auto.high_confidence_threshold = auto.high_confidence_threshold.clamp(0.1, 1.0);
         auto.min_margin = auto.min_margin.clamp(0.0, 1.0);
         auto.low_confidence_threshold = auto.low_confidence_threshold.clamp(0.0, 1.0);
+        if self.chat.session_idle_reset_hours > 0 {
+            self.chat.session_idle_reset_hours = self.chat.session_idle_reset_hours.clamp(1, 720);
+        }
     }
 
     /// Resolves the trimmed base URL for `provider`, falling back to built-in defaults.

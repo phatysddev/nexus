@@ -92,6 +92,8 @@ pub struct GenerateVariantsOutput {
     pub variants: Vec<VariantArtifactOutput>,
     pub pending_approvals: Vec<ApprovalRecord>,
     pub status_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -409,13 +411,17 @@ impl NexusRuntime {
         &self,
         input: GenerateVariantsInput,
     ) -> Result<GenerateVariantsOutput, crate::NexusError> {
-        self.generate_asset_variants_with_fence(input, self.stop_controller.fence()).await
+        self.generate_asset_variants_with_fence(input, self.stop_controller.fence(), true)
+            .await
     }
 
     pub(super) async fn generate_asset_variants_with_fence(
-        &self, input: GenerateVariantsInput, fence: crate::governance::limits::StopFence,
+        &self,
+        input: GenerateVariantsInput,
+        fence: crate::governance::limits::StopFence,
+        persist_chat: bool,
     ) -> Result<GenerateVariantsOutput, crate::NexusError> {
-        self.generate_variants(input, None, fence).await
+        self.generate_variants(input, None, fence, persist_chat).await
     }
 
     async fn generate_variants(
@@ -423,6 +429,7 @@ impl NexusRuntime {
         input: GenerateVariantsInput,
         authorization: Option<ImageTransferCapability>,
         stop_fence: crate::governance::limits::StopFence,
+        persist_chat: bool,
     ) -> Result<GenerateVariantsOutput, crate::NexusError> {
         self.stop_controller.check_generation(stop_fence.generation)?;
         let prompt_trimmed = input.prompt.trim().to_string();
@@ -552,20 +559,31 @@ impl NexusRuntime {
                         &input,
                         stop_fence.generation,
                     )?;
-                    return Ok(GenerateVariantsOutput {
+                    let status_message = Some(
+                        "Paused at Cloud Image Transfer Privacy Gate for user approval.".into(),
+                    );
+                    let mut out = GenerateVariantsOutput {
                         run_id,
                         agent: agent_name,
                         model: destination,
-                        prompt_used: prompt_trimmed,
+                        prompt_used: prompt_trimmed.clone(),
                         cost_usd: 0.0,
                         fell_back: false,
                         exif_stripped: any_exif_stripped,
                         variants: Vec::new(),
                         pending_approvals: vec![rec],
-                        status_message: Some(
-                            "Paused at Cloud Image Transfer Privacy Gate for user approval.".into(),
-                        ),
-                    });
+                        status_message,
+                        thread_id: None,
+                    };
+                    if persist_chat && !input.temporary.unwrap_or(false) {
+                        out.thread_id = self.persist_variants_turn(
+                            input.conversation_id.as_deref(),
+                            &prompt_trimmed,
+                            input.parent_artifact_id.is_none(),
+                            &out,
+                        );
+                    }
+                    return Ok(out);
                 }
             }
         }
@@ -763,7 +781,7 @@ impl NexusRuntime {
         }
         self.events.emit(RuntimeEvent::ActivityUpdated);
 
-        Ok(GenerateVariantsOutput {
+        let mut out = GenerateVariantsOutput {
             run_id,
             agent: agent_name,
             model: variant_res.model,
@@ -774,7 +792,93 @@ impl NexusRuntime {
             variants,
             pending_approvals: Vec::new(),
             status_message: None,
-        })
+            thread_id: None,
+        };
+        if persist_chat && !input.temporary.unwrap_or(false) {
+            out.thread_id = self.persist_variants_turn(
+                input.conversation_id.as_deref(),
+                &prompt_trimmed,
+                input.parent_artifact_id.is_none(),
+                &out,
+            );
+        }
+        Ok(out)
+    }
+
+    fn persist_variants_turn(
+        &self,
+        conversation_id: Option<&str>,
+        prompt: &str,
+        include_user_message: bool,
+        out: &GenerateVariantsOutput,
+    ) -> Option<String> {
+        let tid = conversation_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?
+            .to_string();
+        let now = now_unix();
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        if include_user_message && !prompt.trim().is_empty() {
+            let user_meta = json!({ "agent": out.agent });
+            if let Err(err) = db.append_chat_message(&crate::storage::chat_repo::NewChatMessage {
+                thread_id: &tid,
+                role: "user",
+                content: prompt,
+                metadata: &user_meta,
+                agent_id: Some(&out.agent),
+                model_id: None,
+                title_hint: Some(prompt),
+                now,
+            }) {
+                tracing::warn!(error = %redact(&err.to_string()), "failed to persist variant user message");
+                return None;
+            }
+        }
+        let assistant_text = if out.pending_approvals.is_empty() {
+            format!("Generated {} asset variant(s).", out.variants.len())
+        } else {
+            "Private reference image transfer paused at the Approval Gate.".to_string()
+        };
+        let variants_meta: Vec<Value> = out
+            .variants
+            .iter()
+            .map(|v| {
+                json!({
+                    "artifactId": v.artifact_id,
+                    "variantIndex": v.variant_index,
+                    "filePath": v.file_path,
+                    "revisedPrompt": v.revised_prompt,
+                    "costUsd": v.cost_usd,
+                })
+            })
+            .collect();
+        let assistant_meta = json!({
+            "sourcePrompt": prompt,
+            "agent": out.agent,
+            "runId": out.run_id,
+            "imageModel": out.model,
+            "enhancedPrompt": out.prompt_used,
+            "exifStripped": out.exif_stripped,
+            "variants": variants_meta,
+            "costUsd": out.cost_usd,
+            "fellBack": out.fell_back,
+            "statusMessage": out.status_message,
+            "pendingApprovals": out.pending_approvals,
+        });
+        if let Err(err) = db.append_chat_message(&crate::storage::chat_repo::NewChatMessage {
+            thread_id: &tid,
+            role: "assistant",
+            content: &assistant_text,
+            metadata: &assistant_meta,
+            agent_id: Some(&out.agent),
+            model_id: Some(&out.model),
+            title_hint: Some(prompt),
+            now,
+        }) {
+            tracing::warn!(error = %redact(&err.to_string()), "failed to persist variant assistant message");
+            return None;
+        }
+        Some(tid)
     }
 
     fn prepare_reference_inputs(
@@ -1052,7 +1156,7 @@ impl NexusRuntime {
                         stop_generation: stop_fence.token.clone(),
                         expected_generation: claim.stop_generation,
                     };
-                    self.generate_variants(args.input, Some(capability), stop_fence)
+                    self.generate_variants(args.input, Some(capability), stop_fence, false)
                         .await
                         .map(Some)
                 }

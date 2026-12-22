@@ -18,9 +18,13 @@ interface ChatRequests {
   localOnlyActive: boolean;
   setError: (message: string | null) => void;
   onAfterSend: () => Promise<void>;
+  onTurnStarted?: () => void;
+  onTurnCompleted?: (threadId?: string | null) => void;
 }
 
-type TurnResponse = Omit<UiMessage, "id" | "role" | "sourcePrompt" | "createdAt">;
+type TurnResponse = Omit<UiMessage, "id" | "role" | "sourcePrompt" | "createdAt"> & {
+  persistedThreadId?: string | null;
+};
 
 function variantResponse(
   result: GenerateVariantsOutput,
@@ -40,6 +44,7 @@ function variantResponse(
     fellBack: result.fellBack,
     statusMessage: result.statusMessage,
     pendingApprovals: result.pendingApprovals,
+    persistedThreadId: result.threadId,
   };
 }
 
@@ -78,27 +83,36 @@ function chatResponse(result: ChatOutput): TurnResponse {
     goalResult: goalResult ?? undefined,
     ttftMs: result.ttftMs,
     totalMs: result.totalMs,
+    persistedThreadId: result.threadId,
   };
 }
 
 export function useChatRequests({
   conversationId, messages, setMessages, setDraft, attachedImages, setAttachedImages,
   selectedAgent, selectedModel, autoRoute, temporaryChat, localOnlyActive, setError, onAfterSend,
+  onTurnStarted, onTurnCompleted,
 }: ChatRequests) {
   const [sending, setSending] = useState(false);
   const requestInFlight = useRef(false);
+  const activeStreamConvRef = useRef<string>(conversationId);
   const [activity, setActivity] = useState<ChatRunActivity | null>(null);
+
+  useEffect(() => {
+    if (!requestInFlight.current) {
+      activeStreamConvRef.current = conversationId;
+    }
+  }, [conversationId]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const stopRouted = subscribe("chat:agent_routed", (event) => {
-      if (event.conversationId !== conversationId) return;
+      if (event.conversationId !== activeStreamConvRef.current) return;
       setActivity((current) => current && !current.failure && current.kind !== "variants"
         ? { ...current, routingDecision: event.routingDecision }
         : current);
     });
     const stopDelta = subscribe("chat:delta", (event) => {
-      if (event.conversationId !== conversationId || !event.delta) return;
+      if (event.conversationId !== activeStreamConvRef.current || !event.delta) return;
       setActivity((current) => current && !current.failure && current.kind !== "variants"
         ? { ...current, streamingContent: (current.streamingContent ?? "") + event.delta }
         : current);
@@ -107,7 +121,7 @@ export function useChatRequests({
       stopRouted();
       stopDelta();
     };
-  }, [conversationId]);
+  }, []);
 
   async function runTurn(
     prompt: string,
@@ -116,17 +130,20 @@ export function useChatRequests({
     request: () => Promise<TurnResponse>,
   ) {
     const run = { id: newId(), startedAt: performance.now(), kind, requestedAgent };
+    activeStreamConvRef.current = conversationId;
     requestInFlight.current = true;
     setSending(true);
     setActivity(run);
     setError(null);
+    onTurnStarted?.();
     try {
-      const response = await request();
+      const { persistedThreadId, ...response } = await request();
       setMessages((previous) => [...previous, {
         ...response, id: run.id, role: "assistant",
         sourcePrompt: prompt, createdAt: Date.now(),
       }]);
       setActivity(null);
+      onTurnCompleted?.(persistedThreadId);
       try {
         await onAfterSend();
       } catch (error) {

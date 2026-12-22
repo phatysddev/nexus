@@ -1153,8 +1153,25 @@ pub fn update_auto_routing_in_file(
     path: &Path,
     settings: &AutoRoutingConfig,
 ) -> Result<NexusConfig> {
+    let existing_idle_hours = safe_fs::text(path, path)
+        .ok()
+        .and_then(|text| {
+            jsonc_parser::parse_to_serde_value::<serde_json::Value>(
+                &text,
+                &jsonc_parser::ParseOptions::default(),
+            )
+            .ok()
+        })
+        .and_then(|v| {
+            v.get("chat")
+                .and_then(|c| c.get("sessionIdleResetHours"))
+                .and_then(|h| h.as_u64())
+                .and_then(|h| u32::try_from(h).ok())
+        })
+        .unwrap_or(DEFAULT_CHAT_SESSION_IDLE_RESET_HOURS);
     let chat = serde_json::to_value(ChatConfig {
         auto_routing: settings.clone(),
+        session_idle_reset_hours: existing_idle_hours,
     })
     .map_err(|e| ConfigError::Serialize {
         what: CONFIG_FILE,

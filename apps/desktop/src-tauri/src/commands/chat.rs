@@ -1,6 +1,39 @@
 use super::*;
+use nexus_core::domain::chat::{ActiveSessionResolution, ChatThreadDetail, ChatThreadSummary};
 use nexus_core::services::{GenerateVariantsInput, GenerateVariantsOutput};
 use nexus_core::storage::artifact_repo::ArtifactRecord;
+
+#[tauri::command]
+pub fn resolve_active_chat_session(
+    state: State<'_, AppState>,
+) -> Result<ActiveSessionResolution, String> {
+    state.0.resolve_active_chat_session().map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn list_chat_threads(
+    state: State<'_, AppState>,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<ChatThreadSummary>, String> {
+    state.0.list_chat_threads(query, limit).map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn get_chat_thread(
+    state: State<'_, AppState>,
+    thread_id: String,
+) -> Result<Option<ChatThreadDetail>, String> {
+    state.0.get_chat_thread(thread_id).map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn delete_chat_thread(
+    state: State<'_, AppState>,
+    thread_id: String,
+) -> Result<bool, String> {
+    state.0.delete_chat_thread(thread_id).map_err(ipc_error)
+}
 
 #[tauri::command]
 pub async fn chat(state: State<'_, AppState>, input: ChatInput) -> Result<ChatOutput, String> {

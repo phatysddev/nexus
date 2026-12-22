@@ -46,7 +46,8 @@
           "minRetrievalScore": 0.15000000596046448,
           "timeoutMs": 5000,
           "topK": 8
-        }
+        },
+        "sessionIdleResetHours": 24
       }
     },
     "externalAdapters": {
@@ -472,6 +473,14 @@
             "timeoutMs": 5000,
             "topK": 8
           }
+        },
+        "sessionIdleResetHours": {
+          "description": "Hours of inactivity after which a fresh chat session starts (`0` disables auto-reset; non-zero clamped `1..=720`).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 24,
+          "maximum": 720,
+          "minimum": 0
         }
       },
       "additionalProperties": false

@@ -1,0 +1,308 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
+import type { RouteId } from "../../../app/routes";
+import type { ChatThreadSummary, PrivacyConfig } from "../../../types";
+import {
+  deleteChatThread,
+  getChatThread,
+  isTauriRuntime,
+  listChatThreads,
+  resolveActiveChatSession,
+} from "../api";
+import { newId, type AttachedImage, type ChatRunActivity, type UiMessage } from "../chat";
+import { persistedMessageToUiMessage } from "../chatPersistence";
+import { useChatIdleRollover } from "../hooks/useChatIdleRollover";
+import { useChatRequests } from "../hooks/useChatRequests";
+
+const DEFAULT_IDLE_RESET_HOURS = 24;
+
+export interface ChatSessionContextValue {
+  activeThreadId: string;
+  activeThreadTitle: string | null;
+  sessionIdleResetHours: number;
+  messages: UiMessage[];
+  draftInput: string;
+  setDraftInput: Dispatch<SetStateAction<string>>;
+  pendingAttachments: AttachedImage[];
+  setPendingAttachments: Dispatch<SetStateAction<AttachedImage[]>>;
+  attachmentGeneration: React.MutableRefObject<number>;
+  isStreaming: boolean;
+  activity: ChatRunActivity | null;
+  clearActivity: () => void;
+  error: string | null;
+  setError: Dispatch<SetStateAction<string | null>>;
+  selectedAgent: string | null;
+  setSelectedAgent: Dispatch<SetStateAction<string | null>>;
+  selectedModel: string;
+  setSelectedModel: Dispatch<SetStateAction<string>>;
+  autoRoute: boolean;
+  setAutoRoute: Dispatch<SetStateAction<boolean>>;
+  temporaryMode: boolean;
+  toggleTemporaryMode: (next: boolean) => void;
+  expiredPreviousThread: ChatThreadSummary | null;
+  threads: ChatThreadSummary[];
+  threadsLoading: boolean;
+  refreshThreads: (query?: string) => Promise<ChatThreadSummary[]>;
+  startNewConversation: () => void;
+  selectThread: (threadId: string) => Promise<void>;
+  deleteThread: (threadId: string) => Promise<void>;
+  submitPrompt: (
+    rawPrompt: string,
+    options?: { general?: boolean; agent?: string; projectId?: string },
+  ) => Promise<void>;
+  handleGenerateMoreVariants: (
+    sourcePrompt: string,
+    parentArtifactId: string,
+    refPath?: string,
+  ) => Promise<void>;
+}
+
+const ChatSessionContext = createContext<ChatSessionContextValue | null>(null);
+
+export function ChatSessionProvider({
+  activeRoute,
+  preferencesReady,
+  defaultTemporaryChat,
+  privacy,
+  onAfterSend,
+  children,
+}: {
+  activeRoute: RouteId;
+  preferencesReady: boolean;
+  defaultTemporaryChat: boolean;
+  privacy: PrivacyConfig | null;
+  onAfterSend: () => Promise<void>;
+  children: ReactNode;
+}) {
+  const inTauri = isTauriRuntime();
+  const localOnlyActive = Boolean(
+    privacy?.localOnlyRequests || privacy?.cloudModelUsage === false,
+  );
+  const [activeThreadId, setActiveThreadId] = useState<string>(() => newId());
+  const [activeThreadTitle, setActiveThreadTitle] = useState<string | null>(null);
+  const [idleReferenceMs, setIdleReferenceMs] = useState<number | null>(null);
+  const [sessionIdleResetHours, setSessionIdleResetHours] = useState(DEFAULT_IDLE_RESET_HOURS);
+  const [messages, setMessages] = useState<UiMessage[]>([]);
+  const [draftInput, setDraftInput] = useState("");
+  const [pendingAttachments, setPendingAttachments] = useState<AttachedImage[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
+  const [selectedModel, setSelectedModel] = useState("");
+  const [autoRoute, setAutoRoute] = useState(true);
+  const [temporaryMode, setTemporaryMode] = useState(false);
+  const [expiredPreviousThread, setExpiredPreviousThread] = useState<ChatThreadSummary | null>(null);
+  const [threads, setThreads] = useState<ChatThreadSummary[]>([]);
+  const [threadsLoading, setThreadsLoading] = useState(false);
+  const attachmentGeneration = useRef(0);
+  const hydratedRef = useRef(false);
+
+  const refreshThreads = useCallback(
+    async (query?: string): Promise<ChatThreadSummary[]> => {
+      if (!inTauri) return [];
+      setThreadsLoading(true);
+      try {
+        const list = await listChatThreads({ query: query ?? null, limit: 100 });
+        if (!query?.trim()) setThreads(list);
+        return list;
+      } catch {
+        return [];
+      } finally {
+        setThreadsLoading(false);
+      }
+    },
+    [inTauri],
+  );
+
+  const resetCanvas = useCallback((keepExpired: ChatThreadSummary | null = null) => {
+    attachmentGeneration.current += 1;
+    setActiveThreadId(newId());
+    setActiveThreadTitle(null);
+    setIdleReferenceMs(null);
+    setMessages([]);
+    setDraftInput("");
+    setPendingAttachments([]);
+    setError(null);
+    setExpiredPreviousThread(keepExpired);
+  }, []);
+
+  const handleTurnStarted = useCallback(() => {
+    if (!temporaryMode) {
+      setExpiredPreviousThread(null);
+      setIdleReferenceMs(Date.now());
+    }
+  }, [temporaryMode]);
+
+  const handleTurnCompleted = useCallback(
+    (persistedThreadId?: string | null) => {
+      if (temporaryMode) return;
+      if (persistedThreadId) setActiveThreadId(persistedThreadId);
+      setIdleReferenceMs(Date.now());
+      void refreshThreads();
+    },
+    [refreshThreads, temporaryMode],
+  );
+
+  const { sending: isStreaming, activity, clearActivity, submitPrompt, handleGenerateMoreVariants } =
+    useChatRequests({
+      conversationId: activeThreadId,
+      messages,
+      setMessages,
+      setDraft: setDraftInput,
+      attachedImages: pendingAttachments,
+      setAttachedImages: setPendingAttachments,
+      selectedAgent: selectedAgent ?? undefined,
+      selectedModel,
+      autoRoute,
+      temporaryChat: temporaryMode,
+      localOnlyActive,
+      setError,
+      onAfterSend,
+      onTurnStarted: handleTurnStarted,
+      onTurnCompleted: handleTurnCompleted,
+    });
+
+  useEffect(() => {
+    if (!inTauri || !preferencesReady || hydratedRef.current) return;
+    hydratedRef.current = true;
+    let cancelled = false;
+    void refreshThreads();
+    if (defaultTemporaryChat) {
+      setTemporaryMode(true);
+      return;
+    }
+    void resolveActiveChatSession()
+      .then((res) => {
+        if (cancelled) return;
+        setSessionIdleResetHours(res.sessionIdleResetHours);
+        if (res.status === "resumed" && res.thread) {
+          setActiveThreadId(res.thread.id);
+          setActiveThreadTitle(res.thread.title);
+          setIdleReferenceMs(res.thread.lastActivityAt * 1000);
+          setMessages(res.messages.map(persistedMessageToUiMessage));
+          setExpiredPreviousThread(null);
+        } else if (res.status === "expired_reset") {
+          resetCanvas(res.expiredPreviousThread);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [defaultTemporaryChat, inTauri, preferencesReady, refreshThreads, resetCanvas]);
+
+  useChatIdleRollover({
+    activeRoute,
+    enabled: inTauri && hydratedRef.current,
+    sessionIdleResetHours,
+    isStreaming,
+    temporaryMode,
+    hasDraft: draftInput.trim().length > 0 || pendingAttachments.length > 0,
+    hasMessages: messages.length > 0,
+    idleReferenceMs,
+    activeThreadId,
+    activeThreadTitle,
+    messageCount: messages.length,
+    selectedAgent,
+    selectedModel,
+    threads,
+    onRollover: (prevSummary) => {
+      clearActivity();
+      resetCanvas(prevSummary);
+      void refreshThreads();
+    },
+  });
+
+  const startNewConversation = useCallback(() => {
+    if (isStreaming) return;
+    clearActivity();
+    resetCanvas();
+    void refreshThreads();
+  }, [clearActivity, isStreaming, refreshThreads, resetCanvas]);
+
+  const toggleTemporaryMode = useCallback(
+    (next: boolean) => {
+      if (isStreaming || next === temporaryMode) return;
+      clearActivity();
+      resetCanvas();
+      setTemporaryMode(next);
+    },
+    [clearActivity, isStreaming, resetCanvas, temporaryMode],
+  );
+
+  const selectThread = useCallback(
+    async (threadId: string) => {
+      if (isStreaming || !inTauri) return;
+      try {
+        const detail = await getChatThread(threadId);
+        if (!detail) return;
+        attachmentGeneration.current += 1;
+        clearActivity();
+        setActiveThreadId(detail.thread.id);
+        setActiveThreadTitle(detail.thread.title);
+        setIdleReferenceMs(Date.now());
+        setMessages(detail.messages.map(persistedMessageToUiMessage));
+        setDraftInput("");
+        setPendingAttachments([]);
+        setError(null);
+        setExpiredPreviousThread(null);
+        if (temporaryMode) setTemporaryMode(false);
+      } catch (err) {
+        setError(String(err));
+      }
+    },
+    [clearActivity, inTauri, isStreaming, temporaryMode],
+  );
+
+  const deleteThread = useCallback(
+    async (threadId: string) => {
+      if (!inTauri) return;
+      try {
+        await deleteChatThread(threadId);
+        setThreads((prev) => prev.filter((t) => t.id !== threadId));
+        if (activeThreadId === threadId && !isStreaming) {
+          clearActivity();
+          resetCanvas();
+        }
+        if (expiredPreviousThread?.id === threadId) {
+          setExpiredPreviousThread(null);
+        }
+      } catch (err) {
+        setError(String(err));
+      }
+    },
+    [activeThreadId, clearActivity, expiredPreviousThread?.id, inTauri, isStreaming, resetCanvas],
+  );
+
+  return (
+    <ChatSessionContext.Provider
+      value={{
+        activeThreadId, activeThreadTitle, sessionIdleResetHours,
+        messages, draftInput, setDraftInput,
+        pendingAttachments, setPendingAttachments, attachmentGeneration,
+        isStreaming, activity, clearActivity, error, setError,
+        selectedAgent, setSelectedAgent, selectedModel, setSelectedModel,
+        autoRoute, setAutoRoute, temporaryMode, toggleTemporaryMode,
+        expiredPreviousThread, threads, threadsLoading,
+        refreshThreads, startNewConversation, selectThread, deleteThread,
+        submitPrompt, handleGenerateMoreVariants,
+      }}
+    >
+      {children}
+    </ChatSessionContext.Provider>
+  );
+}
+
+export function useChatSession(): ChatSessionContextValue {
+  const ctx = useContext(ChatSessionContext);
+  if (!ctx) throw new Error("useChatSession must be used inside ChatSessionProvider");
+  return ctx;
+}

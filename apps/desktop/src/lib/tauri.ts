@@ -34,11 +34,14 @@ import type {
   UpdateMemorySearchSettingsInput,
 } from "../types/brain";
 import type {
+  ActiveSessionResolution,
   AgentRunOutput,
   AutoRoutingSettings,
   ArtifactRecord,
   ChatInput,
   ChatOutput,
+  ChatThreadDetail,
+  ChatThreadSummary,
   GenerateVariantsInput,
   GenerateVariantsOutput,
   RunAgentInput,
@@ -187,6 +190,13 @@ interface Commands {
   update_privacy_routing_flags: Command<ProvidersStatus, { input: UpdatePrivacyRoutingInput }>;
   configure_provider: Command<ProvidersStatus, { input: ConfigureProviderInput }>;
   chat: Command<ChatOutput, { input: ChatInput }>;
+  resolve_active_chat_session: Command<ActiveSessionResolution>;
+  list_chat_threads: Command<
+    ChatThreadSummary[],
+    { query: string | null; limit: number | null }
+  >;
+  get_chat_thread: Command<ChatThreadDetail | null, { threadId: string }>;
+  delete_chat_thread: Command<boolean, { threadId: string }>;
   run_agent: Command<AgentRunOutput, { input: RunAgentInput }>;
   run_generative_agent: Command<AgentRunOutput, { input: RunGenerativeAgentInput }>;
   list_artifacts: Command<ArtifactRecord[], { agentId: string | null; limit: number | null }>;
@@ -503,6 +513,28 @@ export async function configureProvider(
 
 export async function sendChat(params: ChatInput): Promise<ChatOutput> {
   return invoke("chat", { input: params });
+}
+
+export async function resolveActiveChatSession(): Promise<ActiveSessionResolution> {
+  return invoke("resolve_active_chat_session");
+}
+
+export async function listChatThreads(params?: {
+  query?: string | null;
+  limit?: number | null;
+}): Promise<ChatThreadSummary[]> {
+  return invoke("list_chat_threads", {
+    query: params?.query ?? null,
+    limit: params?.limit ?? null,
+  });
+}
+
+export async function getChatThread(threadId: string): Promise<ChatThreadDetail | null> {
+  return invoke("get_chat_thread", { threadId });
+}
+
+export async function deleteChatThread(threadId: string): Promise<boolean> {
+  return invoke("delete_chat_thread", { threadId });
 }
 
 export async function runAgent(params: RunAgentInput): Promise<AgentRunOutput> {
