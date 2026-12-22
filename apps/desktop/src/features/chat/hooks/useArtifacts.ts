@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useToast } from "../../../app/ToastProvider";
-import { revealArtifact } from "../api";
+import { isTauriRuntime, pickSavePath, revealArtifact, saveArtifactAs } from "../api";
 
 export function useArtifacts(setError: (message: string) => void) {
   const toast = useToast();
@@ -33,5 +33,19 @@ export function useArtifacts(setError: (message: string) => void) {
     }
   }
 
-  return { copiedId, previewImage, setPreviewImage, handleCopyPath, handleReveal };
+  async function handleExportArtifact(filePath: string) {
+    if (!isTauriRuntime()) return;
+    const baseName = filePath.split(/[/\\]/).pop() ?? "artifact.png";
+    const defaultName = baseName.replace(/(\.[^.]+)$/, "-export$1");
+    try {
+      const selected = await pickSavePath(defaultName);
+      if (!selected) return;
+      const saved = await saveArtifactAs(filePath, selected.path, selected.token);
+      await handleReveal(saved);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  return { copiedId, previewImage, setPreviewImage, handleCopyPath, handleReveal, handleExportArtifact };
 }

@@ -1,4 +1,4 @@
-import { Check, Copy, ExternalLink, FolderOpen, RefreshCw } from "lucide-react";
+import { Check, Copy, ExternalLink, FolderOpen } from "lucide-react";
 import { Button } from "../../../components/ui";
 import { type UiMessage } from "../chat";
 import { type ChatModel } from "../hooks/useChat";
@@ -6,7 +6,7 @@ import { VariantGridCard } from "./VariantGridCard";
 
 export function ImageArtifactCard({ model, msg }: { model: ChatModel; msg: UiMessage }) {
   const {
-    sending, copiedId, setPreviewImage, submitPrompt,
+    copiedId, setPreviewImage,
     handleReveal, handleCopyPath,
   } = model;
   const isCopied = copiedId === msg.id;
@@ -17,7 +17,7 @@ export function ImageArtifactCard({ model, msg }: { model: ChatModel; msg: UiMes
     <>
       {msg.imageDataUrl && (
         <div className="mt-3.5 overflow-hidden rounded-xl border border-border-subtle bg-canvas">
-          <div className="flex items-center justify-center bg-[radial-gradient(#1F262E_1px,transparent_1px)] p-3 [background-size:14px_14px]">
+          <div className="flex items-center justify-center bg-[radial-gradient(var(--border-subtle)_1px,transparent_1px)] p-3 [background-size:14px_14px]">
             <img
               src={msg.imageDataUrl}
               alt={msg.enhancedPrompt ?? "Generated artifact"}
@@ -77,22 +77,7 @@ export function ImageArtifactCard({ model, msg }: { model: ChatModel; msg: UiMes
                   </>
                 )}
 
-                {msg.sourcePrompt && (
-                  <button
-                    type="button"
-                    disabled={sending}
-                    onClick={() =>
-                      void submitPrompt(msg.sourcePrompt!)
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-secondary transition-colors hover:border-border-strong hover:text-primary disabled:opacity-50"
-                  >
-                    <RefreshCw
-                      className="h-3 w-3"
-                      strokeWidth={1.75}
-                    />
-                    Regenerate
-                  </button>
-                )}
+
               </div>
 
               <Button

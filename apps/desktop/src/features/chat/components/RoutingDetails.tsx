@@ -1,6 +1,4 @@
-import { Sparkles } from "lucide-react";
 import type { RoutingDecision } from "../../../types/chat";
-import { formatAgentDisplayName } from "../chat";
 
 const INTENT_LABELS: Record<NonNullable<RoutingDecision["userIntent"]>, string> = {
   informational_advice: "Informational advice",
@@ -9,32 +7,6 @@ const INTENT_LABELS: Record<NonNullable<RoutingDecision["userIntent"]>, string> 
   code_workspace_task: "Code workspace task",
   general_conversation: "General conversation",
 };
-
-export function RoutingBanner({
-  decision, running, onGeneral,
-}: {
-  decision: RoutingDecision;
-  running?: boolean;
-  onGeneral?: () => void;
-}) {
-  if (!decision.selectedAgentName) return null;
-  const score = decision.winnerScore;
-  return (
-    <div className="flex flex-wrap items-center gap-2 text-[11px] text-secondary">
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-border-subtle bg-surface px-2.5 py-1">
-        <Sparkles className="h-3 w-3 text-mint" strokeWidth={1.75} />
-        {formatAgentDisplayName(decision.selectedAgentName)} selected
-        {score !== null && <span className="font-mono">({score.toFixed(2)})</span>}
-        {running && <span className="text-mint">· Running</span>}
-      </span>
-      {onGeneral && (
-        <button type="button" className="text-muted underline underline-offset-2 hover:text-primary" onClick={onGeneral}>
-          Run as general chat
-        </button>
-      )}
-    </div>
-  );
-}
 
 export function RoutingScores({ decision }: { decision: RoutingDecision }) {
   const scoreById = new Map(decision.scores.map((entry) => [entry.agent_id, entry]));

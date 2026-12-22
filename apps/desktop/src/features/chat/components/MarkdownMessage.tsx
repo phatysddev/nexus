@@ -1,3 +1,4 @@
+import { redactSecrets } from "../../../lib/redact";
 import { renderInlineMarkdown } from "./InlineMarkdown";
 import { SubscriptionSummaryTable } from "./SubscriptionSummaryTable";
 
@@ -16,6 +17,8 @@ export function isSeparatorRow(line: string): boolean {
   return /^\|?[\s:|-]+\|?$/.test(trimmed);
 }
 
+const codeFence = /^\s*(`{3,}|~{3,})\s*(\S*)\s*$/;
+
 export function MarkdownMessage({ content }: { content: string }) {
   const lines = content.split("\n");
   const blocks: React.ReactNode[] = [];
@@ -23,6 +26,41 @@ export function MarkdownMessage({ content }: { content: string }) {
 
   while (i < lines.length) {
     const line = lines[i];
+
+    const fence = line.match(codeFence);
+    if (fence) {
+      const marker = fence[1];
+      const isDiff = fence[2].toLowerCase() === "diff";
+      const code: string[] = [];
+      i++;
+      while (i < lines.length) {
+        const closing = lines[i].trim();
+        if (closing.length >= marker.length && [...closing].every((char) => char === marker[0])) {
+          i++;
+          break;
+        }
+        code.push(lines[i++]);
+      }
+      blocks.push(
+        <pre
+          key={`code-${i}`}
+          tabIndex={0}
+          aria-label={isDiff ? "Unified diff" : "Code block"}
+          className="max-h-96 overflow-auto rounded-lg border border-border-subtle bg-surface-recessed py-2 font-mono text-[11px] leading-5 text-secondary"
+        >
+          {isDiff ? code.map((diffLine, index) => (
+            <span
+              key={index}
+              className={`block w-max min-w-full px-3 ${diffLine.startsWith("+") ? "bg-mint-bg text-mint" :
+                diffLine.startsWith("-") ? "bg-danger-bg text-danger" : ""}`}
+            >
+              {redactSecrets(diffLine) || " "}
+            </span>
+          )) : <code className="block w-max px-3">{code.join("\n")}</code>}
+        </pre>,
+      );
+      continue;
+    }
 
     // Markdown pipe table
     if (
@@ -88,10 +126,11 @@ export function MarkdownMessage({ content }: { content: string }) {
     }
 
     // Paragraph lines
-    const paraLines: string[] = [];
+    const paraLines = [lines[i++]];
     while (
       i < lines.length &&
       lines[i].trim() !== "" &&
+      !codeFence.test(lines[i]) &&
       !lines[i].trim().startsWith("|") &&
       !/^#{1,3}\s+/.test(lines[i]) &&
       !/^\s*[-*]\s+/.test(lines[i])

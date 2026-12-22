@@ -29,6 +29,8 @@ export interface UiMessage {
   agent?: string;
   model?: string;
   tier?: string;
+  requestedTier?: string;
+  runId?: string;
   imageModel?: string | null;
   enhancedPrompt?: string | null;
   imageDataUrl?: string | null;
@@ -48,6 +50,15 @@ export interface UiMessage {
   goalResult?: GoalDispatchResult;
   routingDecision?: RoutingDecision;
   needsProject?: boolean;
+}
+
+export interface ChatRunActivity {
+  id: string;
+  startedAt: number;
+  requestedAgent?: string;
+  kind: "route" | "reply" | "variants";
+  routingDecision?: RoutingDecision;
+  failure?: string;
 }
 
 export function formatAgentDisplayName(slug: string): string {

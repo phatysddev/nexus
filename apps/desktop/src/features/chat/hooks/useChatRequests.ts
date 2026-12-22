@@ -1,0 +1,198 @@
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { redactSecrets } from "../../../lib/redact";
+import type { ChatOutput, GenerateVariantsOutput } from "../../../types";
+import { generateAssetVariants, isTauriRuntime, sendChat, subscribe } from "../api";
+import { newId, type AttachedImage, type ChatRunActivity, type UiMessage } from "../chat";
+
+interface ChatRequests {
+  conversationId: string;
+  messages: UiMessage[];
+  setMessages: Dispatch<SetStateAction<UiMessage[]>>;
+  setDraft: (value: string) => void;
+  attachedImages: AttachedImage[];
+  setAttachedImages: (images: AttachedImage[]) => void;
+  selectedAgent?: string;
+  selectedModel: string;
+  autoRoute: boolean;
+  temporaryChat: boolean;
+  localOnlyActive: boolean;
+  setError: (message: string | null) => void;
+  onAfterSend: () => Promise<void>;
+}
+
+type TurnResponse = Omit<UiMessage, "id" | "role" | "sourcePrompt" | "createdAt">;
+
+function variantResponse(result: GenerateVariantsOutput, content: string): TurnResponse {
+  return {
+    agent: result.agent,
+    content,
+    runId: result.runId,
+    imageModel: result.model,
+    enhancedPrompt: result.promptUsed,
+    variants: result.variants,
+    costUsd: result.costUsd,
+    fellBack: result.fellBack,
+    statusMessage: result.statusMessage,
+    pendingApprovals: result.pendingApprovals,
+  };
+}
+
+function chatResponse(result: ChatOutput): TurnResponse {
+  const { agentRun, variantsRun, goalResult, routingDecision } = result;
+  // Project selection, orchestration and variant outputs carry default chat counters.
+  const hasChatUsage = Boolean(result.model && !variantsRun && !goalResult && !result.needsProject);
+  return {
+    agent: routingDecision?.selectedAgentId ?? agentRun?.agent ?? variantsRun?.agent,
+    routingDecision: routingDecision ?? undefined,
+    needsProject: result.needsProject,
+    content: result.content,
+    model: variantsRun ? undefined : result.model || goalResult?.plan.modelUsed,
+    tier: result.tier || undefined,
+    requestedTier: result.requestedTier || undefined,
+    runId: variantsRun?.runId,
+    imageModel: agentRun?.imageModel ?? variantsRun?.model,
+    enhancedPrompt: agentRun?.enhancedPrompt ?? variantsRun?.promptUsed,
+    imageDataUrl: agentRun?.imageDataUrl,
+    artifactPath: agentRun?.artifactPath ?? goalResult?.artifactPath,
+    variants: variantsRun?.variants,
+    brainSources: result.brainSources,
+    brainCitations: result.brainCitations,
+    inputTokens: hasChatUsage ? result.inputTokens : undefined,
+    cachedTokens: hasChatUsage ? result.cachedTokens : undefined,
+    outputTokens: hasChatUsage ? result.outputTokens : undefined,
+    costUsd: variantsRun?.costUsd ?? (hasChatUsage ? result.costUsd : undefined),
+    fellBack: result.fellBack,
+    statusMessage: agentRun?.statusMessage ?? variantsRun?.statusMessage,
+    toolCalls: agentRun?.toolCalls,
+    citations: agentRun?.citations,
+    pendingApprovals: agentRun?.pendingApprovals ?? variantsRun?.pendingApprovals ??
+      (goalResult?.pendingApproval ? [goalResult.pendingApproval] : []),
+    goalResult: goalResult ?? undefined,
+  };
+}
+
+export function useChatRequests({
+  conversationId, messages, setMessages, setDraft, attachedImages, setAttachedImages,
+  selectedAgent, selectedModel, autoRoute, temporaryChat, localOnlyActive, setError, onAfterSend,
+}: ChatRequests) {
+  const [sending, setSending] = useState(false);
+  const requestInFlight = useRef(false);
+  const [activity, setActivity] = useState<ChatRunActivity | null>(null);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    return subscribe("chat:agent_routed", (event) => {
+      if (event.conversationId !== conversationId) return;
+      setActivity((current) => current && !current.failure && current.kind !== "variants"
+        ? { ...current, routingDecision: event.routingDecision }
+        : current);
+    });
+  }, [conversationId]);
+
+  async function runTurn(
+    prompt: string,
+    kind: ChatRunActivity["kind"],
+    requestedAgent: string | undefined,
+    request: () => Promise<TurnResponse>,
+  ) {
+    const run = { id: newId(), startedAt: performance.now(), kind, requestedAgent };
+    requestInFlight.current = true;
+    setSending(true);
+    setActivity(run);
+    setError(null);
+    try {
+      const response = await request();
+      setMessages((previous) => [...previous, {
+        ...response, id: run.id, role: "assistant",
+        sourcePrompt: prompt, createdAt: Date.now(),
+      }]);
+      setActivity(null);
+      try {
+        await onAfterSend();
+      } catch (error) {
+        setError(String(error));
+      }
+    } catch (error) {
+      const failure = redactSecrets(String(error)) || "Execution failed";
+      setActivity((current) => ({ ...run, routingDecision: current?.routingDecision, failure }));
+    } finally {
+      requestInFlight.current = false;
+      setSending(false);
+    }
+  }
+
+  async function handleGenerateMoreVariants(
+    sourcePrompt: string,
+    parentArtifactId: string,
+    refPath?: string,
+  ) {
+    if (!isTauriRuntime() || requestInFlight.current) return;
+    await runTurn(sourcePrompt, "variants", selectedAgent, async () => {
+      const result = await generateAssetVariants({
+        conversationId,
+        agentName: selectedAgent,
+        prompt: sourcePrompt,
+        parentArtifactId,
+        referencePaths: refPath ? [refPath] : [],
+        localOnly: localOnlyActive,
+        temporary: temporaryChat,
+      });
+      return variantResponse(result, result.pendingApprovals.length > 0
+        ? "Cloud image transfer paused at the Approval Gate."
+        : `Generated ${result.variants.length} additional asset variant(s).`);
+    });
+  }
+
+  async function submitPrompt(rawPrompt: string, options?: { general?: boolean; agent?: string; projectId?: string }) {
+    const prompt = rawPrompt.trim();
+    if (!prompt || requestInFlight.current) return;
+    if (!isTauriRuntime()) {
+      setError("Tauri backend is not attached in standalone browser preview.");
+      return;
+    }
+
+    const currentAttachments = options ? [] : attachedImages;
+    const agentName = options?.general ? undefined : options?.agent ?? selectedAgent;
+    const shouldRoute = !options?.general && autoRoute;
+    const withReferences = currentAttachments.length > 0;
+    setDraft("");
+    if (!options) setAttachedImages([]);
+    setMessages((previous) => [...previous, {
+      id: newId(), createdAt: Date.now(), role: "user", content: prompt, agent: agentName,
+    }]);
+
+    await runTurn(prompt, withReferences ? "variants" : shouldRoute ? "route" : "reply", agentName, async () => {
+      if (withReferences) {
+        const result = await generateAssetVariants({
+          conversationId,
+          agentName: selectedAgent,
+          prompt,
+          referencePaths: currentAttachments.flatMap(({ filePath }) => filePath ? [filePath] : []),
+          referenceUploads: currentAttachments.filter((image) => !image.filePath)
+            .map(({ filename, dataUrl }) => ({ filename, dataBase64: dataUrl })),
+          localOnly: localOnlyActive,
+          temporary: temporaryChat,
+        });
+        return variantResponse(result, result.pendingApprovals.length > 0
+          ? "Private reference image transfer paused at the Approval Gate."
+          : `Generated ${result.variants.length} asset variant(s) (EXIF stripped: ${result.exifStripped ? "yes" : "no"}).`);
+      }
+
+      return chatResponse(await sendChat({
+        conversationId,
+        messages: [
+          ...messages.map(({ role, content }) => ({ role, content })),
+          { role: "user", content: prompt },
+        ],
+        model: !agentName ? selectedModel || undefined : undefined,
+        temporary: temporaryChat,
+        localOnly: localOnlyActive,
+        autoRoute: shouldRoute,
+        agentName,
+        projectId: options?.projectId,
+      }));
+    });
+  }
+
+  return { sending, activity, clearActivity: () => setActivity(null), submitPrompt, handleGenerateMoreVariants };
+}

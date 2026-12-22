@@ -1,5 +1,6 @@
 import { ShieldAlert } from "lucide-react";
 import { StatusPill } from "../../../components/ui";
+import { redactSecrets } from "../../../lib/redact";
 import { type UiMessage } from "../chat";
 import { type ChatModel } from "../hooks/useChat";
 
@@ -35,10 +36,10 @@ export function ApprovalNotice({ model, msg }: { model: ChatModel; msg: UiMessag
               >
                 <div className="min-w-0">
                   <div className="font-medium">
-                    {ap.actionLabel}
+                    {redactSecrets(ap.actionLabel)}
                   </div>
-                  <div className="truncate font-mono text-[11px] text-secondary">
-                    {ap.destination} · {ap.runId}
+                  <div className="truncate font-mono text-[11px] text-secondary tabular-nums">
+                    {redactSecrets(ap.destination)} · {redactSecrets(ap.runId)}
                   </div>
                 </div>
                 {onOpenApprovals && (

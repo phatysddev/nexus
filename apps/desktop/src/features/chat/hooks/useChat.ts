@@ -1,14 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import type { ChatMessage, VariantArtifactOutput } from "../../../types";
-import type { RoutingDecision } from "../../../types/chat";
+import type { VariantArtifactOutput } from "../../../types";
 import {
-  generateAssetVariants,
   isTauriRuntime,
   listOllamaModels,
-  pickSavePath,
-  saveArtifactAs,
-  sendChat,
-  subscribe,
 } from "../api";
 import {
   type AttachedImage,
@@ -17,6 +11,7 @@ import {
   type UiMessage,
 } from "../chat";
 import { useArtifacts } from "./useArtifacts";
+import { useChatRequests } from "./useChatRequests";
 
 export function useChat({
   agents,
@@ -44,11 +39,9 @@ export function useChat({
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [ollamaModelIds, setOllamaModelIds] = useState<string[]>([]);
   const [attachedImages, setAttachedImages] = useState<AttachedImage[]>([]);
-  const [sending, setSending] = useState(false);
   const [autoRoute, setAutoRoute] = useState(true);
-  const [pendingRoute, setPendingRoute] = useState<RoutingDecision | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const { copiedId, previewImage, setPreviewImage, handleCopyPath, handleReveal } =
+  const { copiedId, previewImage, setPreviewImage, handleCopyPath, handleReveal, handleExportArtifact } =
     useArtifacts(setError);
   const endRef = useRef<HTMLDivElement | null>(null);
   const attachmentGeneration = useRef(0);
@@ -75,18 +68,19 @@ export function useChat({
   const headerImageModel =
     latestActiveRunImageModel ?? activeAgent?.imageModel ?? null;
 
+  const {
+    sending, activity, clearActivity, submitPrompt, handleGenerateMoreVariants,
+  } = useChatRequests({
+    conversationId, messages, setMessages, setDraft, attachedImages, setAttachedImages,
+    selectedAgent: activeAgent?.name, selectedModel, autoRoute, temporaryChat,
+    localOnlyActive, setError, onAfterSend,
+  });
+
   useEffect(() => {
     endRef.current?.scrollIntoView({
       behavior: document.documentElement.dataset.reduceMotion === "true" ? "auto" : "smooth",
     });
-  }, [messages.length, sending, pendingRoute]);
-
-  useEffect(() => {
-    if (!inTauri) return;
-    return subscribe("chat:agent_routed", (event) => {
-      if (event.conversationId === conversationId) setPendingRoute(event.routingDecision);
-    });
-  }, [inTauri, conversationId]);
+  }, [messages.length, activity]);
 
   useEffect(() => {
     if (initialDraft) {
@@ -173,191 +167,6 @@ export function useChat({
     ]);
   }
 
-  async function handleExportArtifact(filePath: string) {
-    if (!inTauri) return;
-    const baseName = filePath.split(/[/\\]/).pop() ?? "artifact.png";
-    const defaultName = baseName.replace(/(\.[^.]+)$/, "-export$1");
-    try {
-      const selected = await pickSavePath(defaultName);
-      if (!selected) return;
-      const saved = await saveArtifactAs(filePath, selected.path, selected.token);
-      await handleReveal(saved);
-    } catch (e) {
-      setError(String(e));
-    }
-  }
-
-  async function handleGenerateMoreVariants(
-    sourcePrompt: string,
-    parentArtifactId: string,
-    refPath?: string,
-  ) {
-    if (!inTauri || sending) return;
-    setError(null);
-    setSending(true);
-    try {
-      const res = await generateAssetVariants({
-        conversationId,
-        agentName: activeAgent?.name,
-        prompt: sourcePrompt,
-        parentArtifactId,
-        referencePaths: refPath ? [refPath] : [],
-        localOnly: localOnlyActive,
-        temporary: temporaryChat,
-      });
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: newId(),
-          createdAt: Date.now(),
-          role: "assistant",
-          sourcePrompt,
-          agent: res.agent,
-          content:
-            res.pendingApprovals.length > 0
-              ? "Cloud image transfer paused at the Approval Gate."
-              : `Generated ${res.variants.length} additional asset variant(s).`,
-          model: res.model,
-          imageModel: res.model,
-          enhancedPrompt: res.promptUsed,
-          variants: res.variants,
-          costUsd: res.costUsd,
-          fellBack: res.fellBack,
-          statusMessage: res.statusMessage,
-          pendingApprovals: res.pendingApprovals,
-        },
-      ]);
-      await onAfterSend();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setSending(false);
-    }
-  }
-
-  async function submitPrompt(rawPrompt: string, options?: { general?: boolean; agent?: string; projectId?: string }) {
-    const prompt = rawPrompt.trim();
-    if (!prompt || sending) return;
-
-    if (!inTauri) {
-      setError("Tauri backend is not attached in standalone browser preview.");
-      return;
-    }
-
-    const currentAttachments = options ? [] : attachedImages;
-    const agentName = options?.general ? undefined : options?.agent ?? activeAgent?.name;
-    setError(null);
-    setDraft("");
-    if (!options) setAttachedImages([]);
-
-    const userMsg: UiMessage = {
-      id: newId(),
-      createdAt: Date.now(),
-      role: "user",
-      content: prompt,
-      agent: agentName,
-    };
-    const priorHistory: ChatMessage[] = messages.map((m) => ({
-      role: m.role,
-      content: m.content,
-    }));
-
-    setMessages((prev) => [...prev, userMsg]);
-    setPendingRoute(null);
-    setSending(true);
-
-    try {
-      if (currentAttachments.length > 0) {
-        const res = await generateAssetVariants({
-          conversationId,
-          agentName: activeAgent?.name,
-          prompt,
-          referencePaths: currentAttachments
-            .filter((a) => Boolean(a.filePath))
-            .map((a) => a.filePath!),
-          referenceUploads: currentAttachments
-            .filter((a) => !a.filePath)
-            .map((a) => ({ filename: a.filename, dataBase64: a.dataUrl })),
-          localOnly: localOnlyActive,
-          temporary: temporaryChat,
-        });
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: newId(),
-            createdAt: Date.now(),
-            role: "assistant",
-            sourcePrompt: prompt,
-            agent: res.agent,
-            content:
-              res.pendingApprovals.length > 0
-                ? "Private reference image transfer paused at the Approval Gate."
-                : `Generated ${res.variants.length} asset variant(s) (EXIF stripped: ${res.exifStripped ? "yes" : "no"}).`,
-            model: res.model,
-            imageModel: res.model,
-            enhancedPrompt: res.promptUsed,
-            variants: res.variants,
-            costUsd: res.costUsd,
-            fellBack: res.fellBack,
-            statusMessage: res.statusMessage,
-            pendingApprovals: res.pendingApprovals,
-          },
-        ]);
-      } else {
-        const res = await sendChat({
-          conversationId,
-          messages: [...priorHistory, { role: "user", content: prompt }],
-          model: !agentName ? selectedModel || undefined : undefined,
-          temporary: temporaryChat,
-          localOnly: localOnlyActive,
-          autoRoute: !options?.general && autoRoute,
-          agentName,
-          projectId: options?.projectId,
-        });
-        const { agentRun, variantsRun, goalResult } = res;
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: newId(),
-            createdAt: Date.now(),
-            role: "assistant",
-            sourcePrompt: prompt,
-            agent: res.routingDecision?.selectedAgentId ?? undefined,
-            routingDecision: res.routingDecision ?? undefined,
-            needsProject: res.needsProject,
-            content: res.content,
-            model: res.model || goalResult?.plan.modelUsed,
-            tier: res.tier || (goalResult ? "planning" : undefined),
-            imageModel: agentRun?.imageModel ?? variantsRun?.model,
-            enhancedPrompt: agentRun?.enhancedPrompt ?? variantsRun?.promptUsed,
-            imageDataUrl: agentRun?.imageDataUrl,
-            artifactPath: agentRun?.artifactPath ?? goalResult?.artifactPath,
-            variants: variantsRun?.variants,
-            brainSources: res.brainSources,
-            brainCitations: res.brainCitations,
-            inputTokens: res.inputTokens,
-            cachedTokens: res.cachedTokens,
-            outputTokens: res.outputTokens,
-            costUsd: res.costUsd,
-            fellBack: res.fellBack,
-            statusMessage: agentRun?.statusMessage ?? variantsRun?.statusMessage,
-            toolCalls: agentRun?.toolCalls,
-            citations: agentRun?.citations,
-            pendingApprovals: agentRun?.pendingApprovals ?? variantsRun?.pendingApprovals ??
-              (goalResult?.pendingApproval ? [goalResult.pendingApproval] : []),
-            goalResult: goalResult ?? undefined,
-          },
-        ]);
-      }
-      await onAfterSend();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setPendingRoute(null);
-      setSending(false);
-    }
-  }
-
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (enterToSend) {
       if (e.key === "Enter" && !e.shiftKey) {
@@ -376,6 +185,7 @@ export function useChat({
     saveCurrentThread();
     setMessages([]);
     setConversationId(newId());
+    clearActivity();
     setError(null);
     setDraft("");
     setAttachedImages([]);
@@ -396,6 +206,7 @@ export function useChat({
     attachmentGeneration.current += 1;
     saveCurrentThread();
     setConversationId(thread.id);
+    clearActivity();
     setMessages(thread.messages);
     setDraft("");
     setAttachedImages([]);
@@ -427,7 +238,8 @@ export function useChat({
     error, copiedId, setPreviewImage, previewImage,
     endRef, activeAgent, enabledAgents, headerImageModel,
     modelChoices, submitPrompt, handleKeyDown,
-    autoRoute, setAutoRoute, pendingRoute, projects,
+    autoRoute, setAutoRoute, activity, clearActivity, projects,
+    agents,
     threads, conversationId, handleSwitchThread, handleToggleTemporary,
     handleNewChat, handleReveal, handleCopyPath,
   };

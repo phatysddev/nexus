@@ -1,0 +1,35 @@
+@keyframes agent-routing-pulse {
+  50% { opacity: 0.42; }
+}
+
+.agent-routing-pulse {
+  animation: agent-routing-pulse 1.8s ease-in-out infinite;
+}
+
+[data-reduce-motion="true"] .agent-routing-pulse {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-routing-pulse {
+    animation: none;
+  }
+}
+
+@keyframes agent-trace-reveal {
+  from { opacity: 0; transform: translateY(-0.2rem); }
+}
+
+.agent-execution-trace:not([hidden]) {
+  animation: agent-trace-reveal 150ms var(--ease-tactile);
+}
+
+[data-reduce-motion="true"] .agent-execution-trace:not([hidden]) {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-execution-trace:not([hidden]) {
+    animation: none;
+  }
+}

@@ -38,7 +38,7 @@ export function VariantGridCard({
                   title: `Variant #${v.variantIndex + 1} · ${msg.enhancedPrompt ?? ""}`,
                 })
               }
-              className="flex w-full items-center justify-center bg-[radial-gradient(#1F262E_1px,transparent_1px)] p-3 [background-size:14px_14px]"
+              className="flex w-full items-center justify-center bg-[radial-gradient(var(--border-subtle)_1px,transparent_1px)] p-3 [background-size:14px_14px]"
             >
               <img
                 src={v.imageDataUrl}
@@ -50,7 +50,7 @@ export function VariantGridCard({
             <div className="space-y-2 border-t border-border-subtle bg-surface px-3 py-2.5 text-xs">
               <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
                 <span>Variant #{v.variantIndex + 1}</span>
-                <span className="font-mono">${v.costUsd.toFixed(4)}</span>
+                <span className="font-mono tabular-nums">${v.costUsd.toFixed(4)}</span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button
