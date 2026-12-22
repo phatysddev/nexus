@@ -20,6 +20,24 @@ export interface AttachedImage {
   filePath?: string;
 }
 
+export interface SummaryMetric {
+  label: string;
+  value: string;
+  unit?: string;
+  title?: string;
+}
+
+export interface CitationDetailItem {
+  kind: "gmail" | "brain" | "sheets" | "drive" | "calendar" | "workspace" | "web" | "mcp";
+  groupLabel?: string;
+  title: string;
+  meta?: string;
+  path?: string;
+  url?: string;
+  copyText?: string;
+  isFile?: boolean;
+}
+
 export interface UiMessage {
   id: string;
   role: "user" | "assistant";
@@ -49,6 +67,9 @@ export interface UiMessage {
   statusMessage?: string | null;
   toolCalls?: ToolCallTrace[];
   citations?: SourceCitation[];
+  citationItems?: CitationDetailItem[];
+  summaryMetrics?: SummaryMetric[];
+  uncertaintyNotes?: string[];
   pendingApprovals?: ApprovalRecord[];
   goalResult?: GoalDispatchResult;
   routingDecision?: RoutingDecision;
@@ -89,6 +110,8 @@ export interface ChatViewProps {
   onOpenSettings: (section: "models" | "privacy") => void;
   enterToSend?: boolean;
   expandSummaryByDefault?: boolean;
+  showSourceReferences?: boolean;
+  onOpenKnowledge?: (filePath?: string) => void;
   newChatNonce?: number;
   initialDraft?: string | null;
   onConsumeInitialDraft?: () => void;

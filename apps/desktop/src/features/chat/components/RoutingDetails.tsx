@@ -1,4 +1,5 @@
 import type { RoutingDecision } from "../../../types/chat";
+import { ChatDataTable } from "./ChatDataTable";
 
 const INTENT_LABELS: Record<NonNullable<RoutingDecision["userIntent"]>, string> = {
   informational_advice: "Informational advice",
@@ -22,28 +23,33 @@ export function RoutingScores({ decision }: { decision: RoutingDecision }) {
         <dt className="text-muted">Reason</dt><dd className="break-words">{decision.reason}</dd>
       </dl>
       {decision.candidates.length > 0 && (
-        <table className="w-full text-left">
-          <thead>
-            <tr className="text-muted">
-              <th scope="col">Agent</th><th scope="col">Local match</th><th scope="col">Score</th>
-            </tr>
-          </thead>
-          <tbody>
-            {decision.candidates.map((candidate) => {
-              const entry = scoreById.get(candidate.agentId);
-              return (
-                <tr key={candidate.agentId} className="border-t border-border-subtle">
-                  <td className="py-1 font-mono break-all">{candidate.agentId}</td>
-                  <td className="tabular-nums">{candidate.retrievalScore.toFixed(2)}</td>
-                  <td className="tabular-nums" title={entry?.reason}>
-                    {entry?.score.toFixed(2) ?? "—"}
-                    {candidate.agentId === decision.selectedAgentId && <span className="text-mint"> (selected)</span>}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <ChatDataTable
+          caption="Routing candidates"
+          headers={["Agent", "Local match", "Score"]}
+          alignments={["left", "right", "right"]}
+          rawRows={decision.candidates.map((candidate) => {
+            const entry = scoreById.get(candidate.agentId);
+            const selected = candidate.agentId === decision.selectedAgentId ? " (selected)" : "";
+            return [
+              candidate.agentId,
+              candidate.retrievalScore.toFixed(2),
+              `${entry?.score.toFixed(2) ?? "—"}${selected}`,
+            ];
+          })}
+          rows={decision.candidates.map((candidate) => {
+            const entry = scoreById.get(candidate.agentId);
+            return [
+              <span key="id" className="font-mono break-all">{candidate.agentId}</span>,
+              candidate.retrievalScore.toFixed(2),
+              <span key="score" title={entry?.reason}>
+                {entry?.score.toFixed(2) ?? "—"}
+                {candidate.agentId === decision.selectedAgentId && (
+                  <span className="text-[var(--accent-mint)]"> (selected)</span>
+                )}
+              </span>,
+            ];
+          })}
+        />
       )}
     </div>
   );

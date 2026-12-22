@@ -2,14 +2,19 @@ import { useId, useState, type ReactNode } from "react";
 import { ChevronRight, Info, RotateCcw } from "lucide-react";
 import { redactSecrets } from "../../../lib/redact";
 import type { AgentSummary } from "../../../types";
-import type { UiMessage } from "../chat";
+import type { SummaryMetric, UiMessage } from "../chat";
 import { AgentCopyButton, agentActionClass } from "./AgentCopyButton";
 import { AgentExecutionSummary, getExecutionDetails } from "./AgentExecutionSummary";
 import { AgentRunProgress, AgentRunWarning, type AgentRunNotice } from "./AgentRunStatus";
+import { SourceCitationBar } from "./SourceCitationBar";
+import { StructuredSummaryStrip } from "./StructuredSummaryStrip";
+import { UncertaintyNotice } from "./UncertaintyNotice";
+import { extractSummaryMetrics, extractUncertaintyNotes } from "./structuredOutputUtils";
 
 export function AgentOutputFrame({
   message, agentName, agents, progress, notice, onGeneral, noticeAction, onRegenerate, busy,
-  defaultSummaryOpen = false, children,
+  defaultSummaryOpen = false, summaryMetrics, uncertaintyNotes, showSourceReferences = true,
+  onOpenKnowledge, children,
 }: {
   message?: UiMessage;
   agentName?: string;
@@ -21,6 +26,10 @@ export function AgentOutputFrame({
   onRegenerate?: () => void;
   busy?: boolean;
   defaultSummaryOpen?: boolean;
+  summaryMetrics?: SummaryMetric[];
+  uncertaintyNotes?: string | string[];
+  showSourceReferences?: boolean;
+  onOpenKnowledge?: (filePath?: string) => void;
   children?: ReactNode;
 }) {
   const detailsId = useId();
@@ -31,6 +40,8 @@ export function AgentOutputFrame({
   const traceLabel = agentName || (toolLabel ? (duration ? "Worked for" : toolLabel) : undefined);
   const showTopTrace = Boolean(message && traceLabel);
   const content = message?.content.trim() ? redactSecrets(message.content) : undefined;
+  const metrics = summaryMetrics ?? extractSummaryMetrics(message);
+  const uncertainty = uncertaintyNotes ?? extractUncertaintyNotes(message);
 
   function toggleDetails() {
     setExpandedByUser(!expanded);
@@ -73,7 +84,16 @@ export function AgentOutputFrame({
           {trace}
         </div>
       )}
+      <StructuredSummaryStrip metrics={metrics} />
       {children && <div className="min-w-0 text-[13px] leading-relaxed wrap-anywhere text-primary">{children}</div>}
+      <UncertaintyNotice notes={uncertainty} />
+      {message && (
+        <SourceCitationBar
+          message={message}
+          showSourceReferences={showSourceReferences}
+          onOpenKnowledge={onOpenKnowledge}
+        />
+      )}
       {(content || onRegenerate || details || onGeneral) && (
         <div className="mt-2 flex flex-wrap items-center gap-1 text-muted" role="group" aria-label="Response actions">
           {content && <AgentCopyButton text={content} label="Copy response" />}

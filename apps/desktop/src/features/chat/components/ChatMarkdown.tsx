@@ -3,14 +3,15 @@ import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { isTauriRuntime, openExternalUrl } from "../api";
 import { ChatCodeBlock } from "./ChatCodeBlock";
-
-type HastNode = {
-  type?: string;
-  tagName?: string;
-  value?: string;
-  properties?: Record<string, unknown>;
-  children?: HastNode[];
-};
+import {
+  ChatDataTable,
+  ChatTableBody,
+  ChatTableCell,
+  ChatTableHead,
+  ChatTableHeaderCell,
+  ChatTableRow,
+} from "./ChatDataTable";
+import { extractTableFromHast, type HastNode } from "./tableUtils";
 
 const REMARK_PLUGINS = [remarkGfm];
 
@@ -193,43 +194,15 @@ const MARKDOWN_COMPONENTS: Components = {
       </a>
     );
   },
-  table({ children }) {
-    return (
-      <div className="my-3 overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
-        <table className="w-full border-collapse text-left text-[0.8125rem]">{children}</table>
-      </div>
-    );
+  table({ node, children }) {
+    const meta = extractTableFromHast(node as HastNode | undefined);
+    return <ChatDataTable meta={meta}>{children}</ChatDataTable>;
   },
-  thead({ children }) {
-    return (
-      <thead className="border-b border-[var(--border-subtle)] bg-[var(--surface-recessed)]">
-        {children}
-      </thead>
-    );
-  },
-  tbody({ children }) {
-    return <tbody className="divide-y divide-[var(--border-subtle)]">{children}</tbody>;
-  },
-  tr({ children }) {
-    return <tr>{children}</tr>;
-  },
-  th({ children, style }) {
-    return (
-      <th
-        style={style}
-        className="px-3 py-2 text-[0.6875rem] font-semibold uppercase tracking-wider text-[var(--text-muted)]"
-      >
-        {children}
-      </th>
-    );
-  },
-  td({ children, style }) {
-    return (
-      <td style={style} className="px-3 py-2 text-[var(--text-primary)]">
-        {children}
-      </td>
-    );
-  },
+  thead: ChatTableHead,
+  tbody: ChatTableBody,
+  tr: ChatTableRow,
+  th: ChatTableHeaderCell,
+  td: ChatTableCell,
 };
 
 export function ChatMarkdown({ content }: { content: string }) {

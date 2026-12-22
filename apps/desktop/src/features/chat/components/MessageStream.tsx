@@ -6,7 +6,6 @@ import type { ChatModel } from "../hooks/useChat";
 import { AgentOutputFrame } from "./AgentOutputFrame";
 import type { AgentRunNotice } from "./AgentRunStatus";
 import { ApprovalNotice } from "./ApprovalNotice";
-import { CitationChips } from "./CitationChips";
 import { CompanionBriefing } from "./CompanionBriefing";
 import { GoalExecutionCard } from "./GoalExecutionCard";
 import { ChatImageShowcase } from "./ChatImageShowcase";
@@ -65,7 +64,6 @@ function AssistantBody({ model, message }: { model: ChatModel; message: UiMessag
       )}
       <GoalExecutionCard model={model} msg={message} />
       <ApprovalNotice model={model} msg={message} />
-      <CitationChips msg={message} />
       <ChatImageShowcase model={model} msg={message} />
     </>
   );
@@ -139,6 +137,8 @@ export function MessageStream({ model, runtimeOnline }: { model: ChatModel; runt
                     ? () => void submitPrompt(prompt) : undefined}
                   busy={sending}
                   defaultSummaryOpen={expandSummaryByDefault}
+                  showSourceReferences={model.showSourceReferences !== false && agent?.includeSourceReferences !== false}
+                  onOpenKnowledge={model.onOpenKnowledge}
                 >
                   {message ? (
                     <AssistantBody model={model} message={message} />

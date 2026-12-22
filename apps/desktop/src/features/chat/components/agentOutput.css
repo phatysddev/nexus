@@ -96,3 +96,39 @@
     background-image: none;
   }
 }
+
+[data-density="compact"] .chat-data-table th,
+[data-density="compact"] .chat-data-table td {
+  padding-top: 0.375rem;
+  padding-bottom: 0.375rem;
+}
+
+.source-citation-drawer:not([hidden]) {
+  animation: agent-trace-reveal 150ms var(--ease-tactile);
+}
+
+[data-reduce-motion="true"] .source-citation-drawer:not([hidden]) {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .source-citation-drawer:not([hidden]) {
+    animation: none;
+  }
+}
+
+[data-density="compact"] .structured-summary-strip {
+  margin-top: 0.625rem;
+  margin-bottom: 0.625rem;
+  padding-top: 0.5rem;
+  padding-bottom: 0.5rem;
+}
+
+[data-density="compact"] .uncertainty-notice {
+  margin-top: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+[data-density="compact"] .source-citation-bar {
+  margin-top: 0.5rem;
+}

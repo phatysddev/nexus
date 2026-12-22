@@ -24,6 +24,8 @@ export function useChat({
   onToggleTemporaryChat,
   enterToSend = true,
   expandSummaryByDefault = false,
+  showSourceReferences = true,
+  onOpenKnowledge,
   newChatNonce = 0,
   initialDraft,
   onConsumeInitialDraft,
@@ -232,7 +234,7 @@ export function useChat({
 
   return {
     selectedAgent, onSelectAgent, models, routing, localOnlyActive, temporaryChat,
-    expandSummaryByDefault, enterToSend,
+    expandSummaryByDefault, showSourceReferences, onOpenKnowledge, enterToSend,
     onOpenApprovals, onOpenTasks, messages, setDraft, draft,
     attachedImages, handleAttachFiles, handleRemoveAttachment,
     handleUseImageAsReference, handleGenerateMoreVariants, handleExportArtifact,
