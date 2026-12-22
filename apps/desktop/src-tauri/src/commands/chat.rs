@@ -35,6 +35,7 @@ pub fn delete_chat_thread(
     state.0.delete_chat_thread(thread_id).map_err(ipc_error)
 }
 
+// The core validates artifact IDs and applies the reference transfer policy.
 #[tauri::command]
 pub async fn chat(state: State<'_, AppState>, input: ChatInput) -> Result<ChatOutput, String> {
     state.0.chat(input).await.map_err(ipc_error)

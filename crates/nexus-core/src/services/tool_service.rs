@@ -4,7 +4,7 @@ use crate::config::{
     update_mcp_server_in_file, update_mcp_server_mode_in_file, validate_mcp_server_env,
 };
 use crate::governance::approvals::{
-    ApprovalDecision, ApprovalRecord, ApprovalResolutionResult,
+    ApprovalDecision, ApprovalDelivery, ApprovalRecord, ApprovalResolutionResult, ApprovalStatus,
     list_approvals as db_list_approvals, pending_approval_count,
 };
 use crate::mcp::{
@@ -271,65 +271,74 @@ impl NexusRuntime {
                 .ok_or_else(|| format!("approval #{id} not found"))?
         };
 
-        let res = if approval.server_id == "worktree" && approval.tool_name == "git_diff" {
-            let _guard = self.tree_lock.lock().await;
-            self.resolve_tree(id, parsed, strategy).await?
-        } else if approval.server_id == "cloud_image_transfer"
-            && approval.tool_name == "transfer_reference_images"
-        {
-            self.resolve_cloud_image_transfer_approval(id, parsed, scoped_config.as_ref())
-                .await?
-        } else {
-            let (agents, _) = AgentRegistry::load_dir(&self.config.paths.agents_dir())?;
-            let agent_denies = agents.get(&approval.agent_id).is_ok_and(|agent| {
-                let key = format!("{}:{}", approval.server_id, approval.tool_name);
-                agent
-                    .meta
-                    .tool_permissions
-                    .get(&key)
-                    .or_else(|| agent.meta.tool_permissions.get(&approval.tool_name))
-                    == Some(&ToolPermission::Deny)
-            });
-            // Approval execution needs a fresh policy snapshot and must fail closed on load errors.
-            let mcp = if parsed == ApprovalDecision::Deny {
-                self.mcp()
+        let started = std::time::Instant::now();
+        let attempted = async {
+            if approval.server_id == "worktree" && approval.tool_name == "git_diff" {
+                let _guard = self.tree_lock.lock().await;
+                self.resolve_tree(id, parsed, strategy).await
+            } else if approval.server_id == "cloud_image_transfer"
+                && approval.tool_name == "transfer_reference_images"
+            {
+                self.resolve_cloud_image_transfer_approval(id, parsed, scoped_config.as_ref())
+                    .await
             } else {
-                let cfg = crate::config::Config::load(self.config.paths.clone())?;
-                std::sync::Arc::new(
-                    McpManager::with_raw_servers(
-                        &cfg.config,
-                        load_raw_mcp_servers(&cfg.paths.config_file())?,
+                let (agents, _) = AgentRegistry::load_dir(&self.config.paths.agents_dir())?;
+                let agent_denies = agents.get(&approval.agent_id).is_ok_and(|agent| {
+                    let key = format!("{}:{}", approval.server_id, approval.tool_name);
+                    agent
+                        .meta
+                        .tool_permissions
+                        .get(&key)
+                        .or_else(|| agent.meta.tool_permissions.get(&approval.tool_name))
+                        == Some(&ToolPermission::Deny)
+                });
+                // Approval execution needs a fresh policy snapshot and must fail closed on load errors.
+                let mcp = if parsed == ApprovalDecision::Deny {
+                    self.mcp()
+                } else {
+                    let cfg = crate::config::Config::load(self.config.paths.clone())?;
+                    std::sync::Arc::new(
+                        McpManager::with_raw_servers(
+                            &cfg.config,
+                            load_raw_mcp_servers(&cfg.paths.config_file())?,
+                        )
+                        .with_google_auth(self.google_auth.clone()),
                     )
-                    .with_google_auth(self.google_auth.clone()),
-                )
-            };
-            let result = self
-                .gate
-                .resolve_with_options(
-                    &mcp,
-                    id,
-                    parsed,
-                    scoped_config.as_ref(),
-                    agent_denies,
-                    Some(&self.stop_controller),
-                )
-                .await;
-            if result.is_err() {
+                };
+                self.gate
+                    .resolve_with_options(
+                        &mcp,
+                        id,
+                        parsed,
+                        scoped_config.as_ref(),
+                        agent_denies,
+                        Some(&self.stop_controller),
+                    )
+                    .await
+            }
+        }
+        .await;
+        let mut res = match attempted {
+            Ok(result) => result,
+            Err(error) => {
                 let failed = {
                     let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
                     crate::approvals::get_approval(&db, id)?.filter(|item| {
-                        matches!(
-                            item.status,
-                            crate::approvals::ApprovalStatus::Failed
-                                | crate::approvals::ApprovalStatus::EmergencyStopped
-                        )
+                        approval.status == ApprovalStatus::Pending
+                            && matches!(
+                                item.status,
+                                ApprovalStatus::Failed | ApprovalStatus::EmergencyStopped
+                            )
                     })
                 };
-                if let Some(failed) = failed.as_ref() {
-                    self.events.emit(RuntimeEvent::ApprovalResolved(failed));
+                if let Some(failed) = failed {
+                    let delivery = ApprovalDelivery::new(&failed, error.to_string());
+                    if let Ok(delivery) = self.finish_approval_delivery(delivery) {
+                        self.events.emit(RuntimeEvent::ApprovalResolved(&delivery));
+                    }
                 }
+                return Err(error);
             }
-            result?
         };
 
         {
@@ -340,7 +349,10 @@ impl NexusRuntime {
                     approval_id: Some(res.approval.id),
                     actor: "owner".into(),
                     action: res.approval.action_label.clone(),
-                    tool_name: Some(format!("{}:{}", res.approval.server_id, res.approval.tool_name)),
+                    tool_name: Some(format!(
+                        "{}:{}",
+                        res.approval.server_id, res.approval.tool_name
+                    )),
                     destination: Some(res.approval.destination.clone()),
                     project_id: Some(res.approval.project_name.clone()),
                     run_id: Some(res.approval.run_id.clone()),
@@ -377,9 +389,120 @@ impl NexusRuntime {
             self.events.emit(RuntimeEvent::TaskUpdated(task));
         }
 
-        self.events
-            .emit(RuntimeEvent::ApprovalResolved(&res.approval));
+        let mut delivery = res.delivery.take().unwrap_or_else(|| {
+            let mut delivery = ApprovalDelivery::new(&res.approval, res.execution_outcome.clone());
+            if let Some(result) = res.tool_result.as_ref() {
+                delivery.structured_output = result.structured.clone().or_else(|| {
+                    (!result.content.is_empty()).then(|| serde_json::json!(result.content))
+                });
+            } else if res.executed && res.approval.server_id == "worktree" {
+                let preview: serde_json::Value =
+                    serde_json::from_str(&res.approval.payload_json).unwrap_or_default();
+                delivery.structured_output = Some(serde_json::json!({
+                    "branch": preview["branch"],
+                    "files": preview["files"].as_array().map(Vec::len),
+                    "insertions": preview["insertions"],
+                    "deletions": preview["deletions"],
+                    "strategy": strategy,
+                }));
+            }
+            delivery
+        });
+        delivery.duration_ms = started.elapsed().as_millis().try_into().ok();
+        delivery = self.finish_approval_delivery(delivery)?;
+        self.events.emit(RuntimeEvent::ApprovalResolved(&delivery));
+        res.delivery = Some(delivery);
         Ok(res)
+    }
+
+    fn finish_approval_delivery(
+        &self,
+        mut delivery: ApprovalDelivery,
+    ) -> Result<ApprovalDelivery, crate::NexusError> {
+        delivery.structured_output = delivery
+            .structured_output
+            .as_ref()
+            .map(crate::storage::chat_repo::redact_json_value);
+        {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.save_approval_delivery(&mut delivery)?;
+        }
+        self.hydrate_approval_delivery(&mut delivery);
+        Ok(delivery)
+    }
+
+    /// Durable receipts also synchronize approvals resolved by another local process.
+    pub fn get_approval_deliveries(
+        &self,
+        ids: &[i64],
+    ) -> Result<Vec<ApprovalDelivery>, crate::NexusError> {
+        let mut deliveries = Vec::new();
+        {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            for id in ids.iter().take(64) {
+                if let Some(delivery) = db.approval_delivery(*id)? {
+                    deliveries.push(delivery);
+                } else if let Some(record) = crate::approvals::get_approval(&db, *id)?
+                    && !matches!(
+                        record.status,
+                        ApprovalStatus::Pending | ApprovalStatus::Executing
+                    )
+                    && record
+                        .resolved_at
+                        .is_some_and(|at| crate::db::now_unix() - at >= 5)
+                {
+                    let mut delivery = ApprovalDelivery::new(&record, String::new());
+                    db.save_approval_delivery(&mut delivery)?;
+                    deliveries.push(delivery);
+                }
+            }
+        }
+        for delivery in &mut deliveries {
+            self.hydrate_approval_delivery(delivery);
+        }
+        Ok(deliveries)
+    }
+
+    fn hydrate_approval_delivery(&self, delivery: &mut ApprovalDelivery) {
+        let temporary_thread = {
+            let mut threads = self
+                .temporary_approval_threads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            threads
+                .iter()
+                .position(|(id, _)| *id == delivery.approval_id)
+                .and_then(|index| threads.remove(index))
+                .map(|(_, thread_id)| thread_id)
+        };
+        if let Some(thread_id) = temporary_thread {
+            if !delivery.artifacts.is_empty() {
+                self.record_temporary_visual_turn(
+                    &thread_id,
+                    &serde_json::json!({
+                        "variants": delivery.artifacts,
+                    }),
+                );
+            }
+            delivery.thread_id = Some(thread_id);
+        }
+        if delivery.artifacts.is_empty() {
+            return;
+        }
+        let mut messages = [crate::domain::chat::PersistedChatMessage {
+            id: delivery.approval_id.to_string(),
+            thread_id: delivery.thread_id.clone().unwrap_or_default(),
+            role: "assistant".into(),
+            content: String::new(),
+            metadata: serde_json::json!({"variants": delivery.artifacts}),
+            created_at: 0,
+        }];
+        self.hydrate_message_artifacts(&mut messages);
+        if let Some(variants) = messages[0].metadata["variants"].as_array() {
+            for (artifact, hydrated) in delivery.artifacts.iter_mut().zip(variants) {
+                artifact.image_data_url = hydrated["imageDataUrl"].as_str().map(str::to_owned);
+            }
+        }
     }
 
     pub fn list_scoped_approvals(
@@ -512,6 +635,19 @@ mod tests {
         )
         .unwrap();
 
+        rt.persist_chat_message(
+            false,
+            crate::storage::chat_repo::NewChatMessage {
+                thread_id: "mcp-chat",
+                role: "assistant",
+                content: "Sheets export awaiting approval",
+                metadata: &json!({"pendingApprovals": [approval]}),
+                agent_id: Some(agent),
+                model_id: None,
+                title_hint: None,
+                now: crate::db::now_unix(),
+            },
+        );
         let config_path = paths.config_file();
         let agent_path = paths.agents_dir().join("my-subscription.md");
         let config_before = std::fs::read(&config_path).unwrap();
@@ -529,6 +665,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resolved.approval.status, ApprovalStatus::ApprovedScoped);
+        let delivery = resolved.delivery.unwrap();
+        assert_eq!(delivery.thread_id.as_deref(), Some("mcp-chat"));
+        assert!(delivery.structured_output.is_some());
+        let thread = rt.get_chat_thread("mcp-chat".into()).unwrap().unwrap();
+        assert_eq!(
+            thread.messages[0].metadata["approvalOutcomes"][0]["status"],
+            "approved_scoped"
+        );
         assert_eq!(std::fs::read(config_path).unwrap(), config_before);
         assert_eq!(std::fs::read(agent_path).unwrap(), agent_before);
 

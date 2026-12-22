@@ -1,6 +1,5 @@
 import { lazy, Suspense } from "react";
 import { SkeletonCards, SkeletonRows } from "../components/ui";
-import { ChatView } from "../features/chat/ChatView";
 import { KnowledgeView } from "../features/knowledge/KnowledgeView";
 import { OverviewView } from "../features/overview/OverviewView";
 import type {
@@ -13,6 +12,7 @@ import type {
 } from "../types";
 import type { RouteId, SettingsSection } from "./routes";
 
+const ChatView = lazy(() => import("../features/chat/ChatView").then(m => ({ default: m.ChatView })));
 const AgentsView = lazy(() => import("../features/agents/AgentsView").then(m => ({ default: m.AgentsView })));
 const ApprovalsView = lazy(() => import("../features/approvals/ApprovalsView").then(m => ({ default: m.ApprovalsView })));
 const ProjectsView = lazy(() => import("../features/projects/ProjectsView").then(m => ({ default: m.ProjectsView })));

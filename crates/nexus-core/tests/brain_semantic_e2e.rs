@@ -685,6 +685,7 @@ async fn chat_and_planner_retrieve_targeted_memories_and_respect_temporary_mode(
             auto_route: Some(false),
             agent_name: None,
             project_id: None,
+            ..Default::default()
         })
         .await
         .unwrap();

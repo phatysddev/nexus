@@ -26,11 +26,38 @@ export interface ApprovalRecord {
   executionError?: string | null;
 }
 
+export interface ApprovalArtifact {
+  artifactId: string;
+  parentArtifactId: string | null;
+  variantIndex: number;
+  filePath: string;
+  width: number | null;
+  height: number | null;
+  exifStripped: boolean;
+  costUsd: number;
+  imageDataUrl?: string;
+}
+
+export interface ApprovalDelivery {
+  approvalId: number;
+  status: ApprovalStatus;
+  threadId: string | null;
+  actionLabel: string;
+  destination: string;
+  summaryText: string;
+  structuredOutput: unknown;
+  error: string | null;
+  artifacts: ApprovalArtifact[];
+  editedFrom: string | null;
+  durationMs?: number | null;
+}
+
 export interface ApprovalResolutionResult {
   approval: ApprovalRecord;
   executed: boolean;
   executionOutcome: string;
   toolResult: Record<string, unknown> | null;
+  delivery: ApprovalDelivery | null;
 }
 
 export interface ScopedApprovalRule {

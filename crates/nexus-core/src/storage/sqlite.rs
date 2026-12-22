@@ -32,6 +32,8 @@ pub enum DbError {
     ApprovalConflict(i64),
     #[error("invalid approval execution arguments")]
     InvalidApprovalArguments,
+    #[error("invalid approval delivery metadata")]
+    InvalidApprovalDelivery,
     #[error("database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("could not access database path {path}: {source}")]
@@ -422,6 +424,14 @@ impl Database {
             tx.execute_batch(super::chat_repo::CHAT_SESSIONS_SCHEMA)?;
             super::chat_repo::ensure_chat_thread_columns(&tx)?;
             tx.pragma_update(None, "user_version", 13)?;
+        }
+        if version < 14 {
+            tx.execute_batch(super::chat_repo::CHAT_VISUAL_CONTEXT_SCHEMA)?;
+            tx.pragma_update(None, "user_version", 14)?;
+        }
+        if version < 15 {
+            tx.execute_batch(super::chat_repo::CHAT_APPROVAL_SCHEMA)?;
+            tx.pragma_update(None, "user_version", 15)?;
         }
         tx.commit()?;
         Ok(Self {

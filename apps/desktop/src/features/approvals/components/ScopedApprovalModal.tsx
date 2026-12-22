@@ -37,7 +37,7 @@ export function ScopedApprovalModal({
   model,
   onClose,
 }: {
-  model: ApprovalsModel;
+  model: Pick<ApprovalsModel, "activeItem" | "resolving" | "handleDecision">;
   onClose: () => void;
 }) {
   const { activeItem, resolving, handleDecision } = model;
@@ -80,6 +80,7 @@ export function ScopedApprovalModal({
           <button
             type="button"
             onClick={onClose}
+            disabled={resolving}
             className="rounded-lg p-1 text-muted hover:bg-surface-elevated hover:text-primary"
             aria-label="Close"
           >

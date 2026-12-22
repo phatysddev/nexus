@@ -1,5 +1,6 @@
 use super::{
-    AgentRoutedEvent, GenerateVariantsInput, GenerateVariantsOutput, RoutingDecision, RoutingSource,
+    AdHocReferenceUpload, AgentRoutedEvent, GenerateVariantsInput, GenerateVariantsOutput,
+    RoutingDecision, RoutingSource,
 };
 use super::{NexusRuntime, err_str};
 use crate::domain::brain::BrainCitation;
@@ -9,6 +10,7 @@ use crate::domain::chat::{
 use crate::domain::prompt_boundary::{UNTRUSTED_DATA_POLICY, wrap_untrusted_context};
 use crate::scheduler::{NotificationEventKind, RuntimeEvent, record_activity};
 use crate::storage::agent_store::{AgentArchetype, AgentRegistry};
+use crate::storage::artifact_repo::NewArtifact;
 use crate::storage::brain_store::PROFILE_DOC;
 use crate::storage::chat_repo::NewChatMessage;
 use crate::storage::safe_fs;
@@ -774,6 +776,13 @@ fn maybe_store_message(db: &Mutex<Database>, temporary: bool, msg: PendingMessag
     }
 }
 
+fn short_prompt(prompt: &str) -> String {
+    crate::redact::strip_ansi(&crate::redact::redact(prompt))
+        .chars()
+        .take(180)
+        .collect()
+}
+
 const MAX_HYDRATED_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
 
 pub(super) fn new_thread_id() -> String {
@@ -833,7 +842,7 @@ fn strip_variant_data_urls(variants: &[crate::services::VariantArtifactOutput]) 
         .collect()
 }
 
-fn build_assistant_metadata(prompt: &str, out: &ChatOutput) -> Value {
+pub(super) fn build_assistant_metadata(prompt: &str, out: &ChatOutput) -> Value {
     let agent_run = out.agent_run.as_ref();
     let variants_run = out.variants_run.as_ref();
     let goal_result = out.goal_result.as_ref();
@@ -874,6 +883,8 @@ fn build_assistant_metadata(prompt: &str, out: &ChatOutput) -> Value {
         "imageModel": agent_run.and_then(|r| r.image_model.as_deref()).or_else(|| variants_run.map(|r| r.model.as_str())),
         "imageMimeType": agent_run.and_then(|r| r.image_mime_type.as_deref()),
         "enhancedPrompt": agent_run.and_then(|r| r.enhanced_prompt.as_deref()).or_else(|| variants_run.map(|r| r.prompt_used.as_str())),
+        "artifactId": agent_run.and_then(|r| r.artifact_id.as_deref()),
+        "editedFrom": variants_run.and_then(|r| r.edited_from.as_deref()),
         "artifactPath": agent_run.and_then(|r| r.artifact_path.as_deref()).or_else(|| goal_result.and_then(|g| g.artifact_path.as_deref())),
         "variants": variants_run.map(|r| strip_variant_data_urls(&r.variants)),
         "exifStripped": variants_run.map(|r| r.exif_stripped),
@@ -896,7 +907,17 @@ fn build_assistant_metadata(prompt: &str, out: &ChatOutput) -> Value {
     })
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize)]
+pub(super) struct RecentArtifactSummary {
+    pub artifact_id: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub prompt_summary: String,
+    pub turns_ago: usize,
+    pub is_active_selection: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatInput {
     #[serde(alias = "threadId")]
@@ -915,6 +936,9 @@ pub struct ChatInput {
     pub agent_name: Option<String>,
     #[serde(default)]
     pub project_id: Option<String>,
+    pub active_artifact_id: Option<String>,
+    #[serde(default)]
+    pub reference_uploads: Vec<AdHocReferenceUpload>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1000,6 +1024,7 @@ pub struct AgentRunOutput {
     pub enhanced_prompt: Option<String>,
     pub image_data_url: Option<String>,
     pub artifact_path: Option<String>,
+    pub artifact_id: Option<String>,
     pub brain_sources: Vec<String>,
     pub brain_citations: Vec<BrainCitation>,
     pub input_tokens: u64,
@@ -1095,7 +1120,7 @@ impl NexusRuntime {
         Ok(db.delete_chat_thread(&thread_id)?)
     }
 
-    fn hydrate_message_artifacts(&self, messages: &mut [PersistedChatMessage]) {
+    pub(super) fn hydrate_message_artifacts(&self, messages: &mut [PersistedChatMessage]) {
         let root = self.artifacts_dir();
         if !root.is_dir() {
             return;
@@ -1154,7 +1179,7 @@ impl NexusRuntime {
         }
     }
 
-    fn persist_chat_message(&self, temporary: bool, msg: NewChatMessage<'_>) {
+    pub(super) fn persist_chat_message(&self, temporary: bool, msg: NewChatMessage<'_>) {
         if temporary || msg.thread_id.trim().is_empty() {
             return;
         }
@@ -1162,6 +1187,164 @@ impl NexusRuntime {
         if let Err(err) = db.append_chat_message(&msg) {
             tracing::warn!(error = %err_str(err), "failed to persist chat session message");
         }
+    }
+
+    pub(super) fn record_temporary_visual_turn(&self, thread_id: &str, meta: &Value) {
+        if let Some(approvals) = meta["pendingApprovals"].as_array() {
+            let mut threads = self
+                .temporary_approval_threads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for id in approvals
+                .iter()
+                .filter_map(|approval| approval["id"].as_i64())
+            {
+                if threads.len() >= 128 {
+                    threads.pop_front();
+                }
+                threads.push_back((id, thread_id.to_owned()));
+            }
+        }
+        let compact = json!({
+            "agent": meta["agent"],
+            "sourcePrompt": meta["sourcePrompt"].as_str().map(short_prompt),
+            "artifactId": meta["artifactId"],
+            "variants": meta["variants"].as_array().map(|items| {
+                items.iter().map(|item| json!({ "artifactId": item["artifactId"] })).collect::<Vec<_>>()
+            }),
+        });
+        let mut turns = self
+            .temporary_visual_turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if turns.iter().filter(|(id, _)| id == thread_id).count() >= 4
+            && let Some(index) = turns.iter().position(|(id, _)| id == thread_id)
+        {
+            turns.remove(index);
+        }
+        if turns.len() >= 128 {
+            turns.pop_front();
+        }
+        turns.push_back((thread_id.into(), compact));
+    }
+
+    fn recent_visual_context(
+        &self,
+        input: &ChatInput,
+    ) -> Result<Vec<RecentArtifactSummary>, crate::NexusError> {
+        let temporary_turns = if input.temporary {
+            self.temporary_visual_turns
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .rev()
+                .filter(|(id, _)| id == &input.conversation_id)
+                .map(|(_, meta)| (None, meta.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let turns = if input.temporary {
+            temporary_turns
+        } else {
+            db.recent_assistant_visual_metadata(&input.conversation_id)?
+                .into_iter()
+                .map(|(id, metadata)| (Some(id), metadata))
+                .collect()
+        };
+        let mut recent: Vec<RecentArtifactSummary> = Vec::new();
+        for (turns_ago, (message_id, meta)) in turns.iter().enumerate() {
+            let mut ids: Vec<String> = meta["artifactId"]
+                .as_str()
+                .map(str::to_owned)
+                .into_iter()
+                .collect();
+            if let Some(variants) = meta["variants"].as_array() {
+                ids.extend(
+                    variants
+                        .iter()
+                        .filter_map(|item| item["artifactId"].as_str().map(str::to_owned)),
+                );
+            }
+            // Older assistant messages stored an image path without an artifact record.
+            if ids.is_empty()
+                && let (Some(id), Some(path), Some(agent), Some(model), Some(_)) = (
+                    message_id.as_deref(),
+                    meta["artifactPath"].as_str(),
+                    meta["agent"].as_str(),
+                    meta["imageModel"].as_str(),
+                    meta["imageMimeType"].as_str(),
+                )
+                && let Ok(id) = self.register_legacy_chat_image(&db, id, path, agent, model, meta)
+            {
+                ids.push(id);
+            }
+            for id in ids {
+                let is_active_selection = input.active_artifact_id.as_deref() == Some(&id);
+                if !is_active_selection && recent.len() == 3 {
+                    continue;
+                }
+                if recent.iter().any(|item| item.artifact_id == id) {
+                    continue;
+                }
+                let Some(artifact) = db.get_artifact(&id)? else {
+                    continue;
+                };
+                let agent_id = artifact.agent_id;
+                let prompt = meta["sourcePrompt"]
+                    .as_str()
+                    .unwrap_or(&artifact.prompt_used);
+                if recent.len() == 3 {
+                    recent.pop();
+                }
+                recent.push(RecentArtifactSummary {
+                    artifact_id: id,
+                    agent_name: agent_id.clone(),
+                    agent_id,
+                    prompt_summary: short_prompt(prompt),
+                    turns_ago,
+                    is_active_selection,
+                });
+            }
+        }
+        if input.active_artifact_id.is_some() && !recent.iter().any(|item| item.is_active_selection)
+        {
+            return Err("The selected image is unavailable in this chat’s recent turns.".into());
+        }
+        Ok(recent)
+    }
+
+    fn register_legacy_chat_image(
+        &self,
+        db: &Database,
+        message_id: &str,
+        path: &str,
+        agent: &str,
+        model: &str,
+        metadata: &Value,
+    ) -> Result<String, crate::NexusError> {
+        let id = format!("art-chat-{message_id}");
+        if db.get_artifact(&id)?.is_none() {
+            safe_fs::check(&self.artifacts_dir(), std::path::Path::new(path))?
+                .filter(std::fs::Metadata::is_file)
+                .ok_or("The previous image file is unavailable.")?;
+            db.insert_artifact(NewArtifact {
+                id: id.clone(),
+                run_id: id.clone(),
+                agent_id: agent.into(),
+                kind: "image".into(),
+                parent_artifact_id: None,
+                variant_index: 0,
+                file_path: path.into(),
+                prompt_used: short_prompt(metadata["sourcePrompt"].as_str().unwrap_or_default()),
+                provider: model.split('/').next().unwrap_or_default().into(),
+                model: model.into(),
+                reference_ids_json: "[]".into(),
+                cost_usd: metadata["costUsd"].as_f64().unwrap_or_default(),
+            })?;
+        }
+        Ok(id)
     }
 
     pub async fn chat(&self, mut input: ChatInput) -> Result<ChatOutput, crate::NexusError> {
@@ -1178,6 +1361,26 @@ impl NexusRuntime {
             .rfind(|m| m.role == Role::User)
             .map(|m| m.content.clone())
             .unwrap_or_default();
+        let recent = if !input.reference_uploads.is_empty()
+            || (input.auto_route == Some(false)
+                && input.agent_name.is_none()
+                && !super::agent_router::prompt_mentions_agent(&prompt)
+                && input.active_artifact_id.is_none())
+        {
+            Vec::new()
+        } else {
+            self.recent_visual_context(&input)?
+        };
+        if input.reference_uploads.len() > 6 {
+            return Err("A chat turn accepts up to six reference images.".into());
+        }
+        if input.local_only
+            && (!input.reference_uploads.is_empty() || input.active_artifact_id.is_some())
+        {
+            return Err(crate::NexusError::LocalOnlyPolicyBlocked(
+                "Cloud image editing is blocked while Local-only privacy mode is active.".into(),
+            ));
+        }
         let explicit_agent_id = input
             .agent_name
             .as_deref()
@@ -1201,8 +1404,10 @@ impl NexusRuntime {
                 },
             );
         }
-        let may_use_general_chat =
-            !explicit_agent_selected && !super::agent_router::prompt_mentions_agent(&prompt);
+        let may_use_general_chat = recent.is_empty()
+            && input.reference_uploads.is_empty()
+            && !explicit_agent_selected
+            && !super::agent_router::prompt_mentions_agent(&prompt);
         let pinned_profile = [PROFILE_DOC.to_string()];
 
         let (decision, prefetched_brain) = if may_use_general_chat {
@@ -1217,7 +1422,7 @@ impl NexusRuntime {
                             input.auto_route.unwrap_or(true),
                             input.local_only,
                             &cfg,
-                            true,
+                            (true, &recent),
                         ),
                         self.retrieve_brain_context(
                             &prompt,
@@ -1234,7 +1439,8 @@ impl NexusRuntime {
                 biased;
                 _ = fence.token.cancelled() => return Err(crate::NexusError::EmergencyStopped("Chat routing stopped".into())),
                 decision = self.decide_agent_route(&prompt, input.agent_name.as_deref(),
-                    input.auto_route.unwrap_or(true), input.local_only, &cfg, true) => decision,
+                    input.auto_route.unwrap_or(true) && input.reference_uploads.is_empty(),
+                    input.local_only, &cfg, (true, &recent)) => decision,
             };
             (decision, None)
         };
@@ -1249,9 +1455,24 @@ impl NexusRuntime {
             .config
             .privacy
             .is_local_only_enforced();
-        let result = if let Some(agent) = decision.selected_agent_id.as_deref() {
+        let result = if !input.reference_uploads.is_empty() {
+            self.dispatch_chat_uploads(&input, &prompt, &decision, fence)
+                .await
+        } else if let Some(agent) = decision.selected_agent_id.as_deref() {
             self.dispatch_routed_agent(&input, &prompt, agent, &decision, fence)
                 .await
+        } else if decision.user_intent == Some(super::UserIntent::EditExistingVisualAsset) {
+            if input.local_only {
+                Err(crate::NexusError::LocalOnlyPolicyBlocked(
+                    "Cloud image editing is blocked while Local-only privacy mode is active."
+                        .into(),
+                ))
+            } else {
+                Ok(ChatOutput {
+                    content: "Could not select a recent image to edit. Select the image to use as a reference.".into(),
+                    ..Default::default()
+                })
+            }
         } else {
             tokio::select! {
                 biased;
@@ -1264,8 +1485,10 @@ impl NexusRuntime {
         result.map(|mut response| {
             response.routing_decision = Some(decision);
             response.total_ms = Some(total_ms);
-            if !input.temporary {
-                let meta = build_assistant_metadata(&prompt, &response);
+            let meta = build_assistant_metadata(&prompt, &response);
+            if input.temporary {
+                self.record_temporary_visual_turn(&input.conversation_id, &meta);
+            } else {
                 let agent_id = meta.get("agent").and_then(Value::as_str);
                 let model_id = meta
                     .get("imageModel")
@@ -1425,6 +1648,13 @@ impl NexusRuntime {
                 goal_result: Some(result),
                 ..Default::default()
             });
+        }
+        if decision.use_recent_artifact
+            && let Some(target) = decision.target_artifact_id.as_deref()
+        {
+            return self
+                .edit_conversation_image(input, prompt, agent, decision, target, fence)
+                .await;
         }
         if agent.archetype() == AgentArchetype::Generative
             && agent
@@ -1763,8 +1993,28 @@ impl NexusRuntime {
             .paths
             .artifacts_dir()
             .join(sanitize_subdir(&subdir));
-        let artifact_path = save_image_artifact(&artifact_dir, &img, &agent_label)?;
-        let artifact_str = artifact_path.display().to_string();
+        let artifact_id = format!("art-image-{:032x}", rand::random::<u128>());
+        let artifact_str = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            safe_fs::mkdir(&artifact_dir)?;
+            let path = save_image_artifact(&artifact_dir, &img, &agent_label)?;
+            let file_path = path.display().to_string();
+            db.insert_artifact(NewArtifact {
+                id: artifact_id.clone(),
+                run_id: artifact_id.clone(),
+                agent_id: agent_label.clone(),
+                kind: "image".into(),
+                parent_artifact_id: None,
+                variant_index: 0,
+                file_path: file_path.clone(),
+                prompt_used: short_prompt(&input.prompt),
+                provider: img.model.split('/').next().unwrap_or_default().into(),
+                model: img.model.clone(),
+                reference_ids_json: "[]".into(),
+                cost_usd: img.cost_usd,
+            })?;
+            file_path
+        };
 
         let b64 = base64::engine::general_purpose::STANDARD.encode(&img.bytes);
         let data_url = format!("data:{};base64,{b64}", img.mime_type);
@@ -1788,6 +2038,7 @@ impl NexusRuntime {
                 "imageMimeType": img.mime_type,
                 "enhancedPrompt": final_prompt,
                 "artifactPath": artifact_str,
+                "artifactId": artifact_id,
                 "brainSources": brain_sources,
                 "brainCitations": brain_citations,
                 "inputTokens": enhanced.usage.input_tokens,
@@ -1821,6 +2072,7 @@ impl NexusRuntime {
             enhanced_prompt: Some(final_prompt),
             image_data_url: Some(data_url),
             artifact_path: Some(artifact_str),
+            artifact_id: Some(artifact_id),
             brain_sources,
             brain_citations,
             input_tokens: enhanced.usage.input_tokens,
@@ -2067,6 +2319,7 @@ impl NexusRuntime {
                 enhanced_prompt: None,
                 image_data_url: None,
                 artifact_path: None,
+                artifact_id: None,
                 brain_sources,
                 brain_citations: brain_citations.clone(),
                 input_tokens: resp.usage.input_tokens,
@@ -2129,6 +2382,7 @@ impl NexusRuntime {
             enhanced_prompt: None,
             image_data_url: None,
             artifact_path: None,
+            artifact_id: None,
             brain_sources,
             brain_citations,
             input_tokens: resp.usage.input_tokens,
@@ -2364,3 +2618,7 @@ mod tests {
         assert_eq!(rt.db.lock().unwrap().chat_message_count().unwrap(), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "chat_visual_benchmark.rs"]
+mod visual_benchmark;

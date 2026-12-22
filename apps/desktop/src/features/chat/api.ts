@@ -1,6 +1,7 @@
 export {
   deleteChatThread,
   generateAssetVariants,
+  getApprovalDeliveries,
   getChatThread,
   getOverviewSummary,
   isTauriRuntime,
@@ -13,6 +14,7 @@ export {
   pickSavePath,
   planAndDispatchGoal,
   resolveActiveChatSession,
+  resolveApproval,
   revealArtifact,
   runAgent,
   runGenerativeAgent,

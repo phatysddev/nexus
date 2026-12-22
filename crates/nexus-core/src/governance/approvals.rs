@@ -573,6 +573,7 @@ pub(crate) async fn resolve_mcp_approval(
             }
         }),
         tool_result,
+        delivery: None,
     })
 }
 

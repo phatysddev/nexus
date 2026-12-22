@@ -11,6 +11,7 @@ import {
   type ToolCallTrace,
   type VariantArtifactOutput,
 } from "../../types";
+import type { ApprovalDelivery } from "../../types/approval";
 import type { RoutingDecision } from "../../types/chat";
 
 export interface AttachedImage {
@@ -18,6 +19,7 @@ export interface AttachedImage {
   filename: string;
   dataUrl: string;
   filePath?: string;
+  variantReference?: boolean;
 }
 
 export interface SummaryMetric {
@@ -54,6 +56,8 @@ export interface UiMessage {
   enhancedPrompt?: string | null;
   imageDataUrl?: string | null;
   artifactPath?: string | null;
+  artifactId?: string | null;
+  editedFrom?: string | null;
   variants?: VariantArtifactOutput[];
   exifStripped?: boolean;
   variantLineageLabel?: string | null;
@@ -71,6 +75,7 @@ export interface UiMessage {
   summaryMetrics?: SummaryMetric[];
   uncertaintyNotes?: string[];
   pendingApprovals?: ApprovalRecord[];
+  approvalOutcomes?: ApprovalDelivery[];
   goalResult?: GoalDispatchResult;
   routingDecision?: RoutingDecision;
   needsProject?: boolean;

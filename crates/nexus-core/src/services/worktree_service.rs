@@ -154,8 +154,7 @@ impl NexusRuntime {
         if applied {
             if let Err(err) = self.stop_controller.check_generation(expected_gen) {
                 let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-                let updated =
-                    crate::approvals::mark_approval_emergency_stopped(&db, id, &err.to_string())?;
+                crate::approvals::mark_approval_emergency_stopped(&db, id, &err.to_string())?;
                 let _ = record_audit_log(
                     &db,
                     Some(id),
@@ -183,9 +182,6 @@ impl NexusRuntime {
                         .to_string(),
                     },
                 );
-                if let Some(ref ap) = updated {
-                    self.events.emit(RuntimeEvent::ApprovalResolved(ap));
-                }
                 return Err(err);
             }
             let d: Diff =
@@ -240,7 +236,6 @@ impl NexusRuntime {
         if let Some(t) = task {
             self.events.emit(RuntimeEvent::TaskUpdated(&t));
         }
-        self.events.emit(RuntimeEvent::ApprovalResolved(&approval));
         Ok(ApprovalResolutionResult {
             approval,
             executed: applied,
@@ -250,6 +245,7 @@ impl NexusRuntime {
                 "Applied. Retry cleanup in Projects.".into()
             },
             tool_result: None,
+            delivery: None,
         })
     }
 }

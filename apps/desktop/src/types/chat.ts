@@ -70,6 +70,7 @@ export interface ActiveSessionResolution {
 type UserIntent =
   | "informational_advice"
   | "generate_visual_asset"
+  | "edit_existing_visual_asset"
   | "execute_tool_workflow"
   | "code_workspace_task"
   | "general_conversation";
@@ -80,6 +81,9 @@ export interface RoutingDecision {
   selectedAgentKind: AgentArchetype | null;
   source: "explicit_mention" | "explicit_selection" | "decision_model" | "local_vector" | "general_fallback" | "disabled";
   userIntent: UserIntent | null;
+  useRecentArtifact?: boolean;
+  targetArtifactId?: string | null;
+  variantCount?: number | null;
   generalChatScore: number | null;
   scores: { agent_id: string; score: number; reason: string }[];
   winnerScore: number | null;
@@ -113,6 +117,7 @@ export interface AgentRunOutput {
   enhancedPrompt: string | null;
   imageDataUrl: string | null;
   artifactPath: string | null;
+  artifactId?: string | null;
   brainSources: string[];
   brainCitations: BrainCitation[];
   inputTokens: number;
@@ -152,6 +157,8 @@ export interface ChatInput {
   autoRoute?: boolean;
   agentName?: string;
   projectId?: string;
+  activeArtifactId?: string | null;
+  referenceUploads?: AdHocReferenceUpload[];
 }
 
 export interface RunAgentInput {
@@ -213,6 +220,7 @@ export interface GenerateVariantsOutput {
   variants: VariantArtifactOutput[];
   pendingApprovals: ApprovalRecord[];
   statusMessage: string | null;
+  editedFrom?: string | null;
   threadId?: string | null;
 }
 

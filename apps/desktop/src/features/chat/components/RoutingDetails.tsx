@@ -4,6 +4,7 @@ import { ChatDataTable } from "./ChatDataTable";
 const INTENT_LABELS: Record<NonNullable<RoutingDecision["userIntent"]>, string> = {
   informational_advice: "Informational advice",
   generate_visual_asset: "Generate a visual asset",
+  edit_existing_visual_asset: "edit_existing_visual_asset",
   execute_tool_workflow: "Execute a tool workflow",
   code_workspace_task: "Code workspace task",
   general_conversation: "General conversation",

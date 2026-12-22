@@ -6,6 +6,7 @@ import { newId, type AttachedImage, type ChatRunActivity, type UiMessage } from 
 
 interface ChatRequests {
   conversationId: string;
+  activeArtifactId?: string;
   messages: UiMessage[];
   setMessages: Dispatch<SetStateAction<UiMessage[]>>;
   setDraft: (value: string) => void;
@@ -66,6 +67,8 @@ function chatResponse(result: ChatOutput): TurnResponse {
     enhancedPrompt: agentRun?.enhancedPrompt ?? variantsRun?.promptUsed,
     imageDataUrl: agentRun?.imageDataUrl,
     artifactPath: agentRun?.artifactPath ?? goalResult?.artifactPath,
+    artifactId: agentRun?.artifactId,
+    editedFrom: variantsRun?.editedFrom,
     variants: variantsRun?.variants,
     exifStripped: variantsRun ? variantsRun.exifStripped : undefined,
     brainSources: result.brainSources,
@@ -88,7 +91,7 @@ function chatResponse(result: ChatOutput): TurnResponse {
 }
 
 export function useChatRequests({
-  conversationId, messages, setMessages, setDraft, attachedImages, setAttachedImages,
+  conversationId, activeArtifactId, messages, setMessages, setDraft, attachedImages, setAttachedImages,
   selectedAgent, selectedModel, autoRoute, temporaryChat, localOnlyActive, setError, onAfterSend,
   onTurnStarted, onTurnCompleted,
 }: ChatRequests) {
@@ -96,7 +99,6 @@ export function useChatRequests({
   const requestInFlight = useRef(false);
   const activeStreamConvRef = useRef<string>(conversationId);
   const [activity, setActivity] = useState<ChatRunActivity | null>(null);
-
   useEffect(() => {
     if (!requestInFlight.current) {
       activeStreamConvRef.current = conversationId;
@@ -121,7 +123,7 @@ export function useChatRequests({
       stopRouted();
       stopDelta();
     };
-  }, []);
+  }, [setMessages]);
 
   async function runTurn(
     prompt: string,
@@ -192,15 +194,15 @@ export function useChatRequests({
     const currentAttachments = options ? [] : attachedImages;
     const agentName = options?.general ? undefined : options?.agent ?? selectedAgent;
     const shouldRoute = !options?.general && autoRoute;
-    const withReferences = currentAttachments.length > 0;
+    const withVariantReferences = currentAttachments.some((image) => image.variantReference);
     setDraft("");
     if (!options) setAttachedImages([]);
     setMessages((previous) => [...previous, {
       id: newId(), createdAt: Date.now(), role: "user", content: prompt, agent: agentName,
     }]);
 
-    await runTurn(prompt, withReferences ? "variants" : shouldRoute ? "route" : "reply", agentName, async () => {
-      if (withReferences) {
+    await runTurn(prompt, withVariantReferences ? "variants" : shouldRoute ? "route" : "reply", agentName, async () => {
+      if (withVariantReferences) {
         const result = await generateAssetVariants({
           conversationId,
           agentName: selectedAgent,
@@ -219,7 +221,6 @@ export function useChatRequests({
           ? "Private reference image transfer paused at the Approval Gate."
           : `Generated ${result.variants.length} asset variant(s) (EXIF stripped: ${result.exifStripped ? "yes" : "no"}).`, lineageLabel);
       }
-
       return chatResponse(await sendChat({
         conversationId,
         messages: [
@@ -232,9 +233,10 @@ export function useChatRequests({
         autoRoute: shouldRoute,
         agentName,
         projectId: options?.projectId,
+        activeArtifactId: options?.general || currentAttachments.length ? undefined : activeArtifactId,
+        referenceUploads: currentAttachments.map(({ filename, dataUrl }) => ({ filename, dataBase64: dataUrl })),
       }));
     });
   }
-
   return { sending, activity, clearActivity: () => setActivity(null), submitPrompt, handleGenerateMoreVariants };
 }

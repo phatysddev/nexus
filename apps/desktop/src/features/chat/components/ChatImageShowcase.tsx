@@ -15,7 +15,9 @@ const heroChevronClass =
 export function ChatImageShowcase({ model, msg }: { model: ChatModel; msg: UiMessage }) {
   const { copiedId, handleCopyPath, handleReveal, handleUseImageAsReference } = model;
   const images = useMemo(() => normalizeMessageImages(msg), [msg]);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [activeIndex, setActiveIndex] = useState(() =>
+    Math.max(0, images.findIndex((image) => image.artifactId && image.artifactId === model.activeArtifactId)),
+  );
   const [pixelated, setPixelated] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [dimensionsById, setDimensionsById] = useState<Record<string, ImageDimensions>>({});
@@ -35,11 +37,16 @@ export function ChatImageShowcase({ model, msg }: { model: ChatModel; msg: UiMes
   const hasMultiple = images.length > 1;
   const isCopied = copiedId === `${msg.id}:${active.id}`;
   const captionParts = buildCaptionParts(active, safeIndex, images.length, dimensionsById[active.id]);
-  const lineageLabel = msg.variantLineageLabel ? redactSecrets(msg.variantLineageLabel) : null;
+  const lineageLabel = msg.editedFrom || msg.variantLineageLabel;
+  function selectVariant(index: number) {
+    setActiveIndex(index);
+    const artifactId = images[index]?.artifactId;
+    if (artifactId) model.selectActiveArtifact(msg.id, artifactId);
+  }
   const fullPathTitle = active.filePath ? redactSecrets(active.filePath) : undefined;
 
   const stepVariant = (delta: number) => {
-    if (hasMultiple) setActiveIndex((safeIndex + delta + images.length) % images.length);
+    if (hasMultiple) selectVariant((safeIndex + delta + images.length) % images.length);
   };
 
   function handleContainerKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -69,7 +76,7 @@ export function ChatImageShowcase({ model, msg }: { model: ChatModel; msg: UiMes
       {lineageLabel && (
         <div className="mb-1.5 flex items-center gap-1.5 text-[11.5px] text-muted">
           <span className="truncate">
-            Variant of {lineageLabel}
+            {msg.editedFrom ? "Edited from" : "Variant of"} {redactSecrets(lineageLabel)}
             {hasMultiple ? ` · ${images.length} outputs` : ""}
           </span>
         </div>
@@ -159,7 +166,7 @@ export function ChatImageShowcase({ model, msg }: { model: ChatModel; msg: UiMes
                 role="option"
                 aria-selected={isActive}
                 aria-label={`Select variant ${index + 1}`}
-                onClick={() => setActiveIndex(index)}
+                onClick={() => selectVariant(index)}
                 className={`chat-image-checkerboard relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border outline-offset-2 transition-all focus-visible:outline-2 focus-visible:outline-mint sm:h-16 sm:w-16 ${
                   isActive ? "border-mint opacity-100 ring-1 ring-mint/30" : "border-border-subtle opacity-65 hover:opacity-100"
                 }`}
@@ -184,7 +191,7 @@ export function ChatImageShowcase({ model, msg }: { model: ChatModel; msg: UiMes
         <ImageLightboxModal
           images={images}
           activeIndex={safeIndex}
-          onChangeIndex={setActiveIndex}
+          onChangeIndex={selectVariant}
           pixelated={pixelated}
           onTogglePixelated={() => setPixelated((prev) => !prev)}
           dimensionsById={dimensionsById}

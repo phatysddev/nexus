@@ -335,6 +335,7 @@ async fn run_chat(runtime: &NexusRuntime, args: ChatArgs, as_json: bool) -> Resu
             auto_route: Some(!args.no_auto_route),
             agent_name: args.agent,
             project_id: args.project,
+            ..Default::default()
         })
         .await
         .map_err(|e| e.to_string())?;

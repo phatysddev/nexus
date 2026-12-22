@@ -1155,7 +1155,7 @@ pub fn save_image_artifact(
     image: &ImageResponse,
     stem: &str,
 ) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
+    crate::storage::safe_fs::mkdir(dir)?;
     let ext = match image.mime_type.as_str() {
         "image/jpeg" | "image/jpg" => "jpg",
         "image/webp" => "webp",
@@ -1176,14 +1176,22 @@ pub fn save_image_artifact(
         if safe.is_empty() { "image" } else { &safe },
         crate::db::now_unix()
     );
-    let mut path = dir.join(format!("{base}.{ext}"));
-    let mut n = 1;
-    while path.exists() {
-        path = dir.join(format!("{base}-{n}.{ext}"));
-        n += 1;
+    for index in 0..u64::MAX {
+        let path = if index == 0 {
+            dir.join(format!("{base}.{ext}"))
+        } else {
+            dir.join(format!("{base}-{index}.{ext}"))
+        };
+        match crate::storage::safe_fs::write_new(dir, &path, &image.bytes) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
     }
-    std::fs::write(&path, &image.bytes)?;
-    Ok(path)
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "Could not allocate an image artifact filename",
+    ))
 }
 
 // ---------------------------------------------------------------------------

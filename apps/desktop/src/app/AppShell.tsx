@@ -348,6 +348,7 @@ function AppShell() {
       defaultTemporaryChat={preferences.defaultTemporaryChat}
       privacy={providersStatus?.privacy ?? null}
       onAfterSend={refreshTelemetry}
+      onApprovalSync={refreshApprovals}
     >
       <AppShellContent
         activeRoute={activeRoute}

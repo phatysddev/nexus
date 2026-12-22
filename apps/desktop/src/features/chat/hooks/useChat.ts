@@ -21,6 +21,7 @@ export function useChat({
   const session = useChatSession();
   const {
     activeThreadId: conversationId,
+    activeArtifactId, selectActiveArtifact, applyApproval,
     activeThreadTitle,
     sessionIdleResetHours,
     messages,
@@ -170,6 +171,7 @@ export function useChat({
               filename,
               dataUrl: image.imageDataUrl,
               filePath: image.filePath || undefined,
+              variantReference: true,
             },
           ],
     );
@@ -193,7 +195,7 @@ export function useChat({
     expandSummaryByDefault, showSourceReferences, onOpenKnowledge, enterToSend,
     onOpenApprovals, onOpenTasks, messages, setDraft, draft,
     attachedImages, handleAttachFiles, handleRemoveAttachment,
-    handleUseImageAsReference, handleGenerateMoreVariants, handleExportArtifact,
+    handleUseImageAsReference, applyApproval, activeArtifactId, selectActiveArtifact, handleGenerateMoreVariants, handleExportArtifact,
     selectedModel, setSelectedModel, sending, setError,
     error, copiedId, messageScrollRef, activeAgent, enabledAgents, headerImageModel,
     modelChoices, submitPrompt, handleKeyDown, autoRoute, setAutoRoute,

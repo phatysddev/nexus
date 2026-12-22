@@ -138,6 +138,57 @@ pub struct AuditEntry {
     pub detail: String,
 }
 
+/// Redacted receipt for a governed action. Image bytes are hydrated from the artifact store.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalDelivery {
+    pub approval_id: i64,
+    pub status: ApprovalStatus,
+    pub thread_id: Option<String>,
+    pub action_label: String,
+    pub destination: String,
+    pub summary_text: String,
+    pub structured_output: Option<serde_json::Value>,
+    pub error: Option<String>,
+    pub artifacts: Vec<ApprovalArtifact>,
+    pub edited_from: Option<String>,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalArtifact {
+    pub artifact_id: String,
+    pub parent_artifact_id: Option<String>,
+    pub variant_index: u32,
+    pub file_path: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub exif_stripped: bool,
+    pub cost_usd: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_data_url: Option<String>,
+}
+
+impl ApprovalDelivery {
+    pub fn new(approval: &ApprovalRecord, summary_text: String) -> Self {
+        Self {
+            approval_id: approval.id,
+            status: approval.status,
+            thread_id: None,
+            action_label: crate::redact::redact(&approval.action_label).into_owned(),
+            destination: crate::redact::redact(&approval.destination).into_owned(),
+            summary_text: crate::redact::redact(&summary_text).into_owned(),
+            structured_output: None,
+            error: approval.execution_error.as_deref().map(|error| crate::redact::redact(error).into_owned()),
+            artifacts: Vec::new(),
+            edited_from: None,
+            duration_ms: None,
+        }
+    }
+}
+
 /// Outcome returned when resolving (and optionally executing) an approval.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -146,6 +197,7 @@ pub struct ApprovalResolutionResult {
     pub executed: bool,
     pub execution_outcome: String,
     pub tool_result: Option<McpToolCallResult>,
+    pub delivery: Option<ApprovalDelivery>,
 }
 
 /// Persistent scoped approval rule stored in SQLite `scoped_approvals`.

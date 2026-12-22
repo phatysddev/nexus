@@ -1,4 +1,5 @@
 import type {
+  ApprovalDelivery,
   ApprovalRecord,
   BrainCitation,
   ChatThreadSummary,
@@ -85,6 +86,8 @@ export function persistedMessageToUiMessage(msg: PersistedChatMessage): UiMessag
     enhancedPrompt: asNullableString(meta.enhancedPrompt),
     imageDataUrl: asNullableString(meta.imageDataUrl),
     artifactPath: asNullableString(meta.artifactPath),
+    artifactId: asNullableString(meta.artifactId),
+    editedFrom: asNullableString(meta.editedFrom),
     variants: normalizeVariants(meta.variants),
     exifStripped: asBoolean(meta.exifStripped),
     variantLineageLabel: asNullableString(meta.variantLineageLabel),
@@ -102,6 +105,7 @@ export function persistedMessageToUiMessage(msg: PersistedChatMessage): UiMessag
     summaryMetrics: asArray<SummaryMetric>(meta.summaryMetrics),
     uncertaintyNotes: asArray<string>(meta.uncertaintyNotes),
     pendingApprovals: asArray<ApprovalRecord>(meta.pendingApprovals),
+    approvalOutcomes: asArray<ApprovalDelivery>(meta.approvalOutcomes),
     goalResult:
       meta.goalResult && typeof meta.goalResult === "object"
         ? (meta.goalResult as GoalDispatchResult)

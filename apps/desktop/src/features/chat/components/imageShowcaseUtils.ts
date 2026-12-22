@@ -145,7 +145,8 @@ export function normalizeMessageImages(msg: UiMessage): ShowcaseImageItem[] {
 
   return [
     {
-      id: `${msg.id}-hero`,
+      id: msg.artifactId ?? `${msg.id}-hero`,
+      artifactId: msg.artifactId ?? undefined,
       src: singleSrc,
       alt: redactSecrets(msg.enhancedPrompt ?? "Generated artifact"),
       filePath,

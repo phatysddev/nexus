@@ -66,6 +66,8 @@ pub struct NexusRuntime {
     pub(super) agent_watcher: Mutex<Option<BrainWatcherHandle>>,
     pub(super) agent_vector_sync: tokio::sync::Mutex<()>,
 
+    pub(super) temporary_approval_threads: Mutex<VecDeque<(i64, String)>>,
+    pub(super) temporary_visual_turns: Mutex<VecDeque<(String, serde_json::Value)>>,
     pub(super) brain: Brain,
     pub(super) db: Arc<Mutex<Database>>,
     pub(super) router: Arc<Router>,
@@ -137,6 +139,8 @@ impl NexusRuntime {
             brain_watcher_running: Arc::new(AtomicBool::new(false)),
             agent_watcher: Mutex::new(None),
             agent_vector_sync: tokio::sync::Mutex::new(()),
+            temporary_approval_threads: Mutex::new(VecDeque::new()),
+            temporary_visual_turns: Mutex::new(VecDeque::new()),
             config,
             brain,
             db,

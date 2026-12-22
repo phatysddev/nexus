@@ -15,6 +15,7 @@ import type {
 } from "../types/agent";
 import type {
   ApprovalDecision,
+  ApprovalDelivery,
   ApprovalRecord,
   ApprovalResolutionResult,
   AuditLogPage,
@@ -114,7 +115,7 @@ import type {
 
 interface RuntimeEvents {
   "approval:created": ApprovalRecord;
-  "approval:resolved": ApprovalRecord;
+  "approval:resolved": ApprovalDelivery;
   "activity:updated": null;
   "brain:index_updated": BrainIndexSyncReport;
   "chat:agent_routed": { conversationId: string; routingDecision: RoutingDecision };
@@ -217,6 +218,7 @@ interface Commands {
   get_google_auth_status: Command<GoogleAuthStatus>;
   disconnect_google_oauth: Command<GoogleAuthStatus>;
   set_plugin_mode: Command<McpServerSummary, { serverId: string; mode: McpServerMode }>;
+  get_approval_deliveries: Command<ApprovalDelivery[], { ids: number[] }>;
   list_approvals: Command<ApprovalRecord[], { status: "pending" | "history" | "all" | null }>;
   get_pending_approval_count: Command<number>;
   list_worktrees: Command<Worktree[]>;
@@ -637,6 +639,8 @@ export async function getPendingApprovalCount(): Promise<number> {
 export const listWorktrees = () => invoke("list_worktrees");
 export const getWorktreeDiff = (runId: string) => invoke("get_worktree_diff", { runId });
 export const cleanupWorktree = (runId: string) => invoke("cleanup_worktree", { runId });
+
+export const getApprovalDeliveries = (ids: number[]) => invoke("get_approval_deliveries", { ids });
 
 export async function resolveApproval(
   id: number,

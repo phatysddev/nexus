@@ -9,14 +9,14 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Arc;
 
-use crate::domain::approval::ApprovalRecord;
+use crate::domain::approval::{ApprovalDelivery, ApprovalRecord};
 use crate::domain::brain::BrainIndexSyncReport;
 use crate::domain::task::{TaskLogEvent, TaskRecord};
 use crate::governance::limits::EmergencyStopReport;
 use chrono::Timelike;
 pub enum RuntimeEvent<'a> {
     ApprovalCreated(&'a ApprovalRecord),
-    ApprovalResolved(&'a ApprovalRecord),
+    ApprovalResolved(&'a ApprovalDelivery),
     ActivityUpdated,
     BrainIndexUpdated(&'a BrainIndexSyncReport),
     AgentRouted(crate::services::AgentRoutedEvent<'a>),

@@ -21,6 +21,7 @@ import {
 import { newId, type AttachedImage, type ChatRunActivity, type UiMessage } from "../chat";
 import { persistedMessageToUiMessage } from "../chatPersistence";
 import { useChatIdleRollover } from "../hooks/useChatIdleRollover";
+import { useChatApprovals } from "../hooks/useChatApprovals";
 import { useChatRequests } from "../hooks/useChatRequests";
 
 const DEFAULT_IDLE_RESET_HOURS = 24;
@@ -30,6 +31,9 @@ export interface ChatSessionContextValue {
   activeThreadTitle: string | null;
   sessionIdleResetHours: number;
   messages: UiMessage[];
+  activeArtifactId?: string;
+  applyApproval: ReturnType<typeof useChatApprovals>;
+  selectActiveArtifact: (messageId: string, artifactId: string) => void;
   draftInput: string;
   setDraftInput: Dispatch<SetStateAction<string>>;
   pendingAttachments: AttachedImage[];
@@ -74,6 +78,7 @@ export function ChatSessionProvider({
   defaultTemporaryChat,
   privacy,
   onAfterSend,
+  onApprovalSync,
   children,
 }: {
   activeRoute: RouteId;
@@ -81,6 +86,7 @@ export function ChatSessionProvider({
   defaultTemporaryChat: boolean;
   privacy: PrivacyConfig | null;
   onAfterSend: () => Promise<void>;
+  onApprovalSync: () => Promise<void>;
   children: ReactNode;
 }) {
   const inTauri = isTauriRuntime();
@@ -91,6 +97,7 @@ export function ChatSessionProvider({
   const [activeThreadTitle, setActiveThreadTitle] = useState<string | null>(null);
   const [idleReferenceMs, setIdleReferenceMs] = useState<number | null>(null);
   const [sessionIdleResetHours, setSessionIdleResetHours] = useState(DEFAULT_IDLE_RESET_HOURS);
+  const [imageSelection, setImageSelection] = useState<{ threadId: string; messageId: string; artifactId: string }>();
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [draftInput, setDraftInput] = useState("");
   const [pendingAttachments, setPendingAttachments] = useState<AttachedImage[]>([]);
@@ -128,6 +135,7 @@ export function ChatSessionProvider({
     setActiveThreadTitle(null);
     setIdleReferenceMs(null);
     setMessages([]);
+    setImageSelection(undefined);
     setDraftInput("");
     setPendingAttachments([]);
     setError(null);
@@ -151,9 +159,23 @@ export function ChatSessionProvider({
     [refreshThreads, temporaryMode],
   );
 
+  const recentAssistantTurns = messages.filter(({ role }) => role === "assistant").slice(-4);
+  const latestImage = recentAssistantTurns.reverse().find((message) => message.artifactId || message.variants?.length);
+  const choseLatest = imageSelection?.threadId === activeThreadId && imageSelection.messageId === latestImage?.id;
+  const resumedImage = latestImage?.approvalOutcomes?.some((outcome) => outcome.artifacts.length > 0);
+  const activeArtifactId = choseLatest ? imageSelection?.artifactId
+    : resumedImage && !localOnlyActive ? latestImage?.variants?.[0]?.artifactId : undefined;
+
+  function selectActiveArtifact(messageId: string, artifactId: string) {
+    if (messageId === latestImage?.id) setImageSelection({ threadId: activeThreadId, messageId, artifactId });
+  }
+
+  const applyApproval = useChatApprovals(activeThreadId, messages, setMessages, handleTurnCompleted, onApprovalSync);
+
   const { sending: isStreaming, activity, clearActivity, submitPrompt, handleGenerateMoreVariants } =
     useChatRequests({
       conversationId: activeThreadId,
+      activeArtifactId,
       messages,
       setMessages,
       setDraft: setDraftInput,
@@ -286,7 +308,7 @@ export function ChatSessionProvider({
     <ChatSessionContext.Provider
       value={{
         activeThreadId, activeThreadTitle, sessionIdleResetHours,
-        messages, draftInput, setDraftInput,
+        messages, applyApproval, activeArtifactId, selectActiveArtifact, draftInput, setDraftInput,
         pendingAttachments, setPendingAttachments, attachmentGeneration,
         isStreaming, activity, clearActivity, error, setError,
         selectedAgent, setSelectedAgent, selectedModel, setSelectedModel,

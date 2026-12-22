@@ -132,6 +132,7 @@ pub fn run() {
             commands::set_plugin_mode,
             commands::list_approvals,
             commands::resolve_approval,
+            commands::get_approval_deliveries,
             commands::list_scoped_approvals,
             commands::revoke_scoped_approval,
             commands::revoke_all_scoped_approvals,

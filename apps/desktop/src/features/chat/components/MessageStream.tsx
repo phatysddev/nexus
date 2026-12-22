@@ -5,7 +5,7 @@ import { formatAgentDisplayName, type ChatRunActivity, type UiMessage } from "..
 import type { ChatModel } from "../hooks/useChat";
 import { AgentOutputFrame } from "./AgentOutputFrame";
 import type { AgentRunNotice } from "./AgentRunStatus";
-import { ApprovalNotice } from "./ApprovalNotice";
+import { InlineApprovals } from "./InlineApprovalCard";
 import { CompanionBriefing } from "./CompanionBriefing";
 import { GoalExecutionCard } from "./GoalExecutionCard";
 import { ChatImageShowcase } from "./ChatImageShowcase";
@@ -35,7 +35,8 @@ function failureNotice(failure: string): AgentRunNotice {
 }
 
 function runProgress(activity: ChatRunActivity, agentName?: string, kind?: AgentSummary["archetype"]) {
-  const phase = activity.kind === "variants" ? "Generating variants…"
+  const phase = activity.routingDecision?.useRecentArtifact ? "Editing previous image…"
+    : activity.kind === "variants" ? "Generating variants…"
     : kind === "generative" ? "Generating image…"
     : agentName ? "Working…"
     : activity.kind === "route" && !activity.routingDecision ? "Routing…" : "Thinking…";
@@ -45,7 +46,9 @@ function runProgress(activity: ChatRunActivity, agentName?: string, kind?: Agent
 function AssistantBody({ model, message }: { model: ChatModel; message: UiMessage }) {
   return (
     <>
-      {message.content && <ChatMarkdown content={message.content} />}
+      {message.content && !message.editedFrom &&
+        !(message.approvalOutcomes?.length && message.runId && message.imageModel) &&
+        <ChatMarkdown content={message.content} />}
       {message.needsProject && model.projects.length > 0 && (
         <div className="mt-2.5 flex max-w-xs items-center gap-2 text-xs text-secondary">
           <span className="shrink-0">Project workspace</span>
@@ -63,7 +66,7 @@ function AssistantBody({ model, message }: { model: ChatModel; message: UiMessag
         </div>
       )}
       <GoalExecutionCard model={model} msg={message} />
-      <ApprovalNotice model={model} msg={message} />
+      <InlineApprovals model={model} message={message} />
       <ChatImageShowcase model={model} msg={message} />
     </>
   );
@@ -104,7 +107,7 @@ export function MessageStream({ model, runtimeOnline }: { model: ChatModel; runt
           const previousTime = messages[index - 1]?.createdAt;
           const showTime = message?.role === "user" && timestamp && (!previousTime || timestamp - previousTime >= 5 * 60 * 1000);
           const route = turn.routingDecision;
-          const agentId = route ? route.selectedAgentId : message?.agent ?? currentActivity?.requestedAgent;
+          const agentId = route?.selectedAgentId ?? message?.agent ?? (!route ? currentActivity?.requestedAgent : undefined);
           const agent = agents.find((entry) => entry.name === agentId);
           const name = agent?.displayName || route?.selectedAgentName || (agentId && formatAgentDisplayName(agentId));
           const agentName = name ? redactSecrets(name) : undefined;
@@ -116,7 +119,8 @@ export function MessageStream({ model, runtimeOnline }: { model: ChatModel; runt
             currentActivity && !failure && !currentActivity.streamingContent &&
             (currentActivity.kind === "variants" || agentKind === "generative"),
           );
-          const expectedCount = currentActivity?.kind === "variants"
+          const expectedCount = route?.useRecentArtifact ? (route.variantCount ?? 1)
+            : currentActivity?.kind === "variants"
             ? (agent?.variantDefaults?.count ?? agent?.imagesPerRun ?? 4)
             : agent?.outputType === "asset_variants"
               ? (agent?.variantDefaults?.count ?? agent?.imagesPerRun ?? 4)

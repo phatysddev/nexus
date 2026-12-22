@@ -25,6 +25,13 @@ pub async fn resolve_approval(
         .map_err(ipc_error)
 }
 #[tauri::command]
+pub fn get_approval_deliveries(
+    state: State<'_, AppState>,
+    ids: Vec<i64>,
+) -> Result<Vec<nexus_core::domain::approval::ApprovalDelivery>, String> {
+    state.0.get_approval_deliveries(&ids).map_err(ipc_error)
+}
+#[tauri::command]
 pub fn list_scoped_approvals(
     state: State<'_, AppState>,
     include_inactive: Option<bool>,

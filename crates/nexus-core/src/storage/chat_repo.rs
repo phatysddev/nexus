@@ -6,6 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use super::sqlite::{Database, Result};
+use crate::domain::approval::ApprovalDelivery;
 use crate::domain::chat::{
     ActiveSessionResolution, ActiveSessionStatus, ChatThreadDetail, ChatThreadSummary,
     PersistedChatMessage,
@@ -36,6 +37,66 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_chat_messages_thread
     ON chat_messages(thread_id, id ASC);
+"#;
+
+pub(crate) const CHAT_VISUAL_CONTEXT_SCHEMA: &str = r#"
+CREATE TABLE chat_visual_context (
+    message_id INTEGER PRIMARY KEY REFERENCES chat_messages(id) ON DELETE CASCADE,
+    thread_id TEXT NOT NULL,
+    metadata_json TEXT NOT NULL
+);
+CREATE INDEX idx_chat_visual_context_thread ON chat_visual_context(thread_id, message_id DESC);
+
+-- Keep preview payloads and message bodies out of the routing read path.
+CREATE VIEW chat_visual_projection(message_id, thread_id, metadata_json) AS
+SELECT id, thread_id, CASE WHEN json_valid(metadata_json) THEN json_object(
+    'artifactId', json_extract(metadata_json, '$.artifactId'),
+    'variants', json_extract(metadata_json, '$.variants'),
+    'sourcePrompt', json_extract(metadata_json, '$.sourcePrompt'),
+    'artifactPath', json_extract(metadata_json, '$.artifactPath'),
+    'agent', json_extract(metadata_json, '$.agent'),
+    'imageModel', json_extract(metadata_json, '$.imageModel'),
+    'imageMimeType', json_extract(metadata_json, '$.imageMimeType'),
+    'costUsd', json_extract(metadata_json, '$.costUsd')
+) ELSE '{}' END
+FROM chat_messages WHERE role = 'assistant';
+
+INSERT INTO chat_visual_context SELECT * FROM chat_visual_projection;
+
+CREATE TRIGGER chat_visual_context_insert AFTER INSERT ON chat_messages
+WHEN NEW.role = 'assistant' BEGIN
+    INSERT INTO chat_visual_context SELECT * FROM chat_visual_projection WHERE message_id = NEW.id;
+END;
+
+CREATE TRIGGER chat_visual_context_update AFTER UPDATE OF metadata_json ON chat_messages
+WHEN NEW.role = 'assistant' BEGIN
+    INSERT OR REPLACE INTO chat_visual_context
+        SELECT * FROM chat_visual_projection WHERE message_id = NEW.id;
+END;
+"#;
+
+pub(crate) const CHAT_APPROVAL_SCHEMA: &str = r#"
+CREATE TABLE approval_deliveries (
+    approval_id INTEGER PRIMARY KEY REFERENCES approvals(id) ON DELETE CASCADE,
+    delivery_json TEXT NOT NULL
+);
+CREATE TABLE chat_approval_messages (
+    approval_id INTEGER PRIMARY KEY,
+    message_id INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE
+);
+CREATE INDEX idx_chat_approval_message ON chat_approval_messages(message_id);
+CREATE VIEW chat_approval_projection(approval_id, message_id) AS
+SELECT json_extract(pending.value, '$.id'), messages.id
+FROM chat_messages AS messages, json_each(CASE WHEN json_valid(messages.metadata_json)
+    THEN json_extract(messages.metadata_json, '$.pendingApprovals') END) AS pending
+WHERE messages.role = 'assistant' AND pending.type = 'object'
+    AND CASE WHEN pending.type = 'object' THEN json_type(pending.value, '$.id') END = 'integer';
+INSERT OR IGNORE INTO chat_approval_messages SELECT * FROM chat_approval_projection;
+CREATE TRIGGER chat_approval_message_insert AFTER INSERT ON chat_messages
+WHEN NEW.role = 'assistant' BEGIN
+    INSERT OR IGNORE INTO chat_approval_messages
+    SELECT * FROM chat_approval_projection WHERE message_id = NEW.id;
+END;
 "#;
 
 const DEFAULT_THREAD_TITLE: &str = "New conversation";
@@ -168,6 +229,100 @@ pub struct NewChatMessage<'a> {
     pub now: i64,
 }
 
+fn load_delivery(conn: &Connection, id: i64) -> Result<Option<ApprovalDelivery>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT delivery_json FROM approval_deliveries WHERE approval_id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    raw.map(|raw| {
+        serde_json::from_str(&raw).map_err(|_| super::sqlite::DbError::InvalidApprovalDelivery)
+    })
+    .transpose()
+}
+
+fn write_delivery(conn: &Connection, delivery: &ApprovalDelivery) -> Result<()> {
+    let json = serde_json::to_string(delivery)
+        .map_err(|_| super::sqlite::DbError::InvalidApprovalDelivery)?;
+    conn.execute(
+        "INSERT INTO approval_deliveries (approval_id, delivery_json) VALUES (?1, ?2)
+         ON CONFLICT(approval_id) DO UPDATE SET delivery_json = excluded.delivery_json",
+        params![delivery.approval_id, json],
+    )?;
+    Ok(())
+}
+
+fn attach_delivery(conn: &Connection, delivery: &mut ApprovalDelivery) -> Result<()> {
+    let origin: Option<(i64, String, String, String)> = conn
+        .query_row(
+            "SELECT m.id, m.thread_id, m.metadata_json, m.content FROM chat_approval_messages a
+         JOIN chat_messages m ON m.id = a.message_id WHERE a.approval_id = ?1",
+            [delivery.approval_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let Some((id, thread_id, raw, mut content)) = origin else {
+        return Ok(());
+    };
+    delivery.thread_id = Some(thread_id.clone());
+    let mut meta: Value =
+        serde_json::from_str(&raw).map_err(|_| super::sqlite::DbError::InvalidApprovalDelivery)?;
+    let Some(fields) = meta.as_object_mut() else {
+        return Ok(());
+    };
+    let Some(pending) = fields
+        .get_mut("pendingApprovals")
+        .and_then(Value::as_array_mut)
+    else {
+        return Ok(());
+    };
+    let before = pending.len();
+    pending.retain(|item| item["id"].as_i64() != Some(delivery.approval_id));
+    if before == pending.len() {
+        return Ok(());
+    }
+    if pending.is_empty() {
+        fields.insert("statusMessage".into(), Value::Null);
+    }
+
+    if let Some(goal) = fields.get_mut("goalResult")
+        && goal["pendingApproval"]["id"].as_i64() == Some(delivery.approval_id)
+    {
+        goal["pendingApproval"] = Value::Null;
+    }
+    let value = serde_json::to_value(&*delivery)
+        .map_err(|_| super::sqlite::DbError::InvalidApprovalDelivery)?;
+    let outcomes = fields
+        .entry("approvalOutcomes")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if let Some(outcomes) = outcomes.as_array_mut() {
+        outcomes.push(value);
+    }
+    if !delivery.artifacts.is_empty() {
+        fields.insert("variants".into(), serde_json::json!(delivery.artifacts));
+        if let Some(duration) = delivery.duration_ms {
+            fields.insert("totalMs".into(), serde_json::json!(duration));
+        }
+        fields.insert("editedFrom".into(), serde_json::json!(delivery.edited_from));
+        fields.insert(
+            "exifStripped".into(),
+            serde_json::json!(delivery.artifacts.iter().all(|item| item.exif_stripped)),
+        );
+        content.clone_from(&delivery.summary_text);
+    }
+    conn.execute(
+        "UPDATE chat_messages SET content = ?2, metadata_json = ?3 WHERE id = ?1",
+        params![id, content, meta.to_string()],
+    )?;
+    conn.execute(
+        "UPDATE chat_threads SET updated_at = MAX(updated_at, ?2), last_activity_at = MAX(last_activity_at, ?2)
+         WHERE id = ?1", params![thread_id, super::sqlite::now_unix()],
+    )?;
+    Ok(())
+}
+
 impl Database {
     /// Appends a message to a persistent chat thread, creating the thread lazily on first write.
     pub fn append_chat_message(&self, msg: &NewChatMessage<'_>) -> Result<PersistedChatMessage> {
@@ -237,6 +392,16 @@ impl Database {
             ],
         )?;
 
+        if msg.role == "assistant"
+            && let Some(approvals) = clean_metadata["pendingApprovals"].as_array()
+        {
+            for id in approvals.iter().filter_map(|approval| approval["id"].as_i64()) {
+                if let Some(mut delivery) = load_delivery(&tx, id)? {
+                    attach_delivery(&tx, &mut delivery)?;
+                    write_delivery(&tx, &delivery)?;
+                }
+            }
+        }
         tx.commit()?;
         Ok(PersistedChatMessage {
             id: message_id.to_string(),
@@ -271,6 +436,37 @@ impl Database {
              ORDER BY id ASC",
         )?;
         let rows = stmt.query_map([thread_id], map_message_row)?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub(crate) fn save_approval_delivery(&self, delivery: &mut ApprovalDelivery) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        attach_delivery(&tx, delivery)?;
+        write_delivery(&tx, delivery)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn approval_delivery(&self, id: i64) -> Result<Option<ApprovalDelivery>> {
+        load_delivery(&self.conn, id)
+    }
+
+    pub(crate) fn recent_assistant_visual_metadata(
+        &self,
+        thread_id: &str,
+    ) -> Result<Vec<(String, Value)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT message_id, metadata_json FROM chat_visual_context
+             WHERE thread_id = ?1 ORDER BY message_id DESC LIMIT 4",
+        )?;
+        let rows = stmt.query_map([thread_id], |row| {
+            let id: i64 = row.get(0)?;
+            let metadata: String = row.get(1)?;
+            Ok((
+                id.to_string(),
+                serde_json::from_str(&metadata).unwrap_or_default(),
+            ))
+        })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
@@ -568,6 +764,43 @@ mod tests {
             )
             .unwrap();
         assert_eq!(remaining_for_a, 0);
+    }
+
+    #[test]
+    fn migration_projects_visual_metadata_and_tracks_approval_completion() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("v13.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(CHAT_SESSIONS_SCHEMA).unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO chat_threads (id, title, created_at, updated_at, last_activity_at)
+             VALUES ('legacy', 'Legacy Chat', 1, 1, 1);
+             INSERT INTO chat_messages (thread_id, role, content, metadata_json, created_at)
+             VALUES ('legacy', 'assistant', 'image', '{"artifactId":"source"}', 1),
+                    ('legacy', 'assistant', 'paused', '{"runId":"edit","pendingApprovals":[{"payloadJson":"preview"}]}', 2),
+                    ('legacy', 'user', 'another request', '{}', 3);
+             PRAGMA user_version = 13;"#,
+        )
+        .unwrap();
+        drop(conn);
+
+        let db = Database::open(&path).unwrap();
+        let recent = db.recent_assistant_visual_metadata("legacy").unwrap();
+        assert_eq!(recent.len(), 2);
+        assert!(recent[0].1.get("pendingApprovals").is_none());
+        assert_eq!(recent[1].1["artifactId"], "source");
+        db.conn.execute(
+            "UPDATE chat_messages SET metadata_json = ?1 WHERE thread_id = 'legacy' AND created_at = 2",
+            [serde_json::json!({ "variants": [{ "artifactId": "edited" }] }).to_string()],
+        ).unwrap();
+        let recent = db.recent_assistant_visual_metadata("legacy").unwrap();
+        assert_eq!(recent[0].1["variants"][0]["artifactId"], "edited");
+        assert!(db.delete_chat_thread("legacy").unwrap());
+        assert!(
+            db.recent_assistant_visual_metadata("legacy")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
