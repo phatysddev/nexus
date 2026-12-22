@@ -47,6 +47,9 @@ fn apply_openai_options(body: &mut Value, model: &str, opts: StructuredOptions) 
         if let Some(max_tokens) = opts.max_tokens {
             body["max_completion_tokens"] = json!(max_tokens);
         }
+        if opts.disable_thinking {
+            body["reasoning_effort"] = json!("none");
+        }
     } else {
         if let Some(max_tokens) = opts.max_tokens {
             body["max_tokens"] = json!(max_tokens);
@@ -209,14 +212,35 @@ impl Router {
         });
         if !tools.is_empty() {
             body["tools"] = Value::Array(tools.to_vec());
+            if model.model.to_ascii_lowercase().starts_with("gpt-6") {
+                body["reasoning_effort"] = json!("none");
+            }
         }
         if let Some(temp) = temperature {
             body["temperature"] = json!(temp);
         }
         let url = format!("{}/chat/completions", self.base_url("openai")?);
-        let v = self
-            .post_json(model, url, self.openai_auth()?, &body)
-            .await?;
+        let v = match self
+            .post_json(model, url.clone(), self.openai_auth()?, &body)
+            .await
+        {
+            Ok(val) => val,
+            Err(RouterError::Http {
+                status: 400,
+                body: ref err_body,
+                ..
+            }) if body.get("reasoning_effort").is_none()
+                && {
+                    let lower = err_body.to_ascii_lowercase();
+                    lower.contains("reasoning_effort") && lower.contains("none")
+                } =>
+            {
+                body["reasoning_effort"] = json!("none");
+                self.post_json(model, url, self.openai_auth()?, &body)
+                    .await?
+            }
+            Err(err) => return Err(err),
+        };
         let usage = Usage {
             input_tokens: v["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
             cached_tokens: v["usage"]["prompt_tokens_details"]["cached_tokens"]
@@ -568,5 +592,72 @@ mod tests {
         assert_eq!(b3["max_completion_tokens"], 512);
         assert_eq!(b3["reasoning_effort"], "none");
         assert!(b3.get("temperature").is_none());
+    }
+
+    #[tokio::test]
+    async fn openai_tool_turn_sets_reasoning_effort_none_for_gpt6_and_retries_on_400() {
+        let server = MockServer::start().await;
+        let router = test_router(&server);
+        let tools = vec![json!({
+            "type": "function",
+            "function": { "name": "ping", "parameters": { "type": "object" } }
+        })];
+        let messages = vec![json!({ "role": "user", "content": "hi" })];
+
+        // 1. gpt-6.1-terra proactively sets reasoning_effort = "none" with tools
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "content": "สวัสดี" } }],
+                "usage": { "prompt_tokens": 5, "completion_tokens": 2 }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let gpt6 = ModelRef::parse("openai/gpt-6.1-terra").unwrap();
+        let out = router
+            .openai_tool_turn(&gpt6, &messages, &tools, None)
+            .await
+            .unwrap();
+        assert!(matches!(out, ToolTurnOutcome::Text(ref t, _) if t == "สวัสดี"));
+        let reqs = server.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+        assert_eq!(body["reasoning_effort"], "none");
+
+        // 2. Other model returning 400 conflict retries once with reasoning_effort = "none"
+        server.reset().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "error": {
+                    "message": "Function tools conflict with default 'reasoning_effort'. Set 'reasoning_effort' to 'none'.",
+                    "param": "reasoning_effort"
+                }
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "content": "retried ok" } }],
+                "usage": { "prompt_tokens": 6, "completion_tokens": 3 }
+            })))
+            .mount(&server)
+            .await;
+
+        let other = ModelRef::parse("openai/gpt-5.4").unwrap();
+        let out = router
+            .openai_tool_turn(&other, &messages, &tools, None)
+            .await
+            .unwrap();
+        assert!(matches!(out, ToolTurnOutcome::Text(ref t, _) if t == "retried ok"));
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(reqs.len(), 2);
+        let b1: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+        let b2: Value = serde_json::from_slice(&reqs[1].body).unwrap();
+        assert!(b1.get("reasoning_effort").is_none());
+        assert_eq!(b2["reasoning_effort"], "none");
     }
 }
