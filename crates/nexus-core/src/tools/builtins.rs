@@ -10,14 +10,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::process::Command;
 
-use crate::config::{Config, McpServerMode, NexusPaths, ToolPermission};
-use crate::domain::brain::{BrainCitation, BrainScope};
+use crate::config::{Config, McpServerMode, NexusConfig, NexusPaths, ToolPermission};
+use crate::domain::approval::ApprovalRecord;
+use crate::domain::brain::{BrainCitation, BrainMatchMode, BrainScope};
 use crate::domain::prompt_boundary::wrap_untrusted_context;
 use crate::domain::task::{AcceptanceStatus, AssigneeType, TaskPriority, TaskRecord, TaskStatus};
 use crate::mcp::McpManager;
 use crate::providers::ollama::list_ollama_models;
 use crate::providers::router::Router;
 use crate::redact::{collapse_home_path, redact, sanitize_brain_text};
+use crate::services::chat_service::RecentArtifactSummary;
 use crate::storage::agent_store::AgentRegistry;
 use crate::storage::approval_repo::{list_approvals, pending_approval_count};
 use crate::storage::brain_index::{
@@ -28,16 +30,65 @@ use crate::storage::brain_store::Brain;
 use crate::storage::sqlite::{Database, now_unix};
 
 use super::project_fs::{
-    check_project_path, read_project_file_bounded, resolve_project_root, search_project_files,
-    validate_relative_path,
+    check_project_path, is_secret_or_blocked_path, read_project_file_bounded,
+    resolve_project_root, search_project_files, validate_relative_path,
 };
 
 pub const BUILTIN_SERVER_ID: &str = "builtin";
 pub const BUILTIN_FN_PREFIX: &str = "builtin__";
 pub const MAX_BRAIN_READ_CHARS: usize = 12_000;
+pub const MAX_BRAIN_WRITE_BYTES: usize = 32 * 1024;
 pub const MAX_GIT_OUTPUT_BYTES: usize = 16 * 1024;
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 const OLLAMA_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// Error returned by built-in tool execution, distinguishing Local-only blocks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BuiltinToolError {
+    LocalOnly(String),
+    Message(String),
+}
+
+impl std::fmt::Display for BuiltinToolError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LocalOnly(msg) | Self::Message(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for BuiltinToolError {}
+
+impl From<String> for BuiltinToolError {
+    fn from(msg: String) -> Self {
+        Self::Message(msg)
+    }
+}
+
+impl From<&str> for BuiltinToolError {
+    fn from(msg: &str) -> Self {
+        Self::Message(msg.to_string())
+    }
+}
+
+/// Image artifact returned directly by `builtin__image_generate` or `builtin__image_edit`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuiltinImageArtifact {
+    pub artifact_id: String,
+    pub run_id: String,
+    pub parent_artifact_id: Option<String>,
+    pub edited_from: Option<String>,
+    pub artifact_path: String,
+    pub image_model: String,
+    pub image_mime_type: String,
+    pub enhanced_prompt: Option<String>,
+    pub image_data_url: String,
+    pub exif_stripped: bool,
+    pub cost_usd: f64,
+    pub input_tokens: u64,
+    pub cached_tokens: u64,
+    pub output_tokens: u64,
+}
 
 /// Static metadata and schema for a built-in core tool.
 #[derive(Debug, Clone)]
@@ -74,6 +125,10 @@ pub struct BuiltinToolContext<'a> {
     pub config: &'a Config,
     pub local_only: bool,
     pub temporary: bool,
+    pub thread_id: Option<&'a str>,
+    pub(crate) recent_artifacts: &'a [RecentArtifactSummary],
+    pub run_id: Option<&'a str>,
+    pub stop_generation: u64,
 }
 
 /// Structured result produced by executing a built-in tool.
@@ -85,6 +140,8 @@ pub struct BuiltinToolOutput {
     pub brain_sources: Vec<String>,
     pub brain_citations: Vec<BrainCitation>,
     pub created_task: Option<TaskRecord>,
+    pub generated_image: Option<BuiltinImageArtifact>,
+    pub pending_approval: Option<ApprovalRecord>,
 }
 
 fn empty_schema() -> Value {
@@ -184,6 +241,56 @@ fn git_status_diff_schema() -> Value {
             "mode": { "type": "string", "enum": ["status", "diff_stat", "diff"] }
         },
         "required": ["project_id"]
+    })
+}
+
+fn brain_write_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "path": { "type": "string", "description": "Relative .md path" },
+            "content": { "type": "string", "description": "Markdown content (max 32KB)" },
+            "mode": { "type": "string", "enum": ["create", "append", "overwrite"] },
+            "scope": { "type": "string", "enum": ["personal", "agents", "projects"] }
+        },
+        "required": ["path", "content"]
+    })
+}
+
+fn tasks_update_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "task_id": { "type": "string" },
+            "status": { "type": "string", "enum": ["todo", "in_progress", "blocked", "in_review", "done", "cancelled"] },
+            "priority": { "type": "string", "enum": ["high", "medium", "normal"] },
+            "title": { "type": "string" },
+            "description": { "type": "string" }
+        },
+        "required": ["task_id"]
+    })
+}
+
+fn image_generate_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "prompt": { "type": "string" },
+            "aspect_ratio": { "type": "string", "enum": ["1:1", "16:9", "4:3", "9:16"] },
+            "format": { "type": "string", "enum": ["png", "webp"] }
+        },
+        "required": ["prompt"]
+    })
+}
+
+fn image_edit_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "prompt": { "type": "string" },
+            "target_artifact_id": { "type": "string" }
+        },
+        "required": ["prompt"]
     })
 }
 
@@ -296,6 +403,43 @@ const BUILTIN_SPECS: &[BuiltinToolSpec] = &[
         default_permission: ToolPermission::Allow,
         mutating: false,
     },
+    // --- Phase 2A: Internal Write & Creative (appended to preserve prompt-cache prefix) ---
+    BuiltinToolSpec {
+        name: "brain_write",
+        label: "Brain Write",
+        category: "Personal Brain",
+        description: "Create, append, or overwrite a Markdown note in brain/ (governed).",
+        input_schema: brain_write_schema,
+        default_permission: ToolPermission::Ask,
+        mutating: true,
+    },
+    BuiltinToolSpec {
+        name: "tasks_update",
+        label: "Update Task",
+        category: "Tasks & Approvals",
+        description: "Update status, priority, title, or description of an existing task (governed).",
+        input_schema: tasks_update_schema,
+        default_permission: ToolPermission::Ask,
+        mutating: true,
+    },
+    BuiltinToolSpec {
+        name: "image_generate",
+        label: "Generate Image",
+        category: "Creative",
+        description: "Generate an image via configured routing.imageGen model.",
+        input_schema: image_generate_schema,
+        default_permission: ToolPermission::Allow,
+        mutating: false,
+    },
+    BuiltinToolSpec {
+        name: "image_edit",
+        label: "Edit Image",
+        category: "Creative",
+        description: "Edit an image from this chat thread via configured image model (governed).",
+        input_schema: image_edit_schema,
+        default_permission: ToolPermission::Ask,
+        mutating: false,
+    },
 ];
 
 /// Returns all Phase 1 built-in tool specs in deterministic static order.
@@ -326,6 +470,33 @@ pub fn effective_builtin_permission(
         .unwrap_or(spec.default_permission)
 }
 
+/// Resolves the effective permission for a built-in tool given user policy overrides
+/// and full config (inheriting `transferPrivateReferenceImages` for `image_edit`).
+pub fn effective_builtin_permission_with_config(
+    spec: &BuiltinToolSpec,
+    config: &NexusConfig,
+    overrides: &BTreeMap<String, ToolPermission>,
+) -> ToolPermission {
+    if spec.name == "image_edit" {
+        let transfer_policy = config
+            .governance
+            .action_matrix
+            .get("transferPrivateReferenceImages")
+            .copied()
+            .unwrap_or(ToolPermission::Ask);
+        if transfer_policy == ToolPermission::Deny {
+            return ToolPermission::Deny;
+        }
+        let scoped_key = format!("{BUILTIN_SERVER_ID}:{}", spec.name);
+        return overrides
+            .get(&scoped_key)
+            .or_else(|| overrides.get(spec.name))
+            .copied()
+            .unwrap_or(transfer_policy);
+    }
+    effective_builtin_permission(spec, overrides)
+}
+
 fn truncate_chars(s: &str, max_chars: usize) -> (String, bool) {
     let mut chars = s.chars();
     let out: String = chars.by_ref().take(max_chars).collect();
@@ -353,7 +524,7 @@ fn parse_scope(raw: Option<&str>) -> Option<Vec<BrainScope>> {
     }
 }
 
-fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+pub(super) fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
         .map(str::trim)
@@ -366,26 +537,32 @@ fn arg_usize(args: &Value, key: &str) -> Option<usize> {
         .and_then(|v| usize::try_from(v).ok())
 }
 
-/// Executes a Phase 1 built-in tool strictly within NEXUS's governance and containment rules.
+/// Executes a Phase 1 or Phase 2A built-in tool strictly within NEXUS's governance and containment rules.
 pub async fn execute_builtin_tool(
     ctx: &BuiltinToolContext<'_>,
     tool_name: &str,
     args: &Value,
-) -> Result<BuiltinToolOutput, String> {
+) -> Result<BuiltinToolOutput, BuiltinToolError> {
     match tool_name {
         "time_now" => Ok(exec_time_now()),
-        "brain_search" => exec_brain_search(ctx, args).await,
-        "brain_read" => exec_brain_read(ctx, args),
-        "tasks_list" => exec_tasks_list(ctx, args),
-        "tasks_create" => exec_tasks_create(ctx, args),
-        "approvals_list" => exec_approvals_list(ctx, args),
-        "runtime_status" => exec_runtime_status(ctx).await,
-        "budget_status" => exec_budget_status(ctx),
-        "projects_list" => exec_projects_list(ctx),
-        "project_read_file" => exec_project_read_file(ctx, args),
-        "project_search_files" => exec_project_search_files(ctx, args),
-        "git_status_diff" => exec_git_status_diff(ctx, args).await,
-        other => Err(format!("unknown built-in tool `{other}`")),
+        "brain_search" => exec_brain_search(ctx, args).await.map_err(Into::into),
+        "brain_read" => exec_brain_read(ctx, args).map_err(Into::into),
+        "tasks_list" => exec_tasks_list(ctx, args).map_err(Into::into),
+        "tasks_create" => exec_tasks_create(ctx, args).map_err(Into::into),
+        "approvals_list" => exec_approvals_list(ctx, args).map_err(Into::into),
+        "runtime_status" => exec_runtime_status(ctx).await.map_err(Into::into),
+        "budget_status" => exec_budget_status(ctx).map_err(Into::into),
+        "projects_list" => exec_projects_list(ctx).map_err(Into::into),
+        "project_read_file" => exec_project_read_file(ctx, args).map_err(Into::into),
+        "project_search_files" => exec_project_search_files(ctx, args).map_err(Into::into),
+        "git_status_diff" => exec_git_status_diff(ctx, args).await.map_err(Into::into),
+        "brain_write" => exec_brain_write(ctx, args).await.map_err(Into::into),
+        "tasks_update" => exec_tasks_update(ctx, args).map_err(Into::into),
+        "image_generate" => super::creative::exec_image_generate(ctx, args).await,
+        "image_edit" => super::creative::exec_image_edit(ctx, args).await,
+        other => Err(BuiltinToolError::Message(format!(
+            "unknown built-in tool `{other}`"
+        ))),
     }
 }
 
@@ -479,7 +656,7 @@ async fn exec_brain_search(
         summary: format!("Matched {count} chunk(s) across {} file(s)", source_set.len()),
         brain_sources: source_set.into_iter().collect(),
         brain_citations,
-        created_task: None,
+        ..Default::default()
     })
 }
 
@@ -506,7 +683,7 @@ fn exec_brain_read(ctx: &BuiltinToolContext<'_>, args: &Value) -> Result<Builtin
         },
         brain_sources: vec![path],
         brain_citations: Vec::new(),
-        created_task: None,
+        ..Default::default()
     })
 }
 
@@ -1032,4 +1209,274 @@ async fn safe_project_diff(root: &Path, mode: &str) -> Result<Vec<u8>, String> {
         output.extend(run_project_git(root, &diff_args).await?);
     }
     Ok(output)
+}
+
+fn parse_brain_write_scope(raw: Option<&str>) -> Result<Option<BrainScope>, String> {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        None => Ok(None),
+        Some("personal") => Ok(Some(BrainScope::Personal)),
+        Some("agents") => Ok(Some(BrainScope::Agents)),
+        Some("projects") => Ok(Some(BrainScope::Projects)),
+        Some(other) => Err(format!(
+            "invalid scope `{other}` (expected personal, agents, or projects)"
+        )),
+    }
+}
+
+fn has_known_brain_scope_prefix(rel: &str) -> bool {
+    rel.starts_with("personal/") || rel.starts_with("agents/") || rel.starts_with("projects/")
+}
+
+async fn exec_brain_write(
+    ctx: &BuiltinToolContext<'_>,
+    args: &Value,
+) -> Result<BuiltinToolOutput, String> {
+    if ctx.temporary {
+        return Err(
+            "brain_write is disabled during Temporary Chat. Disable Temporary Chat to save changes to your Personal Brain."
+                .into(),
+        );
+    }
+    let raw_path = arg_str(args, "path").ok_or("missing required argument `path`")?;
+    if raw_path.contains('\0')
+        || raw_path.contains(['\\', ':'])
+        || raw_path.starts_with('/')
+    {
+        return Err("invalid brain path: must be a relative `.md` path inside brain/".into());
+    }
+    let raw_content = args
+        .get("content")
+        .and_then(Value::as_str)
+        .ok_or("missing required argument `content`")?;
+    if raw_content.trim().is_empty() {
+        return Err("content cannot be empty".into());
+    }
+    if raw_content.len() > MAX_BRAIN_WRITE_BYTES {
+        return Err(format!(
+            "content exceeds maximum size of {} bytes",
+            MAX_BRAIN_WRITE_BYTES
+        ));
+    }
+
+    let mode = arg_str(args, "mode")
+        .unwrap_or("create")
+        .to_ascii_lowercase();
+    if !matches!(mode.as_str(), "create" | "append" | "overwrite") {
+        return Err(format!(
+            "invalid mode `{mode}` (expected create, append, or overwrite)"
+        ));
+    }
+
+    let explicit_scope = parse_brain_write_scope(arg_str(args, "scope"))?;
+    let rel_path = if let Some(scope) = explicit_scope {
+        Brain::scoped_path(scope, raw_path)
+    } else if has_known_brain_scope_prefix(raw_path) {
+        raw_path.to_string()
+    } else {
+        Brain::scoped_path(BrainScope::Personal, raw_path)
+    };
+
+    if is_secret_or_blocked_path(Path::new(raw_path))
+        || is_secret_or_blocked_path(Path::new(&rel_path))
+    {
+        return Err("access denied: brain path matches secret-file denylist".into());
+    }
+
+    // Validate containment, .md extension, and symlink safety via Brain::resolve + safe_fs.
+    let _ = ctx
+        .brain
+        .resolve(&rel_path)
+        .map_err(|e| redact(&e.to_string()).into_owned())?;
+
+    let secrets_redacted = redact(raw_content) != raw_content;
+    let clean_content = sanitize_brain_text(raw_content);
+
+    match mode.as_str() {
+        "create" => {
+            if ctx.brain.exists(&rel_path) {
+                return Err(format!(
+                    "brain note `{rel_path}` already exists; use mode `append` or `overwrite`."
+                ));
+            }
+            ctx.brain
+                .write(&rel_path, &clean_content)
+                .map_err(|e| redact(&e.to_string()).into_owned())?;
+        }
+        "append" => {
+            ctx.brain
+                .append(&rel_path, &clean_content)
+                .map_err(|e| redact(&e.to_string()).into_owned())?;
+        }
+        "overwrite" => {
+            ctx.brain
+                .write(&rel_path, &clean_content)
+                .map_err(|e| redact(&e.to_string()).into_owned())?;
+        }
+        _ => return Err("invalid write mode".into()),
+    }
+
+    // Trigger incremental brain_index update immediately so brain_search sees the note
+    // without waiting for watcher debounce (FTS5-only when local_only is active).
+    let _ = sync_brain_index_with_privacy(
+        ctx.brain,
+        ctx.db,
+        ctx.router,
+        &ctx.config.config,
+        false,
+        ctx.local_only,
+    )
+    .await;
+
+    let heading = clean_content
+        .lines()
+        .find_map(|line| line.strip_prefix("# "))
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| {
+            Path::new(&rel_path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("note")
+                .to_string()
+        });
+    let (snippet, _) = truncate_chars(clean_content.trim(), 240);
+    let scope = BrainScope::from_path(&rel_path);
+    let citation = BrainCitation {
+        file_path: rel_path.clone(),
+        heading,
+        scope,
+        snippet,
+        match_mode: BrainMatchMode::Keyword,
+        score: 1.0,
+    };
+
+    Ok(BuiltinToolOutput {
+        payload: json!({
+            "path": rel_path,
+            "mode": mode,
+            "scope": scope.dir_name(),
+            "bytesWritten": clean_content.len(),
+            "secretsRedacted": secrets_redacted,
+            "indexed": true,
+        }),
+        source_count: Some(1),
+        summary: format!(
+            "{} {rel_path}{}",
+            match mode.as_str() {
+                "append" => "Appended to",
+                "overwrite" => "Overwrote",
+                _ => "Created",
+            },
+            if secrets_redacted {
+                " (secrets redacted)"
+            } else {
+                ""
+            }
+        ),
+        brain_sources: vec![rel_path],
+        brain_citations: vec![citation],
+        ..Default::default()
+    })
+}
+
+fn parse_strict_task_status(raw: &str) -> Result<TaskStatus, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "todo" => Ok(TaskStatus::Todo),
+        "in_progress" => Ok(TaskStatus::InProgress),
+        "blocked" => Ok(TaskStatus::Blocked),
+        "in_review" => Ok(TaskStatus::InReview),
+        "done" => Ok(TaskStatus::Done),
+        "cancelled" => Ok(TaskStatus::Cancelled),
+        other => Err(format!(
+            "invalid task status `{other}` (expected todo, in_progress, blocked, in_review, done, or cancelled)"
+        )),
+    }
+}
+
+fn parse_strict_task_priority(raw: &str) -> Result<TaskPriority, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "high" => Ok(TaskPriority::High),
+        "medium" => Ok(TaskPriority::Medium),
+        "normal" => Ok(TaskPriority::Normal),
+        other => Err(format!(
+            "invalid priority `{other}` (expected high, medium, or normal)"
+        )),
+    }
+}
+
+fn exec_tasks_update(
+    ctx: &BuiltinToolContext<'_>,
+    args: &Value,
+) -> Result<BuiltinToolOutput, String> {
+    if ctx.temporary {
+        return Err(
+            "tasks_update is disabled during Temporary Chat. Disable Temporary Chat to save task updates."
+                .into(),
+        );
+    }
+    let task_id = arg_str(args, "task_id").ok_or("missing required argument `task_id`")?;
+    let status = arg_str(args, "status")
+        .map(parse_strict_task_status)
+        .transpose()?;
+    let priority = arg_str(args, "priority")
+        .map(parse_strict_task_priority)
+        .transpose()?;
+    let title = arg_str(args, "title");
+    let description = arg_str(args, "description");
+
+    if status.is_none() && priority.is_none() && title.is_none() && description.is_none() {
+        return Err(
+            "at least one field (`status`, `priority`, `title`, or `description`) must be provided"
+                .into(),
+        );
+    }
+
+    let updated = {
+        let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+        let mut task = db
+            .get_task(task_id)
+            .map_err(|e| redact(&e.to_string()).into_owned())?
+            .ok_or_else(|| format!("task `{task_id}` not found"))?;
+        if let Some(next_status) = status {
+            task.status = next_status;
+            if matches!(next_status, TaskStatus::Done | TaskStatus::Cancelled) {
+                task.completed_at = Some(now_unix());
+            } else {
+                task.completed_at = None;
+            }
+        }
+        if let Some(next_priority) = priority {
+            task.priority = next_priority;
+        }
+        if let Some(next_title) = title {
+            let clean: String = sanitize_brain_text(next_title).chars().take(200).collect();
+            task.title = clean;
+        }
+        if let Some(next_desc) = description {
+            let clean: String = sanitize_brain_text(next_desc).chars().take(2_000).collect();
+            task.goal_prompt = clean;
+        }
+        task.updated_at = now_unix();
+        db.upsert_task(&task)
+            .map_err(|e| redact(&e.to_string()).into_owned())?
+    };
+
+    Ok(BuiltinToolOutput {
+        payload: json!({
+            "id": updated.id,
+            "title": redact(&updated.title),
+            "status": updated.status.as_str(),
+            "priority": updated.priority.as_str(),
+            "projectId": updated.project_id,
+            "updatedAt": updated.updated_at,
+        }),
+        summary: format!(
+            "Updated task {} ({}, {})",
+            updated.id,
+            updated.status.as_str(),
+            updated.priority.as_str()
+        ),
+        created_task: Some(updated),
+        ..Default::default()
+    })
 }

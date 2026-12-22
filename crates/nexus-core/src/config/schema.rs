@@ -81,6 +81,9 @@ pub fn default_builtin_tool_policies() -> BTreeMap<String, ToolPermission> {
         ("project_read_file".into(), ToolPermission::Allow),
         ("project_search_files".into(), ToolPermission::Allow),
         ("git_status_diff".into(), ToolPermission::Allow),
+        ("brain_write".into(), ToolPermission::Ask),
+        ("tasks_update".into(), ToolPermission::Ask),
+        ("image_generate".into(), ToolPermission::Allow),
     ])
 }
 

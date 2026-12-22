@@ -26,9 +26,10 @@ use crate::providers::{router::*, *};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) const GENERAL_CHAT_AGENT_ID: &str = "general-chat";
+pub(crate) const GENERAL_CHAT_AGENT_ID: &str = "general-chat";
 const GENERAL_CHAT_PROMPT: &str = "You are NEXUS, a personal AI assistant.";
-const GENERAL_CHAT_TOOLS: &str = " Use built-in tools only when the latest request needs live local facts. Use brain_search for saved preferences, notes, prior personal or project facts, or explicit memory searches. Skip it for greetings, acknowledgments, and self-contained questions, even after a memory search. Use runtime_status for storage locations.";
+const GENERAL_CHAT_TOOLS: &str = " Use built-in tools only when the latest request needs live local facts or actions. Use brain_search for saved preferences, notes, prior personal or project facts, or explicit memory searches; use brain_write to save or update Markdown notes; use tasks_update to update existing tasks; use image_generate or image_edit for image requests when no specialized agent is active (do not echo raw file paths or say 'Generated image via ...'). Skip brain_search for greetings, acknowledgments, and self-contained questions, even after a memory search. Use runtime_status for storage locations.";
+const MAX_IMAGE_TOOL_CALLS_PER_TURN: u32 = 2;
 const CHAT_STORAGE_POLICY: &str = "Normal chat persists in nexus.db (chat_threads and chat_messages). Temporary Chat stays in memory. Never read or disclose credentials from auth.json.";
 
 fn normalize_brain_path(path: &str) -> String {
@@ -109,6 +110,8 @@ pub struct AgenticChatResponse {
     pub brain_citations: Vec<BrainCitation>,
     pub status_message: Option<String>,
     pub pending_approvals: Vec<ApprovalRecord>,
+    #[serde(skip)]
+    pub generated_image: Option<crate::tools::BuiltinImageArtifact>,
 }
 
 impl Router {
@@ -202,10 +205,11 @@ impl Router {
         let mut ordered_tools: Vec<(String, ToolBinding)> = Vec::new();
         let mut binding_index: BTreeMap<String, usize> = BTreeMap::new();
 
-        if req.enable_builtin_tools && builtin_ctx.is_some() {
+        if req.enable_builtin_tools && let Some(ctx) = builtin_ctx {
             for spec in crate::tools::builtin_tool_specs() {
-                let effective = crate::tools::effective_builtin_permission(
+                let effective = crate::tools::effective_builtin_permission_with_config(
                     spec,
+                    &ctx.config.config,
                     &req.builtin_tool_policies,
                 );
                 let agent_override = req
@@ -410,6 +414,8 @@ impl Router {
         let mut total_usage = Usage::default();
         let mut total_cost_usd = 0.0_f64;
         let mut tool_calls_executed: u32 = 0;
+        let mut image_tool_calls_executed: u32 = 0;
+        let mut last_generated_image: Option<crate::tools::BuiltinImageArtifact> = None;
         let mut traces: Vec<ToolCallTrace> = Vec::new();
         let mut citations_by_server: BTreeMap<String, SourceCitation> = BTreeMap::new();
         let mut brain_source_set = BTreeSet::new();
@@ -667,6 +673,7 @@ impl Router {
                     brain_citations,
                     status_message,
                     pending_approvals: Vec::new(),
+                    generated_image: last_generated_image,
                 });
             }
 
@@ -698,6 +705,10 @@ impl Router {
                     binding_index.get(&fn_name).map(|&idx| &ordered_tools[idx])
                 {
                     if binding.is_builtin {
+                        let is_image_tool = matches!(
+                            binding.tool_name.as_str(),
+                            "image_generate" | "image_edit"
+                        );
                         if req.temporary && binding.mutating {
                             traces.push(ToolCallTrace {
                                 server_id: binding.server_id.clone(),
@@ -708,11 +719,28 @@ impl Router {
                             });
                             json!({
                                 "error": "temporary_chat_blocked",
-                                "message": format!("Tool `{}` is disabled while Temporary Chat is active.", binding.tool_name)
+                                "message": format!("Tool `{}` is disabled during Temporary Chat. Disable Temporary Chat to save changes.", binding.tool_name)
+                            })
+                        } else if is_image_tool && image_tool_calls_executed >= MAX_IMAGE_TOOL_CALLS_PER_TURN {
+                            traces.push(ToolCallTrace {
+                                server_id: binding.server_id.clone(),
+                                tool_name: binding.tool_name.clone(),
+                                status: "denied".into(),
+                                source_count: None,
+                                summary: format!("Image call cap reached ({MAX_IMAGE_TOOL_CALLS_PER_TURN}/turn)"),
+                            });
+                            json!({
+                                "error": "image_call_limit_exceeded",
+                                "message": format!("At most {MAX_IMAGE_TOOL_CALLS_PER_TURN} image-producing tool calls are allowed per General Chat turn.")
                             })
                         } else {
-                            match binding.permission {
-                                ToolPermission::Deny => {
+                            if is_image_tool {
+                                image_tool_calls_executed += 1;
+                            }
+                            let dispatch_directly_for_image_edit =
+                                binding.tool_name == "image_edit" && binding.permission == ToolPermission::Ask;
+                            match (binding.permission, dispatch_directly_for_image_edit) {
+                                (ToolPermission::Deny, _) => {
                                     traces.push(ToolCallTrace {
                                         server_id: binding.server_id.clone(),
                                         tool_name: binding.tool_name.clone(),
@@ -725,7 +753,7 @@ impl Router {
                                         "message": format!("Built-in tool `{}` is denied by policy.", binding.tool_name)
                                     })
                                 }
-                                ToolPermission::Ask => {
+                                (ToolPermission::Ask, false) => {
                                     let (action_label, destination, risk_level) =
                                         classify_tool_approval(
                                             &binding.server_id,
@@ -771,7 +799,7 @@ impl Router {
                                         "message": format!("Built-in tool `{}` requires user approval before execution.", binding.tool_name)
                                     })
                                 }
-                                ToolPermission::Allow => {
+                                (ToolPermission::Allow, _) | (ToolPermission::Ask, true) => {
                                     if let Some(ctx) = builtin_ctx {
                                         match crate::tools::execute_builtin_tool(
                                             ctx,
@@ -785,33 +813,56 @@ impl Router {
                                                     brain_source_set.insert(src);
                                                 }
                                                 brain_citations.extend(out.brain_citations);
-                                                if binding.mutating {
-                                                    let _ = crate::storage::audit_repo::insert_structured_audit_log(
-                                                        &self.db(),
-                                                        crate::storage::audit_repo::NewAuditLogEntry {
-                                                            approval_id: None,
-                                                            actor: agent_id.clone(),
-                                                            action: format!("builtin:{}", binding.tool_name),
-                                                            tool_name: Some(format!("{}:{}", binding.server_id, binding.tool_name)),
-                                                            destination: Some("local".into()),
-                                                            project_id: req.project_id.clone(),
-                                                            run_id: Some(run_id.clone()),
-                                                            risk_level: "low".into(),
-                                                            outcome: "allowed".into(),
-                                                            details_json: json!({ "summary": out.summary }).to_string(),
-                                                        },
-                                                    );
+                                                if let Some(approval) = out.pending_approval {
+                                                    traces.push(ToolCallTrace {
+                                                        server_id: binding.server_id.clone(),
+                                                        tool_name: binding.tool_name.clone(),
+                                                        status: "approval_required".into(),
+                                                        source_count: None,
+                                                        summary: out.summary,
+                                                    });
+                                                    pending_approvals_created.push(approval);
+                                                    out.payload
+                                                } else {
+                                                    if let Some(img) = out.generated_image {
+                                                        total_cost_usd += img.cost_usd;
+                                                        total_usage.input_tokens += img.input_tokens;
+                                                        total_usage.cached_tokens += img.cached_tokens;
+                                                        total_usage.output_tokens += img.output_tokens;
+                                                        last_generated_image = Some(img);
+                                                    }
+                                                    if binding.mutating {
+                                                        let _ = crate::storage::audit_repo::insert_structured_audit_log(
+                                                            &self.db(),
+                                                            crate::storage::audit_repo::NewAuditLogEntry {
+                                                                approval_id: None,
+                                                                actor: agent_id.clone(),
+                                                                action: format!("builtin:{}", binding.tool_name),
+                                                                tool_name: Some(format!("{}:{}", binding.server_id, binding.tool_name)),
+                                                                destination: Some("local".into()),
+                                                                project_id: req.project_id.clone(),
+                                                                run_id: Some(run_id.clone()),
+                                                                risk_level: "low".into(),
+                                                                outcome: "allowed".into(),
+                                                                details_json: json!({ "summary": out.summary }).to_string(),
+                                                            },
+                                                        );
+                                                    }
+                                                    traces.push(ToolCallTrace {
+                                                        server_id: binding.server_id.clone(),
+                                                        tool_name: binding.tool_name.clone(),
+                                                        status: "ok".into(),
+                                                        source_count: out.source_count,
+                                                        summary: out.summary,
+                                                    });
+                                                    out.payload
                                                 }
-                                                traces.push(ToolCallTrace {
-                                                    server_id: binding.server_id.clone(),
-                                                    tool_name: binding.tool_name.clone(),
-                                                    status: "ok".into(),
-                                                    source_count: out.source_count,
-                                                    summary: out.summary,
-                                                });
-                                                out.payload
                                             }
-                                            Err(err) => {
+                                            Err(crate::tools::BuiltinToolError::LocalOnly(msg)) => {
+                                                let safe_msg = crate::redact::redact(&msg).into_owned();
+                                                return Err(RouterError::LocalOnlyPolicyBlocked(safe_msg));
+                                            }
+                                            Err(crate::tools::BuiltinToolError::Message(err)) => {
                                                 let msg = crate::redact::redact(&err).into_owned();
                                                 traces.push(ToolCallTrace {
                                                     server_id: binding.server_id.clone(),
@@ -1071,6 +1122,7 @@ impl Router {
                     brain_citations,
                     status_message: Some(format!("Awaiting approval · {count} action(s) paused")),
                     pending_approvals: pending_approvals_created,
+                    generated_image: last_generated_image,
                 });
             }
 
@@ -1111,7 +1163,7 @@ fn sanitize_subdir(name: &str) -> String {
     }
 }
 
-pub(super) fn short_prompt(prompt: &str) -> String {
+pub(crate) fn short_prompt(prompt: &str) -> String {
     crate::redact::strip_ansi(&crate::redact::sanitize_brain_text(prompt))
         .chars()
         .take(180)
@@ -1217,15 +1269,16 @@ pub(super) fn build_assistant_metadata(prompt: &str, out: &ChatOutput) -> Value 
         "model": model,
         "tier": if out.tier.is_empty() { None } else { Some(&out.tier) },
         "requestedTier": if out.requested_tier.is_empty() { None } else { Some(&out.requested_tier) },
-        "runId": variants_run.map(|r| r.run_id.as_str()).or_else(|| agent_run.and_then(|r| r.artifact_id.as_deref())),
-        "imageModel": agent_run.and_then(|r| r.image_model.as_deref()).or_else(|| variants_run.map(|r| r.model.as_str())),
-        "imageMimeType": agent_run.and_then(|r| r.image_mime_type.as_deref()),
-        "enhancedPrompt": agent_run.and_then(|r| r.enhanced_prompt.as_deref()).or_else(|| variants_run.map(|r| r.prompt_used.as_str())),
-        "artifactId": agent_run.and_then(|r| r.artifact_id.as_deref()),
-        "editedFrom": variants_run.and_then(|r| r.edited_from.as_deref()),
-        "artifactPath": agent_run.and_then(|r| r.artifact_path.as_deref()).or_else(|| goal_result.and_then(|g| g.artifact_path.as_deref())),
+        "runId": variants_run.map(|r| r.run_id.as_str()).or_else(|| agent_run.and_then(|r| r.artifact_id.as_deref())).or(out.run_id.as_deref()),
+        "imageModel": agent_run.and_then(|r| r.image_model.as_deref()).or_else(|| variants_run.map(|r| r.model.as_str())).or(out.image_model.as_deref()),
+        "imageMimeType": agent_run.and_then(|r| r.image_mime_type.as_deref()).or(out.image_mime_type.as_deref()),
+        "enhancedPrompt": agent_run.and_then(|r| r.enhanced_prompt.as_deref()).or_else(|| variants_run.map(|r| r.prompt_used.as_str())).or(out.enhanced_prompt.as_deref()),
+        "artifactId": agent_run.and_then(|r| r.artifact_id.as_deref()).or(out.artifact_id.as_deref()),
+        "parentArtifactId": out.parent_artifact_id.as_deref(),
+        "editedFrom": variants_run.and_then(|r| r.edited_from.as_deref()).or(out.edited_from.as_deref()),
+        "artifactPath": agent_run.and_then(|r| r.artifact_path.as_deref()).or_else(|| goal_result.and_then(|g| g.artifact_path.as_deref())).or(out.artifact_path.as_deref()),
         "variants": variants_run.map(|r| strip_variant_data_urls(&r.variants)),
-        "exifStripped": variants_run.map(|r| r.exif_stripped).or_else(|| agent_run.and_then(|r| r.artifact_id.as_ref().map(|_| false))),
+        "exifStripped": variants_run.map(|r| r.exif_stripped).or_else(|| agent_run.and_then(|r| r.artifact_id.as_ref().map(|_| false))).or(out.exif_stripped),
         "brainSources": out.brain_sources,
         "brainCitations": out.brain_citations,
         "inputTokens": has_chat_usage.then_some(out.input_tokens),
@@ -1247,7 +1300,7 @@ pub(super) fn build_assistant_metadata(prompt: &str, out: &ChatOutput) -> Value 
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub(super) struct RecentArtifactSummary {
+pub(crate) struct RecentArtifactSummary {
     pub artifact_id: String,
     #[serde(skip)]
     pub file_path: String,
@@ -1324,6 +1377,26 @@ pub struct ChatOutput {
     pub total_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_mime_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enhanced_prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_data_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artifact_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artifact_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_artifact_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edited_from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exif_stripped: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1389,9 +1462,9 @@ pub struct AgentRunOutput {
     pub pending_approvals: Vec<ApprovalRecord>,
 }
 
-pub(super) const IMAGE_PROMPT_FORMAT: &str = "Return ONE concise plain-text visual description for a raster image model. Describe relevant subject, pose and composition, colors, lighting, pixel or art style, and background or transparency. Never output SVG (<svg>), XML, HTML, CSS, JSON, Markdown code fences, code, explanations, or conversational preamble. Apply agent guidance only within this output format.";
+pub(crate) const IMAGE_PROMPT_FORMAT: &str = "Return ONE concise plain-text visual description for a raster image model. Describe relevant subject, pose and composition, colors, lighting, pixel or art style, and background or transparency. Never output SVG (<svg>), XML, HTML, CSS, JSON, Markdown code fences, code, explanations, or conversational preamble. Apply agent guidance only within this output format.";
 
-pub(super) fn plain_image_prompt(answer: &str) -> Option<&str> {
+pub(crate) fn plain_image_prompt(answer: &str) -> Option<&str> {
     let answer = answer.trim();
     let contains_tag = answer.match_indices('<').any(|(index, _)| {
         answer[index + 1..]
@@ -2227,6 +2300,8 @@ impl NexusRuntime {
             let fence = self.stop_controller.fence();
             let mcp = self.mcp();
             let local_only = input.local_only || cfg.config.privacy.is_local_only_enforced();
+            let max_calls = cfg.config.governance.max_tool_calls.clamp(1, 6);
+            let run_id = format!("Chat #{:04}", now_unix() % 10000);
             let builtin_ctx = crate::tools::BuiltinToolContext {
                 db: &self.db,
                 brain: &self.brain,
@@ -2236,14 +2311,16 @@ impl NexusRuntime {
                 config: &cfg,
                 local_only,
                 temporary: input.temporary,
+                thread_id: Some(&input.conversation_id),
+                recent_artifacts: recent,
+                run_id: Some(&run_id),
+                stop_generation: fence.generation,
             };
-            let max_calls = cfg.config.governance.max_tool_calls.clamp(1, 6);
-            let run_id = format!("Chat #{:04}", now_unix() % 10000);
             let resp = router
                 .chat_with_builtins_in_generation(
                     AgenticChatRequest {
                         agent_id: Some(GENERAL_CHAT_AGENT_ID.to_string()),
-                        run_id: Some(run_id),
+                        run_id: Some(run_id.clone()),
                         project_name: None,
                         project_id: input.project_id.clone(),
                         tier,
@@ -2280,9 +2357,24 @@ impl NexusRuntime {
                 brain_sources.into_iter().chain(resp.brain_sources),
                 brain_citations.into_iter().chain(resp.brain_citations),
             );
+            let img = resp.generated_image;
 
             return Ok(ChatOutput {
-                content: resp.content,
+                content: if img.is_some() && !resp.pending_approvals.is_empty() {
+                    resp.content
+                } else if img.is_some() {
+                    let trimmed = resp.content.trim();
+                    let lower = trimmed.to_ascii_lowercase();
+                    if lower.starts_with("generated image via ")
+                        || lower.starts_with("edited image via ")
+                    {
+                        String::new()
+                    } else {
+                        resp.content
+                    }
+                } else {
+                    resp.content
+                },
                 model: resp.model,
                 requested_tier: resp.requested_tier.as_str().to_string(),
                 tier: resp.tier.as_str().to_string(),
@@ -2297,6 +2389,16 @@ impl NexusRuntime {
                 citations: resp.citations,
                 pending_approvals: resp.pending_approvals,
                 status_message: resp.status_message,
+                run_id: img.as_ref().map(|i| i.run_id.clone()),
+                image_model: img.as_ref().map(|i| i.image_model.clone()),
+                image_mime_type: img.as_ref().map(|i| i.image_mime_type.clone()),
+                enhanced_prompt: img.as_ref().and_then(|i| i.enhanced_prompt.clone()),
+                image_data_url: img.as_ref().map(|i| i.image_data_url.clone()),
+                artifact_path: img.as_ref().map(|i| i.artifact_path.clone()),
+                artifact_id: img.as_ref().map(|i| i.artifact_id.clone()),
+                parent_artifact_id: img.as_ref().and_then(|i| i.parent_artifact_id.clone()),
+                edited_from: img.as_ref().and_then(|i| i.edited_from.clone()),
+                exif_stripped: img.as_ref().map(|i| i.exif_stripped),
                 ..Default::default()
             });
         }
@@ -2696,6 +2798,7 @@ impl NexusRuntime {
             let loaded_cfg = crate::config::Config::load(self.paths().clone())?;
             let mcp = self.mcp();
             let router = self.router();
+            let run_id = format!("Run #{:04}", now_unix() % 10000);
             let builtin_ctx = crate::tools::BuiltinToolContext {
                 db: &self.db,
                 brain: &self.brain,
@@ -2705,13 +2808,16 @@ impl NexusRuntime {
                 config: &loaded_cfg,
                 local_only,
                 temporary: input.temporary,
+                thread_id: Some(&input.conversation_id),
+                recent_artifacts: &[],
+                run_id: Some(&run_id),
+                stop_generation: fence.generation,
             };
-            let run_id = format!("Run #{:04}", now_unix() % 10000);
             let resp = router
                 .chat_with_builtins_in_generation(
                     AgenticChatRequest {
                         agent_id: Some(agent.name.clone()),
-                        run_id: Some(run_id),
+                        run_id: Some(run_id.clone()),
                         project_name: None,
                         project_id: agent.meta.project_id.clone(),
                         tier,

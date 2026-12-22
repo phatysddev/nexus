@@ -32,24 +32,24 @@ export const LOCAL_TOOLS: LocalToolItem[] = [
     id: "brain",
     label: "Personal Brain",
     description:
-      "On-demand semantic/FTS5 search and bounded Markdown reads inside brain/.",
+      "Semantic/FTS5 search, bounded reads, and governed Markdown writes inside brain/.",
     icon: "brain",
     scope: "general_chat",
     policies: [
-      { label: "Search", policy: "allowed" },
-      { label: "Read", policy: "allowed" },
+      { label: "Search / Read", policy: "allowed" },
+      { label: "Write", policy: "ask" },
     ],
   },
   {
     id: "tasks-approvals",
     label: "Tasks & Approvals",
     description:
-      "List local tasks and redacted approvals; create todo tasks with governed approval.",
+      "List local tasks and redacted approvals; create or update tasks with governed approval.",
     icon: "tasks",
     scope: "general_chat",
     policies: [
       { label: "List", policy: "allowed" },
-      { label: "Create", policy: "ask" },
+      { label: "Create / Update", policy: "ask" },
     ],
   },
   {
@@ -74,10 +74,22 @@ export const LOCAL_TOOLS: LocalToolItem[] = [
     policies: [{ label: "Inspect", policy: "allowed" }],
   },
   {
-    id: "filesystem",
-    label: "Filesystem (Write)",
+    id: "image-generation",
+    label: "Image Generation & Editing",
     description:
-      "Write Markdown and source files inside isolated External Agent worktrees.",
+      "Generate images via routing.imageGen and edit thread images with EXIF stripping and privacy approval.",
+    icon: "image",
+    scope: "general_chat",
+    policies: [
+      { label: "Generate", policy: "allowed" },
+      { label: "Edit", policy: "ask" },
+    ],
+  },
+  {
+    id: "filesystem",
+    label: "Project Filesystem (Write)",
+    description:
+      "Write Markdown and source files (`project_write_file`) inside isolated External Agent worktrees.",
     icon: "filesystem",
     scope: "external_only",
     policies: [{ label: "Write", policy: "ask" }],
@@ -99,15 +111,6 @@ export const LOCAL_TOOLS: LocalToolItem[] = [
     icon: "git",
     scope: "external_only",
     policies: [{ label: "Write", policy: "ask" }],
-  },
-  {
-    id: "image-generation",
-    label: "Image Generation",
-    description:
-      "Generate style-consistent visual assets via configured OpenAI & Gemini image models.",
-    icon: "image",
-    scope: "external_only",
-    policies: [{ label: "Generate", policy: "allowed" }],
   },
 ];
 

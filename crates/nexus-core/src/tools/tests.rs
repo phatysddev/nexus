@@ -350,6 +350,10 @@ async fn project_fs_enforces_containment_denylist_redaction_and_untrusted_bounda
         config: &config,
         local_only: false,
         temporary: false,
+        thread_id: None,
+        recent_artifacts: &[],
+        run_id: None,
+        stop_generation: 0,
     };
 
     // Allowed file inside registered project: redacted + wrapped in untrusted boundary.
@@ -512,6 +516,10 @@ async fn git_status_diff_redacts_secrets_and_wraps_untrusted_boundary() {
         config: &config,
         local_only: false,
         temporary: false,
+        thread_id: None,
+        recent_artifacts: &[],
+        run_id: None,
+        stop_generation: 0,
     };
 
     let diff = execute_builtin_tool(
@@ -595,6 +603,10 @@ async fn brain_search_works_under_local_only_using_fts5_without_cloud_embeddings
         config: &config,
         local_only: true,
         temporary: false,
+        thread_id: None,
+        recent_artifacts: &[],
+        run_id: None,
+        stop_generation: 0,
     };
 
     let res = execute_builtin_tool(&ctx, "brain_search", &json!({ "query": "FTS5 fallback" }))
@@ -621,6 +633,10 @@ async fn max_tool_calls_deny_override_temporary_chat_and_graceful_degradation() 
         config: &cfg,
         local_only: false,
         temporary: false,
+        thread_id: None,
+        recent_artifacts: &[],
+        run_id: None,
+        stop_generation: 0,
     };
 
     // 1. max_tool_calls terminates runaway loop.
@@ -896,6 +912,10 @@ async fn multi_turn_tool_loop_works_across_gemini_anthropic_and_ollama() {
         config: &config,
         local_only: false,
         temporary: false,
+        thread_id: None,
+        recent_artifacts: &[],
+        run_id: None,
+        stop_generation: 0,
     };
 
     let make_req = |model: &str| AgenticChatRequest {
@@ -1075,6 +1095,10 @@ async fn runtime_status_separates_connector_modes_and_reports_private_storage_la
         config: &config,
         local_only: true,
         temporary: true,
+        thread_id: None,
+        recent_artifacts: &[],
+        run_id: None,
+        stop_generation: 0,
     };
     let result = execute_builtin_tool(&ctx, "runtime_status", &json!({}))
         .await

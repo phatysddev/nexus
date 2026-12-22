@@ -33,6 +33,15 @@ export function approvalAsk(approval: ApprovalRecord): { verb: string; target: s
     const diff = parseJson<WorktreeDiff>(approval.payloadJson);
     return { verb: "Apply changes to", target: redactSecrets(diff.branch ?? approval.destination) };
   }
+  if (approval.serverId === "builtin" && approval.toolName === "brain_write") {
+    return { verb: "Write to", target: redactSecrets(approval.destination) };
+  }
+  if (approval.serverId === "builtin" && approval.toolName === "tasks_update") {
+    return { verb: "Update", target: redactSecrets(approval.destination) };
+  }
+  if (approval.serverId === "builtin" && approval.toolName === "image_generate") {
+    return { verb: "Generate via", target: redactSecrets(approval.destination) };
+  }
   const rows = parsePayload(approval.payloadJson).rows.length;
   return { verb: "Write to", target: redactSecrets(approval.destination), count: rows ? `${rows} rows` : undefined };
 }
@@ -100,9 +109,10 @@ export function InlineApprovalPreview({ approval, pixelated, onOpen }: { approva
   const columns = Math.min(8, Math.max(2, ...rows.map((row) => row.length)));
   const headers = Array.from({ length: columns }, (_, index) =>
     columns === 2 ? (index === 0 ? "Field" : "Value") : `Column ${index + 1}`);
+  const previewLabel = approval.serverId === "builtin" ? "Built-in Tool Preview" : "MCP Data Preview";
   return (
     <div className="space-y-1.5">
-      <Meta parts={["MCP Data Preview", risk, preview.rows.length > 0 && `${preview.rows.length} preview rows`,
+      <Meta parts={[previewLabel, risk, preview.rows.length > 0 && `${preview.rows.length} preview rows`,
         preview.excludedSecrets.length > 0 && `Excluded ${preview.excludedSecrets.map(redactSecrets).join(", ")}`]} />
       {rows.length > 0 && <ChatDataTable headers={headers} rows={rows.map((row) => row.slice(0, columns))} />}
       <OpenLink onOpen={onOpen} />

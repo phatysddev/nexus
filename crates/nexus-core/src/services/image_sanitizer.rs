@@ -118,7 +118,7 @@ pub fn resolve_safe_asset_path(base_dir: &Path, relative_path: &str) -> Result<P
     Ok(resolved)
 }
 
-pub(super) fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     let digest = hasher.finalize();

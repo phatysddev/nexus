@@ -51,7 +51,7 @@ function InlineApprovalCard({ approval, model, message }: { approval: ApprovalRe
   const inFlight = useRef(false);
   const image = isImageTransfer(approval);
   const worktree = approval.serverId === "worktree";
-  const allowScoped = !worktree && !excludedFromScope.test(`${approval.serverId} ${approval.toolName} ${approval.actionLabel}`);
+  const allowScoped = !worktree && approval.serverId !== "builtin" && !excludedFromScope.test(`${approval.serverId} ${approval.toolName} ${approval.actionLabel}`);
   const disabled = busy || approval.status === "executing";
 
   async function decide(decision: ApprovalDecision, choice?: WorktreeStrategy, config?: ScopedApprovalConfigInput | null) {

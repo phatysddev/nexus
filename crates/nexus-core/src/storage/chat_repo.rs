@@ -271,6 +271,12 @@ pub(crate) fn apply_approval_delivery(
     else {
         return Ok(false);
     };
+    let approval_run_id = pending
+        .iter()
+        .find(|item| item["id"].as_i64() == Some(delivery.approval_id))
+        .and_then(|item| item["runId"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let before = pending.len();
     pending.retain(|item| item["id"].as_i64() != Some(delivery.approval_id));
     if before == pending.len() {
@@ -299,6 +305,12 @@ pub(crate) fn apply_approval_delivery(
     if let Some(primary) = delivery.artifacts.first() {
         fields.insert("variants".into(), json!(delivery.artifacts));
         patch.insert("artifactId".into(), json!(primary.artifact_id));
+        if let Some(parent_id) = &primary.parent_artifact_id {
+            patch.insert("parentArtifactId".into(), json!(parent_id));
+        }
+        if let Some(ref run_id) = approval_run_id {
+            patch.insert("runId".into(), json!(run_id));
+        }
         patch.insert("artifactPath".into(), json!(primary.file_path));
         patch.insert("editedFrom".into(), json!(delivery.edited_from));
         if let Some(prompt) = &delivery.enhanced_prompt {

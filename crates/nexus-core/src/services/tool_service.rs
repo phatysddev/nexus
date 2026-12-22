@@ -714,6 +714,10 @@ impl NexusRuntime {
             config: &cfg,
             local_only: live_local_only,
             temporary: false,
+            thread_id: None,
+            recent_artifacts: &[],
+            run_id: Some(&claimed.record.run_id),
+            stop_generation: claimed.stop_generation,
         };
         match crate::tools::execute_builtin_tool(&ctx, &tool_name, &arguments).await {
             Ok(out) => {
@@ -726,6 +730,29 @@ impl NexusRuntime {
                 };
                 let mut delivery = ApprovalDelivery::new(&approval, out.summary.clone());
                 delivery.structured_output = Some(out.payload.clone());
+                if let Some(img) = out.generated_image {
+                    delivery.model = Some(redact(&img.image_model).into_owned());
+                    delivery.enhanced_prompt = img
+                        .enhanced_prompt
+                        .as_deref()
+                        .map(|p| redact(p).into_owned());
+                    delivery.execution_cost_usd = Some(img.cost_usd);
+                    delivery.edited_from = img
+                        .edited_from
+                        .as_deref()
+                        .map(|n| redact(n).into_owned());
+                    delivery.artifacts.push(crate::domain::approval::ApprovalArtifact {
+                        artifact_id: img.artifact_id,
+                        parent_artifact_id: img.parent_artifact_id,
+                        variant_index: 0,
+                        file_path: img.artifact_path,
+                        width: None,
+                        height: None,
+                        exif_stripped: img.exif_stripped,
+                        cost_usd: img.cost_usd,
+                        image_data_url: None,
+                    });
+                }
                 Ok(ApprovalResolutionResult {
                     approval,
                     executed: true,
@@ -743,7 +770,16 @@ impl NexusRuntime {
                     delivery: Some(delivery),
                 })
             }
-            Err(err) => {
+            Err(crate::tools::BuiltinToolError::LocalOnly(msg)) => {
+                let safe_err = redact(&msg).into_owned();
+                let approval = {
+                    let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                    claimed.finish(&db, Some(&safe_err))?
+                };
+                let _ = approval;
+                Err(crate::NexusError::LocalOnlyPolicyBlocked(safe_err))
+            }
+            Err(crate::tools::BuiltinToolError::Message(err)) => {
                 let safe_err = redact(&err).into_owned();
                 let approval = {
                     let db = self.db.lock().unwrap_or_else(|e| e.into_inner());

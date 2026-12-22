@@ -172,7 +172,11 @@ impl NexusRuntime {
                 category: spec.category.to_string(),
                 description: spec.description.to_string(),
                 default_permission: spec.default_permission,
-                permission: crate::tools::effective_builtin_permission(spec, policies),
+                permission: crate::tools::effective_builtin_permission_with_config(
+                    spec,
+                    &cfg.config,
+                    policies,
+                ),
                 mutating: spec.mutating,
             })
             .collect();

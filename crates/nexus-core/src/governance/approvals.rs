@@ -144,6 +144,52 @@ pub fn classify_tool_approval(
                 RiskLevel::Medium,
             )
         }
+        ("builtin", "brain_write") => {
+            let mode = args
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("create")
+                .to_ascii_lowercase();
+            let raw_path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("note.md");
+            let scope = args.get("scope").and_then(Value::as_str);
+            let display_path = if raw_path.starts_with("personal/")
+                || raw_path.starts_with("agents/")
+                || raw_path.starts_with("projects/")
+            {
+                raw_path.to_string()
+            } else {
+                format!("{}/{raw_path}", scope.unwrap_or("personal"))
+            };
+            let label = match mode.as_str() {
+                "append" => "Append to Personal Brain note",
+                "overwrite" => "Overwrite Personal Brain note",
+                _ => "Create Personal Brain note",
+            };
+            (
+                label.into(),
+                format!("Personal Brain · {display_path}"),
+                RiskLevel::Medium,
+            )
+        }
+        ("builtin", "tasks_update") => {
+            let task_id = args
+                .get("task_id")
+                .and_then(Value::as_str)
+                .unwrap_or("task");
+            (
+                "Update local NEXUS task".into(),
+                format!("NEXUS Tasks · {task_id}"),
+                RiskLevel::Medium,
+            )
+        }
+        ("builtin", "image_generate") => (
+            "Generate image".into(),
+            "Image Generation".into(),
+            RiskLevel::Medium,
+        ),
         _ => (
             format!("Execute {server_id}:{tool_name}"),
             format!("MCP · {server_id}"),
@@ -254,6 +300,72 @@ pub fn build_approval_payload(server_id: &str, tool_name: &str, args: &Value) ->
                     let rendered = format_preview_value(val);
                     if !rendered.is_empty() {
                         rows.push(json!([label, rendered]));
+                    }
+                }
+            }
+            rows
+        }
+        ("builtin", "brain_write") => {
+            let mut rows = Vec::new();
+            if let Some(path) = args.get("path").and_then(Value::as_str) {
+                rows.push(json!(["Path", crate::redact::collapse_home_path(path)]));
+            }
+            let mode = args
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("create");
+            rows.push(json!(["Mode", mode]));
+            let scope = args
+                .get("scope")
+                .and_then(Value::as_str)
+                .unwrap_or("personal");
+            rows.push(json!(["Scope", scope]));
+            if let Some(content) = args.get("content").and_then(Value::as_str) {
+                let sanitized = crate::redact::sanitize_brain_text(content);
+                let lines: Vec<&str> = sanitized.lines().take(12).collect();
+                let mut preview: String = lines.join("\n").chars().take(600).collect();
+                if sanitized.lines().count() > 12 || sanitized.chars().count() > 600 {
+                    preview.push('…');
+                }
+                if !preview.is_empty() {
+                    rows.push(json!(["Preview", preview]));
+                }
+            }
+            rows
+        }
+        ("builtin", "tasks_update") => {
+            let fields = [
+                ("task_id", "Task ID"),
+                ("status", "Status"),
+                ("priority", "Priority"),
+                ("title", "Title"),
+                ("description", "Description"),
+            ];
+            let mut rows = Vec::new();
+            for (key, label) in fields {
+                if let Some(val) = args.get(key).filter(|v| !v.is_null()) {
+                    let rendered = crate::redact::sanitize_brain_text(&format_preview_value(val));
+                    let bounded: String = rendered.chars().take(400).collect();
+                    if !bounded.is_empty() {
+                        rows.push(json!([label, bounded]));
+                    }
+                }
+            }
+            rows
+        }
+        ("builtin", "image_generate") => {
+            let fields = [
+                ("prompt", "Prompt"),
+                ("aspect_ratio", "Aspect Ratio"),
+                ("format", "Format"),
+            ];
+            let mut rows = Vec::new();
+            for (key, label) in fields {
+                if let Some(val) = args.get(key).filter(|v| !v.is_null()) {
+                    let rendered = format_preview_value(val);
+                    let bounded: String = rendered.chars().take(400).collect();
+                    if !bounded.is_empty() {
+                        rows.push(json!([label, bounded]));
                     }
                 }
             }

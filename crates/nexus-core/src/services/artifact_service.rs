@@ -128,25 +128,25 @@ struct PreparedReference {
     privacy_tier: ReferencePrivacyTier,
 }
 
-const IMAGE_TRANSFER_SERVER: &str = "cloud_image_transfer";
-const IMAGE_TRANSFER_TOOL: &str = "transfer_reference_images";
-const IMAGE_TRANSFER_PROJECT: &str = "Generative Assets";
-const IMAGE_TRANSFER_ACTION: &str = "Cloud Image Transfer";
+pub(crate) const IMAGE_TRANSFER_SERVER: &str = "cloud_image_transfer";
+pub(crate) const IMAGE_TRANSFER_TOOL: &str = "transfer_reference_images";
+pub(crate) const IMAGE_TRANSFER_PROJECT: &str = "Generative Assets";
+pub(crate) const IMAGE_TRANSFER_ACTION: &str = "Cloud Image Transfer";
 
 #[derive(Serialize, Deserialize)]
-struct ImageTransferArgs {
+pub(crate) struct ImageTransferArgs {
     #[serde(default)]
-    edit: Option<ConversationalEdit>,
+    pub(crate) edit: Option<ConversationalEdit>,
     #[serde(default)]
-    edited_from: Option<String>,
-    input: GenerateVariantsInput,
-    reference_hashes: Vec<String>,
-    base_url: String,
+    pub(crate) edited_from: Option<String>,
+    pub(crate) input: GenerateVariantsInput,
+    pub(crate) reference_hashes: Vec<String>,
+    pub(crate) base_url: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct ConversationalEdit {
-    source_name: String,
+pub(crate) struct ConversationalEdit {
+    pub(crate) source_name: String,
 }
 
 fn variant_chat_content(result: &GenerateVariantsOutput) -> String {
@@ -215,7 +215,7 @@ fn private_transfer_policy(config: &Config, agent: Option<&Agent>) -> ToolPermis
     }
 }
 
-fn image_scope_target(model: &str, base_url: &str) -> String {
+pub(crate) fn image_scope_target(model: &str, base_url: &str) -> String {
     sha256_hex(json!([model, base_url]).to_string().as_bytes())
 }
 
@@ -624,6 +624,7 @@ impl NexusRuntime {
         let agent_name = agent
             .as_ref()
             .map(|a| a.name.clone())
+            .or_else(|| authorization.as_ref().map(|c| c.agent_id.clone()))
             .unwrap_or_else(|| "asset-variants".into());
         let policy = private_transfer_policy(&cfg, agent.as_ref());
         if edit.is_some() && policy == ToolPermission::Deny {
@@ -871,7 +872,23 @@ impl NexusRuntime {
                     } else {
                         None
                     };
-                    let latest_policy = private_transfer_policy(&latest, current_agent.as_ref());
+                    let latest_policy = if current_agent.is_none() && agent_name == "general-chat" {
+                        let transfer_policy = private_transfer_policy(&latest, None);
+                        if transfer_policy == ToolPermission::Deny {
+                            ToolPermission::Deny
+                        } else {
+                            latest
+                                .config
+                                .chat
+                                .builtin_tool_policies
+                                .get("builtin:image_edit")
+                                .or_else(|| latest.config.chat.builtin_tool_policies.get("image_edit"))
+                                .copied()
+                                .unwrap_or(transfer_policy)
+                        }
+                    } else {
+                        private_transfer_policy(&latest, current_agent.as_ref())
+                    };
                     if latest_policy == ToolPermission::Deny {
                         return Err(blocked(
                             "Current policy denies private reference image transfer",
@@ -930,7 +947,13 @@ impl NexusRuntime {
             .and_then(|a| a.meta.output_destination.as_deref())
             .filter(|s| !s.trim().is_empty())
             .map(str::to_string)
-            .unwrap_or_else(|| sanitize_slug(&agent_name));
+            .unwrap_or_else(|| {
+                if agent_name == "general-chat" {
+                    "general".to_string()
+                } else {
+                    sanitize_slug(&agent_name)
+                }
+            });
         let artifacts_root = cfg.paths.artifacts_dir();
         let artifact_dir = artifacts_root.join(subdir);
         safe_fs::check(&artifacts_root, &artifact_dir)?;

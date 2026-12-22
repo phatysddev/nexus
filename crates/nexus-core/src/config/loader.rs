@@ -1205,7 +1205,7 @@ pub fn update_builtin_tools_in_file(
     existing_chat.enable_builtin_tools = enable_builtin_tools;
     existing_chat.builtin_tool_policies = default_builtin_tool_policies();
     for (name, perm) in builtin_tool_policies {
-        if existing_chat.builtin_tool_policies.contains_key(name) {
+        if crate::tools::find_builtin_tool(name).is_some() {
             existing_chat.builtin_tool_policies.insert(name.clone(), *perm);
         }
     }

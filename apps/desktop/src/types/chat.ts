@@ -34,6 +34,16 @@ export interface ChatOutput {
   ttftMs?: number;
   totalMs?: number;
   threadId?: string | null;
+  runId?: string | null;
+  imageModel?: string | null;
+  imageMimeType?: string | null;
+  enhancedPrompt?: string | null;
+  imageDataUrl?: string | null;
+  artifactPath?: string | null;
+  artifactId?: string | null;
+  parentArtifactId?: string | null;
+  editedFrom?: string | null;
+  exifStripped?: boolean | null;
 }
 
 export interface ChatThreadSummary {
