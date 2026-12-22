@@ -16,6 +16,8 @@ const presets = new Map<string, LucideIcon>([
   ["layers", Layers],
 ]);
 
+export const agentIconPresets = [...presets.keys()];
+
 const fallbacks: Record<AgentArchetype, LucideIcon> = {
   native: Bot,
   external: Terminal,
@@ -34,7 +36,7 @@ function localSource(value: string): string | null {
   return match[2].split("/").every((part) => part && part !== "." && part !== "..") ? value : null;
 }
 
-function customGlyph(value: string): string | null {
+export function customGlyph(value: string): string | null {
   const glyph = value.replace(/^custom:/, "");
   if (glyph.length > 64 || !/[\p{S}\p{Regional_Indicator}\u20E3]/u.test(glyph)) return null;
   if (!/^[\p{S}\p{M}\p{Regional_Indicator}\u{E0020}-\u{E007F}\d#*\u200D]+$/u.test(glyph)) return null;

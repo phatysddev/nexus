@@ -209,6 +209,40 @@ impl Router {
         Ok(())
     }
 
+    /// Check the installed model before sending any prompt data to the daemon.
+    pub(super) async fn verify_local_ollama(&self, model: &ModelRef) -> Result<(), RouterError> {
+        self.ensure_ollama_enabled(model)?;
+        let base = self.base_url("ollama")?;
+        if base.contains(['?', '#']) {
+            return Err(Self::invalid(model, "Invalid Ollama endpoint"));
+        }
+        let info = self
+            .post_json_headers(
+                model,
+                format!("{base}/api/show"),
+                &[],
+                &json!({"model": model.model}),
+            )
+            .await?;
+        let has_backing_model = info["details"]["family"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+            || info["model_info"]["general.architecture"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty());
+        if !has_backing_model
+            || ["remote_host", "remote_model"]
+                .iter()
+                .any(|field| !info[*field].is_null() && info[*field].as_str() != Some(""))
+        {
+            return Err(Self::invalid(
+                model,
+                "Expected an installed local Ollama model",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) async fn ollama_chat(
         &self,
         model: &ModelRef,

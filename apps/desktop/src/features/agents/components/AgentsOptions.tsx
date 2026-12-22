@@ -59,7 +59,7 @@ export function AgentsOptions({ model }: { model: AgentsModel }) {
               }} />
           </div>
           <div className="space-y-0.5 p-2.5">
-            <button type="button" className={action} onClick={() => run(model.openCreateWizard)}>
+            <button type="button" className={action} onClick={() => run(model.openCreateStudio)}>
               <Plus className="size-4 text-mint" strokeWidth={1.75} /> New agent
             </button>
             <button type="button" className={action} disabled={!isTauriRuntime() || model.reloading || model.reindexing}

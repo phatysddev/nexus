@@ -78,6 +78,19 @@ pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    let (a, x) = leaf(from)?;
+    let (b, y) = leaf(to)?;
+    #[cfg(any(target_os = "linux", target_vendor = "apple", target_os = "android"))]
+    fs::renameat_with(a, x, b, y, fs::RenameFlags::NOREPLACE)?;
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple", target_os = "android")))]
+    {
+        fs::linkat(&a, x, b, y, AtFlags::empty())?;
+        fs::unlinkat(a, x, AtFlags::empty())?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,6 +1,7 @@
 import { Plus } from "lucide-react";
 import { useState } from "react";
 import { SkeletonRows } from "../../../components/ui";
+import { redactSecrets } from "../../../lib/redact";
 import { formatAgentDisplayName } from "../../chat/chat";
 import type { AgentsModel } from "../hooks/useAgents";
 import { AgentCard } from "./AgentCard";
@@ -18,7 +19,7 @@ export function MyAgents({ model }: { model: AgentsModel }) {
       <section aria-label="My agents">
         <ul className="agents-catalog-grid grid gap-4">
           <li className="min-w-0">
-            <button type="button" onClick={model.openCreateWizard}
+            <button type="button" onClick={model.openCreateStudio}
               className="flex h-full min-h-[136px] w-full cursor-pointer flex-col items-start rounded-xl border border-dashed border-border-strong bg-surface p-5 text-left transition-colors hover:border-mint hover:bg-surface-elevated">
               <span className="grid size-9 place-items-center rounded-lg bg-mint-bg text-mint">
                 <Plus className="size-5" strokeWidth={1.75} />
@@ -39,9 +40,9 @@ export function MyAgents({ model }: { model: AgentsModel }) {
           <p role="status" className="mt-4 text-[13px] text-secondary">No matching agents. Try another name, @id, tag, or type.</p>
         ) : null}
       </section>
-      <AgentTemplates onUseTemplate={model.openTemplateWizard} />
+      <AgentTemplates onUseTemplate={model.openTemplateStudio} />
       {agent && (
-        <AgentOverlay variant="drawer" label={`Agent inspector for ${formatAgentDisplayName(agent.name)}`}
+        <AgentOverlay variant="drawer" label={`Agent inspector for ${redactSecrets(agent.displayName || formatAgentDisplayName(agent.name))}`}
           onClose={() => setInspectedName(null)}>
           <AgentInspector model={model} agent={agent} onClose={() => setInspectedName(null)} />
         </AgentOverlay>

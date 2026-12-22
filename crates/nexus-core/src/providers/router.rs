@@ -171,7 +171,7 @@ impl Router {
         Self::from_config_with_redirects(cfg, db, true)
     }
 
-    pub(crate) fn for_private_images(
+    pub(crate) fn without_redirects(
         cfg: &Config,
         db: Arc<Mutex<Database>>,
     ) -> Result<Self, RouterError> {
@@ -554,6 +554,73 @@ impl Router {
                 provider: model.provider,
             });
         }
+        self.structured_completion(
+            model,
+            messages,
+            schema,
+            local_only,
+            record_usage.then_some("routing"),
+        )
+        .await
+    }
+
+    pub(crate) async fn draft_agent_definition(
+        &self,
+        messages: &[ChatMessage],
+        schema: &Value,
+        local_only: bool,
+        usage_kind: &'static str,
+    ) -> Result<(String, String), RouterError> {
+        let local_only = self.is_local_only(local_only);
+        let blocked = || {
+            RouterError::LocalOnlyPolicyBlocked(
+            "Local-only mode active — configure manually below or start Ollama with a local model.".into(),
+        )
+        };
+        let model = if local_only {
+            let mut model = self
+                .ensure_local_ollama_model(None)
+                .map_err(|_| blocked())?;
+            let target = model.model.to_ascii_lowercase();
+            if target.contains("cloud") {
+                return Err(blocked());
+            }
+            // Explicitly select local inference, including for aliases to remote-backed models.
+            if !target.ends_with(":local") {
+                model.model.push_str(":local");
+            }
+            self.verify_local_ollama(&model)
+                .await
+                .map_err(|_| blocked())?;
+            model
+        } else {
+            ModelRef::parse(normalize_model_id(&self.config, &self.config.models.triage))?
+        };
+        if self
+            .config
+            .providers
+            .get(&model.provider)
+            .is_some_and(|p| !p.is_enabled())
+        {
+            return Err(Self::invalid(&model, "Drafting provider is disabled"));
+        }
+        if self.level(&model.provider)? >= BudgetLevel::Exhausted {
+            return Err(RouterError::BudgetExhausted {
+                provider: model.provider,
+            });
+        }
+        self.structured_completion(model, messages, schema, local_only, Some(usage_kind))
+            .await
+    }
+
+    async fn structured_completion(
+        &self,
+        model: ModelRef,
+        messages: &[ChatMessage],
+        schema: &Value,
+        local_only: bool,
+        usage_kind: Option<&str>,
+    ) -> Result<(String, String), RouterError> {
         let (content, usage) = match model.provider.as_str() {
             "ollama" => self.ollama_chat(&model, messages, Some(schema)).await?,
             "openai" if !local_only => self.openai_chat(&model, messages, Some(schema)).await?,
@@ -564,11 +631,11 @@ impl Router {
             other => return Err(RouterError::UnsupportedProvider(other.to_owned())),
         };
         let model = model.to_string();
-        if record_usage {
+        if let Some(kind) = usage_kind {
             self.db().record_usage_with_cache(
                 &model,
                 "triage",
-                "routing",
+                kind,
                 usage.input_tokens,
                 usage.cached_tokens,
                 usage.output_tokens,

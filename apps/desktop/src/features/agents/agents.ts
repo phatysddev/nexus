@@ -1,4 +1,4 @@
-import { type AgentSummary, type MemoryEntry, type Project } from "../../types";
+import { type AgentSummary, type MemoryEntry, type Project, type ProvidersStatus } from "../../types";
 
 import type { SettingsSection } from "../../app/routes";
 
@@ -13,6 +13,7 @@ export interface AgentsViewProps {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   runtimeOnline: boolean;
+  providersStatus: ProvidersStatus | null;
   localOnlyActive: boolean;
   onOpenSettings: (section: SettingsSection) => void;
 }

@@ -194,7 +194,7 @@ fn bounded(text: &str, max: usize) -> String {
         .collect()
 }
 
-fn escaped_data(text: &str) -> String {
+pub(super) fn escaped_data(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -428,6 +428,55 @@ impl NexusRuntime {
         Ok(self
             .decide_agent_route(prompt, None, true, local_only, &cfg, false)
             .await)
+    }
+
+    pub async fn preview_studio_route(
+        &self,
+        prompt: &str,
+        input: super::SaveAgentInput,
+        local_only: bool,
+    ) -> Result<RoutingDecision, crate::NexusError> {
+        let now = Instant::now();
+        let cfg = Config::load(self.paths().clone())?;
+        let agent = self.build_agent(input)?;
+        let settings = &cfg.config.chat.auto_routing;
+        let mut decision = RoutingDecision::fallback("No qualifying agent match");
+        if !settings.enabled || !agent.meta.auto_route_enabled {
+            decision.source = RoutingSource::Disabled;
+            decision.reason = "Automatic routing is disabled".into();
+            return Ok(decision);
+        }
+        let agents = [&agent];
+        let (mentioned, matched) = mentioned_agent(prompt, &agents);
+        if let Some(agent) = matched {
+            decision.select(
+                agent,
+                RoutingSource::ExplicitMention,
+                "Explicit agent mention".into(),
+            );
+            return Ok(decision);
+        }
+        if mentioned || prompt.trim().is_empty() {
+            return Ok(decision);
+        }
+        let (messages, schema) = decision_request(prompt, &agents);
+        let router = Router::without_redirects(&cfg, self.db.clone())?;
+        let (raw, model) = if router.is_local_only(local_only) {
+            router
+                .draft_agent_definition(&messages, &schema, true, "routing")
+                .await?
+        } else {
+            router
+                .score_agent_candidates(settings, &messages, &schema, false, true)
+                .await?
+        };
+        let output =
+            validate(&raw, &agents).ok_or("The decision model returned invalid routing scores.")?;
+        decision.candidate_count = 1;
+        decision.decision_model_used = Some(bounded(&model, 160));
+        decision.rank(&agents, settings, output);
+        decision.latency_ms = now.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
+        Ok(decision)
     }
 
     pub(super) async fn decide_agent_route(

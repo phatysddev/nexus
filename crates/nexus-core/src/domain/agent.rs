@@ -210,6 +210,8 @@ pub struct AgentFrontmatter {
     /// Agent id; defaults to the file stem.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     #[serde(default)]
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -379,6 +381,7 @@ impl Default for AgentFrontmatter {
     fn default() -> Self {
         Self {
             name: None,
+            display_name: None,
             description: String::new(),
             icon: None,
             archetype: None,

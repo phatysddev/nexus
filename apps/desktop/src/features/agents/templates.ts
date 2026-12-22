@@ -23,12 +23,6 @@ export interface AgentTemplate {
   };
 }
 
-export type AgentTemplateDraft = AgentTemplate["preset"] & {
-  name: string;
-  icon: string;
-  description: string;
-};
-
 export const starterTemplates: AgentTemplate[] = [
   {
     id: "image-asset-generator",

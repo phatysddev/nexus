@@ -75,6 +75,8 @@ fn build_memory_entry(brain: &Brain, doc: BrainDoc) -> Result<MemoryEntry, crate
 #[serde(rename_all = "camelCase")]
 pub struct AgentSummary {
     pub name: String,
+    pub display_name: Option<String>,
+    pub schedule: Option<String>,
     pub description: String,
     pub icon: Option<String>,
     pub archetype: String,
@@ -161,6 +163,8 @@ impl AgentSummary {
 
         Self {
             name: a.name.clone(),
+            display_name: a.meta.display_name.clone(),
+            schedule: a.meta.schedule.clone(),
             description: a.meta.description.clone(),
             icon: a.meta.icon.clone(),
             archetype: archetype_str(a.archetype()).to_string(),
@@ -224,6 +228,12 @@ impl AgentSummary {
 #[serde(rename_all = "camelCase")]
 pub struct SaveAgentInput {
     pub name: String,
+    pub display_name: Option<String>,
+    pub schedule: Option<String>,
+    #[serde(default)]
+    pub studio: bool,
+    #[serde(default)]
+    pub create_only: bool,
     #[serde(default)]
     pub description: String,
     #[serde(default)]
@@ -323,7 +333,10 @@ impl NexusRuntime {
             .collect()
     }
 
-    pub fn save_agent(&self, input: SaveAgentInput) -> Result<AgentSummary, crate::NexusError> {
+    pub(super) fn build_agent(
+        &self,
+        mut input: SaveAgentInput,
+    ) -> Result<Agent, crate::NexusError> {
         let archetype = match input.archetype.as_deref() {
             Some(raw) if !raw.trim().is_empty() => Some(parse_archetype(raw)?),
             _ => None,
@@ -344,10 +357,34 @@ impl NexusRuntime {
         let name = input.name.trim().to_string();
         let (registry, _) = AgentRegistry::load_dir(&self.paths().agents_dir())?;
         let previous = registry.get(&name).ok().map(|a| &a.meta);
-        let agent = Agent {
+        if input.create_only && previous.is_some() {
+            return Err("An agent already uses this ID. Choose a different name or ID.".into());
+        }
+        if input.studio {
+            input.workspace_path = match input.project_id.as_deref() {
+                Some(id) if is_external => Some(self.registered_workspace(id)?),
+                _ => None,
+            };
+        }
+        let schedule = if input.studio {
+            let schedule = clean_opt(input.schedule);
+            if let Some(expr) = &schedule {
+                tokio_cron_scheduler::Job::new(
+                    crate::scheduler::normalize_cron(expr).as_str(),
+                    |_, _| {},
+                )
+                .map_err(|_| "Enter a valid 5- or 6-field cron expression.")?;
+            }
+            schedule
+        } else {
+            previous.and_then(|meta| meta.schedule.clone())
+        };
+        Ok(Agent {
             name: name.clone(),
             meta: AgentFrontmatter {
                 name: Some(name),
+                display_name: clean_opt(input.display_name)
+                    .or_else(|| previous.and_then(|meta| meta.display_name.clone())),
                 description: input.description.trim().to_string(),
                 icon: clean_opt(input.icon).or_else(|| previous.and_then(|meta| meta.icon.clone())),
                 archetype,
@@ -394,12 +431,17 @@ impl NexusRuntime {
                 max_duration_mins: input.max_duration_mins,
                 execution_budget_usd: input.execution_budget_usd,
                 mcp_servers: clean_vec(input.mcp_servers),
-                schedule: previous.and_then(|meta| meta.schedule.clone()),
+                schedule,
                 tool_permissions: {
                     let mut permissions = input.tool_permissions;
                     if input.workspace_access == Some(WorkspaceAccess::Worktree) {
                         permissions.insert("filesystem:delete".into(), ToolPermission::Deny);
-                        permissions.insert("git:push".into(), ToolPermission::Ask);
+                        let git_push = permissions
+                            .entry("git:push".into())
+                            .or_insert(ToolPermission::Ask);
+                        if *git_push == ToolPermission::Allow {
+                            *git_push = ToolPermission::Ask;
+                        }
                     }
                     permissions
                 },
@@ -438,9 +480,24 @@ impl NexusRuntime {
                 .paths
                 .agents_dir()
                 .join(format!("{}.md", input.name.trim())),
-        };
+        })
+    }
 
-        let saved_path = AgentRegistry::save_agent(&self.config.paths.agents_dir(), &agent)?;
+    pub fn preview_agent_markdown(
+        &self,
+        input: SaveAgentInput,
+    ) -> Result<String, crate::NexusError> {
+        Ok(AgentRegistry::markdown(&self.build_agent(input)?)?)
+    }
+
+    pub fn save_agent(&self, input: SaveAgentInput) -> Result<AgentSummary, crate::NexusError> {
+        let create_only = input.create_only;
+        let agent = self.build_agent(input)?;
+        let saved_path = AgentRegistry::save_agent_with_mode(
+            &self.config.paths.agents_dir(),
+            &agent,
+            create_only,
+        )?;
         self.reconcile_agent_catalog()?;
         let raw = crate::storage::safe_fs::text(&self.config.paths.agents_dir(), &saved_path)?;
         let reloaded = crate::agents::parse_agent(&raw, &saved_path)?;

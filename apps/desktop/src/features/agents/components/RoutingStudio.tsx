@@ -40,7 +40,7 @@ export function RoutingStudio({ model }: { model: AgentsModel }) {
                       disabled={!isTauriRuntime() || model.toggling || model.deleting}
                       onChange={(next) => void model.handleToggleAutoRouting(agent, next)} />
                     <Button variant="compact" aria-label={`Edit tags for ${name}`} disabled={model.toggling}
-                      onClick={() => model.openEditWizard(agent)}>
+                      onClick={() => model.openEditStudio(agent)}>
                       Edit tags
                     </Button>
                   </div>

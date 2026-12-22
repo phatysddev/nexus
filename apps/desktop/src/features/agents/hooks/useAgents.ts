@@ -1,11 +1,12 @@
-import { useState } from "react";
-import { type AgentArchetype, type AgentSummary } from "../../../types";
+import { useEffect, useState } from "react";
+import { type AgentSummary } from "../../../types";
 import { useToast } from "../../../app/ToastProvider";
 import { redactSecrets } from "../../../lib/redact";
 import { formatAgentDisplayName } from "../../chat/chat";
 import { type AgentsViewProps, type AgentsTab, type AgentTypeFilter } from "../agents";
 import { deleteAgent, isTauriRuntime, reindexAgentRouting, saveAgent } from "../api";
-import type { AgentTemplate, AgentTemplateDraft } from "../templates";
+import type { AgentTemplate } from "../templates";
+import { studioPath, studioRoute } from "../../../app/routes";
 
 export function useAgents({
   agents,
@@ -21,11 +22,16 @@ export function useAgents({
   const [tab, setTab] = useState<AgentsTab>("My Agents");
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<AgentTypeFilter>("all");
-  const [wizardMode, setWizardMode] = useState<
-    | { kind: "choose" }
-    | { kind: AgentArchetype; agent: AgentSummary | null; templateDraft?: AgentTemplateDraft }
-    | null
-  >(null);
+  const [studio, setStudio] = useState(studioRoute);
+  const [studioTemplate, setStudioTemplate] = useState<AgentTemplate>();
+  useEffect(() => {
+    const sync = () => {
+      setStudioTemplate(undefined);
+      setStudio(studioRoute());
+    };
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, []);
   const [toggling, setToggling] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [reloading, setReloading] = useState(false);
@@ -40,7 +46,7 @@ export function useAgents({
     if (!query) return true;
     return (
       a.name.toLocaleLowerCase().includes(nameQuery) ||
-      [formatAgentDisplayName(a.name), a.description, ...a.routingTags, ...a.capabilities]
+      [a.displayName ?? formatAgentDisplayName(a.name), a.description, ...a.routingTags, ...a.capabilities]
         .some((field) => field.toLocaleLowerCase().includes(query))
     );
   });
@@ -81,35 +87,16 @@ export function useAgents({
     }
   }
 
-  function openCreateWizard() {
-    setWizardMode({ kind: "choose" });
+  function openStudio(id: string | null, template?: AgentTemplate) {
+    window.history.pushState(null, "", studioPath(id));
+    setStudio({ id });
+    setStudioTemplate(template);
   }
 
-  function openTemplateWizard(template: AgentTemplate) {
-    const takenNames = new Set(agents.map((agent) => agent.name));
-    let name = template.id;
-    for (let suffix = 2; takenNames.has(name); suffix += 1) {
-      name = `${template.id}-${suffix}`;
-    }
-    setWizardMode({
-      kind: template.archetype,
-      agent: null,
-      templateDraft: { ...template.preset, name, icon: template.icon, description: template.description },
-    });
-  }
-
-  function openEditWizard(agent: AgentSummary) {
-    if (agent.archetype === "generative" || Boolean(agent.imageModel)) {
-      setWizardMode({ kind: "generative", agent });
-    } else if (agent.archetype === "external" || Boolean(agent.adapter)) {
-      setWizardMode({ kind: "external", agent });
-    } else {
-      setWizardMode({ kind: "native", agent });
-    }
-  }
-
-  function closeWizard() {
-    setWizardMode(null);
+  function closeStudio() {
+    window.history.replaceState(null, "", "/agents");
+    setStudio(null);
+    setStudioTemplate(undefined);
   }
 
   async function saveAgentFlags(agent: AgentSummary, flags: Pick<AgentSummary, "enabled" | "autoRouteEnabled">) {
@@ -119,6 +106,7 @@ export function useAgents({
     try {
       await saveAgent({
         name: agent.name,
+        displayName: agent.displayName,
         description: agent.description,
         icon: agent.icon,
         archetype: agent.archetype,
@@ -209,9 +197,12 @@ export function useAgents({
     memories, projects, onRefreshAgents, onRefreshProjects, onRefreshTelemetry,
     onChatWithAgent, sidebarOpen, onToggleSidebar, runtimeOnline, localOnlyActive, onOpenSettings, setTab, tab, search,
     setSearch, typeFilter, setTypeFilter,
-    setWizardMode, wizardMode, toggling, error,
-    agents, filteredAgents, openCreateWizard, openEditWizard,
-    closeWizard, openTemplateWizard, handleToggleEnabled, handleToggleAutoRouting,
+    studio, studioTemplate, closeStudio, toggling, error,
+    agents, filteredAgents,
+    openCreateStudio: () => openStudio(null),
+    openEditStudio: (agent: AgentSummary) => openStudio(agent.name),
+    openTemplateStudio: (template: AgentTemplate) => openStudio(null, template),
+    handleToggleEnabled, handleToggleAutoRouting,
     handleDelete, deleting, reload, reloading, refreshVersion, copy,
     reindex, reindexing,
     agentCount: agents.length,

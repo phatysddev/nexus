@@ -135,6 +135,7 @@ export function MainRouter({
       {route === "agents" && (
         <AgentsView
           agents={agents}
+          providersStatus={providersStatus}
           memories={memories}
           projects={projects}
           onRefreshAgents={onRefreshAgents}

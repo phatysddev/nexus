@@ -118,6 +118,7 @@ pub fn upload_agent_reference_image(
     auth: State<'_, crate::fs_auth::AuthorizedPaths>,
     mut input: UploadReferenceImageInput,
     selection_token: Option<String>,
+    stage_only: Option<bool>,
 ) -> Result<ReferenceImageEntry, String> {
     if let Some(raw_src) = input
         .source_path
@@ -138,7 +139,7 @@ pub fn upload_agent_reference_image(
     }
     state
         .0
-        .upload_agent_reference_image(input)
+        .store_agent_reference_image(input, !stage_only.unwrap_or(false))
         .map_err(ipc_error)
 }
 
@@ -164,5 +165,75 @@ pub fn update_reference_privacy_tier(
     state
         .0
         .update_reference_privacy_tier(agent_id, ref_id, privacy_tier)
+        .map_err(ipc_error)
+}
+
+use nexus_core::services::agent_drafter::{
+    AgentDraftSuggestion, DraftAgentRequest, NativePromptResult, NativePromptTest,
+};
+
+#[tauri::command]
+pub async fn draft_agent_from_prompt(
+    state: State<'_, AppState>,
+    input: DraftAgentRequest,
+) -> Result<AgentDraftSuggestion, String> {
+    state
+        .0
+        .draft_agent_from_prompt(input)
+        .await
+        .map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn preview_agent_markdown(
+    state: State<'_, AppState>,
+    input: SaveAgentInput,
+) -> Result<String, String> {
+    state.0.preview_agent_markdown(input).map_err(ipc_error)
+}
+
+#[tauri::command]
+pub async fn preview_studio_route(
+    state: State<'_, AppState>,
+    prompt: String,
+    input: SaveAgentInput,
+    local_only: Option<bool>,
+) -> Result<nexus_core::services::RoutingDecision, String> {
+    state
+        .0
+        .preview_studio_route(&prompt, input, local_only.unwrap_or(false))
+        .await
+        .map_err(ipc_error)
+}
+
+#[tauri::command]
+pub async fn test_studio_native(
+    state: State<'_, AppState>,
+    input: NativePromptTest,
+) -> Result<NativePromptResult, String> {
+    state.0.test_studio_native(input).await.map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn preview_agent_reference_image(
+    state: State<'_, AppState>,
+    relative_path: String,
+) -> Result<String, String> {
+    state
+        .0
+        .preview_agent_reference_image(&relative_path)
+        .map_err(ipc_error)
+}
+
+#[tauri::command]
+pub async fn test_studio_external(
+    state: State<'_, AppState>,
+    project_id: String,
+    input: SaveAgentInput,
+) -> Result<SandboxValidationResult, String> {
+    state
+        .0
+        .test_studio_external(&project_id, input)
+        .await
         .map_err(ipc_error)
 }

@@ -285,6 +285,33 @@ impl NexusRuntime {
         runner.test_connection(&opts).await.map_err(Into::into)
     }
 
+    pub(super) fn registered_workspace(&self, id: &str) -> Result<String, crate::NexusError> {
+        let db = self.db.lock().unwrap_or_else(|error| error.into_inner());
+        db.list_projects()?
+            .into_iter()
+            .find(|project| project.id == id)
+            .map(|project| project.root_path)
+            .ok_or_else(|| "Choose a registered project workspace.".into())
+    }
+
+    pub async fn test_studio_external(
+        &self,
+        project_id: &str,
+        input: super::SaveAgentInput,
+    ) -> Result<SandboxValidationResult, crate::NexusError> {
+        let workspace = self.registered_workspace(project_id)?;
+        let adapter = input.adapter.unwrap_or(ExternalAdapterKind::Codex);
+        let options = self.adapter_options(adapter, input.executable_path, false);
+        if options.synthetic {
+            return Err("Disable adapter fixture mode to run a live isolation preflight.".into());
+        }
+        let access = input.workspace_access.unwrap_or(WorkspaceAccess::ReadOnly);
+        adapter_for(adapter)
+            .run_sandbox_validation(Some(&workspace), access, &options)
+            .await
+            .map_err(Into::into)
+    }
+
     pub async fn validate_external_sandbox(
         &self,
         adapter: ExternalAdapterKind,

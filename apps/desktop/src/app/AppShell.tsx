@@ -27,12 +27,12 @@ import type {
 } from "../types";
 import { CommandPalette } from "./CommandPalette";
 import { MainRouter } from "./MainRouter";
-import type { RouteId, SettingsSection } from "./routes";
+import { studioRoute, type RouteId, type SettingsSection } from "./routes";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
 
 function AppShell() {
-  const [activeRoute, setActiveRoute] = useState<RouteId>("chat");
+  const [activeRoute, setActiveRoute] = useState<RouteId>(() => studioRoute() || window.location.pathname === "/agents" ? "agents" : "chat");
   const [settingsSection, setSettingsSection] =
     useState<SettingsSection>("models");
   const [temporaryChat, setTemporaryChat] = useState(false);
@@ -113,6 +113,20 @@ function AppShell() {
   }, [preferences]);
 
   useEffect(() => {
+    if (activeRoute !== "agents" && (studioRoute() || window.location.pathname === "/agents")) {
+      window.history.replaceState(null, "", "/");
+    }
+  }, [activeRoute]);
+
+  useEffect(() => {
+    const sync = () => {
+      if (studioRoute() || window.location.pathname === "/agents") setActiveRoute("agents");
+    };
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, []);
+
+  useEffect(() => {
     if (activeRoute !== "chat" && activeRoute !== "agents") setSidebarOpen(true);
   }, [activeRoute]);
 
@@ -178,6 +192,10 @@ function AppShell() {
   }, []);
 
   function handleNavigate(route: RouteId) {
+    if (route === "agents" && studioRoute()) {
+      window.history.replaceState(null, "", "/agents");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }
     setActiveRoute(route);
   }
 

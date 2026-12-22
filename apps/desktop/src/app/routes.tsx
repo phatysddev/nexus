@@ -176,3 +176,14 @@ export function getBreadcrumb(
   const meta = ROUTE_META[route];
   return [meta.section, meta.label];
 }
+
+export function studioRoute(): { id: string | null } | null {
+  const path = window.location.pathname;
+  if (path === "/agents/create") return { id: null };
+  const edit = /^\/agents\/([a-z0-9-]+)\/edit$/.exec(path);
+  return edit ? { id: edit[1] } : null;
+}
+
+export function studioPath(id: string | null) {
+  return id ? `/agents/${encodeURIComponent(id)}/edit` : "/agents/create";
+}

@@ -251,6 +251,14 @@ pub(crate) fn temp(root: &Path, p: &Path) -> io::Result<NamedTempFile> {
     }
 }
 pub(crate) fn publish(root: &Path, p: &Path, file: NamedTempFile) -> io::Result<()> {
+    publish_with_mode(root, p, file, false)
+}
+fn publish_with_mode(
+    root: &Path,
+    p: &Path,
+    file: NamedTempFile,
+    create_only: bool,
+) -> io::Result<()> {
     file.as_file().sync_all()?;
     check(root, file.path())?;
     check(root, p)?;
@@ -262,12 +270,20 @@ pub(crate) fn publish(root: &Path, p: &Path, file: NamedTempFile) -> io::Result<
         if (current.dev(), current.ino()) != (written.dev(), written.ino()) {
             return Err(denied(p));
         }
-        rename(file.path(), p)?;
+        if create_only {
+            unix::rename_new(file.path(), p)?;
+        } else {
+            rename(file.path(), p)?;
+        }
         let mut file = file;
         file.disable_cleanup(true);
     }
     #[cfg(not(unix))]
-    file.persist(p).map_err(|e| e.error)?;
+    if create_only {
+        file.persist_noclobber(p).map_err(|e| e.error)?;
+    } else {
+        file.persist(p).map_err(|e| e.error)?;
+    }
     Ok(())
 }
 pub(crate) fn write(root: &Path, p: &Path, data: impl AsRef<[u8]>) -> io::Result<()> {
@@ -275,6 +291,12 @@ pub(crate) fn write(root: &Path, p: &Path, data: impl AsRef<[u8]>) -> io::Result
     f.write_all(data.as_ref())?;
     publish(root, p, f)
 }
+pub(crate) fn write_new(root: &Path, p: &Path, data: impl AsRef<[u8]>) -> io::Result<()> {
+    let mut file = temp(root, p)?;
+    file.write_all(data.as_ref())?;
+    publish_with_mode(root, p, file, true)
+}
+
 pub(crate) fn remove(root: &Path, p: &Path) -> io::Result<()> {
     check(root, p)?;
     unlink(p, false)

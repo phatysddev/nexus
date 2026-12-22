@@ -94,6 +94,8 @@ export interface SandboxValidationResult {
 
 export interface AgentSummary {
   name: string;
+  displayName?: string | null;
+  schedule?: string | null;
   icon?: string | null;
   description: string;
   archetype: AgentArchetype;
@@ -153,6 +155,10 @@ export interface AgentSummary {
 
 export interface SaveAgentInput {
   name: string;
+  displayName?: string | null;
+  schedule?: string | null;
+  studio?: boolean;
+  createOnly?: boolean;
   icon?: string | null;
   description: string;
   archetype?: AgentArchetype;
@@ -206,4 +212,40 @@ export interface SaveAgentInput {
   timeoutMins?: number | null;
   maxConcurrentRuns?: number | null;
   sessionStrategy?: SessionStrategy | null;
+}
+
+export interface DraftAgentRequest {
+  description: string;
+  preferred_kind?: AgentArchetype;
+  local_only?: boolean;
+}
+
+export interface AgentDraftSuggestion {
+  kind: AgentArchetype;
+  name: string;
+  id_slug: string;
+  icon: string;
+  category: string;
+  description: string;
+  system_prompt: string;
+  style_prompt: string | null;
+  output_type: "image_generation" | "asset_variants" | null;
+  capabilities: string[];
+  routing_tags: string[];
+  routing_examples: string[];
+  anti_routing_examples: string[];
+  suggested_tools: string[];
+  draft_notes: string | null;
+  model_used: string;
+  workspace_access: "read_only" | null;
+  workspace_path: null;
+  tool_permissions: Record<string, ToolPermission>;
+  autonomy: "adaptive";
+}
+
+export interface NativePromptTest {
+  prompt: string;
+  systemPrompt: string;
+  model?: string | null;
+  localOnly?: boolean;
 }

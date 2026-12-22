@@ -29,6 +29,7 @@ export function AgentInspector({ model, agent, onClose }: {
     }
   }
 
+  const title = redactSecrets(agent.displayName || formatAgentDisplayName(agent.name));
   return (
     <aside id="agents-inspector" aria-label="Agent inspector"
       className="agents-overlay-panel agents-inspector-drawer flex h-full w-[380px] max-w-[92vw] min-h-0 min-w-0 flex-col border-l border-border-subtle">
@@ -36,14 +37,14 @@ export function AgentInspector({ model, agent, onClose }: {
         <div className="flex items-start gap-3">
           <AgentIcon archetype={agent.archetype} icon={agent.icon} />
           <div className="min-w-0 flex-1">
-            <h2 className="text-sm font-semibold leading-tight wrap-anywhere text-primary">{formatAgentDisplayName(agent.name)}</h2>
+            <h2 className="text-sm font-semibold leading-tight wrap-anywhere text-primary">{title}</h2>
             <p className="mt-1 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[11px] leading-tight text-secondary">
               <span className="font-mono wrap-anywhere text-muted">@{agent.name}</span>
               <span>{archetypeLabels[agent.archetype]} Agent</span>
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <Switch checked={agent.enabled} label={`Enable ${formatAgentDisplayName(agent.name)}`} hideLabel
+            <Switch checked={agent.enabled} label={`Enable ${title}`} hideLabel
               disabled={model.toggling || model.deleting || !isTauriRuntime()}
               onChange={(next) => void model.handleToggleEnabled(agent, next)} />
             <AgentDisclosure key={agent.name} label="Agent actions" className="w-48 p-1"
@@ -111,7 +112,7 @@ export function AgentInspector({ model, agent, onClose }: {
             <Button variant="primary" onClick={() => model.onChatWithAgent(agent.name)}>
               <MessageSquare className="size-3.5" strokeWidth={1.75} /> Test in Chat
             </Button>
-            <Button variant="secondary" onClick={() => model.openEditWizard(agent)}>
+            <Button variant="secondary" onClick={() => model.openEditStudio(agent)}>
               <Pencil className="size-3.5" strokeWidth={1.75} /> Edit
             </Button>
           </div>

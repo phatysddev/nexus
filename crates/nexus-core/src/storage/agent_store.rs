@@ -336,17 +336,39 @@ impl AgentRegistry {
 
     /// Writes an agent as `<dir>/<name>.md` (YAML frontmatter + Markdown system prompt).
     pub fn save_agent(dir: &Path, agent: &Agent) -> Result<PathBuf> {
-        if !valid_name(&agent.name) {
-            return Err(AgentError::InvalidName(agent.name.clone()));
-        }
+        Self::save_agent_with_mode(dir, agent, false)
+    }
+
+    pub(crate) fn save_agent_with_mode(
+        dir: &Path,
+        agent: &Agent,
+        create_only: bool,
+    ) -> Result<PathBuf> {
+        let content = Self::markdown(agent)?;
         safe_fs::mkdir(dir).map_err(|source| AgentError::Io {
             path: dir.into(),
             source,
         })?;
         let path = dir.join(format!("{}.md", agent.name));
+        let write = if create_only {
+            safe_fs::write_new(dir, &path, content)
+        } else {
+            safe_fs::write(dir, &path, content)
+        };
+        write.map_err(|source| AgentError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        Ok(path)
+    }
+
+    pub fn markdown(agent: &Agent) -> Result<String> {
+        if !valid_name(&agent.name) {
+            return Err(AgentError::InvalidName(agent.name.clone()));
+        }
         let yaml_raw =
             serde_yaml::to_string(&agent.meta).map_err(|e| AgentError::InvalidFrontmatter {
-                path: path.clone(),
+                path: agent.source.clone(),
                 message: redact(&e.to_string()).into_owned(),
             })?;
         let yaml = yaml_raw
@@ -359,11 +381,7 @@ impl AgentRegistry {
         } else {
             format!("---\n{yaml}\n---\n{body}\n")
         };
-        safe_fs::write(dir, &path, content).map_err(|source| AgentError::Io {
-            path: path.clone(),
-            source,
-        })?;
-        Ok(path)
+        Ok(content)
     }
 
     pub fn get(&self, name: &str) -> Result<&Agent> {
@@ -747,14 +765,20 @@ mod tests {
         assert_eq!(loaded.meta.execution_runtime, Some(ExecutionRuntime::Local));
         assert_eq!(loaded.meta.project_id.as_deref(), Some("proovexa"));
         assert_eq!(loaded.meta.workspace_path.as_deref(), Some("/tmp/proovexa"));
-        assert_eq!(loaded.meta.workspace_access, Some(WorkspaceAccess::ReadOnly));
+        assert_eq!(
+            loaded.meta.workspace_access,
+            Some(WorkspaceAccess::ReadOnly)
+        );
         assert_eq!(
             loaded.meta.executable_path.as_deref(),
             Some("/usr/local/bin/codex")
         );
         assert_eq!(loaded.meta.timeout_mins, Some(30));
         assert_eq!(loaded.meta.max_concurrent_runs, Some(1));
-        assert_eq!(loaded.meta.session_strategy, Some(SessionStrategy::NewPerRun));
+        assert_eq!(
+            loaded.meta.session_strategy,
+            Some(SessionStrategy::NewPerRun)
+        );
         assert_eq!(
             loaded.meta.tool_permissions.get("filesystem:write"),
             Some(&ToolPermission::Deny)

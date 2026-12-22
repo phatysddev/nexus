@@ -6,11 +6,11 @@ import { AgentIcon } from "./AgentIcon";
 import { archetypeLabels } from "./AgentIdentity";
 
 export function AgentCard({ agent, onSelect, onChat }: {
-  agent: AgentSummary;
-  onSelect: () => void;
-  onChat: () => void;
+  agent: Pick<AgentSummary, "name" | "displayName" | "description" | "archetype" | "icon" | "enabled">;
+  onSelect?: () => void;
+  onChat?: () => void;
 }) {
-  const title = formatAgentDisplayName(agent.name);
+  const title = redactSecrets(agent.displayName || formatAgentDisplayName(agent.name));
   const description = redactSecrets(agent.description);
 
   return (
@@ -25,21 +25,21 @@ export function AgentCard({ agent, onSelect, onChat }: {
       </div>
       <div className="min-w-0 grow">
         <h3 className="truncate text-sm font-semibold text-primary" title={title}>
-          <button type="button" aria-haspopup="dialog" aria-label={`Inspect ${title}`}
+          {onSelect ? <button type="button" aria-haspopup="dialog" aria-label={`Inspect ${title}`}
             className="block max-w-full cursor-pointer truncate text-left after:absolute after:inset-0 after:rounded-xl focus-visible:after:outline-2 focus-visible:after:outline-mint"
             onClick={onSelect}>
             {title}
-          </button>
+          </button> : title}
         </h3>
         <p className="mt-1.5 line-clamp-2 pr-7 text-[13px] leading-relaxed wrap-anywhere text-secondary" title={description || undefined}>
           {description || "No description"}
         </p>
       </div>
-      <button type="button" title={`Chat with ${title}`} aria-label="Open in Chat"
+      {onChat && <button type="button" title={`Chat with ${title}`} aria-label="Open in Chat"
         className="agents-card-chat absolute right-3 bottom-3 grid size-7 place-items-center rounded-md text-secondary transition-opacity hover:bg-surface-recessed hover:text-mint focus-visible:opacity-100"
         onClick={(event) => { event.stopPropagation(); onChat(); }}>
         <MessageSquare className="size-3.5" strokeWidth={1.75} />
-      </button>
+      </button>}
     </li>
   );
 }

@@ -5,6 +5,7 @@ fn err_str(err: impl std::fmt::Display) -> String {
 
 pub mod artifact_service;
 pub use artifact_service::*;
+pub mod agent_drafter;
 pub mod agent_router;
 pub use agent_router::*;
 pub mod brain_service;

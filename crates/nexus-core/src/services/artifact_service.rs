@@ -232,6 +232,14 @@ impl NexusRuntime {
         &self,
         input: UploadReferenceImageInput,
     ) -> Result<ReferenceImageEntry, crate::NexusError> {
+        self.store_agent_reference_image(input, true)
+    }
+
+    pub fn store_agent_reference_image(
+        &self,
+        input: UploadReferenceImageInput,
+        attach: bool,
+    ) -> Result<ReferenceImageEntry, crate::NexusError> {
         let cfg = self.reload();
         let max_bytes = cfg.config.generative.max_reference_image_bytes;
         let agent_slug = sanitize_slug(&input.agent_id);
@@ -276,7 +284,8 @@ impl NexusRuntime {
         };
 
         let agents_dir = cfg.paths.agents_dir();
-        if let Ok((reg, _)) = AgentRegistry::load_dir(&agents_dir)
+        if attach
+            && let Ok((reg, _)) = AgentRegistry::load_dir(&agents_dir)
             && let Ok(agent) = reg.get(input.agent_id.trim())
         {
             let mut updated = agent.clone();
@@ -285,6 +294,23 @@ impl NexusRuntime {
         }
 
         Ok(entry)
+    }
+
+    pub fn preview_agent_reference_image(
+        &self,
+        relative_path: &str,
+    ) -> Result<String, crate::NexusError> {
+        let cfg = self.reload();
+        let root = cfg.paths.assets_dir();
+        let path = resolve_safe_asset_path(&root, relative_path)?;
+        if !path.starts_with(root.canonicalize()?.join("references")) {
+            return Err("Choose an agent style reference.".into());
+        }
+        let max_bytes = cfg.config.generative.max_reference_image_bytes;
+        let bytes = safe_fs::read_bounded(&root, &path, max_bytes)?;
+        let image = validate_and_sanitize_image(&bytes, max_bytes, true)?;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&image.bytes);
+        Ok(format!("data:{};base64,{encoded}", image.mime_type))
     }
 
     pub fn delete_agent_reference_image(
@@ -473,7 +499,7 @@ impl NexusRuntime {
                 .any(|reference| reference.privacy_tier == ReferencePrivacyTier::Private);
         let any_exif_stripped = cfg.config.generative.strip_exif_on_upload;
         let router = if private_transfer {
-            Router::for_private_images(&cfg, self.db.clone())?
+            Router::without_redirects(&cfg, self.db.clone())?
         } else {
             Router::from_config(&cfg, self.db.clone())?
         };

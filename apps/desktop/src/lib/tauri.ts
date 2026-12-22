@@ -1,3 +1,4 @@
+import type { AgentDraftSuggestion, DraftAgentRequest, NativePromptTest } from "../types/agent";
 import type { Worktree, WorktreeDiff, WorktreeStrategy } from "../types/worktree";
 import { invoke as invokeCommand } from "@tauri-apps/api/core";
 import { listen as listenEvent } from "@tauri-apps/api/event";
@@ -149,6 +150,11 @@ interface Commands {
   reveal_artifact: Command<void, { path: string }>;
   list_agents: Command<AgentSummary[]>;
   save_agent: Command<AgentSummary, { input: SaveAgentInput }>;
+  draft_agent_from_prompt: Command<AgentDraftSuggestion, { input: DraftAgentRequest }>;
+  preview_agent_markdown: Command<string, { input: SaveAgentInput }>;
+  preview_studio_route: Command<RoutingDecision, { prompt: string; input: SaveAgentInput; localOnly?: boolean }>;
+  test_studio_external: Command<SandboxValidationResult, { projectId: string; input: SaveAgentInput }>;
+  test_studio_native: Command<{ content: string; model: string }, { input: NativePromptTest }>;
   delete_agent: Command<void, { name: string }>;
   preview_agent_route: Command<RoutingDecision, { prompt: string; localOnly?: boolean }>;
   reindex_agent_routing: Command<{ documentsChanged: number; vectorsAdded: number }>;
@@ -156,8 +162,9 @@ interface Commands {
   update_auto_routing: Command<AutoRoutingSettings, { input: AutoRoutingSettings }>;
   upload_agent_reference_image: Command<
     ReferenceImageEntry,
-    { input: UploadReferenceImageInput; selectionToken?: string | null }
+    { input: UploadReferenceImageInput; selectionToken?: string | null; stageOnly?: boolean }
   >;
+  preview_agent_reference_image: Command<string, { relativePath: string }>;
   delete_agent_reference_image: Command<void, { agentId: string; refId: string }>;
   update_reference_privacy_tier: Command<
     ReferenceImageEntry,
@@ -399,10 +406,12 @@ export function updateAutoRouting(input: AutoRoutingSettings) {
 export async function uploadAgentReferenceImage(
   input: UploadReferenceImageInput,
   selectionToken?: string | null,
+  stageOnly = false,
 ): Promise<ReferenceImageEntry> {
   return invoke("upload_agent_reference_image", {
     input,
     selectionToken: selectionToken ?? null,
+    stageOnly,
   });
 }
 
@@ -1007,4 +1016,30 @@ export async function openOsSettings(target: string): Promise<void> {
 
 export async function openExternalUrl(url: string): Promise<void> {
   return invoke("open_external_url", { url });
+}
+
+export function draftAgentFromPrompt(input: DraftAgentRequest) {
+  return invoke("draft_agent_from_prompt", { input });
+}
+
+export function previewAgentMarkdown(input: SaveAgentInput) {
+  return invoke("preview_agent_markdown", { input });
+}
+
+export function previewStudioRoute(prompt: string, input: SaveAgentInput, localOnly?: boolean) {
+  return invoke("preview_studio_route", { prompt, input, localOnly });
+}
+
+export function testStudioNative(input: NativePromptTest) {
+  return invoke("test_studio_native", { input });
+}
+
+
+export function previewAgentReferenceImage(relativePath: string) {
+  return invoke("preview_agent_reference_image", { relativePath });
+}
+
+
+export function testStudioExternal(projectId: string, input: SaveAgentInput) {
+  return invoke("test_studio_external", { projectId, input });
 }
