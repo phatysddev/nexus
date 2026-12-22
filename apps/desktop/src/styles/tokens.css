@@ -40,6 +40,14 @@
   --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-code: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
+  --syntax-keyword: #A5B4FC;
+  --syntax-string: #86EFAC;
+  --syntax-number: #FCD34D;
+  --syntax-type: #5EEAD4;
+  --syntax-fn: #BAE6FD;
+  --syntax-comment: #74849B;
+  --syntax-punctuation: #94A3B8;
+
   --density-pad: 1rem;
   --density-gap: 0.75rem;
 }
@@ -81,6 +89,14 @@
   --shadow-popover: 0 16px 36px -8px rgba(15, 23, 42, 0.14), 0 4px 10px -2px rgba(15, 23, 42, 0.08);
   --shadow-composer: 0 8px 24px -10px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
   --ease-tactile: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --syntax-keyword: #4F46E5;
+  --syntax-string: #047857;
+  --syntax-number: #B45309;
+  --syntax-type: #0E7490;
+  --syntax-fn: #0369A1;
+  --syntax-comment: #5B6B80;
+  --syntax-punctuation: #475569;
 }
 
 [data-density="compact"] {
@@ -95,6 +111,14 @@
 
 [data-density="compact"] main .space-y-6 > :not(:first-child) {
   margin-top: 1rem;
+}
+
+[data-density="compact"] .chat-markdown {
+  line-height: 1.72;
+}
+
+[data-density="compact"] .chat-markdown > :not(:first-child) {
+  margin-top: var(--density-gap);
 }
 
 [data-reduce-motion="true"] {

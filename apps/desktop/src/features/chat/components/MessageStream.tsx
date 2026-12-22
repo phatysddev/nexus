@@ -11,7 +11,7 @@ import { CompanionBriefing } from "./CompanionBriefing";
 import { GoalExecutionCard } from "./GoalExecutionCard";
 import { ChatImageShowcase } from "./ChatImageShowcase";
 import { ChatImageSkeleton } from "./ChatImageSkeleton";
-import { MarkdownMessage } from "./MarkdownMessage";
+import { ChatMarkdown } from "./ChatMarkdown";
 import { TimelineTime } from "./TimelineTime";
 
 function completedNotice(message: UiMessage): AgentRunNotice | undefined {
@@ -46,7 +46,7 @@ function runProgress(activity: ChatRunActivity, agentName?: string, kind?: Agent
 function AssistantBody({ model, message }: { model: ChatModel; message: UiMessage }) {
   return (
     <>
-      {message.content && <MarkdownMessage content={message.content} />}
+      {message.content && <ChatMarkdown content={message.content} />}
       {message.needsProject && model.projects.length > 0 && (
         <div className="mt-2.5 flex max-w-xs items-center gap-2 text-xs text-secondary">
           <span className="shrink-0">Project workspace</span>
@@ -143,7 +143,7 @@ export function MessageStream({ model, runtimeOnline }: { model: ChatModel; runt
                   {message ? (
                     <AssistantBody model={model} message={message} />
                   ) : currentActivity?.streamingContent ? (
-                    <MarkdownMessage content={currentActivity.streamingContent} />
+                    <ChatMarkdown content={currentActivity.streamingContent} />
                   ) : showImageSkeleton ? (
                     <ChatImageSkeleton count={expectedCount} aspectRatio={expectedAspectRatio} />
                   ) : undefined}

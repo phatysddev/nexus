@@ -6,6 +6,7 @@ export {
   listApprovals,
   listOllamaModels,
   listTasks,
+  openExternalUrl,
   pickSavePath,
   planAndDispatchGoal,
   revealArtifact,
