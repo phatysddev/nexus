@@ -43,7 +43,7 @@ export function AgentArtifactTrace({ message }: { message: UiMessage }) {
           <span key={part}>{index > 0 && <span aria-hidden="true" className="text-muted">· </span>}{part}</span>
         ))}
         {path && shortPath && (
-          <span title={path} className="min-w-0">
+          <span title={shortPath} className="min-w-0">
             {parts.length > 0 && <span aria-hidden="true" className="text-muted">· </span>}
             <AgentCopyButton text={path} label="Copy artifact path" inlineLabel={shortPath} />
           </span>

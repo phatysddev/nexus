@@ -254,6 +254,88 @@ fn write_delivery(conn: &Connection, delivery: &ApprovalDelivery) -> Result<()> 
     Ok(())
 }
 
+/// Update the original assistant turn once, for both SQLite and Temporary Chat.
+pub(crate) fn apply_approval_delivery(
+    meta: &mut Value,
+    content: &mut String,
+    delivery: &mut ApprovalDelivery,
+) -> Result<bool> {
+    use serde_json::json;
+
+    let Some(fields) = meta.as_object_mut() else {
+        return Ok(false);
+    };
+    let Some(pending) = fields
+        .get_mut("pendingApprovals")
+        .and_then(Value::as_array_mut)
+    else {
+        return Ok(false);
+    };
+    let before = pending.len();
+    pending.retain(|item| item["id"].as_i64() != Some(delivery.approval_id));
+    if before == pending.len() {
+        return Ok(false);
+    }
+    let mut patch = serde_json::Map::new();
+    if pending.is_empty() {
+        patch.insert("statusMessage".into(), Value::Null);
+    }
+    if let Some(goal) = fields.get_mut("goalResult")
+        && goal["pendingApproval"]["id"].as_i64() == Some(delivery.approval_id)
+    {
+        goal["pendingApproval"] = Value::Null;
+    }
+    // The receipt embedded in metadata does not need its own copy of the patch.
+    delivery.message_patch = None;
+    let receipt = serde_json::to_value(&*delivery)
+        .map_err(|_| super::sqlite::DbError::InvalidApprovalDelivery)?;
+    if let Some(outcomes) = fields
+        .entry("approvalOutcomes")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+    {
+        outcomes.push(receipt);
+    }
+    if let Some(primary) = delivery.artifacts.first() {
+        fields.insert("variants".into(), json!(delivery.artifacts));
+        patch.insert("artifactId".into(), json!(primary.artifact_id));
+        patch.insert("artifactPath".into(), json!(primary.file_path));
+        patch.insert("editedFrom".into(), json!(delivery.edited_from));
+        patch.insert(
+            "exifStripped".into(),
+            json!(delivery.artifacts.iter().all(|item| item.exif_stripped)),
+        );
+        patch.insert(
+            "imageModel".into(),
+            json!(delivery.model.as_ref().unwrap_or(&delivery.destination)),
+        );
+    }
+    if !delivery.artifacts.is_empty() || delivery.execution_cost_usd.is_some() {
+        let execution_cost = delivery
+            .execution_cost_usd
+            .unwrap_or_else(|| delivery.artifacts.iter().map(|item| item.cost_usd).sum());
+        let cost = fields
+            .get("costUsd")
+            .and_then(Value::as_f64)
+            .unwrap_or_default()
+            + execution_cost;
+        patch.insert("costUsd".into(), json!(cost));
+        if fields.get("model").is_none_or(Value::is_null) {
+            patch.insert(
+                "model".into(),
+                json!(delivery.model.as_ref().unwrap_or(&delivery.destination)),
+            );
+        }
+        if let Some(duration) = delivery.duration_ms {
+            patch.insert("totalMs".into(), json!(duration));
+        }
+        content.clone_from(&delivery.summary_text);
+    }
+    fields.extend(patch.clone());
+    delivery.message_patch = Some(Value::Object(patch));
+    Ok(true)
+}
+
 fn attach_delivery(conn: &Connection, delivery: &mut ApprovalDelivery) -> Result<()> {
     let origin: Option<(i64, String, String, String)> = conn
         .query_row(
@@ -269,48 +351,8 @@ fn attach_delivery(conn: &Connection, delivery: &mut ApprovalDelivery) -> Result
     delivery.thread_id = Some(thread_id.clone());
     let mut meta: Value =
         serde_json::from_str(&raw).map_err(|_| super::sqlite::DbError::InvalidApprovalDelivery)?;
-    let Some(fields) = meta.as_object_mut() else {
+    if !apply_approval_delivery(&mut meta, &mut content, delivery)? {
         return Ok(());
-    };
-    let Some(pending) = fields
-        .get_mut("pendingApprovals")
-        .and_then(Value::as_array_mut)
-    else {
-        return Ok(());
-    };
-    let before = pending.len();
-    pending.retain(|item| item["id"].as_i64() != Some(delivery.approval_id));
-    if before == pending.len() {
-        return Ok(());
-    }
-    if pending.is_empty() {
-        fields.insert("statusMessage".into(), Value::Null);
-    }
-
-    if let Some(goal) = fields.get_mut("goalResult")
-        && goal["pendingApproval"]["id"].as_i64() == Some(delivery.approval_id)
-    {
-        goal["pendingApproval"] = Value::Null;
-    }
-    let value = serde_json::to_value(&*delivery)
-        .map_err(|_| super::sqlite::DbError::InvalidApprovalDelivery)?;
-    let outcomes = fields
-        .entry("approvalOutcomes")
-        .or_insert_with(|| Value::Array(Vec::new()));
-    if let Some(outcomes) = outcomes.as_array_mut() {
-        outcomes.push(value);
-    }
-    if !delivery.artifacts.is_empty() {
-        fields.insert("variants".into(), serde_json::json!(delivery.artifacts));
-        if let Some(duration) = delivery.duration_ms {
-            fields.insert("totalMs".into(), serde_json::json!(duration));
-        }
-        fields.insert("editedFrom".into(), serde_json::json!(delivery.edited_from));
-        fields.insert(
-            "exifStripped".into(),
-            serde_json::json!(delivery.artifacts.iter().all(|item| item.exif_stripped)),
-        );
-        content.clone_from(&delivery.summary_text);
     }
     conn.execute(
         "UPDATE chat_messages SET content = ?2, metadata_json = ?3 WHERE id = ?1",
@@ -441,6 +483,10 @@ impl Database {
 
     pub(crate) fn save_approval_delivery(&self, delivery: &mut ApprovalDelivery) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
+        if let Some(saved) = load_delivery(&tx, delivery.approval_id)? {
+            *delivery = saved;
+            return Ok(());
+        }
         attach_delivery(&tx, delivery)?;
         write_delivery(&tx, delivery)?;
         tx.commit()?;
@@ -602,6 +648,42 @@ impl Database {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn approval_metadata_adds_execution_cost_to_existing_usage_once() {
+        let mut receipt: ApprovalDelivery = serde_json::from_value(json!({
+            "approvalId": 42,
+            "status": "approved_once",
+            "actionLabel": "Cloud Image Transfer",
+            "destination": "openai/image",
+            "summaryText": "Edited image",
+            "artifacts": [{
+                "artifactId": "edited",
+                "parentArtifactId": "original",
+                "variantIndex": 0,
+                "filePath": "edited.png",
+                "exifStripped": true,
+                "costUsd": 0.04
+            }],
+            "editedFrom": "original.png",
+        }))
+        .unwrap();
+        let mut meta = json!({
+            "pendingApprovals": [{"id": 42}],
+            "costUsd": 0.01,
+            "runId": "original-run",
+            "model": "openai/enhancer",
+        });
+        let mut content = "Pending approval".to_string();
+        assert!(apply_approval_delivery(&mut meta, &mut content, &mut receipt).unwrap());
+        assert!(!apply_approval_delivery(&mut meta, &mut content, &mut receipt).unwrap());
+        assert_eq!(meta["costUsd"], 0.05);
+        assert_eq!(meta["runId"], "original-run");
+        assert_eq!(meta["model"], "openai/enhancer");
+        assert_eq!(meta["imageModel"], "openai/image");
+        assert_eq!(meta["approvalOutcomes"].as_array().unwrap().len(), 1);
+        assert_eq!(meta["variants"][0]["parentArtifactId"], "original");
+    }
 
     #[test]
     fn title_derivation_collapses_whitespace_redacts_and_truncates() {

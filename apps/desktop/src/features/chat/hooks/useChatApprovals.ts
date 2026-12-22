@@ -12,18 +12,13 @@ function applyDelivery(message: UiMessage, result: ApprovalDelivery): UiMessage 
   }));
   return {
     ...message,
+    ...result.messagePatch,
     pendingApprovals: message.pendingApprovals.filter(({ id }) => id !== result.approvalId),
     approvalOutcomes: [...(message.approvalOutcomes ?? []), result],
     goalResult: message.goalResult?.pendingApproval?.id === result.approvalId
       ? { ...message.goalResult, pendingApproval: null } : message.goalResult,
-    ...(variants.length > 0 && {
-      variants,
-      content: result.summaryText,
-      editedFrom: result.editedFrom,
-      totalMs: result.durationMs ?? message.totalMs,
-      exifStripped: result.artifacts.every(({ exifStripped }) => exifStripped),
-      statusMessage: null,
-    }),
+    ...(variants.length > 0 && { variants }),
+    ...((variants.length > 0 || result.executionCostUsd != null) && { content: result.summaryText }),
   };
 }
 

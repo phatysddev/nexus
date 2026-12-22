@@ -75,6 +75,7 @@ type UserIntent =
   | "informational_advice"
   | "generate_visual_asset"
   | "edit_existing_visual_asset"
+  | "inspect_visual_assets"
   | "execute_tool_workflow"
   | "code_workspace_task"
   | "general_conversation";

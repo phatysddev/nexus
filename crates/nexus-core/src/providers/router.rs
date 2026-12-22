@@ -551,6 +551,30 @@ impl Router {
     // --- chat ---------------------------------------------------------------
 
     pub async fn chat(&self, req: ChatRequest) -> Result<ChatResponse, RouterError> {
+        self.chat_with_options(req, StructuredOptions::default())
+            .await
+    }
+
+    pub(crate) async fn enhance_image_prompt(
+        &self,
+        req: ChatRequest,
+    ) -> Result<ChatResponse, RouterError> {
+        self.chat_with_options(
+            req,
+            StructuredOptions {
+                max_tokens: Some(280),
+                temperature: None,
+                disable_thinking: true,
+            },
+        )
+        .await
+    }
+
+    async fn chat_with_options(
+        &self,
+        req: ChatRequest,
+        options: StructuredOptions,
+    ) -> Result<ChatResponse, RouterError> {
         let local_only = self.is_local_only(req.local_only);
         let fallback = self.config.models.fallback.as_deref().unwrap_or_default();
         let (tier, model) = self.select_with_policy(
@@ -562,7 +586,7 @@ impl Router {
         )?;
         let mut fell_back = tier == Tier::Fallback;
         let (model, tier, (content, usage)) = match self
-            .chat_once_with_policy(&model, &req.messages, local_only)
+            .chat_once_with_policy(&model, &req.messages, local_only, options)
             .await
         {
             Ok(out) => (model, tier, out),
@@ -580,7 +604,7 @@ impl Router {
                         tracing::warn!(error = %crate::redact::redact(&err.to_string()), from = %crate::redact::redact(&model.to_string()), to = %crate::redact::redact(&fb.to_string()), "chat failed; falling back");
                         fell_back = true;
                         let out = self
-                            .chat_once_with_policy(&fb, &req.messages, local_only)
+                            .chat_once_with_policy(&fb, &req.messages, local_only, options)
                             .await?;
                         (fb, Tier::Fallback, out)
                     }
@@ -605,6 +629,75 @@ impl Router {
             usage,
             cost_usd: rec.cost_usd,
             fell_back,
+        })
+    }
+
+    /// The caller has authorized this exact destination. Never retry elsewhere.
+    pub(crate) async fn inspect_images(
+        &self,
+        model: &ModelRef,
+        messages: &[ChatMessage],
+        images: &[ReferenceImageInput],
+        before_send: impl FnOnce() -> Result<(), RouterError> + Send,
+    ) -> Result<ChatResponse, RouterError> {
+        if self.is_local_only(false) {
+            return Err(RouterError::LocalOnlyPolicyBlocked(
+                "Local-only mode blocked image inspection.".into(),
+            ));
+        }
+        if self.level(&model.provider)? >= BudgetLevel::Exhausted
+            && self.budget().on_limit_reached != BudgetLimitAction::Warn
+        {
+            return Err(RouterError::BudgetExhausted {
+                provider: model.provider.clone(),
+            });
+        }
+        if self
+            .config
+            .providers
+            .get(&model.provider)
+            .is_some_and(|provider| !provider.is_enabled())
+        {
+            return Err(Self::invalid(
+                model,
+                "Image inspection provider is disabled",
+            ));
+        }
+        self.key(&model.provider)?;
+        before_send()?;
+        let result = match model.provider.as_str() {
+            "openai" => self.openai_inspect_images(model, messages, images).await,
+            "gemini" => self.gemini_inspect_images(model, messages, images).await,
+            other => return Err(RouterError::UnsupportedProvider(other.into())),
+        };
+        let (content, usage) = result.map_err(|error| match error {
+            // A provider's error body can echo the private request.
+            RouterError::Http { model, status, .. } => RouterError::Http {
+                model,
+                status,
+                body: "The provider rejected the visual inspection request.".into(),
+            },
+            other => other,
+        })?;
+        let tier = Tier::Multimodal;
+        let model = model.to_string();
+        let receipt = self.db().record_usage_with_cache(
+            &model,
+            tier.as_str(),
+            "chat",
+            usage.input_tokens,
+            usage.cached_tokens,
+            usage.output_tokens,
+            0,
+        )?;
+        Ok(ChatResponse {
+            content,
+            model,
+            tier,
+            requested_tier: tier,
+            usage,
+            cost_usd: receipt.cost_usd,
+            fell_back: false,
         })
     }
 
@@ -713,6 +806,7 @@ impl Router {
         model: &ModelRef,
         messages: &[ChatMessage],
         local_only: bool,
+        options: StructuredOptions,
     ) -> Result<(String, Usage), RouterError> {
         if self.is_local_only(local_only) && model.provider != "ollama" {
             return Err(RouterError::LocalOnlyPolicyBlocked(format!(
@@ -721,9 +815,21 @@ impl Router {
             )));
         }
         match model.provider.as_str() {
+            "openai" if options.is_tuned() => {
+                self.openai_chat(model, messages, None, options).await
+            }
             "openai" => OpenAi(self).complete(model, messages).await,
+            "gemini" if options.is_tuned() => {
+                self.gemini_chat(model, messages, None, options).await
+            }
             "gemini" => Gemini(self).complete(model, messages).await,
+            "anthropic" if options.is_tuned() => {
+                self.anthropic_chat(model, messages, None, options).await
+            }
             "anthropic" => Anthropic(self).complete(model, messages).await,
+            "ollama" if options.is_tuned() => {
+                self.ollama_chat(model, messages, None, options).await
+            }
             "ollama" => Ollama(self).complete(model, messages).await,
             other => Err(RouterError::UnsupportedProvider(other.to_string())),
         }

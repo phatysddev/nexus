@@ -50,6 +50,18 @@ export interface ApprovalDelivery {
   artifacts: ApprovalArtifact[];
   editedFrom: string | null;
   durationMs?: number | null;
+  executionCostUsd?: number | null;
+  messagePatch?: {
+    statusMessage?: string | null;
+    model?: string;
+    imageModel?: string;
+    costUsd?: number;
+    artifactId?: string;
+    artifactPath?: string;
+    editedFrom?: string | null;
+    exifStripped?: boolean;
+    totalMs?: number;
+  } | null;
 }
 
 export interface ApprovalResolutionResult {

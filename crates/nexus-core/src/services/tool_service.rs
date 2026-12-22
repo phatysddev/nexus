@@ -426,7 +426,42 @@ impl NexusRuntime {
             .structured_output
             .as_ref()
             .map(crate::storage::chat_repo::redact_json_value);
-        {
+        let temporary_thread = self
+            .temporary_approval_threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(id, _)| *id == delivery.approval_id)
+            .map(|(_, thread)| thread.clone());
+        if let Some(thread) = temporary_thread {
+            if !delivery.artifacts.is_empty() {
+                // Keep the existing artifact receipt available across restarts without chat metadata.
+                let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                db.save_approval_delivery(&mut delivery)?;
+            }
+            let mut turns = self
+                .temporary_visual_turns
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for (_, metadata) in turns.iter_mut().rev().filter(|(id, _)| id == &thread) {
+                if crate::storage::chat_repo::apply_approval_delivery(
+                    metadata,
+                    &mut String::new(),
+                    &mut delivery,
+                )? {
+                    break;
+                }
+            }
+            delivery.thread_id = Some(thread);
+            let mut deliveries = self
+                .temporary_approval_deliveries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if deliveries.len() >= 128 {
+                deliveries.pop_front();
+            }
+            deliveries.push_back(delivery.clone());
+        } else {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
             db.save_approval_delivery(&mut delivery)?;
         }
@@ -443,7 +478,24 @@ impl NexusRuntime {
         {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
             for id in ids.iter().take(64) {
-                if let Some(delivery) = db.approval_delivery(*id)? {
+                if let Some(delivery) = self
+                    .temporary_approval_deliveries
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .find(|receipt| receipt.approval_id == *id)
+                    .cloned()
+                {
+                    deliveries.push(delivery);
+                } else if self
+                    .temporary_approval_threads
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .any(|(approval, _)| approval == id)
+                {
+                    continue;
+                } else if let Some(delivery) = db.approval_delivery(*id)? {
                     deliveries.push(delivery);
                 } else if let Some(record) = crate::approvals::get_approval(&db, *id)?
                     && !matches!(
@@ -467,28 +519,6 @@ impl NexusRuntime {
     }
 
     fn hydrate_approval_delivery(&self, delivery: &mut ApprovalDelivery) {
-        let temporary_thread = {
-            let mut threads = self
-                .temporary_approval_threads
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            threads
-                .iter()
-                .position(|(id, _)| *id == delivery.approval_id)
-                .and_then(|index| threads.remove(index))
-                .map(|(_, thread_id)| thread_id)
-        };
-        if let Some(thread_id) = temporary_thread {
-            if !delivery.artifacts.is_empty() {
-                self.record_temporary_visual_turn(
-                    &thread_id,
-                    &serde_json::json!({
-                        "variants": delivery.artifacts,
-                    }),
-                );
-            }
-            delivery.thread_id = Some(thread_id);
-        }
         if delivery.artifacts.is_empty() {
             return;
         }

@@ -2,6 +2,7 @@ import type { RoutingDecision } from "../../../types/chat";
 import { ChatDataTable } from "./ChatDataTable";
 
 const INTENT_LABELS: Record<NonNullable<RoutingDecision["userIntent"]>, string> = {
+  inspect_visual_assets: "Inspect recent images",
   informational_advice: "Informational advice",
   generate_visual_asset: "Generate a visual asset",
   edit_existing_visual_asset: "edit_existing_visual_asset",

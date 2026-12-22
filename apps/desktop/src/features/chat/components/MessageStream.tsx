@@ -44,7 +44,7 @@ function runProgress(activity: ChatRunActivity, agentName?: string, kind?: Agent
   return { label: agentName ? `${agentName} · ${phase}` : phase, startedAt: activity.startedAt };
 }
 
-const imageReceipt = /^\s*(?:Generated image via|Edited image via|Generated \d+ (?:image )?variants via)\b[^\n]*$/gim;
+const imageReceipt = /^[ \t]*(?:(?:Generated|Edited) image via\b[^\n]*|Edited image\.?|Generated images?\.?|Generated \d+ (?:image )?variants via\b[^\n]*|Generated \d+ asset variant\(s\)\.)[ \t]*$/gim;
 
 function visibleContent(message: UiMessage) {
   if (!normalizeMessageImages(message).length) return message.content;
@@ -56,8 +56,7 @@ const approvalPause = /^[^\n]*paused at the Approval Gate\.?$/i;
 function AssistantBody({ model, message }: { model: ChatModel; message: UiMessage }) {
   return (
     <>
-      {visibleContent(message) && !message.editedFrom &&
-        !(message.approvalOutcomes?.length && message.runId && message.imageModel) &&
+      {visibleContent(message) &&
         !((message.pendingApprovals?.length || message.approvalOutcomes?.length) && approvalPause.test(message.content.trim())) &&
         <ChatMarkdown content={visibleContent(message)} />}
       {message.needsProject && model.projects.length > 0 && (

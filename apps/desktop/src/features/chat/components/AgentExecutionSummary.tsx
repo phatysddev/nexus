@@ -11,7 +11,7 @@ import { TraceItems, TraceRow, traceLinkClass } from "./AgentTraceRow";
 const numberFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const timestampFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const costFormat = new Intl.NumberFormat("en-US", {
-  style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 8,
+  style: "currency", currency: "USD", minimumFractionDigits: 3, maximumFractionDigits: 8,
 });
 const cloudProviders = new Set(["openai", "gemini", "anthropic"]);
 

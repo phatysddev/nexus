@@ -154,6 +154,12 @@ pub struct ApprovalDelivery {
     pub edited_from: Option<String>,
     #[serde(default)]
     pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_patch: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -185,6 +191,9 @@ impl ApprovalDelivery {
             artifacts: Vec::new(),
             edited_from: None,
             duration_ms: None,
+            model: None,
+            execution_cost_usd: None,
+            message_patch: None,
         }
     }
 }

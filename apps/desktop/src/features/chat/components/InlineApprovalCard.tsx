@@ -30,7 +30,7 @@ function ApprovalReceipt({ receipt }: { receipt: ApprovalDelivery }) {
         <span className="truncate">{status} · <span className="font-mono text-[11.5px]">{redactSecrets(subject)}</span></span>
       </div>
       {failed && receipt.error && <p className="mt-0.5 break-words text-[11.5px] text-[var(--status-danger)]">{redactSecrets(receipt.error)}</p>}
-      {approved && receipt.artifacts.length === 0 && receipt.summaryText && <p className="mt-0.5 text-[11.5px]">{redactSecrets(receipt.summaryText)}</p>}
+      {approved && receipt.artifacts.length === 0 && receipt.executionCostUsd == null && receipt.summaryText && <p className="mt-0.5 text-[11.5px]">{redactSecrets(receipt.summaryText)}</p>}
       {approved && receipt.structuredOutput != null && (
         <details className="mt-0.5 text-[11.5px]">
           <summary className="cursor-pointer hover:text-[var(--text-primary)]">Execution result</summary>
@@ -122,7 +122,7 @@ function InlineApprovalCard({ approval, model, message }: { approval: ApprovalRe
         )}
         {error && <p role="alert" className="text-[11.5px] text-[var(--status-danger)]">{error}</p>}
       </section>
-      {disabled && image && executing !== "deny" && (
+      {disabled && image && message.routingDecision?.userIntent !== "inspect_visual_assets" && executing !== "deny" && (
         <div className="my-2" aria-label={message.routingDecision?.useRecentArtifact ? "Editing image" : "Generating image"}>
           <ChatImageSkeleton count={1} />
         </div>

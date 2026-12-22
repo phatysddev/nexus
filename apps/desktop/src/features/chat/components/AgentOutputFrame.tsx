@@ -53,7 +53,6 @@ export function AgentOutputFrame({
   const traceText = (
     <>
       <span className="min-w-0 wrap-anywhere">{traceLabel}</span>
-      {message?.editedFrom && <span>· Edited image</span>}
       {duration && (
         <>
           {agentName && <span aria-hidden="true">·</span>}

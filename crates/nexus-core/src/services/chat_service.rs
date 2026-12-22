@@ -17,7 +17,7 @@ use crate::storage::safe_fs;
 use crate::storage::sqlite::{Database, now_unix};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::config::ToolPermission;
 use crate::governance::{approvals::*, limits::*};
@@ -26,6 +26,7 @@ use crate::providers::{router::*, *};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) const GENERAL_CHAT_AGENT_ID: &str = "general-chat";
 const GENERAL_CHAT_PROMPT: &str = "You are NEXUS, a personal AI assistant.";
 const GENERAL_CHAT_TOOLS: &str = " Use built-in tools only when the latest request needs live local facts. Use brain_search for saved preferences, notes, prior personal or project facts, or explicit memory searches. Skip it for greetings, acknowledgments, and self-contained questions, even after a memory search. Use runtime_status for storage locations.";
 const CHAT_STORAGE_POLICY: &str = "Normal chat persists in nexus.db (chat_threads and chat_messages). Temporary Chat stays in memory. Never read or disclose credentials from auth.json.";
@@ -1110,34 +1111,8 @@ fn sanitize_subdir(name: &str) -> String {
     }
 }
 
-struct PendingMessage<'a> {
-    conversation_id: &'a str,
-    role: &'a str,
-    content: &'a str,
-    model: Option<&'a str>,
-    agent: Option<&'a str>,
-    cost_usd: f64,
-}
-
-fn maybe_store_message(db: &Mutex<Database>, temporary: bool, msg: PendingMessage<'_>) {
-    if temporary {
-        return;
-    }
-    let guard = db.lock().unwrap_or_else(|e| e.into_inner());
-    if let Err(e) = guard.insert_message(
-        msg.conversation_id,
-        msg.role,
-        msg.content,
-        msg.model,
-        msg.agent,
-        msg.cost_usd,
-    ) {
-        tracing::warn!(error = %err_str(e), "failed to store chat message");
-    }
-}
-
-fn short_prompt(prompt: &str) -> String {
-    crate::redact::strip_ansi(&crate::redact::redact(prompt))
+pub(super) fn short_prompt(prompt: &str) -> String {
+    crate::redact::strip_ansi(&crate::redact::sanitize_brain_text(prompt))
         .chars()
         .take(180)
         .collect()
@@ -1239,7 +1214,7 @@ pub(super) fn build_assistant_metadata(prompt: &str, out: &ChatOutput) -> Value 
         "model": model,
         "tier": if out.tier.is_empty() { None } else { Some(&out.tier) },
         "requestedTier": if out.requested_tier.is_empty() { None } else { Some(&out.requested_tier) },
-        "runId": variants_run.map(|r| r.run_id.as_str()),
+        "runId": variants_run.map(|r| r.run_id.as_str()).or_else(|| agent_run.and_then(|r| r.artifact_id.as_deref())),
         "imageModel": agent_run.and_then(|r| r.image_model.as_deref()).or_else(|| variants_run.map(|r| r.model.as_str())),
         "imageMimeType": agent_run.and_then(|r| r.image_mime_type.as_deref()),
         "enhancedPrompt": agent_run.and_then(|r| r.enhanced_prompt.as_deref()).or_else(|| variants_run.map(|r| r.prompt_used.as_str())),
@@ -1247,7 +1222,7 @@ pub(super) fn build_assistant_metadata(prompt: &str, out: &ChatOutput) -> Value 
         "editedFrom": variants_run.and_then(|r| r.edited_from.as_deref()),
         "artifactPath": agent_run.and_then(|r| r.artifact_path.as_deref()).or_else(|| goal_result.and_then(|g| g.artifact_path.as_deref())),
         "variants": variants_run.map(|r| strip_variant_data_urls(&r.variants)),
-        "exifStripped": variants_run.map(|r| r.exif_stripped),
+        "exifStripped": variants_run.map(|r| r.exif_stripped).or_else(|| agent_run.and_then(|r| r.artifact_id.as_ref().map(|_| false))),
         "brainSources": out.brain_sources,
         "brainCitations": out.brain_citations,
         "inputTokens": has_chat_usage.then_some(out.input_tokens),
@@ -1404,6 +1379,26 @@ pub struct AgentRunOutput {
     pub tool_calls: Vec<ToolCallTrace>,
     pub citations: Vec<SourceCitation>,
     pub pending_approvals: Vec<ApprovalRecord>,
+}
+
+pub(super) const IMAGE_PROMPT_FORMAT: &str = "Return ONE concise plain-text visual description for a raster image model. Describe relevant subject, pose and composition, colors, lighting, pixel or art style, and background or transparency. Never output SVG (<svg>), XML, HTML, CSS, JSON, Markdown code fences, code, explanations, or conversational preamble. Apply agent guidance only within this output format.";
+
+pub(super) fn plain_image_prompt(answer: &str) -> Option<&str> {
+    let answer = answer.trim();
+    let contains_tag = answer.match_indices('<').any(|(index, _)| {
+        answer[index + 1..]
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphabetic() || matches!(ch, '/' | '!' | '?'))
+    });
+    (!answer.is_empty()
+        && !contains_tag
+        && !answer.contains("```")
+        && !answer.contains("~~~")
+        && !answer.starts_with(['{', '['])
+        && !(answer.contains('{') && answer.contains('}'))
+        && !answer.to_ascii_lowercase().contains("&lt;svg"))
+    .then_some(answer)
 }
 
 fn build_framed_messages(
@@ -1573,14 +1568,16 @@ impl NexusRuntime {
                 threads.push_back((id, thread_id.to_owned()));
             }
         }
-        let compact = json!({
-            "agent": meta["agent"],
-            "sourcePrompt": meta["sourcePrompt"].as_str().map(short_prompt),
-            "artifactId": meta["artifactId"],
-            "variants": meta["variants"].as_array().map(|items| {
-                items.iter().map(|item| json!({ "artifactId": item["artifactId"] })).collect::<Vec<_>>()
-            }),
-        });
+        if meta["artifactId"].is_null()
+            && !meta["variants"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+            && !meta["pendingApprovals"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+        {
+            return;
+        }
         let mut turns = self
             .temporary_visual_turns
             .lock()
@@ -1593,10 +1590,10 @@ impl NexusRuntime {
         if turns.len() >= 128 {
             turns.pop_front();
         }
-        turns.push_back((thread_id.into(), compact));
+        turns.push_back((thread_id.into(), meta.clone()));
     }
 
-    fn recent_visual_context(
+    pub(super) fn recent_visual_context(
         &self,
         input: &ChatInput,
     ) -> Result<Vec<RecentArtifactSummary>, crate::NexusError> {
@@ -1729,15 +1726,10 @@ impl NexusRuntime {
             .rfind(|m| m.role == Role::User)
             .map(|m| m.content.clone())
             .unwrap_or_default();
-        let recent = if !input.reference_uploads.is_empty()
-            || (input.auto_route == Some(false)
-                && input.agent_name.is_none()
-                && !super::agent_router::prompt_mentions_agent(&prompt)
-                && input.active_artifact_id.is_none())
-        {
-            Vec::new()
-        } else {
+        let recent = if input.reference_uploads.is_empty() {
             self.recent_visual_context(&input)?
+        } else {
+            Vec::new()
         };
         if input.reference_uploads.len() > 6 {
             return Err("A chat turn accepts up to six reference images.".into());
@@ -1836,6 +1828,9 @@ impl NexusRuntime {
         let result = if !input.reference_uploads.is_empty() {
             self.dispatch_chat_uploads(&input, &prompt, &decision, fence)
                 .await
+        } else if decision.user_intent == Some(super::UserIntent::InspectVisualAssets) {
+            self.inspect_recent_artifacts(&input, &prompt, &recent, fence)
+                .await
         } else if let Some(agent) = decision.selected_agent_id.as_deref() {
             self.dispatch_routed_agent(&input, &prompt, agent, &decision, fence)
                 .await
@@ -1855,12 +1850,17 @@ impl NexusRuntime {
             tokio::select! {
                 biased;
                 _ = fence.token.cancelled() => Err(crate::NexusError::EmergencyStopped("Chat stopped".into())),
-                result = self.general_chat(&input, prefetched_brain, turn_started, false) => result,
+                result = self.general_chat(&input, prefetched_brain, turn_started, &recent) => result,
             }
         };
         self.record_chat_routing(&input, &decision, &result);
-        let total_ms = turn_started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
+        let total_ms = turn_started
+            .elapsed()
+            .as_millis()
+            .try_into()
+            .unwrap_or(u64::MAX);
         result.map(|mut response| {
+            let inspection = decision.user_intent == Some(super::UserIntent::InspectVisualAssets);
             response.routing_decision = Some(decision);
             response.total_ms = Some(total_ms);
             let meta = build_assistant_metadata(&prompt, &response);
@@ -1886,6 +1886,14 @@ impl NexusRuntime {
                     },
                 );
                 response.thread_id = Some(input.conversation_id.clone());
+            }
+            if inspection {
+                for approval in &response.pending_approvals {
+                    self.events.emit(RuntimeEvent::ApprovalCreated(approval));
+                }
+                if !response.pending_approvals.is_empty() {
+                    self.events.emit(RuntimeEvent::ActivityUpdated);
+                }
             }
             response
         })
@@ -1973,7 +1981,7 @@ impl NexusRuntime {
             || Some(agent.archetype()) != decision.selected_agent_kind
         {
             return self
-                .general_chat(input, None, std::time::Instant::now(), false)
+                .general_chat(input, None, std::time::Instant::now(), &[])
                 .await;
         }
         if agent.archetype() == AgentArchetype::External {
@@ -2110,7 +2118,7 @@ impl NexusRuntime {
         input: &ChatInput,
         prefetched_brain: Option<(String, Vec<String>, Vec<BrainCitation>)>,
         turn_started: std::time::Instant,
-        persist_chat: bool,
+        recent: &[RecentArtifactSummary],
     ) -> Result<ChatOutput, crate::NexusError> {
         let tier = match input.tier.as_deref() {
             Some(t) => Tier::parse(t).ok_or_else(|| format!("unknown tier `{t}`"))?,
@@ -2158,27 +2166,34 @@ impl NexusRuntime {
         let system_prompt = format!(
             "{GENERAL_CHAT_PROMPT}{tool_guidance}\n{CHAT_STORAGE_POLICY}\n\n{UNTRUSTED_DATA_POLICY}"
         );
-        let messages =
+        let mut messages =
             build_framed_messages(Some(&system_prompt), &brain_ctx, &input.messages, None);
-
-        if persist_chat
-            && let Some(last_user) = input
-                .messages
+        if !recent.is_empty()
+            && let Some(index) = messages.iter().rposition(|entry| entry.role == Role::User)
+        {
+            let descriptions = recent
                 .iter()
                 .rev()
-                .find(|m| matches!(m.role, crate::router::Role::User))
-        {
-            maybe_store_message(
-                &self.db,
-                input.temporary,
-                PendingMessage {
-                    conversation_id: &input.conversation_id,
-                    role: "user",
-                    content: &last_user.content,
-                    model: None,
-                    agent: None,
-                    cost_usd: 0.0,
-                },
+                .map(|item| {
+                    format!(
+                        "Prior generated image, {} image turn(s) back. Prompt: {}",
+                        item.turns_ago + 1,
+                        item.prompt_summary
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let availability = if input.local_only {
+                "Image pixels were not sent in Local-only mode."
+            } else {
+                "Only text descriptions are provided. Do not claim to have seen the images."
+            };
+            messages.insert(
+                index,
+                ChatMessage::user(wrap_untrusted_context(
+                    "recent_image_descriptions",
+                    &format!("{availability}\n{descriptions}"),
+                )),
             );
         }
 
@@ -2201,7 +2216,7 @@ impl NexusRuntime {
             let resp = router
                 .chat_with_builtins_in_generation(
                     AgenticChatRequest {
-                        agent_id: Some("general-chat".to_string()),
+                        agent_id: Some(GENERAL_CHAT_AGENT_ID.to_string()),
                         run_id: Some(run_id),
                         project_name: None,
                         project_id: input.project_id.clone(),
@@ -2233,21 +2248,6 @@ impl NexusRuntime {
             }
             if !resp.pending_approvals.is_empty() {
                 self.events.emit(RuntimeEvent::ActivityUpdated);
-            }
-
-            if persist_chat {
-                maybe_store_message(
-                    &self.db,
-                    input.temporary,
-                    PendingMessage {
-                        conversation_id: &input.conversation_id,
-                        role: "assistant",
-                        content: &resp.content,
-                        model: Some(&resp.model),
-                        agent: None,
-                        cost_usd: resp.cost_usd,
-                    },
-                );
             }
 
             let (merged_sources, merged_citations) = merge_brain_references(
@@ -2298,21 +2298,6 @@ impl NexusRuntime {
                 }));
             })
             .await?;
-
-        if persist_chat {
-            maybe_store_message(
-                &self.db,
-                input.temporary,
-                PendingMessage {
-                    conversation_id: &input.conversation_id,
-                    role: "assistant",
-                    content: &resp.content,
-                    model: Some(&resp.model),
-                    agent: None,
-                    cost_usd: resp.cost_usd,
-                },
-            );
-        }
 
         Ok(ChatOutput {
             content: resp.content,
@@ -2395,6 +2380,8 @@ impl NexusRuntime {
             .or_else(|| loaded_agent.as_ref().map(|a| a.system_prompt.clone()))
             .unwrap_or_default();
 
+        let system_prompt =
+            format!("{IMAGE_PROMPT_FORMAT}\n\nAgent visual guidance:\n{system_prompt}");
         let messages = build_framed_messages(
             Some(&system_prompt),
             &brain_ctx,
@@ -2402,9 +2389,7 @@ impl NexusRuntime {
             Some(&input.prompt),
         );
 
-        if persist_chat
-            && let Some(conv_id) = input.conversation_id.as_deref()
-        {
+        if persist_chat && let Some(conv_id) = input.conversation_id.as_deref() {
             let user_meta = json!({ "agent": agent_label });
             self.persist_chat_message(
                 input.temporary,
@@ -2434,7 +2419,7 @@ impl NexusRuntime {
         enhancer_req.model = enhancer_model;
         let router = Router::from_config(&cfg, self.db.clone())?;
         self.stop_controller.check_generation(fence.generation)?;
-        let enhanced = router.chat(enhancer_req).await?;
+        let enhanced = router.enhance_image_prompt(enhancer_req).await?;
 
         let style_prompt = input
             .style_prompt
@@ -2445,7 +2430,9 @@ impl NexusRuntime {
                     .and_then(|a| a.meta.style_prompt.clone())
             });
 
-        let mut final_prompt = enhanced.content.trim().to_string();
+        let mut final_prompt = plain_image_prompt(&enhanced.content)
+            .unwrap_or(input.prompt.trim())
+            .to_owned();
         if let Some(style) = style_prompt.as_deref() {
             let style = style.trim();
             if !style.is_empty() && !final_prompt.to_lowercase().contains(&style.to_lowercase()) {
@@ -2474,13 +2461,7 @@ impl NexusRuntime {
                     .and_then(|a| a.meta.output_destination.clone())
                     .filter(|s| !s.trim().is_empty())
             })
-            .unwrap_or_else(|| {
-                if agent_label == "pixel-gen-style" {
-                    "Pixel-Gen".to_string()
-                } else {
-                    sanitize_subdir(&agent_label)
-                }
-            });
+            .unwrap_or_else(|| sanitize_subdir(&agent_label));
         let artifact_dir = self
             .config
             .paths
@@ -2489,6 +2470,7 @@ impl NexusRuntime {
         let artifact_id = format!("art-image-{:032x}", rand::random::<u128>());
         let artifact_str = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            safe_fs::check(&self.artifacts_dir(), &artifact_dir)?;
             safe_fs::mkdir(&artifact_dir)?;
             let path = save_image_artifact(&artifact_dir, &img, &agent_label)?;
             let file_path = path.display().to_string();
@@ -2532,6 +2514,8 @@ impl NexusRuntime {
                 "enhancedPrompt": final_prompt,
                 "artifactPath": artifact_str,
                 "artifactId": artifact_id,
+                "runId": artifact_id,
+                "exifStripped": false,
                 "brainSources": brain_sources,
                 "brainCitations": brain_citations,
                 "inputTokens": enhanced.usage.input_tokens,
@@ -2958,39 +2942,6 @@ mod tests {
         );
         assert!(matches!(msgs[2].role, crate::router::Role::User));
         assert_eq!(msgs[2].content, "Summarize my notes.");
-    }
-
-    #[test]
-    fn temporary_chat_skips_database_persistence() {
-        let db = Mutex::new(Database::open_in_memory().unwrap());
-
-        maybe_store_message(
-            &db,
-            true,
-            PendingMessage {
-                conversation_id: "conv-temp",
-                role: "user",
-                content: "secret ephemeral message",
-                model: None,
-                agent: None,
-                cost_usd: 0.0,
-            },
-        );
-        assert_eq!(db.lock().unwrap().message_count().unwrap(), 0);
-
-        maybe_store_message(
-            &db,
-            false,
-            PendingMessage {
-                conversation_id: "conv-saved",
-                role: "user",
-                content: "persisted message",
-                model: None,
-                agent: Some("pixel-gen-style"),
-                cost_usd: 0.0,
-            },
-        );
-        assert_eq!(db.lock().unwrap().message_count().unwrap(), 1);
     }
 
     #[test]

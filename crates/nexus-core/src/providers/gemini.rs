@@ -92,6 +92,39 @@ impl Router {
         if !gen_cfg.is_empty() {
             body["generationConfig"] = Value::Object(gen_cfg);
         }
+        self.gemini_text_response(model, body).await
+    }
+
+    pub(super) async fn gemini_inspect_images(
+        &self,
+        model: &ModelRef,
+        messages: &[ChatMessage],
+        images: &[ReferenceImageInput],
+    ) -> Result<(String, Usage), RouterError> {
+        use base64::Engine as _;
+        let encode = |image: &ReferenceImageInput| {
+            base64::engine::general_purpose::STANDARD.encode(&image.bytes)
+        };
+        let mut body = Self::build_gemini_body(messages);
+        let parts = body["contents"]
+            .as_array_mut()
+            .and_then(|items| items.last_mut())
+            .filter(|item| item["role"] == "user")
+            .and_then(|item| item["parts"].as_array_mut())
+            .ok_or_else(|| Self::invalid(model, "Missing user message for image inspection"))?;
+        parts.extend(images.iter().map(|image| {
+            json!({
+                "inline_data": { "mime_type": image.mime_type, "data": encode(image) }
+            })
+        }));
+        self.gemini_text_response(model, body).await
+    }
+
+    async fn gemini_text_response(
+        &self,
+        model: &ModelRef,
+        body: Value,
+    ) -> Result<(String, Usage), RouterError> {
         let v = self
             .post_json(model, self.gemini_url(model)?, self.gemini_auth()?, &body)
             .await?;

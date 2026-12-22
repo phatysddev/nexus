@@ -82,6 +82,39 @@ impl Router {
             });
         }
         apply_openai_options(&mut body, &model.model, opts);
+        self.openai_text_response(model, body).await
+    }
+
+    pub(super) async fn openai_inspect_images(
+        &self,
+        model: &ModelRef,
+        messages: &[ChatMessage],
+        images: &[ReferenceImageInput],
+    ) -> Result<(String, Usage), RouterError> {
+        use base64::Engine as _;
+        let encode = |image: &ReferenceImageInput| {
+            base64::engine::general_purpose::STANDARD.encode(&image.bytes)
+        };
+        let mut body = json!({ "model": model.model, "messages": messages });
+        let message = body["messages"]
+            .as_array_mut()
+            .and_then(|items| items.last_mut())
+            .filter(|item| item["role"] == "user")
+            .ok_or_else(|| Self::invalid(model, "Missing user message for image inspection"))?;
+        let mut parts = vec![json!({ "type": "text", "text": message["content"] })];
+        parts.extend(images.iter().map(|image| json!({
+            "type": "image_url",
+            "image_url": { "url": format!("data:{};base64,{}", image.mime_type, encode(image)), "detail": "low" }
+        })));
+        message["content"] = json!(parts);
+        self.openai_text_response(model, body).await
+    }
+
+    async fn openai_text_response(
+        &self,
+        model: &ModelRef,
+        body: Value,
+    ) -> Result<(String, Usage), RouterError> {
         let url = format!("{}/chat/completions", self.base_url("openai")?);
         let v = self
             .post_json(model, url, self.openai_auth()?, &body)
