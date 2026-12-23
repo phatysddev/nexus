@@ -1,3 +1,4 @@
+import { formatPingTitle } from "../../../lib/format";
 import { useState } from "react";
 import { Activity, Loader2 } from "lucide-react";
 import { Button, Select, Switch } from "../../../components/ui";
@@ -36,15 +37,6 @@ const DECISION_MODELS: ReadonlyArray<SelectOption & { provider: "gemini" | "open
     mono: true,
   },
 ];
-
-function formatPingTitle(result: ModelPingResult): string {
-  const parts = [`${result.probeKind} · ${result.latencyMs}ms`];
-  if (result.detail) parts.push(result.detail);
-  if (result.inputTokens !== null || result.outputTokens !== null) {
-    parts.push(`${result.inputTokens ?? 0} in / ${result.outputTokens ?? 0} out tok`);
-  }
-  return parts.join(" · ");
-}
 
 export function AutoRoutingCard({ model }: { model: SettingsModel }) {
   const { settings, busy, status, error, update, save, reindex } = useAutoRoutingSettings();

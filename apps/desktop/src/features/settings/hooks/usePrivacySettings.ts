@@ -7,38 +7,12 @@ import {
   subscribe,
   updatePrivacySettings,
 } from "../api";
-
-const DEFAULT_PRIVACY: PrivacySettings = {
-  governance: {
-    autonomyLevel: "adaptive",
-    actionMatrix: {
-      local_file_read: "allow",
-      local_file_write: "ask",
-      terminal_shell: "ask",
-      git_operations: "ask",
-      external_cloud_read: "allow",
-      external_cloud_write: "ask",
-    },
-    maxToolCalls: 12,
-    maxDurationMins: 30,
-  },
-  budget: {
-    enabled: true,
-    billingCycleDay: 1,
-    downgradeAtPercent: 75,
-    pauseBackgroundAtPercent: 90,
-    onLimitReached: "downgrade_triage",
-    monthlyUsd: {},
-    downgradeThreshold: 0.75,
-    pauseThreshold: 0.9,
-  },
-};
+import { BROWSER_PREVIEW_PRIVACY } from "../browserPreviewDefaults";
 
 export function usePrivacySettings() {
   const inTauri = isTauriRuntime();
-  const [settings, setSettings] = useState<PrivacySettings>(DEFAULT_PRIVACY);
+  const [settings, setSettings] = useState<PrivacySettings | null>(() => inTauri ? null : BROWSER_PREVIEW_PRIVACY);
   const [loading, setLoading] = useState(inTauri);
-  const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -55,7 +29,6 @@ export function usePrivacySettings() {
     }
     try {
       setSettings(await getPrivacySettings());
-      setLoaded(true);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -75,7 +48,7 @@ export function usePrivacySettings() {
   }, [inTauri]);
 
   async function save(next: PrivacySettings) {
-    if (inTauri && !loaded) { setError("Privacy settings are not loaded."); return; }
+    if (inTauri && !settings) { setError("Privacy settings are not loaded."); return; }
     setSettings(next);
     if (!inTauri) return;
     setSaving(true);
@@ -93,6 +66,7 @@ export function usePrivacySettings() {
   }
 
   function setAutonomyLevel(level: "manual" | "adaptive" | "autonomous") {
+    if (!settings) return;
     void save({
       ...settings,
       governance: { ...settings.governance, autonomyLevel: level },
@@ -100,6 +74,7 @@ export function usePrivacySettings() {
   }
 
   function setActionPolicy(key: string, policy: "allow" | "ask" | "deny") {
+    if (!settings) return;
     void save({
       ...settings,
       governance: {
@@ -110,7 +85,7 @@ export function usePrivacySettings() {
   }
 
   function updateLimits(patch: Partial<PrivacySettings["governance"]>) {
-    setSettings((prev) => ({
+    setSettings((prev) => prev && ({
       ...prev,
       governance: { ...prev.governance, ...patch },
     }));
@@ -144,7 +119,7 @@ export function usePrivacySettings() {
     setAutonomyLevel,
     setActionPolicy,
     updateLimits,
-    saveCurrent: () => void save(settings),
+    saveCurrent: () => { if (settings) void save(settings); },
     handleEmergencyStop,
   };
 }

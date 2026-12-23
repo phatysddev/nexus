@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type {
   SprintRecord,
   TaskLogEvent,
@@ -66,8 +66,6 @@ export function useTasks(props: TasksViewProps) {
   const [priority, setPriority] = useState<TaskPriority>("medium");
   const [synthetic, setSynthetic] = useState(false);
 
-  const searchInputRef = useRef<HTMLInputElement>(null);
-
   const openCreateModal = useCallback(
     (opts?: OpenCreateOptions) => {
       setCreateTitle(opts?.title ?? "");
@@ -96,26 +94,17 @@ export function useTasks(props: TasksViewProps) {
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
-      const inEditable =
-        e.target instanceof Element &&
-        e.target.closest("input, textarea, select, [contenteditable], dialog, [role='dialog']");
-      if (e.key === "Escape" && !modalOpen && selectedId !== null && !inEditable) {
-        e.preventDefault();
-        setSelectedId(null);
-        return;
-      }
-      if (inEditable) return;
-      if (e.key === "/") {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-      } else if (e.key === "n" || e.key === "N") {
+      if (modalOpen || !(e.target instanceof Element)) return;
+      if (e.target.closest("input, textarea, select, [contenteditable], [role='dialog'], [data-nexus-portal]")) return;
+      if (e.target.closest("dialog") && !e.target.closest("#task-inspector")) return;
+      if (e.key === "n" || e.key === "N") {
         e.preventDefault();
         openCreateModal();
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modalOpen, openCreateModal, selectedId]);
+  }, [modalOpen, openCreateModal]);
 
   useEffect(() => {
     if (!inTauri) return;
@@ -315,7 +304,7 @@ export function useTasks(props: TasksViewProps) {
   return {
     ...props, ...filters, branches, tasks, sprints, activeTask, runs, activeLiveLogs,
     viewMode, setViewMode, loading, modalOpen, setModalOpen, sprintFormOpen, setSprintFormOpen,
-    dispatching, cancelling, error, selectedId, setSelectedId, searchInputRef,
+    dispatching, cancelling, error, selectedId, setSelectedId,
     createTitle, setCreateTitle, createDescription, setCreateDescription,
     createStatus, setCreateStatus, createDueDate, setCreateDueDate,
     createSprintId, setCreateSprintId, runWithAgent, setRunWithAgent,

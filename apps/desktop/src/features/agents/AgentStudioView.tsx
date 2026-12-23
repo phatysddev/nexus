@@ -66,7 +66,7 @@ export function AgentStudioView(props: AgentStudioProps) {
         </div>
       </div>
     </footer>
-    {dialog && <AgentOverlay variant="preview" label={dialog === "templates" ? "Starter templates" : "Test & preview"}
+    {dialog && <AgentOverlay label={dialog === "templates" ? "Starter templates" : "Test & preview"}
       onClose={() => setDialog(null)}>
       <div className="agents-overlay-panel studio-dialog studio-reveal w-full max-w-[580px] space-y-5 overflow-auto rounded-xl border border-border-subtle p-5">
         <div className="flex items-center justify-between gap-3">

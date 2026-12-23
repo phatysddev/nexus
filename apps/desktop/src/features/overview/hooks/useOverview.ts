@@ -1,3 +1,4 @@
+import { formatWorkspaceDate } from "../../../lib/format";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type OverviewSummary } from "../../../types";
 import { getOverviewSummary, isTauriRuntime, runScheduledJobNow, subscribe } from "../api";
@@ -71,11 +72,7 @@ export function useOverview(props: OverviewViewProps) {
   }
 
   const now = new Date();
-  const formattedDate = new Intl.DateTimeFormat("en-US", {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-  }).format(now);
+  const formattedDate = formatWorkspaceDate(now, "long");
 
   const upcomingEvents = useMemo(() => summary?.upcomingEvents ?? [], [summary?.upcomingEvents]);
   const hasMockCalendar = useMemo(

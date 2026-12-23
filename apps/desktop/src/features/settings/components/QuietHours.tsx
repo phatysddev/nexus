@@ -1,8 +1,8 @@
 import { Moon, ShieldAlert } from "lucide-react";
-import { Card, ToggleSwitch } from "../../../components/ui";
+import { Card, Switch } from "../../../components/ui";
 import { formatQuietHours } from "../../../lib/format";
 import { type NotificationsModel } from "../hooks/useNotifications";
-import { DEFAULT_NOTIFICATIONS } from "../notifications";
+import { BROWSER_PREVIEW_NOTIFICATIONS } from "../browserPreviewDefaults";
 
 export function QuietHours({ model }: { model: NotificationsModel }) {
   const { cfg, saving, savePatch } = model;
@@ -15,11 +15,11 @@ export function QuietHours({ model }: { model: NotificationsModel }) {
             <h2 className="text-sm font-medium text-primary">Quiet Hours</h2>
             <p className="text-xs text-secondary">
               Silence routine notifications during rest hours (default{" "}
-              {formatQuietHours(DEFAULT_NOTIFICATIONS.quietHours)}).
+              {formatQuietHours(BROWSER_PREVIEW_NOTIFICATIONS.quietHours)}).
             </p>
           </div>
         </div>
-        <ToggleSwitch
+        <Switch
           checked={cfg.quietHours.enabled}
           disabled={saving}
           onChange={(enabled) =>
@@ -85,7 +85,7 @@ export function QuietHours({ model }: { model: NotificationsModel }) {
             </div>
           </div>
         </div>
-        <ToggleSwitch
+        <Switch
           checked={cfg.quietHours.urgentOverride}
           disabled={!cfg.quietHours.enabled || saving}
           onChange={(urgentOverride) =>

@@ -12,12 +12,6 @@ export function formatLabel(value: string) {
   return value.replace(/[_-]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
-export function shortenHomePath(path: string) {
-  const home = /^(?:\/(?:Users|home)\/[^/]+|[a-z]:[\\/]Users[\\/][^\\/]+)(?=[\\/]|$)/i;
-  const shortened = path.replace(home, "~");
-  return shortened === path ? path : shortened.replace(/\\/g, "/");
-}
-
 const adapterLabels = { codex: "Codex", claude_code: "Claude Code", antigravity: "Antigravity" };
 const runtimeLabels = { local: "Local", remote: "Remote", docker_sandbox: "Sandbox" };
 

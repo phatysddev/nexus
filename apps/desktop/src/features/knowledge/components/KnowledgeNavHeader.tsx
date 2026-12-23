@@ -1,6 +1,6 @@
-import { Check, Copy, Database, Menu, PanelLeft, RefreshCw, SlidersHorizontal } from "lucide-react";
+import { Check, Copy, Database, Menu, RefreshCw, SlidersHorizontal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { NotificationBell } from "../../../components/notifications/NotificationBell";
+import { NavHeader } from "../../../app/NavHeader";
 import { type KnowledgeModel } from "../hooks/useKnowledge";
 import { formatIndexMode, formatShortRelativeTime } from "../knowledge";
 
@@ -51,20 +51,10 @@ export function KnowledgeNavHeader({ model }: { model: KnowledgeModel }) {
   }
 
   return (
-    <header className="relative z-20 flex h-[48px] shrink-0 items-center justify-between bg-canvas px-4">
-      <button
-        type="button"
-        aria-label="Toggle sidebar"
-        aria-controls="app-sidebar"
-        aria-expanded={model.sidebarOpen}
-        onClick={model.onToggleSidebar}
-        className="flex h-8 w-8 items-center justify-center rounded-lg text-secondary transition-colors hover:bg-surface-elevated hover:text-primary"
-      >
-        <PanelLeft className="h-4 w-4" strokeWidth={1.75} />
-      </button>
-
-      <div className="flex items-center gap-1">
-        <NotificationBell />
+    <NavHeader
+      sidebarOpen={model.sidebarOpen}
+      onToggleSidebar={model.onToggleSidebar}
+      menu={
         <div ref={container} className="relative shrink-0">
           <button
             ref={trigger}
@@ -183,7 +173,7 @@ export function KnowledgeNavHeader({ model }: { model: KnowledgeModel }) {
             </div>
           )}
         </div>
-      </div>
-    </header>
+      }
+    />
   );
 }

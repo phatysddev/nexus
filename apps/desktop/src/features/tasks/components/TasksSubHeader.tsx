@@ -1,6 +1,5 @@
-import { Plus, Search, X } from "lucide-react";
-import type { KeyboardEvent } from "react";
-import { Keycap, Select } from "../../../components/ui";
+import { Plus, X } from "lucide-react";
+import { SearchInput, Select, UnderlineTabs } from "../../../components/ui";
 import { type TasksModel } from "../hooks/useTasks";
 import { VIEW_MODES, type TasksViewMode } from "../tasks";
 
@@ -17,7 +16,6 @@ export function TasksSubHeader({ model }: { model: TasksModel }) {
     setActiveProjectFilter,
     search,
     setSearch,
-    searchInputRef,
     filteredTasks,
     openCreateModal,
     dispatching,
@@ -43,64 +41,23 @@ export function TasksSubHeader({ model }: { model: TasksModel }) {
       : 0;
   const backlogCount = filteredTasks.filter((t) => !t.sprintId).length;
 
-  function navigateTabs(event: KeyboardEvent<HTMLButtonElement>, index: number) {
-    const last = VIEW_MODES.length - 1;
-    const next = {
-      ArrowRight: (index + 1) % VIEW_MODES.length,
-      ArrowLeft: (index + last) % VIEW_MODES.length,
-      Home: 0,
-      End: last,
-    }[event.key];
-    if (next === undefined) return;
-    event.preventDefault();
-    setViewMode(VIEW_MODES[next].id);
-    document.getElementById(tabId(VIEW_MODES[next].id))?.focus();
-  }
-
   return (
     <div className="shrink-0 bg-canvas">
       <div className="border-b border-border-subtle">
         <div className={`${widthClass} flex flex-wrap items-center justify-between gap-3 py-2.5`}>
           {/* Left: Borderless underline tabs */}
-          <div
-            role="tablist"
-            aria-label="Tasks view mode"
-            className="flex min-h-8 shrink-0 items-stretch gap-4 sm:gap-6"
-          >
-            {VIEW_MODES.map((tab, index) => {
-              const active = viewMode === tab.id;
-              const count =
-                tab.id === "backlog" && backlogCount > 0
-                  ? backlogCount
-                  : tab.id === "sprint" && activeSprint
-                    ? sprintProgress.total
-                    : null;
-              return (
-                <button
-                  key={tab.id}
-                  id={tabId(tab.id)}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  tabIndex={active ? 0 : -1}
-                  onKeyDown={(e) => navigateTabs(e, index)}
-                  onClick={() => setViewMode(tab.id)}
-                  className={`relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-sm text-[13px] font-medium transition-colors ${
-                    active
-                      ? "text-primary after:absolute after:inset-x-0 after:-bottom-[calc(0.625rem+1px)] after:h-0.5 after:bg-mint"
-                      : "text-muted hover:text-primary"
-                  }`}
-                >
-                  <span>{tab.label}</span>
-                  {count !== null && (
-                    <span className="font-mono text-[11px] tabular-nums text-muted">
-                      {count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          <UnderlineTabs
+            label="Tasks view mode"
+            tabs={VIEW_MODES.map((tab) => ({
+              ...tab,
+              count: tab.id === "backlog" && backlogCount > 0
+                ? backlogCount
+                : tab.id === "sprint" && activeSprint ? sprintProgress.total : null,
+            }))}
+            value={viewMode}
+            onChange={setViewMode}
+            tabId={tabId}
+          />
 
           {/* Right: Project selector + / search pill + Mint + New task */}
           <div className="flex min-w-0 items-center gap-2">
@@ -117,42 +74,8 @@ export function TasksSubHeader({ model }: { model: TasksModel }) {
               />
             </div>
 
-            <div
-              className="flex h-8 w-[180px] min-w-0 items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-recessed px-2.5 transition-[width] duration-150 focus-within:w-[228px] focus-within:border-mint/50"
-              onKeyDown={(e) => {
-                if (e.key !== "Escape") return;
-                e.preventDefault();
-                e.stopPropagation();
-                setSearch("");
-                searchInputRef.current?.blur();
-              }}
-            >
-              <Search className="size-3.5 shrink-0 text-muted" strokeWidth={1.75} />
-              <input
-                ref={searchInputRef}
-                aria-label="Search tasks"
-                aria-keyshortcuts="/"
-                placeholder="Search tasks…"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="min-w-0 flex-1 bg-transparent text-xs text-primary outline-none placeholder:text-muted"
-              />
-              {search ? (
-                <button
-                  type="button"
-                  aria-label="Clear search"
-                  onClick={() => {
-                    setSearch("");
-                    searchInputRef.current?.focus();
-                  }}
-                  className="grid size-5 shrink-0 place-items-center rounded-md text-muted hover:text-primary"
-                >
-                  <X className="size-3.5" strokeWidth={1.75} />
-                </button>
-              ) : (
-                <Keycap className="shrink-0">/</Keycap>
-              )}
-            </div>
+            <SearchInput label="Search tasks" value={search} onChange={setSearch}
+              widthClassName="w-[180px] focus-within:w-[228px]" blurOnEscape />
 
             <button
               type="button"
@@ -161,7 +84,7 @@ export function TasksSubHeader({ model }: { model: TasksModel }) {
               onClick={() => openCreateModal()}
               className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-mint px-3 text-[13px] font-medium text-mint-text transition-opacity hover:opacity-90 disabled:opacity-50"
             >
-              <Plus className="size-3.5" strokeWidth={2} />
+              <Plus className="size-3.5" strokeWidth={1.75} />
               <span className="whitespace-nowrap">
                 {dispatching ? "Creating…" : "New task"}
               </span>

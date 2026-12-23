@@ -1,6 +1,5 @@
-import { LoaderCircle, Plus, RefreshCw, Search, X } from "lucide-react";
-import type { KeyboardEvent } from "react";
-import { Keycap } from "../../../components/ui";
+import { Plus, RefreshCw } from "lucide-react";
+import { SearchInput, UnderlineTabs } from "../../../components/ui";
 import { type KnowledgeModel } from "../hooks/useKnowledge";
 import { formatIndexMode, TABS, type MemoryTab } from "../knowledge";
 
@@ -15,7 +14,6 @@ export function KnowledgeSubHeader({ model }: { model: KnowledgeModel }) {
     scopeCounts,
     search,
     setSearch,
-    searchInputRef,
     searching,
     openCreateDrawer,
     indexStatus,
@@ -26,101 +24,22 @@ export function KnowledgeSubHeader({ model }: { model: KnowledgeModel }) {
 
   const mode = formatIndexMode(indexStatus);
 
-  function navigateTabs(event: KeyboardEvent<HTMLButtonElement>, index: number) {
-    const last = TABS.length - 1;
-    const next = {
-      ArrowRight: (index + 1) % TABS.length,
-      ArrowLeft: (index + last) % TABS.length,
-      Home: 0,
-      End: last,
-    }[event.key];
-    if (next === undefined) return;
-    event.preventDefault();
-    setTab(TABS[next].id);
-    document.getElementById(tabId(TABS[next].id))?.focus();
-  }
-
   return (
     <div className="shrink-0 bg-canvas">
       <div className="mx-auto w-full max-w-[960px] px-6 sm:px-8">
         {/* Single Sub-Header Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle py-2.5">
-          <div
-            role="tablist"
-            aria-label="Memory scope"
-            className="flex min-h-8 shrink-0 items-stretch gap-4 sm:gap-6"
-          >
-            {TABS.map((item, index) => {
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  id={tabId(item.id)}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  tabIndex={active ? 0 : -1}
-                  onKeyDown={(e) => navigateTabs(e, index)}
-                  onClick={() => setTab(item.id)}
-                  className={`relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-sm text-[13px] font-medium transition-colors ${
-                    active
-                      ? "text-primary after:absolute after:inset-x-0 after:-bottom-[calc(0.625rem+1px)] after:h-0.5 after:bg-mint"
-                      : "text-muted hover:text-primary"
-                  }`}
-                >
-                  <span>{item.label}</span>
-                  <span className="font-mono text-[11px] tabular-nums text-muted">
-                    {scopeCounts[item.id]}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+          <UnderlineTabs
+            label="Memory scope"
+            tabs={TABS.map((item) => ({ ...item, count: scopeCounts[item.id] }))}
+            value={tab}
+            onChange={setTab}
+            tabId={tabId}
+          />
 
           <div className="flex min-w-0 items-center gap-2">
-            <div
-              className="flex h-8 w-[200px] min-w-0 items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-recessed px-2.5 transition-[width] duration-150 focus-within:w-[248px] focus-within:border-mint/50"
-              onKeyDown={(e) => {
-                if (e.key !== "Escape") return;
-                e.preventDefault();
-                e.stopPropagation();
-                setSearch("");
-                searchInputRef.current?.blur();
-              }}
-            >
-              {searching ? (
-                <LoaderCircle
-                  className="size-3.5 shrink-0 animate-spin text-mint motion-reduce:animate-none"
-                  strokeWidth={1.75}
-                />
-              ) : (
-                <Search className="size-3.5 shrink-0 text-muted" strokeWidth={1.75} />
-              )}
-              <input
-                ref={searchInputRef}
-                aria-label="Search memories"
-                aria-keyshortcuts="/"
-                placeholder="Search memories…"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="min-w-0 flex-1 bg-transparent text-xs text-primary outline-none placeholder:text-muted"
-              />
-              {search ? (
-                <button
-                  type="button"
-                  aria-label="Clear search"
-                  onClick={() => {
-                    setSearch("");
-                    searchInputRef.current?.focus();
-                  }}
-                  className="grid size-5 shrink-0 place-items-center rounded-md text-muted hover:text-primary"
-                >
-                  <X className="size-3.5" strokeWidth={1.75} />
-                </button>
-              ) : (
-                <Keycap className="shrink-0">/</Keycap>
-              )}
-            </div>
+            <SearchInput label="Search memories" value={search} onChange={setSearch}
+              widthClassName="w-[200px] focus-within:w-[248px]" busy={searching} blurOnEscape />
 
             <button
               type="button"
@@ -128,7 +47,7 @@ export function KnowledgeSubHeader({ model }: { model: KnowledgeModel }) {
               onClick={openCreateDrawer}
               className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-mint px-3 text-[13px] font-medium text-mint-text transition-opacity hover:opacity-90"
             >
-              <Plus className="size-3.5" strokeWidth={2} />
+              <Plus className="size-3.5" strokeWidth={1.75} />
               <span className="whitespace-nowrap">Add memory</span>
             </button>
           </div>

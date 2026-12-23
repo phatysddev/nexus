@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { MessageSquare, Palette } from "lucide-react";
-import { Card, SegmentedControl, ToggleSwitch } from "../../../components/ui";
+import { Card, SegmentedControl, Switch } from "../../../components/ui";
 import { applyPreferencesToDocument, DEFAULT_PREFERENCES } from "../../../lib/preferences";
 import type { DensityPreference, PreferencesConfig, ThemePreference } from "../../../types";
 import { getPreferences, isTauriRuntime, updatePreferences } from "../api";
@@ -139,7 +139,7 @@ export function PreferencesView({
               Disable animations and transitions across the workspace.
             </div>
           </div>
-          <ToggleSwitch
+          <Switch
             label="Reduce motion"
             checked={prefs.reduceMotion}
             onChange={(next) => void patch({ reduceMotion: next })}
@@ -166,7 +166,7 @@ export function PreferencesView({
                 When off, press Cmd/Ctrl+Enter to send and Enter for newline.
               </div>
             </div>
-            <ToggleSwitch
+            <Switch
               label="Enter to send"
               checked={prefs.chatEnterToSend}
               onChange={(next) => void patch({ chatEnterToSend: next })}
@@ -181,7 +181,7 @@ export function PreferencesView({
                 Open model pipeline, token cache, and tool trace details automatically.
               </div>
             </div>
-            <ToggleSwitch
+            <Switch
               label="Expand execution summary by default"
               checked={prefs.chatExpandSummaryByDefault}
               onChange={(next) => void patch({ chatExpandSummaryByDefault: next })}
@@ -196,7 +196,7 @@ export function PreferencesView({
                 Skip persisting new chat sessions to SQLite and Personal Brain.
               </div>
             </div>
-            <ToggleSwitch
+            <Switch
               label="Default to Temporary Chat"
               checked={prefs.defaultTemporaryChat}
               onChange={(next) => void patch({ defaultTemporaryChat: next })}

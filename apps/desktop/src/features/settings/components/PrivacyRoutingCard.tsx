@@ -1,5 +1,5 @@
 import { Lock, ShieldAlert } from "lucide-react";
-import { Card, StatusPill, ToggleSwitch } from "../../../components/ui";
+import { Card, StatusPill, Switch } from "../../../components/ui";
 import { type SettingsModel } from "../hooks/useSettings";
 
 export function PrivacyRoutingCard({ model }: { model: SettingsModel }) {
@@ -41,7 +41,7 @@ export function PrivacyRoutingCard({ model }: { model: SettingsModel }) {
               overridden by Local-only mode.
             </p>
           </div>
-          <ToggleSwitch
+          <Switch
             checked={privacy.cloudModelUsage}
             disabled={savingRouting}
             onChange={(next) =>
@@ -64,7 +64,7 @@ export function PrivacyRoutingCard({ model }: { model: SettingsModel }) {
               to cloud). Remote workers require loopback unless you explicitly allow a private LAN IP.
             </p>
           </div>
-          <ToggleSwitch
+          <Switch
             checked={privacy.localOnlyRequests}
             disabled={savingRouting}
             onChange={(next) =>

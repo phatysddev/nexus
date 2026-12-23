@@ -1,5 +1,5 @@
 import { Activity, KeyRound, X } from "lucide-react";
-import { Button, Modal, Select, ToggleSwitch } from "../../../components/ui";
+import { Button, Modal, Select, Switch } from "../../../components/ui";
 import { type McpServerMode } from "../../../types";
 import { type PluginsConnectionsModel } from "../hooks/usePluginsConnections";
 import { isGoogleWorkspaceServer, serverModeLabel } from "../plugins";
@@ -68,7 +68,7 @@ export function ManageServerModal({ model }: { model: PluginsConnectionsModel })
                   Allow agents to access this server
                 </div>
               </div>
-              <ToggleSwitch
+              <Switch
                 checked={draft.enabled}
                 onChange={(enabled) => setDraft({ ...draft, enabled })}
               />

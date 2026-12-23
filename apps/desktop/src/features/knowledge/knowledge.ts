@@ -1,3 +1,4 @@
+import { collapseHomePath } from "../../lib/format";
 import type { BrainIndexStatus, BrainScope, MemoryEntry } from "../../types";
 
 export interface KnowledgeViewProps {
@@ -24,14 +25,11 @@ export const SCOPE_LABEL: Record<BrainScope, string> = {
   projects: "Projects",
 };
 
-/** Collapses OS home paths (`/Users/<name>` or `/home/<name>`) to `~` (HC-01). */
+/** Displays the Brain directory beneath the configured runtime directory. */
 export function collapseBrainPath(configDir?: string | null): string {
   if (!configDir?.trim()) return "~/.config/nexus/brain/";
-  const collapsed = configDir
-    .trim()
-    .replace(/\/+$/, "")
-    .replace(/^\/(?:Users|home)\/[^/]+/, "~");
-  return collapsed.endsWith("/brain") ? `${collapsed}/` : `${collapsed}/brain/`;
+  const collapsed = collapseHomePath(configDir.trim()).replace(/[\\/]+$/, "");
+  return /[/\\]brain$/.test(collapsed) ? `${collapsed}/` : `${collapsed}/brain/`;
 }
 
 /** Consistent English short relative timestamp to avoid mixed-locale strings. */

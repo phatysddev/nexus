@@ -55,34 +55,6 @@ export function extractFilename(path?: string | null): string | null {
   return name && name.length > 0 ? name : null;
 }
 
-export function collapseHomePath(rawPath: string): string {
-  const redacted = redactSecrets(rawPath.trim());
-  if (!redacted) return "";
-
-  let collapsed = redacted;
-  if (/^\/Users\/[^/]+\//.test(redacted)) {
-    collapsed = redacted.replace(/^\/Users\/[^/]+\//, "~/");
-  } else if (/^\/home\/[^/]+\//.test(redacted)) {
-    collapsed = redacted.replace(/^\/home\/[^/]+\//, "~/");
-  } else if (/^[A-Za-z]:\\Users\\[^\\]+\\/.test(redacted)) {
-    collapsed = redacted
-      .replace(/^[A-Za-z]:\\Users\\[^\\]+\\/, "~/")
-      .replace(/\\/g, "/");
-  } else if (/^[A-Za-z]:\/Users\/[^/]+\//.test(redacted)) {
-    collapsed = redacted.replace(/^[A-Za-z]:\/Users\/[^/]+\//, "~/");
-  }
-
-  if (collapsed.startsWith("~/")) {
-    const rest = collapsed.slice(2);
-    const segments = rest.split("/").filter(Boolean);
-    if (segments.length > 4) {
-      return `~/.../${segments.slice(-3).join("/")}`;
-    }
-  }
-
-  return collapsed;
-}
-
 export function detectImageFormat(
   mimeType?: string | null,
   src?: string | null,

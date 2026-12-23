@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import { redactSecrets } from "../../../lib/redact";
 import { groupBrainReferences } from "../brainReferences";
-import { collapseHomePaths } from "./tableUtils";
+import { collapseEmbeddedHomePaths } from "../../../lib/format";
 import type { UiMessage } from "../chat";
 import { TraceItems, TraceRow, traceLinkClass } from "./AgentTraceRow";
 
@@ -56,7 +56,7 @@ export function AgentBrainReferences({ msg }: { msg: UiMessage }) {
               <span className="text-muted">
                 {selected.matchMode}{Number.isFinite(selected.score) && <> · <span className="font-mono tabular-nums" title={String(selected.score)}>{selected.score.toFixed(2)}</span></>}
               </span>
-              {selected.snippet && <p className="text-secondary">{redactSecrets(collapseHomePaths(selected.snippet))}</p>}
+              {selected.snippet && <p className="text-secondary">{redactSecrets(collapseEmbeddedHomePaths(selected.snippet))}</p>}
             </li>
           )}
         </ul>

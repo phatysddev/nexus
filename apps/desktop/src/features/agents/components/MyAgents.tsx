@@ -1,12 +1,9 @@
 import { Plus } from "lucide-react";
 import { useState } from "react";
 import { SkeletonRows } from "../../../components/ui";
-import { redactSecrets } from "../../../lib/redact";
-import { formatAgentDisplayName } from "../../chat/chat";
 import type { AgentsModel } from "../hooks/useAgents";
 import { AgentCard } from "./AgentCard";
 import { AgentInspector } from "./AgentInspector";
-import { AgentOverlay } from "./AgentOverlay";
 import { AgentTemplates } from "./AgentTemplates";
 
 export function MyAgents({ model }: { model: AgentsModel }) {
@@ -42,10 +39,7 @@ export function MyAgents({ model }: { model: AgentsModel }) {
       </section>
       <AgentTemplates onUseTemplate={model.openTemplateStudio} />
       {agent && (
-        <AgentOverlay variant="drawer" label={`Agent inspector for ${redactSecrets(agent.displayName || formatAgentDisplayName(agent.name))}`}
-          onClose={() => setInspectedName(null)}>
-          <AgentInspector model={model} agent={agent} onClose={() => setInspectedName(null)} />
-        </AgentOverlay>
+        <AgentInspector model={model} agent={agent} onClose={() => setInspectedName(null)} />
       )}
     </>
   );

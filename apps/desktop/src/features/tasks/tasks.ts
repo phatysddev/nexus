@@ -110,7 +110,3 @@ export function formatDueMeta(
   if (diffDays === 0) return { label: "Today", tone: "amber" };
   return { label, tone: "muted" };
 }
-
-export function shortenHomePath(path: string): string {
-  return path.replace(/^\/(?:Users|home)\/[^/]+/, "~");
-}

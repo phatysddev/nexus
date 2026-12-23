@@ -1,3 +1,4 @@
+import { collapseEmbeddedHomePaths } from "../../../lib/format";
 import { Children, cloneElement, isValidElement, type ReactNode } from "react";
 
 export type ColumnAlign = "left" | "center" | "right";
@@ -23,9 +24,6 @@ export interface HastNode {
   children?: HastNode[];
 }
 
-const HOME_PATH_RE =
-  /(?:\/(?:Users|home)\/[^/\s"'`<>()]+(?=\/|$|\s|["'`<>().,;:])|[A-Za-z]:[\\/]Users[\\/][^\\/\s"'`<>()]+(?=[\\/]|$|\s|["'`<>().,;:]))/g;
-
 const PLACEHOLDER_RE = /^(?:|[-–—]+|n\/a|none)$/i;
 
 const NUMERIC_CELL_RE =
@@ -40,12 +38,8 @@ function stripEmphasis(raw: string): string {
   return raw.trim().replace(/^(\*\*|__|\*|_)+/, "").replace(/(\*\*|__|\*|_)+$/, "").trim();
 }
 
-export function collapseHomePaths(text: string): string {
-  return text.replace(HOME_PATH_RE, "~");
-}
-
 export function collapseHomePathsInNode(node: ReactNode): ReactNode {
-  if (typeof node === "string") return collapseHomePaths(node);
+  if (typeof node === "string") return collapseEmbeddedHomePaths(node);
   if (node == null || typeof node === "number" || typeof node === "boolean") return node;
   if (Array.isArray(node)) {
     return node.map((child, idx) => {
@@ -95,8 +89,8 @@ export function computeTableMeta(
   rawRows: string[][],
   explicitAlignments?: Array<ColumnAlign | undefined>,
 ): TableMeta {
-  const headers = rawHeaders.map((h) => collapseHomePaths(h.trim()));
-  const rows = rawRows.map((row) => row.map((cell) => collapseHomePaths(cell.trim())));
+  const headers = rawHeaders.map((h) => collapseEmbeddedHomePaths(h.trim()));
+  const rows = rawRows.map((row) => row.map((cell) => collapseEmbeddedHomePaths(cell.trim())));
   const colCount = Math.max(headers.length, ...rows.map((r) => r.length), 0);
 
   const columns: ColumnMeta[] = Array.from({ length: colCount }, (_, colIdx) => {

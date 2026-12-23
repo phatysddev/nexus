@@ -1,5 +1,5 @@
 import { ShieldCheck } from "lucide-react";
-import { Card, PolicyBadge, Select, StatusPill } from "../../components/ui";
+import { Card, PolicyBadge, Select, SkeletonRows, StatusPill } from "../../components/ui";
 import { AuditLogPanel } from "./components/AuditLogPanel";
 import { EmergencyStopCard } from "./components/EmergencyStopCard";
 import { GovernanceLimitsCard } from "./components/GovernanceLimitsCard";
@@ -54,6 +54,7 @@ const AUTONOMY_MODES = [
 export function PrivacyPermissionsView({ model }: { model: SettingsModel }) {
   const {
     settings,
+    loading,
     saving,
     confirmStop,
     setConfirmStop,
@@ -83,95 +84,99 @@ export function PrivacyPermissionsView({ model }: { model: SettingsModel }) {
 
       <PrivacyRoutingCard model={model} />
 
-      <Card variant="form">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-medium text-primary">
-              Global Autonomy Level
-            </h2>
-            <p className="mt-0.5 text-xs text-secondary">
-              Default governance mode applied across Native and External agents.
-            </p>
-          </div>
-          <StatusPill tone="mint" label={settings.governance.autonomyLevel} />
-        </div>
-
-        <div className="grid grid-cols-1 gap-2 rounded-lg border border-border-subtle bg-canvas p-1 sm:grid-cols-3">
-          {AUTONOMY_MODES.map(([id, label, hint]) => {
-            const active = settings.governance.autonomyLevel === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                disabled={saving}
-                onClick={() => setAutonomyLevel(id)}
-                className={`rounded-md px-3 py-2 text-left transition-colors ${
-                  active
-                    ? "bg-mint-bg text-mint"
-                    : "text-secondary hover:bg-surface-elevated hover:text-primary"
-                }`}
-              >
-                <div className="text-xs font-semibold">{label}</div>
-                <div className="mt-0.5 text-[11px] opacity-80">{hint}</div>
-              </button>
-            );
-          })}
-        </div>
-      </Card>
-
-      <Card variant="form">
-        <div className="flex items-center gap-2">
-          <ShieldCheck className="h-4 w-4 text-mint" strokeWidth={1.75} />
-          <h2 className="text-sm font-medium text-primary">
-            Action Permissions Matrix
-          </h2>
-        </div>
-
-        <div className="divide-y divide-border-subtle rounded-xl border border-border-subtle bg-canvas">
-          {ACTION_CATEGORIES.map((cat) => {
-            const policy = settings.governance.actionMatrix[cat.key] ?? "ask";
-            return (
-              <div
-                key={cat.key}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-              >
-                <div>
-                  <div className="text-xs font-medium text-primary">
-                    {cat.label}
-                  </div>
-                  <div className="text-[11px] text-muted">{cat.hint}</div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <PolicyBadge policy={policy} />
-                  <Select
-                    ariaLabel={`${cat.label} policy`}
-                    size="sm"
-                    align="right"
-                    className="w-28"
-                    value={policy}
-                    disabled={saving}
-                    onChange={(val) =>
-                      setActionPolicy(cat.key, val as "allow" | "ask" | "deny")
-                    }
-                    options={[
-                      { value: "allow", label: "Allowed", dot: "mint" },
-                      { value: "ask", label: "Ask", dot: "amber" },
-                      { value: "deny", label: "Denied", dot: "danger" },
-                    ]}
-                  />
-                </div>
+      {settings ? (
+        <>
+          <Card variant="form">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-medium text-primary">
+                  Global Autonomy Level
+                </h2>
+                <p className="mt-0.5 text-xs text-secondary">
+                  Default governance mode applied across Native and External agents.
+                </p>
               </div>
-            );
-          })}
-        </div>
-      </Card>
+              <StatusPill tone="mint" label={settings.governance.autonomyLevel} />
+            </div>
 
-      <GovernanceLimitsCard
-        settings={settings}
-        saving={saving}
-        updateLimits={updateLimits}
-        saveCurrent={saveCurrent}
-      />
+            <div className="grid grid-cols-1 gap-2 rounded-lg border border-border-subtle bg-canvas p-1 sm:grid-cols-3">
+              {AUTONOMY_MODES.map(([id, label, hint]) => {
+                const active = settings.governance.autonomyLevel === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    disabled={saving}
+                    onClick={() => setAutonomyLevel(id)}
+                    className={`rounded-md px-3 py-2 text-left transition-colors ${
+                      active
+                        ? "bg-mint-bg text-mint"
+                        : "text-secondary hover:bg-surface-elevated hover:text-primary"
+                    }`}
+                  >
+                    <div className="text-xs font-semibold">{label}</div>
+                    <div className="mt-0.5 text-[11px] opacity-80">{hint}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </Card>
+
+          <Card variant="form">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-mint" strokeWidth={1.75} />
+              <h2 className="text-sm font-medium text-primary">
+                Action Permissions Matrix
+              </h2>
+            </div>
+
+            <div className="divide-y divide-border-subtle rounded-xl border border-border-subtle bg-canvas">
+              {ACTION_CATEGORIES.map((cat) => {
+                const policy = settings.governance.actionMatrix[cat.key] ?? "ask";
+                return (
+                  <div
+                    key={cat.key}
+                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                  >
+                    <div>
+                      <div className="text-xs font-medium text-primary">
+                        {cat.label}
+                      </div>
+                      <div className="text-[11px] text-muted">{cat.hint}</div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <PolicyBadge policy={policy} />
+                      <Select
+                        ariaLabel={`${cat.label} policy`}
+                        size="sm"
+                        align="right"
+                        className="w-28"
+                        value={policy}
+                        disabled={saving}
+                        onChange={(val) =>
+                          setActionPolicy(cat.key, val as "allow" | "ask" | "deny")
+                        }
+                        options={[
+                          { value: "allow", label: "Allowed", dot: "mint" },
+                          { value: "ask", label: "Ask", dot: "amber" },
+                          { value: "deny", label: "Denied", dot: "danger" },
+                        ]}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+
+          <GovernanceLimitsCard
+            settings={settings}
+            saving={saving}
+            updateLimits={updateLimits}
+            saveCurrent={saveCurrent}
+          />
+        </>
+      ) : loading ? <SkeletonRows rows={3} /> : null}
 
       <ScopedApprovalsPanel />
       <AuditLogPanel />

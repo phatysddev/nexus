@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { type NotificationsConfig, type NotificationTestResult } from "../../../types";
 import { getNotificationsConfig, isTauriRuntime, sendTestNotification, updateNotificationsConfig } from "../api";
-import { DEFAULT_NOTIFICATIONS } from "../notifications";
+import { BROWSER_PREVIEW_NOTIFICATIONS } from "../browserPreviewDefaults";
 
 export function useNotifications() {
   const inTauri = isTauriRuntime();
-  const [cfg, setCfg] = useState<NotificationsConfig>(DEFAULT_NOTIFICATIONS);
+  const [cfg, setCfg] = useState<NotificationsConfig | null>(() => inTauri ? null : BROWSER_PREVIEW_NOTIFICATIONS);
   const [loading, setLoading] = useState(inTauri);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -35,6 +35,7 @@ export function useNotifications() {
   }, [loadConfig]);
 
   async function savePatch(next: NotificationsConfig) {
+    if (!cfg) return;
     setCfg(next);
     setSaveNotice(null);
     setError(null);
@@ -78,4 +79,4 @@ export function useNotifications() {
   };
 }
 
-export type NotificationsModel = ReturnType<typeof useNotifications>;
+export type NotificationsModel = ReturnType<typeof useNotifications> & { cfg: NotificationsConfig };

@@ -1,3 +1,4 @@
+import { StatusDot } from "../../../components/ui";
 import { MessageSquare } from "lucide-react";
 import { redactSecrets } from "../../../lib/redact";
 import type { AgentSummary } from "../../../types";
@@ -18,8 +19,7 @@ export function AgentCard({ agent, onSelect, onChat }: {
       <div className="flex items-center justify-between gap-2">
         <AgentIcon archetype={agent.archetype} icon={agent.icon} />
         <span className="flex items-center gap-1.5 text-xs text-secondary">
-          <span role="img" aria-label={agent.enabled ? "Enabled" : "Disabled"}
-            className={`size-1.5 shrink-0 rounded-full ${agent.enabled ? "bg-mint" : "bg-muted"}`} />
+          <StatusDot tone={agent.enabled ? "mint" : "muted"} label={agent.enabled ? "Enabled" : "Disabled"} className="shrink-0" />
           {archetypeLabels[agent.archetype]}
         </span>
       </div>

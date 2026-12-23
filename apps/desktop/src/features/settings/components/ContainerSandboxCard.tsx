@@ -1,5 +1,5 @@
 import { Box, RefreshCw, Shield } from "lucide-react";
-import { Button, Card, Select, StatusPill, ToggleSwitch } from "../../../components/ui";
+import { Button, Card, Select, StatusPill, Switch } from "../../../components/ui";
 import type {
   ContainerEngine,
   SandboxConfig,
@@ -87,7 +87,7 @@ export function ContainerSandboxCard({
               Isolates sandboxed agents with `--cap-drop=ALL` and `--security-opt=no-new-privileges`.
             </div>
           </div>
-          <ToggleSwitch
+          <Switch
             checked={cfg.enabled}
             disabled={saving}
             label="Enable container sandbox"
@@ -199,7 +199,7 @@ export function ContainerSandboxCard({
               <Shield className="h-3.5 w-3.5 text-mint" strokeWidth={1.75} />
               <span>Read-only rootfs</span>
             </div>
-            <ToggleSwitch
+            <Switch
               checked={cfg.readOnlyRootfs}
               disabled={saving}
               label="Read-only root filesystem"

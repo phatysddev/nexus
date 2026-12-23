@@ -1,3 +1,4 @@
+import { StatusDot } from "../../../components/ui";
 import { ChevronRight, Plus } from "lucide-react";
 import { redactSecrets } from "../../../lib/redact";
 import { AgentIcon } from "../../agents/components/AgentIcon";
@@ -51,10 +52,7 @@ export function AgentStatusList({ model }: { model: OverviewModel }) {
                 </div>
               </div>
               <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-muted">
-                <span
-                  aria-hidden
-                  className={`size-1.5 rounded-full ${ag.enabled ? "bg-mint" : "bg-muted"}`}
-                />
+                <StatusDot tone={ag.enabled ? "mint" : "muted"} />
                 {ag.enabled ? "Idle" : "Paused"}
               </span>
             </button>

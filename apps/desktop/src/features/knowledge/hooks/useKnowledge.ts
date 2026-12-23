@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { type BrainScope } from "../../../types";
 import { deleteMemory, isTauriRuntime, saveMemory } from "../api";
 import { collapseBrainPath, type KnowledgeViewProps, type MemoryTab } from "../knowledge";
@@ -20,7 +20,6 @@ export function useKnowledge(props: KnowledgeViewProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const searchInputRef = useRef<HTMLInputElement>(null);
   const inTauri = isTauriRuntime();
   const brainDirDisplay = collapseBrainPath(configDir);
 
@@ -185,19 +184,11 @@ export function useKnowledge(props: KnowledgeViewProps) {
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === "Escape" && drawerOpen) {
-        e.preventDefault();
-        requestCloseDrawer();
-        return;
-      }
       const inEditable =
         e.target instanceof Element &&
-        e.target.closest("input, textarea, select, [contenteditable], dialog, [role='dialog']");
+        e.target.closest("input, textarea, select, [contenteditable], [role='dialog'], [data-nexus-portal]");
       if (inEditable) return;
-      if (e.key === "/") {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-      } else if ((e.key === "n" || e.key === "N") && !drawerOpen) {
+      if ((e.key === "n" || e.key === "N") && !drawerOpen) {
         e.preventDefault();
         openCreateDrawer();
       } else if ((e.key === "e" || e.key === "E") && activeEntry && drawerMode === "preview") {
@@ -209,12 +200,12 @@ export function useKnowledge(props: KnowledgeViewProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     activeEntry, creating, dirty, drawerMode, drawerOpen,
-    handleCreateMemory, handleSaveExisting, openCreateDrawer, requestCloseDrawer,
+    handleCreateMemory, handleSaveExisting, openCreateDrawer,
   ]);
 
   return {
     ...props, onOpenSearchSettings, onRefreshMemories,
-    tab, setTab, search, setSearch, searchInputRef,
+    tab, setTab, search, setSearch,
     selectedPath, drawerMode, setDrawerMode, drawerOpen,
     editorContent, setEditorContent, creating,
     newScope, setNewScope, newFilename, setNewFilename, newContent, setNewContent,

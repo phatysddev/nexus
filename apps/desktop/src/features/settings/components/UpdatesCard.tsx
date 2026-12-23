@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, Download, RefreshCw, RotateCcw } from "lucide-react";
-import { Button, Card, StatusPill, ToggleSwitch } from "../../../components/ui";
+import { Button, Card, StatusPill, Switch } from "../../../components/ui";
 import type { UpdateChannel } from "../../../types";
 import { useUpdater } from "../hooks/useUpdater";
 
@@ -92,7 +92,7 @@ export function UpdatesCard() {
               Local-only mode blocks automatic checks, manual checks and downloads.
             </div>
           </div>
-          <ToggleSwitch
+          <Switch
             checked={settings.autoCheckOnStartup}
             disabled={saving}
             label="Auto-check on startup"

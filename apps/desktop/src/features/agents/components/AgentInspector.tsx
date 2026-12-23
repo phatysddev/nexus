@@ -1,3 +1,5 @@
+import { collapseHomePath } from "../../../lib/format";
+import { SlideOverDrawer } from "../../../components/ui/SlideOverDrawer";
 import { Copy, FolderOpen, MessageSquare, MoreHorizontal, Pencil, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import type { AgentSummary } from "../../../types";
@@ -8,7 +10,7 @@ import { formatAgentDisplayName } from "../../chat/chat";
 import { isTauriRuntime, openConfigDir } from "../api";
 import type { AgentsModel } from "../hooks/useAgents";
 import { AgentDisclosure } from "./AgentDisclosure";
-import { archetypeLabels, shortenHomePath } from "./AgentIdentity";
+import { archetypeLabels } from "./AgentIdentity";
 import { AgentIcon } from "./AgentIcon";
 import { AgentPrompt, AgentResources, AgentRouting, AgentSpecifications } from "./AgentInspectorDetails";
 
@@ -31,8 +33,8 @@ export function AgentInspector({ model, agent, onClose }: {
 
   const title = redactSecrets(agent.displayName || formatAgentDisplayName(agent.name));
   return (
-    <aside id="agents-inspector" aria-label="Agent inspector"
-      className="agents-overlay-panel agents-inspector-drawer flex h-full w-[380px] max-w-[92vw] min-h-0 min-w-0 flex-col border-l border-border-subtle">
+    <SlideOverDrawer label={`Agent inspector for ${title}`} panelId="agents-inspector"
+      panelLabel="Agent inspector" width={380} animated highlighted onRequestClose={onClose}>
       <header className="relative z-20 shrink-0 space-y-3 border-b border-border-subtle p-4">
         <div className="flex items-start gap-3">
           <AgentIcon archetype={agent.archetype} icon={agent.icon} />
@@ -57,7 +59,7 @@ export function AgentInspector({ model, agent, onClose }: {
                   Copy file path
                 </button>
                 {agent.sourcePath && <p title={agent.sourcePath} className="truncate px-2.5 pb-1.5 font-mono text-[10px] text-muted">
-                  {shortenHomePath(agent.sourcePath)}
+                  {collapseHomePath(agent.sourcePath)}
                 </p>}
                 <button type="button" disabled={!isTauriRuntime()}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-secondary hover:bg-surface-elevated hover:text-primary disabled:opacity-50"
@@ -118,6 +120,6 @@ export function AgentInspector({ model, agent, onClose }: {
           </div>
         )}
       </footer>
-    </aside>
+    </SlideOverDrawer>
   );
 }

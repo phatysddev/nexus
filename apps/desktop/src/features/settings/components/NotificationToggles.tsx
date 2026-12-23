@@ -1,4 +1,4 @@
-import { ToggleSwitch } from "../../../components/ui";
+import { Switch } from "../../../components/ui";
 import type { NotificationsConfig } from "../../../types";
 import type { NotificationsModel } from "../hooks/useNotifications";
 
@@ -22,7 +22,7 @@ export function NotificationToggles({ model, rows }: NotificationTogglesProps) {
             <div className="text-[13px] font-medium text-primary">{title}</div>
             <div className="text-xs text-secondary">{hint}</div>
           </div>
-          <ToggleSwitch
+          <Switch
             checked={cfg[field]}
             disabled={saving}
             onChange={(val) => void savePatch({ ...cfg, [field]: val })}

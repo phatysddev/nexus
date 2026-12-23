@@ -1,3 +1,4 @@
+import { collapseHomePath } from "../../../lib/format";
 import { Copy, FileText } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Button, ControlRow, Section, StatusPill } from "../../../components/ui";
@@ -5,7 +6,7 @@ import { formatUsd } from "../../../lib/format";
 import { redactSecrets } from "../../../lib/redact";
 import type { AgentSummary, McpServerSummary, MemoryEntry, Project } from "../../../types";
 import { isTauriRuntime, listMcpServers } from "../api";
-import { agentModelOrRuntime, chipClass, formatLabel, shortenHomePath } from "./AgentIdentity";
+import { agentModelOrRuntime, chipClass, formatLabel } from "./AgentIdentity";
 
 type Copy = (text: string, label: string) => Promise<void>;
 
@@ -53,7 +54,7 @@ export function AgentSpecifications({ agent, projects, copy }: { agent: AgentSum
         {external && (
           <Metric label="Workspace">
             {workspace ? <span className="flex items-start gap-1.5">
-              <span className="min-w-0 flex-1 font-mono" title={workspace}>{shortenHomePath(workspace)}</span>
+              <span className="min-w-0 flex-1 font-mono" title={workspace}>{collapseHomePath(workspace)}</span>
               <button type="button" title="Copy workspace path" aria-label="Copy workspace path"
                 className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted hover:bg-surface-elevated hover:text-primary"
                 onClick={() => void copy(workspace, "Workspace path")}>
@@ -147,7 +148,7 @@ export function AgentResources({ agent, memories, refreshVersion }: {
             {agent.brain.map((doc) => (
               <li key={doc} title={doc} className="flex items-start gap-1.5 text-xs text-secondary">
                 <FileText className="mt-0.5 size-3 shrink-0 text-muted" strokeWidth={1.75} />
-                <span className="wrap-anywhere">{memories.find((entry) => entry.path === doc)?.title ?? shortenHomePath(doc)}</span>
+                <span className="wrap-anywhere">{memories.find((entry) => entry.path === doc)?.title ?? collapseHomePath(doc)}</span>
               </li>
             ))}
           </ul> : <p className="text-xs text-muted">No Brain documents attached</p>}

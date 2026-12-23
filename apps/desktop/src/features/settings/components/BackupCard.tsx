@@ -1,5 +1,5 @@
 import { Archive, Download, RotateCcw } from "lucide-react";
-import { Button, Card, Select, StatusPill, ToggleSwitch } from "../../../components/ui";
+import { Button, Card, Select, StatusPill, Switch } from "../../../components/ui";
 import type { BackupConfig, BackupFrequency, BackupInfo } from "../../../types";
 
 function fmtBytes(bytes: number): string {
@@ -42,7 +42,7 @@ export function BackupCard({
             <span className="text-mint">Excludes auth.json, worktrees, and cache.</span>
           </p>
         </div>
-        <ToggleSwitch
+        <Switch
           label="Automatic backup"
           checked={config.autoEnabled}
           disabled={!inTauri || busy}

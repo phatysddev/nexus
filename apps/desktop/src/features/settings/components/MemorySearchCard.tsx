@@ -1,7 +1,7 @@
 import { catalogModels } from "../../../lib/modelCatalog";
 import { useEffect, useState } from "react";
 import { Lock, Sparkles } from "lucide-react";
-import { Card, Select, StatusPill, ToggleSwitch } from "../../../components/ui";
+import { Card, Select, StatusPill, Switch } from "../../../components/ui";
 import { type EmbeddingProvider } from "../../../types";
 import { type SettingsModel } from "../hooks/useSettings";
 
@@ -108,7 +108,7 @@ export function MemorySearchCard({ model }: { model: SettingsModel }) {
             Reciprocal Rank Fusion.
           </p>
         </div>
-        <ToggleSwitch
+        <Switch
           checked={memory.semanticSearchEnabled}
           disabled={savingMemorySearch}
           onChange={(next) =>

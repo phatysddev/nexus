@@ -49,7 +49,7 @@ export function AgentsOptions({ model }: { model: AgentsModel }) {
       </button>
       {open && (
         <div id="agents-options" role="dialog" aria-label="Agents options"
-          className="popover-surface absolute top-full right-0 mt-2 max-h-[calc(100vh-64px)] w-[296px] max-w-[calc(100vw-32px)] overflow-y-auto rounded-2xl border border-border-subtle">
+          className="popover-surface absolute top-full right-0 z-10 mt-2 max-h-[calc(100vh-64px)] w-[296px] max-w-[calc(100vw-32px)] overflow-y-auto rounded-2xl border border-border-subtle">
           <div className="space-y-1.5 border-b border-border-subtle p-3.5">
             <label htmlFor="agents-type-filter" className="block text-[11px] font-medium text-secondary">Type filter</label>
             <Select id="agents-type-filter" ariaLabel="Filter by archetype" size="sm" value={model.typeFilter}

@@ -1,3 +1,4 @@
+import { SkeletonRows } from "../../components/ui";
 import { AgentAlerts } from "./components/AgentAlerts";
 import { DeliverySettings } from "./components/DeliverySettings";
 import { QuietHours } from "./components/QuietHours";
@@ -6,7 +7,8 @@ import { useNotifications } from "./hooks/useNotifications";
 
 export function NotificationsView() {
   const model = useNotifications();
-  const { error } = model;
+  const { cfg, error, loading } = model;
+  const form = cfg ? { ...model, cfg } : null;
 
   return (
     <div className="space-y-5">
@@ -16,17 +18,21 @@ export function NotificationsView() {
         </div>
       )}
 
-      {/* 1. Notification Delivery */}
-      <DeliverySettings model={model} />
+      {form ? (
+        <>
+          {/* 1. Notification Delivery */}
+          <DeliverySettings model={form} />
 
-      {/* 2. Agent Activity */}
-      <AgentAlerts model={model} />
+          {/* 2. Agent Activity */}
+          <AgentAlerts model={form} />
 
-      {/* 3. Tasks & Reminders */}
-      <TaskAlerts model={model} />
+          {/* 3. Tasks & Reminders */}
+          <TaskAlerts model={form} />
 
-      {/* 4. Quiet Hours */}
-      <QuietHours model={model} />
+          {/* 4. Quiet Hours */}
+          <QuietHours model={form} />
+        </>
+      ) : loading ? <SkeletonRows rows={3} /> : null}
     </div>
   );
 }

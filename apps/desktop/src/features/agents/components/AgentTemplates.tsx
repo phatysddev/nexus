@@ -48,7 +48,7 @@ function TemplatePreview({ template, onClose, onUse }: {
   onUse: () => void;
 }) {
   return (
-    <AgentOverlay variant="preview" label={`Template preview for ${template.name}`} onClose={onClose}>
+    <AgentOverlay label={`Template preview for ${template.name}`} onClose={onClose}>
       <div className="agents-overlay-panel max-h-full w-[420px] max-w-full overflow-y-auto rounded-xl border border-border-strong p-5">
         <header className="flex items-start gap-3">
           <AgentIcon archetype={template.archetype} icon={template.icon} />

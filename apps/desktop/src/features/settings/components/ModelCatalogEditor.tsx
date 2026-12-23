@@ -1,3 +1,4 @@
+import { formatPingTitle } from "../../../lib/format";
 import { useEffect, useId, useMemo, useState } from "react";
 import { Activity, Loader2, RefreshCw, Search, X } from "lucide-react";
 import { inferCapability } from "../../../lib/modelCatalog";
@@ -42,15 +43,6 @@ function parseEmbedDim(detail: string | null): string | null {
   if (!detail) return null;
   const match = /^(\d+)\s*dim$/i.exec(detail.trim());
   return match ? `${match[1]}d` : null;
-}
-
-function formatPingTitle(result: ModelPingResult): string {
-  const parts = [`${result.probeKind} · ${result.latencyMs}ms`];
-  if (result.detail) parts.push(result.detail);
-  if (result.inputTokens !== null || result.outputTokens !== null) {
-    parts.push(`${result.inputTokens ?? 0} in / ${result.outputTokens ?? 0} out tok`);
-  }
-  return parts.join(" · ");
 }
 
 function InlineCapabilityToggles({

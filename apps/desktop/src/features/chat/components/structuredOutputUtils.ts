@@ -2,7 +2,7 @@ import { redactSecrets } from "../../../lib/redact";
 import type { BrainCitation, SourceCitation, ToolCallTrace } from "../../../types";
 import type { CitationDetailItem, SummaryMetric, UiMessage } from "../chat";
 import { groupBrainReferences } from "../brainReferences";
-import { collapseHomePaths } from "./tableUtils";
+import { collapseEmbeddedHomePaths } from "../../../lib/format";
 
 export type CitationIconKind = "mail" | "book-open" | "table" | "folder" | "calendar" | "file-text";
 
@@ -54,7 +54,7 @@ const KNOWN_GROUPS: Array<[RegExp, GroupDescriptor]> = [
 ];
 
 export function sanitizeDisplayText(raw: string): string {
-  return collapseHomePaths(redactSecrets(raw.trim()));
+  return collapseEmbeddedHomePaths(redactSecrets(raw.trim()));
 }
 
 export function isSafeExternalUrl(raw?: string): string | null {
@@ -155,7 +155,7 @@ function mergeBrainSources(map: Map<string, MutableGroup>, citations: BrainCitat
   group.hasExplicitItems = true;
   for (const [filePath, hits] of byFile) {
     const full = redactSecrets(filePath);
-    const collapsed = collapseHomePaths(full);
+    const collapsed = collapseEmbeddedHomePaths(full);
     const basename = collapsed.split(/[/\\]/).pop() || collapsed;
     const headings = [...new Set([...hits.values()].map((h) => sanitizeDisplayText(h.heading)).filter(Boolean))];
     const meta = headings.length > 0

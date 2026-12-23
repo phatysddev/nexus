@@ -1,6 +1,7 @@
+import { formatWorkspaceDate } from "../lib/format";
 import { EyeOff } from "lucide-react";
 import { Fragment } from "react";
-import { StatusPill, ToggleSwitch } from "../components/ui";
+import { StatusPill, Switch } from "../components/ui";
 import { NotificationBell } from "../components/notifications/NotificationBell";
 import {
   getBreadcrumb,
@@ -14,14 +15,6 @@ interface TopBarProps {
   temporaryChat: boolean;
   localOnlyActive: boolean;
   onToggleTemporaryChat: (next: boolean) => void;
-}
-
-function formatOverviewDate(): string {
-  return new Intl.DateTimeFormat("en-US", {
-    weekday: "long",
-    month: "short",
-    day: "numeric",
-  }).format(new Date());
 }
 
 export function TopBar({
@@ -40,7 +33,7 @@ export function TopBar({
         {route === "overview" ? (
           <div className="flex items-center gap-2.5 truncate">
             <span className="font-medium text-primary">
-              {formatOverviewDate()}
+              {formatWorkspaceDate(new Date())}
             </span>
             <span className="text-muted">/</span>
             <span className="text-secondary">Overview</span>
@@ -86,7 +79,7 @@ export function TopBar({
             <span className="text-[11px] font-medium text-secondary">
               Temporary Chat
             </span>
-            <ToggleSwitch
+            <Switch
               checked={temporaryChat}
               onChange={onToggleTemporaryChat}
               label="Toggle Temporary Chat"

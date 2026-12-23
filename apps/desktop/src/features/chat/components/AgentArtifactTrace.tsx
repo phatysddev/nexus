@@ -1,9 +1,10 @@
+import { formatArtifactPath } from "../../../lib/format";
 import { useEffect, useMemo, useState } from "react";
 import { redactSecrets } from "../../../lib/redact";
 import type { UiMessage } from "../chat";
 import { AgentCopyButton } from "./AgentCopyButton";
 import { TraceRow } from "./AgentTraceRow";
-import { collapseHomePath, normalizeMessageImages, type ImageDimensions } from "./imageShowcaseUtils";
+import { normalizeMessageImages, type ImageDimensions } from "./imageShowcaseUtils";
 
 function useImageDimensions(src?: string) {
   const [dims, setDims] = useState<ImageDimensions>();
@@ -34,7 +35,7 @@ export function AgentArtifactTrace({ message }: { message: UiMessage }) {
     active.format,
   ].filter((part): part is string => Boolean(part));
   const path = active.filePath ? redactSecrets(active.filePath) : undefined;
-  const shortPath = active.filePath ? collapseHomePath(active.filePath) : undefined;
+  const shortPath = active.filePath ? formatArtifactPath(active.filePath) : undefined;
 
   return (
     <TraceRow label="Artifact">

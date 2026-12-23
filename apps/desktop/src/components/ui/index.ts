@@ -15,9 +15,12 @@ export {
   type SegmentedControlProps,
   type SegmentedOption,
 } from "./SegmentedControl";
+export { SearchInput } from "./SearchInput";
 export { Select, type SelectOption, type SelectProps } from "./Select";
 export { Skeleton, SkeletonCards, SkeletonRows } from "./Skeleton";
+export { SlideOverDrawer } from "./SlideOverDrawer";
+export { StatusDot } from "./StatusDot";
 export { StatusPill, type StatusTone } from "./StatusPill";
 export { Switch, type SwitchProps } from "./Switch";
 export { ToastStack, type ToastItem, type ToastTone } from "./Toast";
-export { ToggleSwitch } from "./ToggleSwitch";
+export { UnderlineTabs } from "./UnderlineTabs";

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Menu, PanelLeft } from "lucide-react";
-import { NotificationBell } from "../../../components/notifications/NotificationBell";
+import { Menu } from "lucide-react";
+import { NavHeader } from "../../../app/NavHeader";
 import type { ChatViewProps } from "../chat";
 import type { ChatModel } from "../hooks/useChat";
 import { ChatHistoryPopoverView } from "./ChatHistoryPopoverView";
@@ -62,20 +62,10 @@ export function ChatHeader({
   }, [open, popoverView, refreshThreads]);
 
   return (
-    <header className="relative z-20 flex h-[48px] shrink-0 items-center justify-between bg-canvas px-4">
-      <button
-        type="button"
-        aria-label="Toggle sidebar"
-        aria-controls="app-sidebar"
-        aria-expanded={sidebarOpen}
-        onClick={onToggleSidebar}
-        className="flex h-8 w-8 items-center justify-center rounded-lg text-secondary transition-colors hover:bg-surface-elevated hover:text-primary"
-      >
-        <PanelLeft className="h-4 w-4" strokeWidth={1.75} />
-      </button>
-
-      <div className="flex items-center gap-1">
-        <NotificationBell />
+    <NavHeader
+      sidebarOpen={sidebarOpen}
+      onToggleSidebar={onToggleSidebar}
+      menu={
         <div ref={containerRef} className="relative">
           <button
             ref={menuButtonRef}
@@ -125,7 +115,7 @@ export function ChatHeader({
             </div>
           )}
         </div>
-      </div>
-    </header>
+      }
+    />
   );
 }

@@ -1,6 +1,7 @@
 import { Play, X } from "lucide-react";
-import { useEffect } from "react";
-import { Button, Checkbox, Modal, Select, Switch } from "../../../components/ui";
+import { useRef } from "react";
+import { Button, Checkbox, Select, Switch } from "../../../components/ui";
+import { DialogOverlay } from "../../../components/ui/SlideOverDrawer";
 import type { TaskPriority, TaskStatus } from "../../../types";
 import { type TasksModel } from "../hooks/useTasks";
 import { BOARD_COLUMNS } from "../tasks";
@@ -33,31 +34,16 @@ export function TaskCreateModal({ model }: { model: TasksModel }) {
     handleCreateFromModal,
   } = model;
 
-  useEffect(() => {
-    if (!modalOpen) return;
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setModalOpen(false);
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modalOpen, setModalOpen]);
+  const titleInput = useRef<HTMLInputElement>(null);
 
   if (!modalOpen) return null;
 
   const canSubmit = Boolean(createTitle.trim() || createDescription.trim()) && !dispatching;
 
   return (
-    <Modal variant="settings" onClick={() => setModalOpen(false)}>
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={runWithAgent ? "Dispatch goal with agent" : "New task"}
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg rounded-2xl border border-border-strong bg-surface p-5 shadow-[var(--shadow-popover)]"
-      >
+    <DialogOverlay label={runWithAgent ? "Dispatch goal with agent" : "New task"}
+      placement="center" blurBackdrop initialFocus={titleInput} onRequestClose={() => setModalOpen(false)}>
+      <div className="w-full max-w-lg rounded-2xl border border-border-strong bg-surface p-5 shadow-[var(--shadow-popover)]">
         <div className="flex items-center justify-between border-b border-border-subtle pb-3">
           <div>
             <h2 className="text-sm font-semibold text-primary">
@@ -92,7 +78,7 @@ export function TaskCreateModal({ model }: { model: TasksModel }) {
             </label>
             <input
               id="task-create-title"
-              autoFocus
+              ref={titleInput}
               type="text"
               placeholder={runWithAgent ? "Short title (optional)" : "What needs to get done?"}
               value={createTitle}
@@ -239,6 +225,6 @@ export function TaskCreateModal({ model }: { model: TasksModel }) {
           </div>
         </form>
       </div>
-    </Modal>
+    </DialogOverlay>
   );
 }

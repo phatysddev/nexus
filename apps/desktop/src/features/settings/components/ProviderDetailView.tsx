@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Activity, ArrowLeft, Loader2 } from "lucide-react";
-import { Button, Switch } from "../../../components/ui";
+import { Button, StatusDot, Switch } from "../../../components/ui";
 import type { CatalogModel, ProviderTestResult } from "../../../types/settings";
 import { type SettingsModel } from "../hooks/useSettings";
 import { ModelCatalogEditor } from "./ModelCatalogEditor";
@@ -139,7 +139,7 @@ function ProviderDetailForm({ model }: { model: SettingsModel }) {
     isOllama &&
     (testResults[configuringProvider.id]?.ok === false || ollamaModels?.available === false);
   const connected = enabled && (isOllama ? !offline : configuringProvider.connected);
-  const statusDot = connected ? "bg-mint" : offline ? "bg-amber" : "bg-muted";
+  const statusTone = connected ? "mint" : offline ? "amber" : "muted";
   const statusLabel = connected ? "Connected" : offline ? "Offline" : "Not configured";
   const currentSpend =
     budget.find((item) => item.provider === configuringProvider.id)?.spentUsd ?? 0;
@@ -225,7 +225,7 @@ function ProviderDetailForm({ model }: { model: SettingsModel }) {
             {configuringProvider.label}
           </h1>
           <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted">
-            <span className={`h-1.5 w-1.5 rounded-full ${statusDot}`} aria-hidden="true" />
+            <StatusDot tone={statusTone} />
             <span>{statusLabel}</span>
           </span>
         </div>

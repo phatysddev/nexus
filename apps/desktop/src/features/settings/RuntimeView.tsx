@@ -1,4 +1,4 @@
-import { Card, ToggleSwitch } from "../../components/ui";
+import { Card, Switch } from "../../components/ui";
 import { AdapterHealthCard } from "./components/AdapterHealthCard";
 import { ContainerSandboxCard } from "./components/ContainerSandboxCard";
 import { RemoteRuntimesCard } from "./components/RemoteRuntimesCard";
@@ -88,7 +88,7 @@ export function RuntimeView() {
                 Launch NEXUS automatically via OS autostart when you sign in.
               </div>
             </div>
-            <ToggleSwitch
+            <Switch
               checked={cfg.startAtLogin}
               disabled={saving}
               label="Start at login"
@@ -107,7 +107,7 @@ export function RuntimeView() {
                 Keep proactive schedules and local bridge alive in the system tray.
               </div>
             </div>
-            <ToggleSwitch
+            <Switch
               checked={cfg.continueInTray}
               disabled={saving}
               label="Continue in tray"
@@ -126,7 +126,7 @@ export function RuntimeView() {
                 Allow Antigravity/IDE agents to pull tasks over 127.0.0.1.
               </div>
             </div>
-            <ToggleSwitch
+            <Switch
               checked={cfg.bridgeEnabled}
               disabled={saving}
               label="Enable bridge"
