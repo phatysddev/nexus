@@ -181,16 +181,17 @@ CREATE INDEX IF NOT EXISTS idx_activity_log_ts ON activity_log(ts DESC);
 
 const PROJECTS_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
-    id             TEXT    PRIMARY KEY,
-    name           TEXT    NOT NULL,
-    root_path      TEXT    NOT NULL,
-    git_connected  INTEGER NOT NULL DEFAULT 0,
-    default_access TEXT    NOT NULL DEFAULT 'read_only',
-    description    TEXT    NOT NULL DEFAULT '',
-    brain_doc      TEXT,
-    linked_agents  TEXT    NOT NULL DEFAULT '[]',
-    created_at     INTEGER NOT NULL,
-    updated_at     INTEGER NOT NULL
+    id              TEXT    PRIMARY KEY,
+    name            TEXT    NOT NULL,
+    root_path       TEXT    NOT NULL,
+    git_connected   INTEGER NOT NULL DEFAULT 0,
+    default_access  TEXT    NOT NULL DEFAULT 'read_only',
+    permission_mode TEXT    NOT NULL DEFAULT 'ask',
+    description     TEXT    NOT NULL DEFAULT '',
+    brain_doc       TEXT,
+    linked_agents   TEXT    NOT NULL DEFAULT '[]',
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_projects_updated ON projects(updated_at DESC);
 "#;
@@ -474,6 +475,10 @@ impl Database {
             ensure_approval_origin_columns(&tx)?;
             tx.pragma_update(None, "user_version", 17)?;
         }
+        if version < 18 {
+            ensure_project_permission_and_chat_project_columns(&tx)?;
+            tx.pragma_update(None, "user_version", 18)?;
+        }
         tx.commit()?;
         Ok(Self {
             conn,
@@ -696,6 +701,27 @@ fn table_columns(conn: &Connection, table: &str) -> Result<std::collections::Has
         set.insert(col?);
     }
     Ok(set)
+}
+
+fn ensure_project_permission_and_chat_project_columns(conn: &Connection) -> Result<()> {
+    let project_cols = table_columns(conn, "projects")?;
+    if !project_cols.is_empty() && !project_cols.contains("permission_mode") {
+        conn.execute_batch(
+            "ALTER TABLE projects ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'ask';",
+        )?;
+    }
+
+    let chat_cols = table_columns(conn, "chat_threads")?;
+    if !chat_cols.is_empty() {
+        if !chat_cols.contains("project_id") {
+            conn.execute_batch("ALTER TABLE chat_threads ADD COLUMN project_id TEXT;")?;
+        }
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_chat_threads_project_activity
+                 ON chat_threads(project_id, is_archived, last_activity_at DESC);",
+        )?;
+    }
+    Ok(())
 }
 
 fn ensure_round3_audit_and_task_columns(conn: &Connection) -> Result<()> {
@@ -1104,5 +1130,72 @@ mod tests {
             Err(DbError::BackupIncomplete)
         ));
         assert!(!blocked.exists());
+    }
+
+    #[test]
+    fn upgrades_v17_projects_and_chat_threads_preserving_rows() {
+        use crate::domain::project::ProjectPermissionMode;
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("v17.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE projects (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    root_path TEXT NOT NULL,
+                    git_connected INTEGER NOT NULL DEFAULT 0,
+                    default_access TEXT NOT NULL DEFAULT 'read_only',
+                    description TEXT NOT NULL DEFAULT '',
+                    brain_doc TEXT,
+                    linked_agents TEXT NOT NULL DEFAULT '[]',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                INSERT INTO projects (id, name, root_path, created_at, updated_at)
+                VALUES ('alpha', 'Alpha', '/tmp', 100, 200);
+                CREATE TABLE chat_threads (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    last_activity_at INTEGER NOT NULL,
+                    message_count INTEGER NOT NULL DEFAULT 0,
+                    last_agent_id TEXT,
+                    last_model_id TEXT,
+                    is_archived INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO chat_threads (id, title, created_at, updated_at, last_activity_at, message_count)
+                VALUES ('global-1', 'Global thread', 100, 200, 200, 1);
+                PRAGMA user_version = 17;",
+            )
+            .unwrap();
+        }
+
+        let db = Database::open(&path).unwrap();
+        let version: i64 = db
+            .conn()
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 18);
+
+        let project = db.get_project("alpha").unwrap().unwrap();
+        assert_eq!(project.permission_mode, ProjectPermissionMode::Ask);
+        assert_eq!(project.name, "Alpha");
+
+        let thread = db.get_chat_thread_summary("global-1").unwrap().unwrap();
+        assert_eq!(thread.project_id, None);
+        assert_eq!(thread.title, "Global thread");
+
+        let idx_exists: bool = db
+            .conn()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_chat_threads_project_activity')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(idx_exists);
     }
 }

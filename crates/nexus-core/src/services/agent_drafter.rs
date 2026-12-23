@@ -808,6 +808,7 @@ mod tests {
                 name: "Studio workspace".into(),
                 root_path: workspace.display().to_string(),
                 default_access: None,
+                permission_mode: None,
                 description: None,
                 brain_doc: None,
                 linked_agents: None,

@@ -1762,6 +1762,7 @@ mod tests {
                         agent_id: None,
                         model_id: None,
                         title_hint: None,
+                        project_id: None,
                         now: old + index + 1,
                     })
                     .unwrap();
@@ -3038,7 +3039,7 @@ mod tests {
         assert!(runtime.list_projects().unwrap().is_empty());
         assert!(runtime.list_tasks().unwrap().is_empty());
         assert!(runtime.list_approvals(None).unwrap().is_empty());
-        assert!(runtime.list_chat_threads(None, None).unwrap().is_empty());
+        assert!(runtime.list_chat_threads(None, None, None).unwrap().is_empty());
         assert!(runtime.current_config().schedules.is_empty());
 
         let decision = runtime

@@ -74,6 +74,8 @@ const ChatSessionContext = createContext<ChatSessionContextValue | null>(null);
 
 export function ChatSessionProvider({
   activeRoute,
+  projectId = null,
+  defaultAutoRoute = true,
   preferencesReady,
   defaultTemporaryChat,
   privacy,
@@ -82,6 +84,8 @@ export function ChatSessionProvider({
   children,
 }: {
   activeRoute: RouteId;
+  projectId?: string | null;
+  defaultAutoRoute?: boolean;
   preferencesReady: boolean;
   defaultTemporaryChat: boolean;
   privacy: PrivacyConfig | null;
@@ -90,6 +94,7 @@ export function ChatSessionProvider({
   children: ReactNode;
 }) {
   const inTauri = isTauriRuntime();
+  const scopedProjectId = projectId ?? undefined;
   const localOnlyActive = Boolean(
     privacy?.localOnlyRequests || privacy?.cloudModelUsage === false,
   );
@@ -104,7 +109,7 @@ export function ChatSessionProvider({
   const [error, setError] = useState<string | null>(null);
   const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
   const [selectedModel, setSelectedModel] = useState("");
-  const [autoRoute, setAutoRoute] = useState(true);
+  const [autoRoute, setAutoRoute] = useState(defaultAutoRoute);
   const [temporaryMode, setTemporaryMode] = useState(false);
   const [expiredPreviousThread, setExpiredPreviousThread] = useState<ChatThreadSummary | null>(null);
   const [threads, setThreads] = useState<ChatThreadSummary[]>([]);
@@ -117,7 +122,11 @@ export function ChatSessionProvider({
       if (!inTauri) return [];
       setThreadsLoading(true);
       try {
-        const list = await listChatThreads({ query: query ?? null, limit: 100 });
+        const list = await listChatThreads({
+          query: query ?? null,
+          limit: 100,
+          projectId: projectId ?? null,
+        });
         if (!query?.trim()) setThreads(list);
         return list;
       } catch {
@@ -126,7 +135,7 @@ export function ChatSessionProvider({
         setThreadsLoading(false);
       }
     },
-    [inTauri],
+    [inTauri, projectId],
   );
 
   const resetCanvas = useCallback((keepExpired: ChatThreadSummary | null = null) => {
@@ -173,6 +182,7 @@ export function ChatSessionProvider({
   const { sending: isStreaming, activity, clearActivity, submitPrompt, handleGenerateMoreVariants } =
     useChatRequests({
       conversationId: activeThreadId,
+      projectId: scopedProjectId,
       activeArtifactId,
       messages,
       setMessages,
@@ -199,7 +209,7 @@ export function ChatSessionProvider({
       setTemporaryMode(true);
       return;
     }
-    void resolveActiveChatSession()
+    void resolveActiveChatSession(projectId ?? null)
       .then((res) => {
         if (cancelled) return;
         setSessionIdleResetHours(res.sessionIdleResetHours);
@@ -217,10 +227,11 @@ export function ChatSessionProvider({
     return () => {
       cancelled = true;
     };
-  }, [defaultTemporaryChat, inTauri, preferencesReady, refreshThreads, resetCanvas]);
+  }, [defaultTemporaryChat, inTauri, preferencesReady, projectId, refreshThreads, resetCanvas]);
 
   useChatIdleRollover({
     activeRoute,
+    targetRoute: projectId ? "project" : "chat",
     enabled: inTauri && hydratedRef.current,
     sessionIdleResetHours,
     isStreaming,

@@ -727,6 +727,7 @@ async fn chat_and_planner_retrieve_targeted_memories_and_respect_temporary_mode(
             name: "Proovexa".into(),
             root_path: repo_dir.display().to_string(),
             default_access: Some(WorkspaceAccess::ReadOnly),
+            permission_mode: None,
             description: Some("Rust Tauri security target".into()),
             brain_doc: None,
             linked_agents: None,

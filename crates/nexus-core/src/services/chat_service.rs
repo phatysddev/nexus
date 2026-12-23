@@ -207,16 +207,32 @@ impl Router {
         let mut binding_index: BTreeMap<String, usize> = BTreeMap::new();
 
         if req.enable_builtin_tools && let Some(ctx) = builtin_ctx {
-            let coding_specs = crate::tools::coding::SPECS.iter().filter(|_| {
-                req.agent_id.as_deref() == Some(GENERAL_CHAT_AGENT_ID)
-                    && ctx.config.config.chat.enable_coding_tools
-            });
+            let scoped_project = ctx.scoped_project.as_ref();
+            let include_coding = scoped_project.is_some()
+                || (req.agent_id.as_deref() == Some(GENERAL_CHAT_AGENT_ID)
+                    && ctx.config.config.chat.enable_coding_tools);
+            let coding_specs = crate::tools::coding::SPECS.iter().filter(|_| include_coding);
             for spec in crate::tools::builtin_tool_specs().iter().chain(coding_specs) {
-                let effective = crate::tools::effective_builtin_permission_with_config(
-                    spec,
-                    &ctx.config.config,
-                    &req.builtin_tool_policies,
-                );
+                let is_coding = crate::tools::coding::is_coding_tool(spec.name);
+                let effective = if is_coding && let Some(project) = scoped_project {
+                    if crate::tools::coding::check_scoped_not_denied(&ctx.config.config.chat, spec.name).is_err() {
+                        ToolPermission::Deny
+                    } else {
+                        match project.permission_mode {
+                            crate::domain::project::ProjectPermissionMode::Ask => ToolPermission::Ask,
+                            crate::domain::project::ProjectPermissionMode::AutoWorkspace
+                            | crate::domain::project::ProjectPermissionMode::FullAccess => {
+                                ToolPermission::Allow
+                            }
+                        }
+                    }
+                } else {
+                    crate::tools::effective_builtin_permission_with_config(
+                        spec,
+                        &ctx.config.config,
+                        &req.builtin_tool_policies,
+                    )
+                };
                 let agent_override = req
                     .tool_permissions
                     .get(&format!("{}:{}", crate::tools::BUILTIN_SERVER_ID, spec.name))
@@ -237,6 +253,17 @@ impl Router {
                 if req.temporary && spec.mutating {
                     continue;
                 }
+                let (description, input_schema) = if spec.name == crate::tools::coding::SHELL_RUN
+                    && scoped_project.is_some_and(|p| {
+                        p.permission_mode == crate::domain::project::ProjectPermissionMode::FullAccess
+                    }) {
+                    (
+                        "Execute a local command inside this project directory. Credentials are stripped, auth.json is blocked, and output is redacted.".to_string(),
+                        crate::tools::coding::command::full_access_schema(),
+                    )
+                } else {
+                    (spec.description.to_string(), (spec.input_schema)())
+                };
                 let fn_name = crate::tools::builtin_fn_name(spec.name);
                 let idx = ordered_tools.len();
                 ordered_tools.push((
@@ -245,8 +272,8 @@ impl Router {
                         is_builtin: true,
                         server_id: crate::tools::BUILTIN_SERVER_ID.to_string(),
                         tool_name: spec.name.to_string(),
-                        description: spec.description.to_string(),
-                        input_schema: (spec.input_schema)(),
+                        description,
+                        input_schema,
                         permission,
                         mutating: spec.mutating,
                     },
@@ -714,37 +741,126 @@ impl Router {
                 let coding_name = fn_name.strip_prefix(crate::tools::BUILTIN_FN_PREFIX)
                     .filter(|name| crate::tools::coding::is_coding_tool(name));
                 let tool_payload = if let Some(name) = coding_name {
-                    let result = if req.temporary || builtin_ctx.is_some_and(|ctx| ctx.temporary) {
-                        Err(crate::tools::coding::TEMPORARY_BLOCK.into())
+                    let (status, summary, payload) = if req.temporary || builtin_ctx.is_some_and(|ctx| ctx.temporary) {
+                        let msg = crate::tools::coding::TEMPORARY_BLOCK.to_string();
+                        ("denied", msg.clone(), json!({
+                            "error": "temporary_chat_blocked",
+                            "message": msg,
+                        }))
                     } else if binding_index.contains_key(&fn_name) && let Some(ctx) = builtin_ctx {
-                        crate::tools::coding::queue(
-                            &self.db(),
-                            &ctx.config.config.chat,
-                            name,
-                            args,
-                            &run_id,
-                            stop_generation,
-                            local_only,
-                        )
+                        if let Some(project) = ctx.scoped_project.as_ref() {
+                            match project.permission_mode {
+                                crate::domain::project::ProjectPermissionMode::Ask => {
+                                    match crate::tools::coding::queue_scoped(
+                                        &self.db(),
+                                        &ctx.config.config.chat,
+                                        name,
+                                        args,
+                                        project,
+                                        &ctx.paths.auth_file(),
+                                        &run_id,
+                                        stop_generation,
+                                        local_only,
+                                    ) {
+                                        Ok(approval) => {
+                                            let summary = format!("Paused — queued Approval #{}", approval.id);
+                                            pending_approvals_created.push(approval);
+                                            ("approval_required", summary, json!({
+                                                "error": "approval_required",
+                                                "message": "This coding action requires Approve once before execution."
+                                            }))
+                                        }
+                                        Err(err) => {
+                                            let summary = err.to_string();
+                                            ("denied", summary.clone(), json!({
+                                                "error": "coding_action_blocked",
+                                                "message": summary,
+                                            }))
+                                        }
+                                    }
+                                }
+                                crate::domain::project::ProjectPermissionMode::AutoWorkspace
+                                | crate::domain::project::ProjectPermissionMode::FullAccess => {
+                                    let exec_res = if let Err(err) =
+                                        crate::tools::coding::check_scoped_not_denied(&ctx.config.config.chat, name)
+                                    {
+                                        Err(err)
+                                    } else if name == crate::tools::coding::PROJECT_WRITE {
+                                        crate::tools::coding::execute_write_direct(
+                                            &self.db(),
+                                            args,
+                                            project,
+                                            &ctx.paths.auth_file(),
+                                            &run_id,
+                                            &agent_id,
+                                        )
+                                    } else if let Some(stop_ctrl) = ctx.stop_controller {
+                                        Box::pin(crate::tools::coding::execute_command_direct(
+                                            ctx.db,
+                                            args,
+                                            project,
+                                            &ctx.paths.auth_file(),
+                                            &run_id,
+                                            &agent_id,
+                                            local_only,
+                                            stop_ctrl,
+                                            stop_generation,
+                                        ))
+                                        .await
+                                    } else {
+                                        Err("Emergency stop controller unavailable for direct command execution.".into())
+                                    };
+                                    match exec_res {
+                                        Ok((summary, output)) => ("ok", summary, output),
+                                        Err(crate::NexusError::LocalOnlyPolicyBlocked(msg)) => {
+                                            return Err(RouterError::LocalOnlyPolicyBlocked(msg));
+                                        }
+                                        Err(crate::NexusError::EmergencyStopped(_)) => {
+                                            return Err(RouterError::Stopped);
+                                        }
+                                        Err(err) => {
+                                            let summary = crate::redact::redact(&err.to_string()).into_owned();
+                                            ("denied", summary.clone(), json!({
+                                                "error": "coding_action_blocked",
+                                                "message": summary,
+                                            }))
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            match crate::tools::coding::queue(
+                                &self.db(),
+                                &ctx.config.config.chat,
+                                name,
+                                args,
+                                &run_id,
+                                stop_generation,
+                                local_only,
+                            ) {
+                                Ok(approval) => {
+                                    let summary = format!("Paused — queued Approval #{}", approval.id);
+                                    pending_approvals_created.push(approval);
+                                    ("approval_required", summary, json!({
+                                        "error": "approval_required",
+                                        "message": "This coding action requires Approve once before execution."
+                                    }))
+                                }
+                                Err(err) => {
+                                    let summary = err.to_string();
+                                    ("denied", summary.clone(), json!({
+                                        "error": "coding_action_blocked",
+                                        "message": summary,
+                                    }))
+                                }
+                            }
+                        }
                     } else {
-                        Err("This coding tool is disabled or denied. Check Coding tools and Local Tools in settings.".into())
-                    };
-                    let (status, summary, payload) = match result {
-                        Ok(approval) => {
-                            let summary = format!("Paused — queued Approval #{}", approval.id);
-                            pending_approvals_created.push(approval);
-                            ("approval_required", summary, json!({
-                                "error": "approval_required",
-                                "message": "This coding action requires Approve once before execution."
-                            }))
-                        }
-                        Err(err) => {
-                            let summary = err.to_string();
-                            ("denied", summary.clone(), json!({
-                                "error": if req.temporary { "temporary_chat_blocked" } else { "coding_action_blocked" },
-                                "message": summary,
-                            }))
-                        }
+                        let summary = "This coding tool is disabled or denied. Check Coding tools and Local Tools in settings.".to_string();
+                        ("denied", summary.clone(), json!({
+                            "error": "coding_action_blocked",
+                            "message": summary,
+                        }))
                     };
                     traces.push(ToolCallTrace {
                         server_id: crate::tools::BUILTIN_SERVER_ID.into(),
@@ -1608,19 +1724,28 @@ fn build_framed_messages(
 impl NexusRuntime {
     pub fn resolve_active_chat_session(
         &self,
+        project_id: Option<String>,
     ) -> Result<ActiveSessionResolution, crate::NexusError> {
-        self.resolve_active_chat_session_at(now_unix())
+        self.resolve_active_chat_session_for_project_at(now_unix(), project_id.as_deref())
     }
 
     pub fn resolve_active_chat_session_at(
         &self,
         now: i64,
     ) -> Result<ActiveSessionResolution, crate::NexusError> {
+        self.resolve_active_chat_session_for_project_at(now, None)
+    }
+
+    pub fn resolve_active_chat_session_for_project_at(
+        &self,
+        now: i64,
+        project_id: Option<&str>,
+    ) -> Result<ActiveSessionResolution, crate::NexusError> {
         let cfg = crate::config::Config::load(self.paths().clone())?;
         let idle_hours = cfg.config.chat.session_idle_reset_hours;
         let mut resolution = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            db.resolve_active_chat_session_at(now, idle_hours)?
+            db.resolve_active_chat_session_for_project_at(now, idle_hours, project_id)?
         };
         self.hydrate_message_artifacts(&mut resolution.messages);
         Ok(resolution)
@@ -1630,9 +1755,28 @@ impl NexusRuntime {
         &self,
         query: Option<String>,
         limit: Option<usize>,
+        project_id: Option<String>,
     ) -> Result<Vec<ChatThreadSummary>, crate::NexusError> {
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(db.list_chat_threads(query.as_deref(), limit)?)
+        Ok(db.list_chat_threads(query.as_deref(), limit, project_id.as_deref())?)
+    }
+
+    pub fn create_chat_thread(
+        &self,
+        project_id: Option<String>,
+        title: Option<String>,
+    ) -> Result<ChatThreadSummary, crate::NexusError> {
+        let scoped_pid = project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pid) = scoped_pid
+            && db.get_project(pid)?.is_none()
+        {
+            return Err(format!("project not found: {pid}").into());
+        }
+        Ok(db.create_chat_thread(&new_thread_id(), title.as_deref(), scoped_pid, now_unix())?)
     }
 
     pub fn get_chat_thread(
@@ -1923,6 +2067,54 @@ impl NexusRuntime {
                 "Cloud image editing is blocked while Local-only privacy mode is active.".into(),
             ));
         }
+        let requested_pid = input
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let active_project: Option<crate::domain::project::Project> = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let resolved_pid = if !input.temporary
+                && let Some(existing) = db.get_chat_thread_summary(&input.conversation_id)?
+            {
+                match (existing.project_id, requested_pid) {
+                    (Some(existing_pid), None) => Some(existing_pid),
+                    (Some(existing_pid), Some(req_pid)) if existing_pid == req_pid => {
+                        Some(existing_pid)
+                    }
+                    (Some(_), Some(_)) => {
+                        return Err("This chat thread belongs to a different project.".into());
+                    }
+                    (None, Some(_)) => {
+                        return Err(
+                            "Cannot bind an existing general chat thread to a project.".into(),
+                        );
+                    }
+                    (None, None) => None,
+                }
+            } else {
+                requested_pid
+            };
+            match resolved_pid {
+                Some(pid) => {
+                    let project = db
+                        .get_project(&pid)?
+                        .ok_or_else(|| format!("project not found: {pid}"))?;
+                    if !std::path::Path::new(&project.root_path).is_dir() {
+                        return Err(format!(
+                            "registered root directory for project '{}' does not exist",
+                            crate::redact::redact(&project.name)
+                        )
+                        .into());
+                    }
+                    Some(project)
+                }
+                None => None,
+            }
+        };
+        input.project_id = active_project.as_ref().map(|p| p.id.clone());
+
         let explicit_agent_id = input
             .agent_name
             .as_deref()
@@ -1942,6 +2134,7 @@ impl NexusRuntime {
                     agent_id: explicit_agent_id,
                     model_id: None,
                     title_hint: Some(&prompt),
+                    project_id: active_project.as_ref().map(|p| p.id.as_str()),
                     now: now_unix(),
                 },
             );
@@ -1961,6 +2154,14 @@ impl NexusRuntime {
             && !super::agent_router::prompt_mentions_agent(&prompt);
         let should_prefetch_brain = may_use_general_chat && !brain_search_enabled_via_tool;
         let pinned_profile = [PROFILE_DOC.to_string()];
+        let effective_auto_route = if active_project.is_some()
+            && !explicit_agent_selected
+            && !super::agent_router::prompt_mentions_agent(&prompt)
+        {
+            false
+        } else {
+            input.auto_route.unwrap_or(true)
+        };
 
         let (decision, prefetched_brain) = if should_prefetch_brain {
             tokio::select! {
@@ -1971,7 +2172,7 @@ impl NexusRuntime {
                         self.decide_agent_route(
                             &prompt,
                             input.agent_name.as_deref(),
-                            input.auto_route.unwrap_or(true),
+                            effective_auto_route,
                             input.local_only,
                             &cfg,
                             (true, &recent),
@@ -1991,7 +2192,7 @@ impl NexusRuntime {
                 biased;
                 _ = fence.token.cancelled() => return Err(crate::NexusError::EmergencyStopped("Chat routing stopped".into())),
                 decision = self.decide_agent_route(&prompt, input.agent_name.as_deref(),
-                    input.auto_route.unwrap_or(true) && input.reference_uploads.is_empty(),
+                    effective_auto_route && input.reference_uploads.is_empty(),
                     input.local_only, &cfg, (true, &recent)) => decision,
             };
             (decision, None)
@@ -2008,14 +2209,11 @@ impl NexusRuntime {
             .privacy
             .is_local_only_enforced();
         let result = if !input.reference_uploads.is_empty() {
-            self.dispatch_chat_uploads(&input, &prompt, &decision, fence)
-                .await
+            Box::pin(self.dispatch_chat_uploads(&input, &prompt, &decision, fence)).await
         } else if decision.user_intent == Some(super::UserIntent::InspectVisualAssets) {
-            self.inspect_recent_artifacts(&input, &prompt, &recent, fence)
-                .await
+            Box::pin(self.inspect_recent_artifacts(&input, &prompt, &recent, fence)).await
         } else if let Some(agent) = decision.selected_agent_id.as_deref() {
-            self.dispatch_routed_agent(&input, &prompt, agent, &decision, fence)
-                .await
+            Box::pin(self.dispatch_routed_agent(&input, &prompt, agent, &decision, fence)).await
         } else if decision.user_intent == Some(super::UserIntent::EditExistingVisualAsset) {
             if input.local_only {
                 Err(crate::NexusError::LocalOnlyPolicyBlocked(
@@ -2045,7 +2243,7 @@ impl NexusRuntime {
             tokio::select! {
                 biased;
                 _ = fence.token.cancelled() => Err(crate::NexusError::EmergencyStopped("Chat stopped".into())),
-                result = self.general_chat(&input, prefetched_brain, turn_started, &recent) => result,
+                result = Box::pin(self.general_chat(&input, prefetched_brain, turn_started, &recent, active_project.as_ref())) => result,
             }
         };
         self.record_chat_routing(&input, &decision, &result);
@@ -2077,6 +2275,7 @@ impl NexusRuntime {
                         agent_id,
                         model_id,
                         title_hint: Some(&prompt),
+                        project_id: active_project.as_ref().map(|p| p.id.as_str()),
                         now: now_unix(),
                     },
                 );
@@ -2176,7 +2375,7 @@ impl NexusRuntime {
             || Some(agent.archetype()) != decision.selected_agent_kind
         {
             return self
-                .general_chat(input, None, std::time::Instant::now(), &[])
+                .general_chat(input, None, std::time::Instant::now(), &[], None)
                 .await;
         }
         if agent.archetype() == AgentArchetype::External {
@@ -2314,6 +2513,7 @@ impl NexusRuntime {
         prefetched_brain: Option<(String, Vec<String>, Vec<BrainCitation>)>,
         turn_started: std::time::Instant,
         recent: &[RecentArtifactSummary],
+        active_project: Option<&crate::domain::project::Project>,
     ) -> Result<ChatOutput, crate::NexusError> {
         let tier = match input.tier.as_deref() {
             Some(t) => Tier::parse(t).ok_or_else(|| format!("unknown tier `{t}`"))?,
@@ -2321,7 +2521,7 @@ impl NexusRuntime {
         };
         let cfg = crate::config::Config::load(self.paths().clone())?;
         let router = Arc::new(Router::from_config(&cfg, self.db.clone())?);
-        let use_builtins = cfg.config.chat.enable_builtin_tools;
+        let use_builtins = cfg.config.chat.enable_builtin_tools || active_project.is_some();
         let brain_search_via_tool = use_builtins
             && cfg
                 .config
@@ -2403,6 +2603,27 @@ impl NexusRuntime {
             );
         }
 
+        if let Some(project) = active_project
+            && let Some(index) = messages.iter().rposition(|entry| entry.role == Role::User)
+        {
+            let branch_line = project
+                .git_branch
+                .as_deref()
+                .map(|b| format!("\n- Git branch: {}", crate::redact::redact(b)))
+                .unwrap_or_default();
+            let context = format!(
+                "Active project workspace (all project/file/git/write/command tools are strictly scoped to this project; project_id defaults to `{id}`):\n- Project: {name}\n- ID: {id}\n- Path: {path}\n- Permission mode: {mode}{branch_line}",
+                id = project.id,
+                name = crate::redact::redact(&project.name),
+                path = crate::redact::collapse_home_path(&project.root_path),
+                mode = project.permission_mode.as_str(),
+            );
+            messages.insert(
+                index,
+                ChatMessage::user(wrap_untrusted_context("active_project", &context)),
+            );
+        }
+
         if use_builtins {
             let fence = self.stop_controller.fence();
             let mcp = self.mcp();
@@ -2422,35 +2643,39 @@ impl NexusRuntime {
                 recent_artifacts: recent,
                 run_id: Some(&run_id),
                 stop_generation: fence.generation,
+                scoped_project: active_project.cloned(),
+                stop_controller: Some(&self.stop_controller),
             };
-            let resp = router
-                .chat_with_builtins_in_generation(
-                    AgenticChatRequest {
-                        agent_id: Some(GENERAL_CHAT_AGENT_ID.to_string()),
-                        run_id: Some(run_id.clone()),
-                        project_name: None,
-                        project_id: input.project_id.clone(),
-                        tier,
-                        model: input.model.clone().filter(|m| !m.trim().is_empty()),
-                        temperature: None,
-                        messages,
-                        mcp_servers: Vec::new(),
-                        tool_permissions: BTreeMap::new(),
-                        enable_builtin_tools: true,
-                        builtin_tool_policies: cfg.config.chat.builtin_tool_policies.clone(),
-                        temporary: input.temporary,
-                        max_tool_calls: max_calls,
-                        execution_budget_usd: None,
-                        background: false,
-                        local_only,
-                    },
-                    &mcp,
-                    Some(&builtin_ctx),
-                    None,
-                    &StopSignal::from_fence(&fence),
-                    fence.generation,
-                )
-                .await?;
+            let resp = Box::pin(router.chat_with_builtins_in_generation(
+                AgenticChatRequest {
+                    agent_id: Some(GENERAL_CHAT_AGENT_ID.to_string()),
+                    run_id: Some(run_id.clone()),
+                    project_name: active_project
+                        .map(|p| crate::redact::redact(&p.name).into_owned()),
+                    project_id: active_project
+                        .map(|p| p.id.clone())
+                        .or_else(|| input.project_id.clone()),
+                    tier,
+                    model: input.model.clone().filter(|m| !m.trim().is_empty()),
+                    temperature: None,
+                    messages,
+                    mcp_servers: Vec::new(),
+                    tool_permissions: BTreeMap::new(),
+                    enable_builtin_tools: true,
+                    builtin_tool_policies: cfg.config.chat.builtin_tool_policies.clone(),
+                    temporary: input.temporary,
+                    max_tool_calls: max_calls,
+                    execution_budget_usd: None,
+                    background: false,
+                    local_only,
+                },
+                &mcp,
+                Some(&builtin_ctx),
+                None,
+                &StopSignal::from_fence(&fence),
+                fence.generation,
+            ))
+            .await?;
             self.stop_controller.check_generation(fence.generation)?;
 
             for approval in &resp.pending_approvals {
@@ -2636,6 +2861,7 @@ impl NexusRuntime {
                     agent_id: Some(&agent_label),
                     model_id: None,
                     title_hint: Some(&input.prompt),
+                    project_id: None,
                     now: now_unix(),
                 },
             );
@@ -2767,6 +2993,7 @@ impl NexusRuntime {
                     agent_id: Some(&agent_label),
                     model_id: Some(&img.model),
                     title_hint: Some(&input.prompt),
+                    project_id: None,
                     now: now_unix(),
                 },
             );
@@ -2891,6 +3118,7 @@ impl NexusRuntime {
                     agent_id: Some(&agent.name),
                     model_id: None,
                     title_hint: Some(&input.prompt),
+                    project_id: None,
                     now: now_unix(),
                 },
             );
@@ -2922,6 +3150,8 @@ impl NexusRuntime {
                 recent_artifacts: &[],
                 run_id: Some(&run_id),
                 stop_generation: fence.generation,
+                scoped_project: None,
+                stop_controller: Some(&self.stop_controller),
             };
             let resp = router
                 .chat_with_builtins_in_generation(
@@ -3052,6 +3282,7 @@ impl NexusRuntime {
                         agent_id: Some(&agent.name),
                         model_id: Some(&resp.model),
                         title_hint: Some(&input.prompt),
+                        project_id: None,
                         now: now_unix(),
                     },
                 );
@@ -3118,6 +3349,7 @@ impl NexusRuntime {
                     agent_id: Some(&agent.name),
                     model_id: Some(&resp.model),
                     title_hint: Some(&input.prompt),
+                    project_id: None,
                     now: now_unix(),
                 },
             );
@@ -3284,6 +3516,7 @@ mod tests {
                 agent_id: None,
                 model_id: None,
                 title_hint: Some("ephemeral"),
+                project_id: None,
                 now: 1_790_000_000,
             },
         );
@@ -3306,6 +3539,7 @@ mod tests {
                 agent_id: None,
                 model_id: None,
                 title_hint: Some("Summarize my monthly bills"),
+                project_id: None,
                 now: t0,
             })
             .unwrap();
@@ -3322,6 +3556,7 @@ mod tests {
                 agent_id: None,
                 model_id: Some("openai/gpt-6.1-terra"),
                 title_hint: Some("Summarize my monthly bills"),
+                project_id: None,
                 now: t0 + 30,
             })
             .unwrap();
@@ -3338,6 +3573,7 @@ mod tests {
                 agent_id: None,
                 model_id: None,
                 title_hint: None,
+                project_id: None,
                 now: t0 + 60,
             },
         );
@@ -3363,7 +3599,7 @@ mod tests {
             Some("saved-1")
         );
 
-        let listed = rt.list_chat_threads(Some("bills".into()), None).unwrap();
+        let listed = rt.list_chat_threads(Some("bills".into()), None, None).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, "saved-1");
 

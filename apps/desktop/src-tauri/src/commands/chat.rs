@@ -5,8 +5,12 @@ use nexus_core::services::{GenerateVariantsInput, GenerateVariantsOutput};
 #[tauri::command]
 pub fn resolve_active_chat_session(
     state: State<'_, AppState>,
+    project_id: Option<String>,
 ) -> Result<ActiveSessionResolution, String> {
-    state.0.resolve_active_chat_session().map_err(ipc_error)
+    state
+        .0
+        .resolve_active_chat_session(project_id)
+        .map_err(ipc_error)
 }
 
 #[tauri::command]
@@ -14,8 +18,24 @@ pub fn list_chat_threads(
     state: State<'_, AppState>,
     query: Option<String>,
     limit: Option<usize>,
+    project_id: Option<String>,
 ) -> Result<Vec<ChatThreadSummary>, String> {
-    state.0.list_chat_threads(query, limit).map_err(ipc_error)
+    state
+        .0
+        .list_chat_threads(query, limit, project_id)
+        .map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn create_chat_thread(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    title: Option<String>,
+) -> Result<ChatThreadSummary, String> {
+    state
+        .0
+        .create_chat_thread(project_id, title)
+        .map_err(ipc_error)
 }
 
 #[tauri::command]

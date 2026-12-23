@@ -7,7 +7,7 @@ use crate::config::{
 };
 use crate::domain::agent::ExternalAdapterKind;
 use crate::domain::ascii_slug;
-use crate::domain::project::{Project, SaveProjectInput, WorkspaceAccess};
+use crate::domain::project::{Project, ProjectPermissionMode, SaveProjectInput, WorkspaceAccess};
 use crate::orchestrator::{
     AdapterDetectionResult, AdapterOptions, SandboxValidationResult, adapter_for,
 };
@@ -122,7 +122,14 @@ impl NexusRuntime {
             .ok_or("Project path must be UTF-8")?
             .to_owned();
         let (git_connected, git_branch) = detect_git_status(Path::new(&root_path));
-        let default_access = input.default_access.unwrap_or(WorkspaceAccess::ReadOnly);
+        let permission_mode = input.permission_mode.unwrap_or(ProjectPermissionMode::Ask);
+        let default_access = input.default_access.unwrap_or_else(|| {
+            if input.permission_mode.is_some() {
+                WorkspaceAccess::Direct
+            } else {
+                WorkspaceAccess::ReadOnly
+            }
+        });
         let description = input.description.unwrap_or_default().trim().to_string();
 
         let mut brain_doc = input
@@ -161,6 +168,7 @@ impl NexusRuntime {
             git_connected,
             git_branch,
             default_access,
+            permission_mode,
             description,
             brain_doc,
             linked_agents,
@@ -173,6 +181,31 @@ impl NexusRuntime {
             db.upsert_project_with_inspected_git(&project)?
         };
         Ok(saved)
+    }
+
+    pub fn update_project_permission(
+        &self,
+        project_id: String,
+        permission_mode: ProjectPermissionMode,
+    ) -> Result<Project, crate::NexusError> {
+        let trimmed = project_id.trim();
+        if trimmed.is_empty() {
+            return Err("project id is required".into());
+        }
+        let updated = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.update_project_permission(trimmed, permission_mode)?
+        }
+        .ok_or_else(|| format!("project not found: {trimmed}"))?;
+        self.push_runtime_log(
+            "INFO",
+            "nexus_core::projects",
+            &format!(
+                "Updated permission mode for {trimmed} to {}",
+                permission_mode.as_str()
+            ),
+        );
+        Ok(updated)
     }
 
     pub fn delete_project(&self, id: String) -> Result<(), crate::NexusError> {

@@ -14,12 +14,13 @@ import type { RouteId, SettingsSection } from "./routes";
 
 const ChatView = lazy(() => import("../features/chat/ChatView").then(m => ({ default: m.ChatView })));
 const AgentsView = lazy(() => import("../features/agents/AgentsView").then(m => ({ default: m.AgentsView })));
-const ProjectsView = lazy(() => import("../features/projects/ProjectsView").then(m => ({ default: m.ProjectsView })));
+const ProjectChatView = lazy(() => import("../features/projects/ProjectChatView").then(m => ({ default: m.ProjectChatView })));
 const SettingsLayout = lazy(() => import("../features/settings/SettingsLayout").then(m => ({ default: m.SettingsLayout })));
 const TasksView = lazy(() => import("../features/tasks/TasksView").then(m => ({ default: m.TasksView })));
 
 interface MainRouterProps {
   route: RouteId;
+  activeProjectId: string | null;
   settingsSection: SettingsSection;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
@@ -43,12 +44,14 @@ interface MainRouterProps {
   onRefreshAgents: () => Promise<void>;
   onRefreshMemories: () => Promise<void>;
   onRefreshProjects: () => Promise<void>;
+  onProjectDeleted: (deletedId: string) => void;
   onRefreshTelemetry: (savedProviders?: ProvidersStatus) => Promise<void>;
   onRefreshApprovals: () => Promise<void>;
 }
 
 export function MainRouter({
   route,
+  activeProjectId,
   settingsSection,
   sidebarOpen,
   onToggleSidebar,
@@ -72,9 +75,13 @@ export function MainRouter({
   onRefreshAgents,
   onRefreshMemories,
   onRefreshProjects,
+  onProjectDeleted,
   onRefreshTelemetry,
   onRefreshApprovals,
 }: MainRouterProps) {
+  const activeProject = activeProjectId
+    ? projects.find((p) => p.id === activeProjectId) ?? null
+    : null;
   return (
     <main className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-canvas">
       <Suspense
@@ -177,12 +184,30 @@ export function MainRouter({
           onRefreshApprovals={onRefreshApprovals}
         />
       )}
-      {route === "projects" && (
-        <ProjectsView
+      {route === "project" && activeProject && (
+        <ProjectChatView
+          project={activeProject}
           projects={projects}
-          memories={memories}
+          agents={agents}
+          providers={providersStatus?.providers ?? []}
+          models={providersStatus?.models ?? null}
+          routing={providersStatus?.routing ?? null}
+          privacy={providersStatus?.privacy ?? null}
+          sidebarOpen={sidebarOpen}
+          onToggleSidebar={onToggleSidebar}
+          runtimeOnline={Boolean(coreVersion)}
+          enterToSend={preferences?.chatEnterToSend ?? true}
+          expandSummaryByDefault={preferences?.chatExpandSummaryByDefault ?? false}
+          onOpenSettings={(section) => {
+            onSelectSettingsSection(section);
+            onNavigate("settings");
+          }}
+          onOpenApprovals={onOpenNotifications}
+          onOpenTasks={() => onNavigate("tasks")}
+          onAfterSend={onRefreshTelemetry}
+          onApprovalSync={onRefreshApprovals}
           onRefreshProjects={onRefreshProjects}
-          onRefreshMemories={onRefreshMemories}
+          onProjectDeleted={onProjectDeleted}
         />
       )}
       {route === "knowledge" && (

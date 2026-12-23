@@ -37,6 +37,8 @@ printf '\033[31mAIzaStderrSynthetic1234\033[0m' >&2"#
         ],
         timeout_secs: DEFAULT_TIMEOUT,
         local_only: true,
+        scoped_project: false,
+        full_access: false,
     };
     let mut cmd = Command::new(&fixture.executable);
     cmd.env("OPENAI_API_KEY", "fixture-environment-secret")

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Button, Select } from "../../../components/ui";
 import { redactSecrets } from "../../../lib/redact";
 import type { AgentSummary } from "../../../types";
@@ -106,7 +107,15 @@ function AssistantBody({ model, message }: { model: ChatModel; message: UiMessag
   );
 }
 
-export function MessageStream({ model, runtimeOnline }: { model: ChatModel; runtimeOnline: boolean }) {
+export function MessageStream({
+  model,
+  runtimeOnline,
+  emptyState,
+}: {
+  model: ChatModel;
+  runtimeOnline: boolean;
+  emptyState?: ReactNode;
+}) {
   const { activity, agents, clearActivity, messageScrollRef, expandSummaryByDefault, messages, sending, submitPrompt } = model;
   const turns = activity ? [...messages, activity] : messages;
   if (turns.length === 0 && !sending) {
@@ -126,7 +135,7 @@ export function MessageStream({ model, runtimeOnline }: { model: ChatModel; runt
             </button>
           </div>
         )}
-        <CompanionBriefing model={model} runtimeOnline={runtimeOnline} />
+        {emptyState ?? <CompanionBriefing model={model} runtimeOnline={runtimeOnline} />}
       </div>
     );
   }

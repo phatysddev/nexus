@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { OctagonX, Search, ShieldAlert, Sparkles } from "lucide-react";
+import { Folder, OctagonX, Plus, Search, ShieldAlert, Sparkles } from "lucide-react";
 import { Modal } from "../components/ui";
-import type { AgentSummary } from "../types";
+import type { AgentSummary, Project } from "../types";
 import type { RouteId, SettingsSection } from "./routes";
 
 interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   agents: AgentSummary[];
+  projects: Project[];
   pendingApprovals: number;
   onNavigate: (route: RouteId) => void;
+  onSelectProject: (projectId: string) => void;
+  onOpenCreateProject: () => void;
   onOpenNotifications: (approvalId?: number) => void;
   onOpenSettings: (section?: SettingsSection) => void;
   onQuickAsk: (prompt: string, agentName?: string) => void;
@@ -21,7 +24,6 @@ const QUICK_ROUTES: Array<{ id: RouteId; label: string }> = [
   { id: "chat", label: "Go to Chat" },
   { id: "agents", label: "Go to Agents" },
   { id: "tasks", label: "Go to Tasks" },
-  { id: "projects", label: "Go to Projects" },
   { id: "knowledge", label: "Go to Knowledge" },
 ];
 
@@ -29,8 +31,11 @@ export function CommandPalette({
   open,
   onClose,
   agents,
+  projects,
   pendingApprovals,
   onNavigate,
+  onSelectProject,
+  onOpenCreateProject,
   onOpenNotifications,
   onOpenSettings,
   onQuickAsk,
@@ -56,6 +61,10 @@ export function CommandPalette({
   const matchingAgents = agents.filter((a) =>
     a.name.toLowerCase().includes(q),
   );
+  const matchingProjects = projects.filter((p) =>
+    p.name.toLowerCase().includes(q),
+  );
+  const showNewProject = !q || "new project".includes(q) || "create project".includes(q);
 
   return (
     <Modal variant="settings" onClick={onClose}>
@@ -141,6 +150,38 @@ export function CommandPalette({
               className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-primary hover:bg-surface-elevated"
             >
               <span>{route.label}</span>
+            </button>
+          ))}
+
+          {showNewProject && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenCreateProject();
+                onClose();
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-secondary hover:bg-surface-elevated hover:text-primary"
+            >
+              <Plus className="h-3.5 w-3.5 text-mint" strokeWidth={1.75} />
+              <span>New project</span>
+            </button>
+          )}
+
+          {matchingProjects.slice(0, 5).map((project) => (
+            <button
+              key={project.id}
+              type="button"
+              onClick={() => {
+                onSelectProject(project.id);
+                onClose();
+              }}
+              className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-secondary hover:bg-surface-elevated hover:text-primary"
+            >
+              <span className="inline-flex min-w-0 items-center gap-2">
+                <Folder className="h-3.5 w-3.5 shrink-0 text-muted" strokeWidth={1.75} />
+                <span className="truncate">{project.name}</span>
+              </span>
+              <span className="text-[11px] text-muted">Project</span>
             </button>
           ))}
 

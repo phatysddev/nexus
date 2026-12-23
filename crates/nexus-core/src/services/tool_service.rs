@@ -752,6 +752,8 @@ impl NexusRuntime {
             recent_artifacts: &[],
             run_id: Some(&claimed.record.run_id),
             stop_generation: claimed.stop_generation,
+            scoped_project: None,
+            stop_controller: Some(&self.stop_controller),
         };
         match crate::tools::execute_builtin_tool(&ctx, &tool_name, &arguments).await {
             Ok(out) => {
@@ -900,6 +902,7 @@ mod tests {
                 agent_id: Some(agent),
                 model_id: None,
                 title_hint: None,
+                project_id: None,
                 now: crate::db::now_unix(),
             },
         );

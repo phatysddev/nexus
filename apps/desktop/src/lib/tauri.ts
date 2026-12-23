@@ -61,7 +61,7 @@ import type {
   UpdateMcpServerInput,
 } from "../types/mcp";
 import type { JobRunRecord, OverviewSummary } from "../types/overview";
-import type { Project, SaveProjectInput } from "../types/project";
+import type { Project, ProjectPermissionMode, SaveProjectInput } from "../types/project";
 import type {
   BackupConfig,
   BackupInfo,
@@ -195,10 +195,17 @@ interface Commands {
   configure_provider: Command<ProvidersStatus, { input: ConfigureProviderInput }>;
   update_budget_guard_config: Command<ProvidersStatus, { input: UpdateBudgetGuardInput }>;
   chat: Command<ChatOutput, { input: ChatInput }>;
-  resolve_active_chat_session: Command<ActiveSessionResolution>;
+  resolve_active_chat_session: Command<
+    ActiveSessionResolution,
+    { projectId?: string | null }
+  >;
   list_chat_threads: Command<
     ChatThreadSummary[],
-    { query: string | null; limit: number | null }
+    { query: string | null; limit: number | null; projectId?: string | null }
+  >;
+  create_chat_thread: Command<
+    ChatThreadSummary,
+    { projectId?: string | null; title?: string | null }
   >;
   get_chat_thread: Command<ChatThreadDetail | null, { threadId: string }>;
   delete_chat_thread: Command<boolean, { threadId: string }>;
@@ -252,6 +259,10 @@ interface Commands {
   run_scheduled_job_now: Command<JobRunRecord, { jobId: string }>;
   list_projects: Command<Project[]>;
   save_project: Command<Project, { input: SaveProjectInput }>;
+  update_project_permission: Command<
+    Project,
+    { projectId: string; permissionMode: ProjectPermissionMode }
+  >;
   delete_project: Command<void, { id: string }>;
   pick_directory: Command<string | null>;
   list_tasks: Command<TaskRecord[]>;
@@ -524,17 +535,31 @@ export async function sendChat(params: ChatInput): Promise<ChatOutput> {
   return invoke("chat", { input: params });
 }
 
-export async function resolveActiveChatSession(): Promise<ActiveSessionResolution> {
-  return invoke("resolve_active_chat_session");
+export async function resolveActiveChatSession(
+  projectId?: string | null,
+): Promise<ActiveSessionResolution> {
+  return invoke("resolve_active_chat_session", { projectId: projectId ?? null });
 }
 
 export async function listChatThreads(params?: {
   query?: string | null;
   limit?: number | null;
+  projectId?: string | null;
 }): Promise<ChatThreadSummary[]> {
   return invoke("list_chat_threads", {
     query: params?.query ?? null,
     limit: params?.limit ?? null,
+    projectId: params?.projectId ?? null,
+  });
+}
+
+export async function createChatThread(params?: {
+  projectId?: string | null;
+  title?: string | null;
+}): Promise<ChatThreadSummary> {
+  return invoke("create_chat_thread", {
+    projectId: params?.projectId ?? null,
+    title: params?.title ?? null,
   });
 }
 
@@ -696,6 +721,13 @@ export async function listProjects(): Promise<Project[]> {
 
 export async function saveProject(input: SaveProjectInput): Promise<Project> {
   return invoke("save_project", { input });
+}
+
+export async function updateProjectPermission(
+  projectId: string,
+  permissionMode: ProjectPermissionMode,
+): Promise<Project> {
+  return invoke("update_project_permission", { projectId, permissionMode });
 }
 
 export async function deleteProject(id: string): Promise<void> {

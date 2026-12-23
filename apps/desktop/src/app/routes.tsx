@@ -6,7 +6,6 @@ import {
   Bot,
   CheckSquare,
   Cpu,
-  FolderKanban,
   HardDrive,
   Info,
   LayoutDashboard,
@@ -22,7 +21,7 @@ export type RouteId =
   | "chat"
   | "agents"
   | "tasks"
-  | "projects"
+  | "project"
   | "knowledge"
   | "settings";
 
@@ -64,7 +63,6 @@ export const WORKSPACE_NAV: NavItem[] = [
 ];
 
 export const LIBRARY_NAV: NavItem[] = [
-  { id: "projects", label: "Projects", icon: FolderKanban },
   { id: "knowledge", label: "Knowledge", icon: BookOpen },
 ];
 
@@ -159,7 +157,7 @@ const ROUTE_META: Record<RouteId, { section: string; label: string }> = {
   chat: { section: "Workspace", label: "Chat" },
   agents: { section: "Workspace", label: "Agents" },
   tasks: { section: "Workspace", label: "Tasks" },
-  projects: { section: "Library", label: "Projects" },
+  project: { section: "Projects", label: "Project" },
   knowledge: { section: "Library", label: "Knowledge" },
   settings: { section: "Settings", label: "Settings" },
 };

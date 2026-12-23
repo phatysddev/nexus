@@ -4,7 +4,7 @@ use std::path::Path;
 use rusqlite::{OptionalExtension, params};
 
 use super::sqlite::{Database, Result, now_unix};
-use crate::domain::project::{Project, WorkspaceAccess};
+use crate::domain::project::{Project, ProjectPermissionMode, WorkspaceAccess};
 
 fn parse_linked_agents(raw: &str) -> Vec<String> {
     serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
@@ -13,6 +13,7 @@ fn parse_linked_agents(raw: &str) -> Vec<String> {
 fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
     let access_raw: String = row.get(4)?;
     let linked_raw: String = row.get(7)?;
+    let permission_raw: String = row.get(10)?;
 
     Ok(Project {
         id: row.get(0)?,
@@ -21,6 +22,7 @@ fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         git_connected: row.get::<_, i64>(3)? != 0,
         git_branch: None,
         default_access: WorkspaceAccess::parse(&access_raw),
+        permission_mode: ProjectPermissionMode::parse(&permission_raw),
         description: row.get(5)?,
         brain_doc: row.get(6)?,
         linked_agents: parse_linked_agents(&linked_raw),
@@ -89,7 +91,7 @@ impl Database {
     pub fn list_projects(&self) -> Result<Vec<Project>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, root_path, git_connected, default_access, description,
-                    brain_doc, linked_agents, created_at, updated_at
+                    brain_doc, linked_agents, created_at, updated_at, permission_mode
              FROM projects
              ORDER BY updated_at DESC, name ASC",
         )?;
@@ -108,7 +110,7 @@ impl Database {
     fn get_stored_project(&self, id: &str) -> Result<Option<Project>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, root_path, git_connected, default_access, description,
-                    brain_doc, linked_agents, created_at, updated_at
+                    brain_doc, linked_agents, created_at, updated_at, permission_mode
              FROM projects
              WHERE id = ?1",
         )?;
@@ -149,14 +151,15 @@ impl Database {
 
         self.conn.execute(
             "INSERT INTO projects (
-                id, name, root_path, git_connected, default_access, description,
+                id, name, root_path, git_connected, default_access, permission_mode, description,
                 brain_doc, linked_agents, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 root_path = excluded.root_path,
                 git_connected = excluded.git_connected,
                 default_access = excluded.default_access,
+                permission_mode = excluded.permission_mode,
                 description = excluded.description,
                 brain_doc = excluded.brain_doc,
                 linked_agents = excluded.linked_agents,
@@ -167,6 +170,7 @@ impl Database {
                 project.root_path,
                 i64::from(project.git_connected),
                 project.default_access.as_str(),
+                project.permission_mode.as_str(),
                 project.description,
                 project.brain_doc,
                 linked_json,
@@ -179,10 +183,30 @@ impl Database {
             .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
     }
 
+    pub fn update_project_permission(
+        &self,
+        id: &str,
+        permission_mode: ProjectPermissionMode,
+    ) -> Result<Option<Project>> {
+        let affected = self.conn.execute(
+            "UPDATE projects
+             SET permission_mode = ?2,
+                 default_access = CASE WHEN default_access = 'read_only' THEN 'direct' ELSE default_access END,
+                 updated_at = ?3
+             WHERE id = ?1",
+            params![id, permission_mode.as_str(), now_unix()],
+        )?;
+        if affected == 0 {
+            return Ok(None);
+        }
+        self.get_project(id)
+    }
+
     pub fn delete_project(&self, id: &str) -> Result<bool> {
-        let affected = self
-            .conn
-            .execute("DELETE FROM projects WHERE id = ?1", [id])?;
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM chat_threads WHERE project_id = ?1", [id])?;
+        let affected = tx.execute("DELETE FROM projects WHERE id = ?1", [id])?;
+        tx.commit()?;
         Ok(affected > 0)
     }
 }
@@ -212,6 +236,7 @@ mod tests {
             git_connected,
             git_branch: branch,
             default_access: WorkspaceAccess::ReadOnly,
+            permission_mode: ProjectPermissionMode::Ask,
             description: "Security audit target".into(),
             brain_doc: Some("projects/proovexa.md".into()),
             linked_agents: vec!["sec-audit-codex".into()],
@@ -256,6 +281,7 @@ mod tests {
             git_connected,
             git_branch,
             default_access: WorkspaceAccess::ReadOnly,
+            permission_mode: ProjectPermissionMode::Ask,
             description: String::new(),
             brain_doc: None,
             linked_agents: Vec::new(),

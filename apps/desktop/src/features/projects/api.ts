@@ -1,7 +1,7 @@
 export {
-  listWorktrees, cleanupWorktree, getWorktreeDiff,
   deleteProject,
   isTauriRuntime,
   pickDirectory,
   saveProject,
+  updateProjectPermission,
 } from "../../lib/tauri";

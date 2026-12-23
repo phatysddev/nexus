@@ -56,6 +56,7 @@ export interface ChatThreadSummary {
   lastAgentId: string | null;
   lastModelId: string | null;
   isArchived: boolean;
+  projectId?: string | null;
 }
 
 export interface PersistedChatMessage {

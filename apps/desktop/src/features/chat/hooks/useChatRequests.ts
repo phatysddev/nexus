@@ -6,6 +6,7 @@ import { newId, type AttachedImage, type ChatRunActivity, type UiMessage } from 
 
 interface ChatRequests {
   conversationId: string;
+  projectId?: string;
   activeArtifactId?: string;
   messages: UiMessage[];
   setMessages: Dispatch<SetStateAction<UiMessage[]>>;
@@ -93,7 +94,7 @@ function chatResponse(result: ChatOutput): TurnResponse {
 }
 
 export function useChatRequests({
-  conversationId, activeArtifactId, messages, setMessages, setDraft, attachedImages, setAttachedImages,
+  conversationId, projectId, activeArtifactId, messages, setMessages, setDraft, attachedImages, setAttachedImages,
   selectedAgent, selectedModel, autoRoute, temporaryChat, localOnlyActive, setError, onAfterSend,
   onTurnStarted, onTurnCompleted,
 }: ChatRequests) {
@@ -234,7 +235,7 @@ export function useChatRequests({
         localOnly: localOnlyActive,
         autoRoute: shouldRoute,
         agentName,
-        projectId: options?.projectId,
+        projectId: options?.projectId ?? projectId,
         activeArtifactId: options?.general || currentAttachments.length ? undefined : options?.artifactId ?? activeArtifactId,
         referenceUploads: currentAttachments.map(({ filename, dataUrl }) => ({ filename, dataBase64: dataUrl })),
       }));

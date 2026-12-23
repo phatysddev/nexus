@@ -1081,6 +1081,7 @@ impl NexusRuntime {
                 agent_id: Some(&out.agent),
                 model_id: None,
                 title_hint: Some(prompt),
+                project_id: None,
                 now,
             }) {
                 tracing::warn!(error = %redact(&err.to_string()), "failed to persist variant user message");
@@ -1097,6 +1098,7 @@ impl NexusRuntime {
             agent_id: Some(&out.agent),
             model_id: Some(&out.model),
             title_hint: Some(prompt),
+            project_id: None,
             now,
         }) {
             tracing::warn!(error = %redact(&err.to_string()), "failed to persist variant assistant message");

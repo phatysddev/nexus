@@ -3,7 +3,6 @@ export { Card } from "./Card";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export { ControlRow, type ControlRowProps } from "./ControlRow";
 export { EmptyState } from "./EmptyState";
-export { InspectorPanel } from "./InspectorPanel";
 export { Keycap } from "./Keycap";
 export { MasterDetailLayout } from "./MasterDetailLayout";
 export { Modal } from "./Modal";

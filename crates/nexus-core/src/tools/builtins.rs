@@ -129,6 +129,8 @@ pub struct BuiltinToolContext<'a> {
     pub(crate) recent_artifacts: &'a [RecentArtifactSummary],
     pub run_id: Option<&'a str>,
     pub stop_generation: u64,
+    pub scoped_project: Option<crate::domain::project::Project>,
+    pub stop_controller: Option<&'a Arc<crate::governance::limits::EmergencyStopController>>,
 }
 
 /// Structured result produced by executing a built-in tool.
@@ -1019,8 +1021,27 @@ fn exec_budget_status(ctx: &BuiltinToolContext<'_>) -> Result<BuiltinToolOutput,
     })
 }
 
+pub(crate) fn resolve_scoped_project_id(
+    args: &Value,
+    scoped: Option<&crate::domain::project::Project>,
+) -> Result<String, String> {
+    let requested = arg_str(args, "project_id");
+    match (scoped, requested) {
+        (Some(project), None) => Ok(project.id.clone()),
+        (Some(project), Some(req)) if req == project.id => Ok(project.id.clone()),
+        (Some(project), Some(_)) => Err(format!(
+            "This chat is scoped to project '{}' only",
+            redact(&project.name)
+        )),
+        (None, Some(req)) => Ok(req.to_string()),
+        (None, None) => Err("missing required argument `project_id`".into()),
+    }
+}
+
 fn exec_projects_list(ctx: &BuiltinToolContext<'_>) -> Result<BuiltinToolOutput, String> {
-    let projects = {
+    let projects = if let Some(ref project) = ctx.scoped_project {
+        vec![project.clone()]
+    } else {
         let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
         db.list_projects()
             .map_err(|e| redact(&e.to_string()).into_owned())?
@@ -1035,6 +1056,7 @@ fn exec_projects_list(ctx: &BuiltinToolContext<'_>) -> Result<BuiltinToolOutput,
                 "gitConnected": p.git_connected,
                 "gitBranch": p.git_branch.as_deref().map(|b| redact(b).into_owned()),
                 "defaultAccess": p.default_access.as_str(),
+                "permissionMode": p.permission_mode.as_str(),
             })
         })
         .collect();
@@ -1054,16 +1076,16 @@ fn exec_project_read_file(
     ctx: &BuiltinToolContext<'_>,
     args: &Value,
 ) -> Result<BuiltinToolOutput, String> {
-    let project_id = arg_str(args, "project_id").ok_or("missing required argument `project_id`")?;
+    let project_id = resolve_scoped_project_id(args, ctx.scoped_project.as_ref())?;
     let rel = arg_str(args, "path").ok_or("missing required argument `path`")?;
     let start_line = arg_usize(args, "start_line");
     let end_line = arg_usize(args, "end_line");
 
     let (_, canonical_root) = {
         let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-        resolve_project_root(&db, project_id)?
+        resolve_project_root(&db, &project_id)?
     };
-    let payload = read_project_file_bounded(&canonical_root, project_id, rel, start_line, end_line)?;
+    let payload = read_project_file_bounded(&canonical_root, &project_id, rel, start_line, end_line)?;
     let truncated = payload["truncated"].as_bool().unwrap_or(false);
     let rel = redact(rel);
     Ok(BuiltinToolOutput {
@@ -1082,16 +1104,16 @@ fn exec_project_search_files(
     ctx: &BuiltinToolContext<'_>,
     args: &Value,
 ) -> Result<BuiltinToolOutput, String> {
-    let project_id = arg_str(args, "project_id").ok_or("missing required argument `project_id`")?;
+    let project_id = resolve_scoped_project_id(args, ctx.scoped_project.as_ref())?;
     let query = arg_str(args, "query").ok_or("missing required argument `query`")?;
     let path_prefix = arg_str(args, "path_prefix");
     let max_results = arg_usize(args, "max_results").unwrap_or(15);
 
     let (_, canonical_root) = {
         let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-        resolve_project_root(&db, project_id)?
+        resolve_project_root(&db, &project_id)?
     };
-    let payload = search_project_files(&canonical_root, project_id, query, path_prefix, max_results)?;
+    let payload = search_project_files(&canonical_root, &project_id, query, path_prefix, max_results)?;
     let count = payload["matchCount"].as_u64().unwrap_or(0) as usize;
     Ok(BuiltinToolOutput {
         payload,
@@ -1105,12 +1127,12 @@ async fn exec_git_status_diff(
     ctx: &BuiltinToolContext<'_>,
     args: &Value,
 ) -> Result<BuiltinToolOutput, String> {
-    let project_id = arg_str(args, "project_id").ok_or("missing required argument `project_id`")?;
+    let project_id = resolve_scoped_project_id(args, ctx.scoped_project.as_ref())?;
     let mode = arg_str(args, "mode").unwrap_or("status");
 
     let (_, canonical_root) = {
         let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-        resolve_project_root(&db, project_id)?
+        resolve_project_root(&db, &project_id)?
     };
 
     let stdout = tokio::time::timeout(GIT_TIMEOUT, async {
@@ -1148,11 +1170,26 @@ async fn exec_git_status_diff(
 }
 
 async fn run_project_git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = Command::new("git")
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut cmd = Command::new("git");
+    cmd.env_clear()
+        .env("LC_ALL", "C")
+        .env("TERM", "dumb")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", null);
+    if let Some(path_env) = std::env::var_os("PATH") {
+        cmd.env("PATH", path_env);
+    }
+    #[cfg(windows)]
+    if let Some(sys_root) = std::env::var_os("SystemRoot") {
+        cmd.env("SystemRoot", sys_root);
+    }
+    let output = cmd
         .args(["--literal-pathspecs", "-c", "core.fsmonitor=false"])
         .args(args)
         .current_dir(root)
-        .env("GIT_OPTIONAL_LOCKS", "0")
         .kill_on_drop(true)
         .output()
         .await

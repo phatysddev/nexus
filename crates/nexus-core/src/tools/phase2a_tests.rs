@@ -199,6 +199,8 @@ async fn brain_write_validates_redacts_indexes_approves_and_blocks_temporary_cha
         recent_artifacts: &[],
         run_id: Some("run-brain"),
         stop_generation: 0,
+        scoped_project: None,
+        stop_controller: None,
     };
 
     // 1. Create note with secret and home path -> redacted + collapsed + immediately searchable via FTS5.
@@ -418,6 +420,8 @@ async fn tasks_update_validates_redacts_and_blocks_temporary_chat() {
         recent_artifacts: &[],
         run_id: Some("run-tasks"),
         stop_generation: 0,
+        scoped_project: None,
+        stop_controller: None,
     };
 
     // Valid update + secret redaction.
@@ -517,6 +521,8 @@ async fn image_generate_checks_config_local_only_saves_metadata_and_caps_per_tur
         recent_artifacts: &[],
         run_id: Some("run-img-unset"),
         stop_generation: 0,
+        scoped_project: None,
+        stop_controller: None,
     };
     let unset_err = execute_builtin_tool(
         &ctx_unset,
@@ -545,6 +551,8 @@ async fn image_generate_checks_config_local_only_saves_metadata_and_caps_per_tur
         recent_artifacts: &[],
         run_id: Some("run-img-local"),
         stop_generation: 0,
+        scoped_project: None,
+        stop_controller: None,
     };
     let local_err = execute_builtin_tool(
         &ctx_local,
@@ -699,6 +707,7 @@ async fn image_edit_rejects_cross_thread_strips_exif_pauses_and_preserves_lineag
             agent_id: Some("general-chat"),
             model_id: Some("openai/gpt-image-2.5-sunburst"),
             title_hint: Some("Seed A"),
+            project_id: None,
             now: now_unix(),
         })
         .unwrap();
@@ -714,6 +723,7 @@ async fn image_edit_rejects_cross_thread_strips_exif_pauses_and_preserves_lineag
             agent_id: Some("general-chat"),
             model_id: Some("openai/gpt-image-2.5-sunburst"),
             title_hint: Some("Seed B"),
+            project_id: None,
             now: now_unix(),
         })
         .unwrap();
@@ -736,6 +746,8 @@ async fn image_edit_rejects_cross_thread_strips_exif_pauses_and_preserves_lineag
         recent_artifacts: &[],
         run_id: Some("run-edit-check"),
         stop_generation: 0,
+        scoped_project: None,
+        stop_controller: None,
     };
     let cross_err = execute_builtin_tool(
         &ctx_a,

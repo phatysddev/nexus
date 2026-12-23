@@ -23,15 +23,16 @@ pub(crate) fn pending_approval_ids(approvals: &[Value]) -> impl Iterator<Item = 
 
 pub(crate) const CHAT_SESSIONS_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS chat_threads (
-    id              TEXT    PRIMARY KEY,
-    title           TEXT    NOT NULL,
-    created_at      INTEGER NOT NULL,
-    updated_at      INTEGER NOT NULL,
+    id               TEXT    PRIMARY KEY,
+    title            TEXT    NOT NULL,
+    created_at       INTEGER NOT NULL,
+    updated_at       INTEGER NOT NULL,
     last_activity_at INTEGER NOT NULL,
-    message_count   INTEGER NOT NULL DEFAULT 0,
-    last_agent_id   TEXT,
-    last_model_id   TEXT,
-    is_archived     INTEGER NOT NULL DEFAULT 0
+    message_count    INTEGER NOT NULL DEFAULT 0,
+    last_agent_id    TEXT,
+    last_model_id    TEXT,
+    is_archived      INTEGER NOT NULL DEFAULT 0,
+    project_id       TEXT
 );
 
 CREATE TABLE IF NOT EXISTS chat_messages (
@@ -209,6 +210,7 @@ fn map_thread_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatThreadSummary
         last_agent_id: row.get(6)?,
         last_model_id: row.get(7)?,
         is_archived: archived != 0,
+        project_id: row.get(9)?,
     })
 }
 
@@ -234,6 +236,7 @@ pub struct NewChatMessage<'a> {
     pub agent_id: Option<&'a str>,
     pub model_id: Option<&'a str>,
     pub title_hint: Option<&'a str>,
+    pub project_id: Option<&'a str>,
     pub now: i64,
 }
 
@@ -408,16 +411,22 @@ impl Database {
             .filter(|s| !s.is_empty())
             .map(|s| redact(s).into_owned());
 
+        let project_id = msg
+            .project_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
         tx.execute(
             "INSERT OR IGNORE INTO chat_threads
-                (id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived)
-             VALUES (?1, ?2, ?3, ?3, ?3, 0, ?4, ?5, 0)",
+                (id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id)
+             VALUES (?1, ?2, ?3, ?3, ?3, 0, ?4, ?5, 0, ?6)",
             params![
                 msg.thread_id,
                 initial_title,
                 msg.now,
                 agent_id,
-                model_id
+                model_id,
+                project_id
             ],
         )?;
 
@@ -478,19 +487,73 @@ impl Database {
         })
     }
 
-    pub fn get_latest_active_chat_thread(&self) -> Result<Option<ChatThreadSummary>> {
+    /// Explicitly creates an empty chat thread scoped to an optional project.
+    pub fn create_chat_thread(
+        &self,
+        thread_id: &str,
+        title: Option<&str>,
+        project_id: Option<&str>,
+        now: i64,
+    ) -> Result<ChatThreadSummary> {
+        let resolved_title = title
+            .map(derive_thread_title)
+            .unwrap_or_else(|| DEFAULT_THREAD_TITLE.to_string());
+        let scoped_pid = project_id.map(str::trim).filter(|s| !s.is_empty());
+        self.conn.execute(
+            "INSERT OR IGNORE INTO chat_threads
+                (id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id)
+             VALUES (?1, ?2, ?3, ?3, ?3, 0, NULL, NULL, 0, ?4)",
+            params![thread_id, resolved_title, now, scoped_pid],
+        )?;
+        self.get_chat_thread_summary(thread_id)?
+            .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
+    }
+
+    pub fn get_chat_thread_summary(&self, thread_id: &str) -> Result<Option<ChatThreadSummary>> {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived
+                "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id
                  FROM chat_threads
-                 WHERE is_archived = 0 AND message_count > 0
-                 ORDER BY last_activity_at DESC, updated_at DESC, rowid DESC
-                 LIMIT 1",
-                [],
+                 WHERE id = ?1",
+                [thread_id],
                 map_thread_row,
             )
             .optional()?)
+    }
+
+    pub fn get_latest_active_chat_thread(
+        &self,
+        project_id: Option<&str>,
+    ) -> Result<Option<ChatThreadSummary>> {
+        let scoped = project_id.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(pid) = scoped {
+            Ok(self
+                .conn
+                .query_row(
+                    "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id
+                     FROM chat_threads
+                     WHERE is_archived = 0 AND message_count > 0 AND project_id = ?1
+                     ORDER BY last_activity_at DESC, updated_at DESC, rowid DESC
+                     LIMIT 1",
+                    [pid],
+                    map_thread_row,
+                )
+                .optional()?)
+        } else {
+            Ok(self
+                .conn
+                .query_row(
+                    "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id
+                     FROM chat_threads
+                     WHERE is_archived = 0 AND message_count > 0 AND project_id IS NULL
+                     ORDER BY last_activity_at DESC, updated_at DESC, rowid DESC
+                     LIMIT 1",
+                    [],
+                    map_thread_row,
+                )
+                .optional()?)
+        }
     }
 
     fn load_chat_messages(&self, thread_id: &str) -> Result<Vec<PersistedChatMessage>> {
@@ -572,7 +635,18 @@ impl Database {
         now: i64,
         idle_reset_hours: u32,
     ) -> Result<ActiveSessionResolution> {
-        let Some(latest) = self.get_latest_active_chat_thread()? else {
+        self.resolve_active_chat_session_for_project_at(now, idle_reset_hours, None)
+    }
+
+    /// Resolves the latest non-archived session strictly scoped to `project_id`
+    /// (`None` matches global non-project threads only).
+    pub fn resolve_active_chat_session_for_project_at(
+        &self,
+        now: i64,
+        idle_reset_hours: u32,
+        project_id: Option<&str>,
+    ) -> Result<ActiveSessionResolution> {
+        let Some(latest) = self.get_latest_active_chat_thread(project_id)? else {
             return Ok(ActiveSessionResolution {
                 status: ActiveSessionStatus::Empty,
                 thread: None,
@@ -605,53 +679,73 @@ impl Database {
     }
 
     /// Lists non-archived, non-empty chat threads ordered by most recent activity.
+    /// When `project_id` is `Some(pid)`, returns ONLY threads belonging to `pid`.
+    /// When `project_id` is `None`, returns ONLY global non-project threads (`project_id IS NULL`).
     pub fn list_chat_threads(
         &self,
         query: Option<&str>,
         limit: Option<usize>,
+        project_id: Option<&str>,
     ) -> Result<Vec<ChatThreadSummary>> {
         let effective_limit = limit
             .unwrap_or(DEFAULT_THREAD_LIST_LIMIT)
             .clamp(1, MAX_THREAD_LIST_LIMIT) as i64;
         let trimmed = query.map(str::trim).filter(|s| !s.is_empty());
+        let scoped = project_id.map(str::trim).filter(|s| !s.is_empty());
 
-        if let Some(q) = trimmed {
-            let pattern = format!("%{}%", escape_like_pattern(&q.to_lowercase()));
-            let mut stmt = self.conn.prepare(
-                "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived
-                 FROM chat_threads
-                 WHERE is_archived = 0 AND message_count > 0 AND LOWER(title) LIKE ?1 ESCAPE '\\'
-                 ORDER BY last_activity_at DESC, updated_at DESC, rowid DESC
-                 LIMIT ?2",
-            )?;
-            let rows = stmt.query_map(params![pattern, effective_limit], map_thread_row)?;
-            Ok(rows.collect::<std::result::Result<_, _>>()?)
-        } else {
-            let mut stmt = self.conn.prepare(
-                "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived
-                 FROM chat_threads
-                 WHERE is_archived = 0 AND message_count > 0
-                 ORDER BY last_activity_at DESC, updated_at DESC, rowid DESC
-                 LIMIT ?1",
-            )?;
-            let rows = stmt.query_map([effective_limit], map_thread_row)?;
-            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        match (scoped, trimmed) {
+            (Some(pid), Some(q)) => {
+                let pattern = format!("%{}%", escape_like_pattern(&q.to_lowercase()));
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id
+                     FROM chat_threads
+                     WHERE is_archived = 0 AND message_count > 0 AND project_id = ?1 AND LOWER(title) LIKE ?2 ESCAPE '\\'
+                     ORDER BY last_activity_at DESC, updated_at DESC, rowid DESC
+                     LIMIT ?3",
+                )?;
+                let rows = stmt.query_map(params![pid, pattern, effective_limit], map_thread_row)?;
+                Ok(rows.collect::<std::result::Result<_, _>>()?)
+            }
+            (Some(pid), None) => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id
+                     FROM chat_threads
+                     WHERE is_archived = 0 AND message_count > 0 AND project_id = ?1
+                     ORDER BY last_activity_at DESC, updated_at DESC, rowid DESC
+                     LIMIT ?2",
+                )?;
+                let rows = stmt.query_map(params![pid, effective_limit], map_thread_row)?;
+                Ok(rows.collect::<std::result::Result<_, _>>()?)
+            }
+            (None, Some(q)) => {
+                let pattern = format!("%{}%", escape_like_pattern(&q.to_lowercase()));
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id
+                     FROM chat_threads
+                     WHERE is_archived = 0 AND message_count > 0 AND project_id IS NULL AND LOWER(title) LIKE ?1 ESCAPE '\\'
+                     ORDER BY last_activity_at DESC, updated_at DESC, rowid DESC
+                     LIMIT ?2",
+                )?;
+                let rows = stmt.query_map(params![pattern, effective_limit], map_thread_row)?;
+                Ok(rows.collect::<std::result::Result<_, _>>()?)
+            }
+            (None, None) => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id
+                     FROM chat_threads
+                     WHERE is_archived = 0 AND message_count > 0 AND project_id IS NULL
+                     ORDER BY last_activity_at DESC, updated_at DESC, rowid DESC
+                     LIMIT ?1",
+                )?;
+                let rows = stmt.query_map([effective_limit], map_thread_row)?;
+                Ok(rows.collect::<std::result::Result<_, _>>()?)
+            }
         }
     }
 
     /// Loads a thread summary and all ordered messages for viewing or resuming.
     pub fn get_chat_thread(&self, thread_id: &str) -> Result<Option<ChatThreadDetail>> {
-        let thread = self
-            .conn
-            .query_row(
-                "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived
-                 FROM chat_threads
-                 WHERE id = ?1",
-                [thread_id],
-                map_thread_row,
-            )
-            .optional()?;
-        let Some(thread) = thread else {
+        let Some(thread) = self.get_chat_thread_summary(thread_id)? else {
             return Ok(None);
         };
         let messages = self.load_chat_messages(&thread.id)?;
@@ -760,6 +854,7 @@ mod tests {
             agent_id: Some("general"),
             model_id: None,
             title_hint: None,
+            project_id: None,
             now: t0,
         })
         .unwrap();
@@ -774,6 +869,7 @@ mod tests {
             agent_id: None,
             model_id: Some("openai/gpt-6.1-terra"),
             title_hint: None,
+            project_id: None,
             now: t0 + 10,
         })
         .unwrap();
@@ -809,7 +905,7 @@ mod tests {
             Some("t-1")
         );
         // Old thread remains intact in History.
-        let history = db.list_chat_threads(None, None).unwrap();
+        let history = db.list_chat_threads(None, None, None).unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].id, "t-1");
 
@@ -842,6 +938,7 @@ mod tests {
             agent_id: None,
             model_id: None,
             title_hint: None,
+            project_id: None,
             now: t0,
         })
         .unwrap();
@@ -853,17 +950,18 @@ mod tests {
             agent_id: None,
             model_id: None,
             title_hint: None,
+            project_id: None,
             now: t0 + 100,
         })
         .unwrap();
 
-        let all = db.list_chat_threads(None, None).unwrap();
+        let all = db.list_chat_threads(None, None, None).unwrap();
         assert_eq!(all.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["t-b", "t-a"]);
 
         // Literal % and _ must not act as wildcards.
-        let filtered_pct = db.list_chat_threads(Some("100%_"), None).unwrap();
+        let filtered_pct = db.list_chat_threads(Some("100%_"), None, None).unwrap();
         assert!(filtered_pct.is_empty());
-        let filtered_exact = db.list_chat_threads(Some("100% of billing_"), None).unwrap();
+        let filtered_exact = db.list_chat_threads(Some("100% of billing_"), None, None).unwrap();
         assert_eq!(filtered_exact.len(), 1);
         assert_eq!(filtered_exact[0].id, "t-a");
 
@@ -876,10 +974,11 @@ mod tests {
             agent_id: None,
             model_id: None,
             title_hint: None,
+            project_id: None,
             now: t0 + 200,
         })
         .unwrap();
-        let reordered = db.list_chat_threads(None, None).unwrap();
+        let reordered = db.list_chat_threads(None, None, None).unwrap();
         assert_eq!(reordered[0].id, "t-a");
         assert_eq!(reordered[0].last_activity_at, t0 + 200);
         assert_eq!(reordered[0].message_count, 2);
@@ -963,5 +1062,71 @@ mod tests {
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
         assert!(version >= 13);
+    }
+
+    #[test]
+    fn project_scoped_threads_are_isolated_from_global_and_other_projects() {
+        let db = Database::open_in_memory().unwrap();
+        let t0 = 1_790_000_000;
+
+        for (tid, content, pid, ts) in [
+            ("global-1", "Global chat alpha", None, t0),
+            ("proj-a-1", "Project A chat one", Some("proj-a"), t0 + 10),
+            ("proj-a-2", "Project A chat two", Some("proj-a"), t0 + 20),
+            ("proj-b-1", "Project B chat one", Some("proj-b"), t0 + 30),
+        ] {
+            db.append_chat_message(&NewChatMessage {
+                thread_id: tid,
+                role: "user",
+                content,
+                metadata: &json!({}),
+                agent_id: None,
+                model_id: None,
+                title_hint: None,
+                project_id: pid,
+                now: ts,
+            })
+            .unwrap();
+        }
+
+        let global_threads = db.list_chat_threads(None, None, None).unwrap();
+        assert_eq!(
+            global_threads.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["global-1"]
+        );
+
+        let a_threads = db.list_chat_threads(None, None, Some("proj-a")).unwrap();
+        assert_eq!(
+            a_threads.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["proj-a-2", "proj-a-1"]
+        );
+        assert!(a_threads.iter().all(|t| t.project_id.as_deref() == Some("proj-a")));
+
+        let a_filtered = db
+            .list_chat_threads(Some("two"), None, Some("proj-a"))
+            .unwrap();
+        assert_eq!(a_filtered.len(), 1);
+        assert_eq!(a_filtered[0].id, "proj-a-2");
+
+        let b_threads = db.list_chat_threads(None, None, Some("proj-b")).unwrap();
+        assert_eq!(
+            b_threads.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["proj-b-1"]
+        );
+
+        let active_global = db
+            .resolve_active_chat_session_for_project_at(t0 + 60, 24, None)
+            .unwrap();
+        assert_eq!(
+            active_global.thread.as_ref().map(|t| t.id.as_str()),
+            Some("global-1")
+        );
+        let active_a = db
+            .resolve_active_chat_session_for_project_at(t0 + 60, 24, Some("proj-a"))
+            .unwrap();
+        assert_eq!(
+            active_a.thread.as_ref().map(|t| t.id.as_str()),
+            Some("proj-a-2")
+        );
     }
 }

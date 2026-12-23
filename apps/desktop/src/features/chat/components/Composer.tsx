@@ -2,7 +2,13 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { ArrowUp, Plus, X } from "lucide-react";
 import type { ChatModel } from "../hooks/useChat";
 
-export function Composer({ model }: { model: ChatModel }) {
+export function Composer({
+  model,
+  placeholder = "Send a message...",
+}: {
+  model: ChatModel;
+  placeholder?: string;
+}) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null);
@@ -128,7 +134,7 @@ export function Composer({ model }: { model: ChatModel }) {
             }
             handleKeyDown(event);
           }}
-          disabled={sending} placeholder="Send a message..."
+          disabled={sending} placeholder={placeholder}
           className="my-auto max-h-40 min-w-0 flex-1 resize-none bg-transparent py-1 text-[13px] leading-5 text-primary placeholder:text-muted focus:outline-none disabled:opacity-60" />
           <button type="button" onClick={() => void submitPrompt(draft)} disabled={sending || !draft.trim()}
             aria-label={sending ? "Running" : "Send message"}

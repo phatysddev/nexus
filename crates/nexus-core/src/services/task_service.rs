@@ -745,6 +745,7 @@ mod tests {
                 name: "Proovexa".into(),
                 root_path: repo_dir.display().to_string(),
                 default_access: Some(WorkspaceAccess::ReadOnly),
+                permission_mode: None,
                 description: Some("Test repository".into()),
                 brain_doc: None,
                 linked_agents: None,

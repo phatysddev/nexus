@@ -242,6 +242,8 @@ pub struct ChatThreadSummary {
     pub last_agent_id: Option<String>,
     pub last_model_id: Option<String>,
     pub is_archived: bool,
+    #[serde(default)]
+    pub project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

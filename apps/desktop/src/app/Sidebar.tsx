@@ -1,4 +1,6 @@
+import { Folder, FolderGit2, Plus } from "lucide-react";
 import { NexusLogo } from "../components/ui";
+import type { Project } from "../types";
 import { AccountMenu } from "./AccountMenu";
 import {
   LIBRARY_NAV,
@@ -10,7 +12,11 @@ import {
 
 interface SidebarProps {
   activeRoute: RouteId;
+  projects: Project[];
+  activeProjectId: string | null;
   onNavigate: (route: RouteId) => void;
+  onSelectProject: (projectId: string) => void;
+  onOpenCreateProject: () => void;
   onOpenSettings: (section?: SettingsSection) => void;
   version?: string | null;
   runtimeOnline?: boolean;
@@ -66,7 +72,11 @@ function SidebarNavRow({
 
 export function Sidebar({
   activeRoute,
+  projects,
+  activeProjectId,
   onNavigate,
+  onSelectProject,
+  onOpenCreateProject,
   onOpenSettings,
   version,
   runtimeOnline = true,
@@ -127,6 +137,65 @@ export function Sidebar({
                 onClick={() => onNavigate(item.id)}
               />
             ))}
+          </nav>
+        </div>
+
+        <div className="group">
+          <div className="mb-1.5 flex items-center justify-between px-2.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+              PROJECTS
+            </span>
+            <button
+              type="button"
+              onClick={onOpenCreateProject}
+              aria-label="New project"
+              title="New project"
+              className={`flex h-5 w-5 items-center justify-center rounded-md text-muted transition-opacity hover:bg-[var(--bg-surface)] hover:text-primary focus-visible:opacity-100 ${
+                projects.length === 0
+                  ? "opacity-60 group-hover:opacity-100 group-focus-within:opacity-100"
+                  : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+              }`}
+            >
+              <Plus className="h-[14px] w-[14px]" strokeWidth={1.75} />
+            </button>
+          </div>
+          <nav className="space-y-0.5" aria-label="Projects navigation">
+            {projects.length === 0 ? (
+              <button
+                type="button"
+                onClick={onOpenCreateProject}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] text-muted transition-colors hover:bg-surface-elevated hover:text-primary"
+              >
+                <Plus className="h-[14px] w-[14px] shrink-0" strokeWidth={1.75} />
+                <span className="truncate">New project</span>
+              </button>
+            ) : (
+              projects.map((project) => {
+                const active = activeRoute === "project" && activeProjectId === project.id;
+                const Icon = project.gitConnected ? FolderGit2 : Folder;
+                return (
+                  <button
+                    key={project.id}
+                    type="button"
+                    onClick={() => onSelectProject(project.id)}
+                    title={project.name}
+                    className={`group/proj relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors ${
+                      active
+                        ? "highlight-top bg-mint-bg font-medium text-primary before:absolute before:bottom-1.5 before:left-0 before:top-1.5 before:w-[2px] before:rounded-full before:bg-mint"
+                        : "text-secondary hover:bg-surface-elevated hover:text-primary"
+                    }`}
+                  >
+                    <Icon
+                      className={`h-[14px] w-[14px] shrink-0 ${
+                        active ? "text-mint" : "text-muted group-hover/proj:text-secondary"
+                      }`}
+                      strokeWidth={1.75}
+                    />
+                    <span className="truncate">{project.name}</span>
+                  </button>
+                );
+              })
+            )}
           </nav>
         </div>
       </div>

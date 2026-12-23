@@ -52,6 +52,7 @@ mod dispatch_tests {
             name: "Demo".into(),
             root_path: repo.display().to_string(),
             default_access: Some(WorkspaceAccess::Worktree),
+            permission_mode: None,
             description: None,
             brain_doc: None,
             linked_agents: None,

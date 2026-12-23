@@ -67,11 +67,20 @@ impl NexusRuntime {
         })
     }
 
-    pub(super) fn check_coding_policy(&self, tool: &str, generation: u64) -> Result<Config> {
+    pub(super) fn check_coding_policy(
+        &self,
+        tool: &str,
+        generation: u64,
+        scoped_project: bool,
+    ) -> Result<Config> {
         self.stop_controller.check_generation(generation)?;
         // Fail closed on config load errors. A queued action never carries forward permission.
         let config = Config::load(self.paths().clone())?;
-        coding::check_enabled(&config.config.chat, tool)?;
+        if scoped_project {
+            coding::check_scoped_not_denied(&config.config.chat, tool)?;
+        } else {
+            coding::check_enabled(&config.config.chat, tool)?;
+        }
         Ok(config)
     }
 
@@ -82,7 +91,11 @@ impl NexusRuntime {
     ) -> Result<(String, Value)> {
         let generation = claim.stop_generation;
         let tool = claim.record.tool_name.as_str();
-        let config = self.check_coding_policy(tool, generation)?;
+        let scoped_project = match &execution {
+            CodingExecution::Write(w) => w.scoped_project,
+            CodingExecution::Command(c) => c.scoped_project,
+        };
+        let config = self.check_coding_policy(tool, generation, scoped_project)?;
         match execution {
             CodingExecution::Write(write) if tool == coding::PROJECT_WRITE => {
                 let _guard = self.tree_lock.lock().await;
@@ -90,13 +103,13 @@ impl NexusRuntime {
                     let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
                     write.verify_project(&db)?
                 };
-                self.check_coding_policy(tool, generation)?;
+                self.check_coding_policy(tool, generation, write.scoped_project)?;
                 if write.access == WorkspaceAccess::Worktree {
                     self.stage_coding_change(&config, &project, claim, &write)
                         .await
                 } else {
                     write.apply(&write.root, || {
-                        self.check_coding_policy(tool, generation)?;
+                        self.check_coding_policy(tool, generation, write.scoped_project)?;
                         Ok(())
                     })?;
                     Ok((
@@ -110,7 +123,7 @@ impl NexusRuntime {
                     let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
                     command.verify(&db)?;
                 }
-                let live = self.check_coding_policy(tool, generation)?;
+                let live = self.check_coding_policy(tool, generation, command.scoped_project)?;
                 let mut result = command
                     .run(claim.record.id, &self.stop_controller, generation)
                     .await?;
@@ -138,7 +151,7 @@ impl NexusRuntime {
     ) -> Result<(String, Value)> {
         let run = format!("coding-{}", claim.record.id);
         crate::orchestrator::worktree::WorktreeManager::check_coding_filters(&write.root).await?;
-        self.check_coding_policy(coding::PROJECT_WRITE, claim.stop_generation)?;
+        self.check_coding_policy(coding::PROJECT_WRITE, claim.stop_generation, write.scoped_project)?;
         let manager = self.start_worktree(config, project, &run).await?;
         let result = async {
             // Revalidate the original target as well as the fresh checkout.
@@ -147,7 +160,7 @@ impl NexusRuntime {
                 write.verify_project(&db)?;
             }
             write.apply(&manager.path, || {
-                self.check_coding_policy(coding::PROJECT_WRITE, claim.stop_generation)?;
+                self.check_coding_policy(coding::PROJECT_WRITE, claim.stop_generation, write.scoped_project)?;
                 Ok(())
             })?;
             let mut diff = manager.inspect_coding_diff(&write.relative).await?;
@@ -162,7 +175,7 @@ impl NexusRuntime {
                 .ok_or("Missing coding diff.")?
                 .into();
             diff.truncated = preview["truncated"] == true;
-            self.check_coding_policy(coding::PROJECT_WRITE, claim.stop_generation)?;
+            self.check_coding_policy(coding::PROJECT_WRITE, claim.stop_generation, write.scoped_project)?;
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(crate::approvals::queue_worktree_review(
                 &db,

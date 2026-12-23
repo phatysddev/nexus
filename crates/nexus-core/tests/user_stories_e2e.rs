@@ -245,6 +245,7 @@ async fn story2_security_audit_parallel_readonly_deduplicates_and_queues_sheets_
             name: "Proovexa".into(),
             root_path: repo_dir.display().to_string(),
             default_access: Some(WorkspaceAccess::ReadOnly),
+            permission_mode: None,
             description: Some("Proovexa core repo".into()),
             brain_doc: None,
             linked_agents: None,

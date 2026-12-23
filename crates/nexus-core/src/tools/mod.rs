@@ -20,4 +20,6 @@ pub use project_fs::{
 #[cfg(test)]
 mod phase2a_tests;
 #[cfg(test)]
+mod project_scoping_tests;
+#[cfg(test)]
 mod tests;

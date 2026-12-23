@@ -68,6 +68,7 @@ fn project(rt: &NexusRuntime, root: &Path, access: WorkspaceAccess) -> Project {
         name: "Coding fixture".into(),
         root_path: root.to_string_lossy().into_owned(),
         default_access: Some(access),
+        permission_mode: None,
         description: None,
         brain_doc: None,
         linked_agents: None,

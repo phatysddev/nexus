@@ -1,4 +1,5 @@
 export {
+  createChatThread,
   deleteChatThread,
   generateAssetVariants,
   getApprovalDeliveries,

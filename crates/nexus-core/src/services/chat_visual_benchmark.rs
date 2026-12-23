@@ -41,6 +41,7 @@ fn message(db: &Database, thread: &str, role: &str, content: &str, metadata: &Va
         agent_id: None,
         model_id: None,
         title_hint: None,
+        project_id: None,
         now: 1,
     })
     .unwrap();

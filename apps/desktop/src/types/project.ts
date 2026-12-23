@@ -1,4 +1,5 @@
 export type WorkspaceAccess = "read_only" | "worktree" | "direct";
+export type ProjectPermissionMode = "ask" | "auto_workspace" | "full_access";
 
 export interface Project {
   id: string;
@@ -7,6 +8,7 @@ export interface Project {
   gitConnected: boolean;
   gitBranch: string | null;
   defaultAccess: WorkspaceAccess;
+  permissionMode: ProjectPermissionMode;
   description: string;
   brainDoc: string | null;
   linkedAgents: string[];
@@ -19,6 +21,7 @@ export interface SaveProjectInput {
   name: string;
   rootPath: string;
   defaultAccess?: WorkspaceAccess;
+  permissionMode?: ProjectPermissionMode;
   description?: string;
   brainDoc?: string | null;
   linkedAgents?: string[];

@@ -32,11 +32,11 @@ import type {
   ProvidersStatus,
   RuntimeStatus,
 } from "../types";
+import { CreateProjectOverlay } from "../features/projects/components/CreateProjectOverlay";
 import { CommandPalette } from "./CommandPalette";
 import { MainRouter } from "./MainRouter";
 import { studioRoute, type RouteId, type SettingsSection } from "./routes";
 import { Sidebar } from "./Sidebar";
-import { TopBar } from "./TopBar";
 
 interface ShellInnerProps {
   activeRoute: RouteId;
@@ -84,8 +84,6 @@ function AppShellContent({
   refreshApprovals,
 }: ShellInnerProps) {
   const {
-    temporaryMode,
-    toggleTemporaryMode,
     setSelectedAgent,
     setDraftInput,
     startNewConversation,
@@ -94,6 +92,8 @@ function AppShellContent({
   const { openNotifications } = useNotifications();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [lastNonSettingsRoute, setLastNonSettingsRoute] = useState<Exclude<RouteId, "settings">>(() =>
     activeRoute === "settings" ? "chat" : activeRoute,
   );
@@ -114,17 +114,49 @@ function AppShellContent({
     setActiveRoute(lastNonSettingsRoute);
   }, [lastNonSettingsRoute, setActiveRoute]);
 
+  const handleSelectProject = useCallback(
+    (projectId: string) => {
+      if (studioRoute()) {
+        window.history.replaceState(null, "", "/");
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }
+      setActiveProjectId(projectId);
+      setActiveRoute("project");
+    },
+    [setActiveRoute],
+  );
+
+  const handleProjectCreated = useCallback(
+    async (project: Project) => {
+      setCreateProjectOpen(false);
+      await refreshProjects();
+      setActiveProjectId(project.id);
+      setActiveRoute("project");
+    },
+    [refreshProjects, setActiveRoute],
+  );
+
+  const handleProjectDeleted = useCallback(
+    (deletedId: string) => {
+      const next = projects.find((p) => p.id !== deletedId);
+      if (next) {
+        setActiveProjectId(next.id);
+        setActiveRoute("project");
+      } else {
+        setActiveProjectId(null);
+        setActiveRoute("chat");
+      }
+    },
+    [projects, setActiveRoute],
+  );
+
   useEffect(() => {
-    if (
-      activeRoute !== "overview" &&
-      activeRoute !== "chat" &&
-      activeRoute !== "agents" &&
-      activeRoute !== "tasks" &&
-      activeRoute !== "knowledge"
-    ) {
-      setSidebarOpen(true);
+    if (activeRoute === "project" && activeProjectId && projects.length > 0) {
+      if (!projects.some((p) => p.id === activeProjectId)) {
+        setActiveProjectId(projects[0].id);
+      }
     }
-  }, [activeRoute]);
+  }, [activeProjectId, activeRoute, projects]);
 
   useEffect(() => {
     if (!inTauri) return;
@@ -212,7 +244,11 @@ function AppShellContent({
         >
           <Sidebar
             activeRoute={activeRoute}
+            projects={projects}
+            activeProjectId={activeProjectId}
             onNavigate={handleNavigate}
+            onSelectProject={handleSelectProject}
+            onOpenCreateProject={() => setCreateProjectOpen(true)}
             onOpenSettings={handleOpenSettings}
             version={coreVersion}
             runtimeOnline={runtimeOnline}
@@ -224,18 +260,9 @@ function AppShellContent({
       )}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {activeRoute !== "overview" && activeRoute !== "chat" && activeRoute !== "agents" && activeRoute !== "tasks" && activeRoute !== "knowledge" && !isSettings && (
-          <TopBar
-            route={activeRoute}
-            settingsSection={settingsSection}
-            temporaryChat={temporaryMode}
-            localOnlyActive={localOnlyActive}
-            onToggleTemporaryChat={toggleTemporaryMode}
-          />
-        )}
-
         <MainRouter
           route={activeRoute}
+          activeProjectId={activeProjectId}
           settingsSection={settingsSection}
           sidebarOpen={sidebarOpen}
           onToggleSidebar={() => setSidebarOpen((open) => !open)}
@@ -268,17 +295,27 @@ function AppShellContent({
           onRefreshAgents={refreshAgents}
           onRefreshMemories={refreshMemories}
           onRefreshProjects={refreshProjects}
+          onProjectDeleted={handleProjectDeleted}
           onRefreshTelemetry={refreshTelemetry}
           onRefreshApprovals={refreshApprovals}
         />
       </div>
 
+      <CreateProjectOverlay
+        open={createProjectOpen}
+        onClose={() => setCreateProjectOpen(false)}
+        onCreated={(project) => void handleProjectCreated(project)}
+      />
+
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
         agents={agents}
+        projects={projects}
         pendingApprovals={pendingApprovals}
         onNavigate={handleNavigate}
+        onSelectProject={handleSelectProject}
+        onOpenCreateProject={() => setCreateProjectOpen(true)}
         onOpenNotifications={openNotifications}
         onOpenSettings={handleOpenSettings}
         onQuickAsk={(prompt, agentName) => {

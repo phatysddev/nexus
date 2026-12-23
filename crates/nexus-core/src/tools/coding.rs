@@ -21,7 +21,8 @@ use crate::{
     },
     config::{ChatConfig, ToolPermission},
     db::Database,
-    domain::project::{Project, WorkspaceAccess},
+    domain::project::{Project, ProjectPermissionMode, WorkspaceAccess},
+    governance::limits::EmergencyStopController,
     redact::{collapse_home_path, redact, redact_preserving_lines, strip_ansi},
     storage::safe_fs,
 };
@@ -138,6 +139,8 @@ pub(crate) struct WriteExecution {
     pub project_id: String,
     pub root: PathBuf,
     pub access: WorkspaceAccess,
+    #[serde(default)]
+    pub scoped_project: bool,
     pub relative: PathBuf,
     content: String,
     preimage: Option<String>,
@@ -283,14 +286,78 @@ fn diff_preview(path: &str, before: Option<&str>, after: &str, mode: WriteMode) 
     })
 }
 
+pub(super) fn inject_scoped_project_id(
+    mut args: Value,
+    scoped: Option<&Project>,
+) -> Result<Value, NexusError> {
+    let pid = super::builtins::resolve_scoped_project_id(&args, scoped)?;
+    if scoped.is_some() {
+        let obj = args
+            .as_object_mut()
+            .ok_or("Tool arguments must be a JSON object.")?;
+        obj.insert("project_id".to_string(), Value::String(pid));
+    }
+    Ok(args)
+}
+
+fn ensure_not_auth_file(target: &Path, auth_file: Option<&Path>) -> Result<(), NexusError> {
+    if let Some(auth) = auth_file {
+        if safe_fs::same_file(target, auth).unwrap_or(false) {
+            return Err("Access denied: auth.json cannot be accessed by project tools.".into());
+        }
+        if let Some(auth_dir) = auth.parent()
+            && let (Ok(canon_auth_dir), Ok(canon_target)) =
+                (auth_dir.canonicalize(), safe_fs::canonicalize_allow_missing(target))
+            && canon_target.starts_with(&canon_auth_dir)
+            && target
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| {
+                    matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "auth.json" | "bridge.json" | "remote-token"
+                    )
+                })
+        {
+            return Err("Access denied: NEXUS credential files cannot be accessed by project tools.".into());
+        }
+    }
+    Ok(())
+}
+
 fn prepare_write(
     db: &Database,
     args: Value,
 ) -> Result<(Project, WriteExecution, Value, String), NexusError> {
+    prepare_write_inner(db, args, None, None)
+}
+
+fn prepare_write_inner(
+    db: &Database,
+    args: Value,
+    scoped_project: Option<&Project>,
+    auth_file: Option<&Path>,
+) -> Result<(Project, WriteExecution, Value, String), NexusError> {
+    let args = inject_scoped_project_id(args, scoped_project)?;
     let args: WriteArgs =
         serde_json::from_value(args).map_err(|_| "Invalid project_write_file arguments.")?;
     let (project, root) = resolve_project_root(db, &args.project_id)?;
-    writable(&project)?;
+    let effective_access = match scoped_project {
+        None => {
+            writable(&project)?;
+            project.default_access
+        }
+        Some(scoped) => match scoped.permission_mode {
+            ProjectPermissionMode::AutoWorkspace | ProjectPermissionMode::FullAccess => {
+                WorkspaceAccess::Direct
+            }
+            ProjectPermissionMode::Ask => match project.default_access {
+                WorkspaceAccess::ReadOnly => WorkspaceAccess::Direct,
+                WorkspaceAccess::Worktree if !project.git_connected => WorkspaceAccess::Direct,
+                other => other,
+            },
+        },
+    };
     if args.path.len() > 1024
         || args.path.trim() != args.path
         || args.path.chars().any(char::is_control)
@@ -298,6 +365,7 @@ fn prepare_write(
         return Err("Invalid project file path.".into());
     }
     let relative = validate_relative_path(&args.path)?;
+    ensure_not_auth_file(&root.join(&relative), auth_file)?;
     let before = read_preimage(&root, &relative)?;
     if [&args.content, &args.old_text, &args.new_text]
         .into_iter()
@@ -338,12 +406,13 @@ fn prepare_write(
     }
     let destination = display_path(&root.join(&relative));
     let mut preview = diff_preview(&destination, before.as_deref(), &content, args.mode);
-    preview["workspaceAccess"] = json!(project.default_access);
+    preview["workspaceAccess"] = json!(effective_access);
     let execution = WriteExecution {
         project_id: project.id.clone(),
         root,
         relative,
-        access: project.default_access,
+        access: effective_access,
+        scoped_project: scoped_project.is_some(),
         content,
         preimage: before.as_deref().map(sha256),
     };
@@ -357,9 +426,18 @@ impl WriteExecution {
 
     pub(crate) fn verify_project(&self, db: &Database) -> Result<Project, NexusError> {
         let (project, root) = resolve_project_root(db, &self.project_id)?;
-        writable(&project)?;
-        if root != self.root || project.default_access != self.access {
-            return Err("Project root or access changed. Request a new approval.".into());
+        if !self.scoped_project {
+            writable(&project)?;
+            if root != self.root || project.default_access != self.access {
+                return Err("Project root or access changed. Request a new approval.".into());
+            }
+        } else {
+            if root != self.root {
+                return Err("Project root changed. Request a new approval.".into());
+            }
+            if self.access == WorkspaceAccess::Worktree && !project.git_connected {
+                return Err("Isolated Worktree requires a registered Git repository.".into());
+            }
         }
         self.verify_preimage(&root)?;
         Ok(project)
@@ -404,6 +482,16 @@ impl WriteExecution {
         }
         Ok(())
     }
+}
+
+pub(crate) fn check_scoped_not_denied(config: &ChatConfig, tool: &str) -> Result<(), NexusError> {
+    let scoped_key = format!("{}:{tool}", super::BUILTIN_SERVER_ID);
+    let denied = config.builtin_tool_policies.get(&scoped_key) == Some(&ToolPermission::Deny)
+        || config.builtin_tool_policies.get(tool) == Some(&ToolPermission::Deny);
+    if denied {
+        return Err("This coding tool is denied by current policy. Update it in Local Tools.".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn queue(
@@ -458,6 +546,190 @@ pub(crate) fn queue(
         ApprovalExecution::Coding(execution),
         generation,
     )?)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn queue_scoped(
+    db: &Database,
+    config: &ChatConfig,
+    name: &str,
+    args: Value,
+    scoped_project: &Project,
+    auth_file: &Path,
+    run_id: &str,
+    generation: u64,
+    local_only: bool,
+) -> Result<ApprovalRecord, NexusError> {
+    check_scoped_not_denied(config, name)?;
+    let (project, execution, preview, destination, label) = match name {
+        PROJECT_WRITE => {
+            let (project, execution, preview, destination) =
+                prepare_write_inner(db, args, Some(scoped_project), Some(auth_file))?;
+            (
+                project,
+                CodingExecution::Write(execution),
+                preview,
+                destination,
+                "Local Code Write",
+            )
+        }
+        SHELL_RUN => {
+            let args = inject_scoped_project_id(args, Some(scoped_project))?;
+            let (project, mut execution) = command::prepare(db, args, run_id, local_only)?;
+            execution.scoped_project = true;
+            let (preview, destination) = execution.preview();
+            (
+                project,
+                CodingExecution::Command(execution),
+                preview,
+                destination,
+                "Command Execution",
+            )
+        }
+        _ => return Err("Unknown coding tool".into()),
+    };
+    let source_label = redact(&project.name).into_owned();
+    Ok(queue_execution_in_generation(
+        db,
+        NewApproval {
+            origin: crate::domain::approval::ApprovalOrigin::ChatInline,
+            source_label: Some(source_label.clone()),
+            run_id: run_id.into(),
+            agent_id: "general-chat".into(),
+            project_name: source_label,
+            server_id: super::BUILTIN_SERVER_ID.into(),
+            tool_name: name.into(),
+            action_label: label.into(),
+            destination,
+            risk_level: RiskLevel::High,
+            payload_json: preview.to_string(),
+        },
+        ApprovalExecution::Coding(execution),
+        generation,
+    )?)
+}
+
+pub(crate) fn execute_write_direct(
+    db: &Database,
+    args: Value,
+    scoped_project: &Project,
+    auth_file: &Path,
+    run_id: &str,
+    agent_id: &str,
+) -> Result<(String, Value), NexusError> {
+    let (project, execution, preview, destination) =
+        prepare_write_inner(db, args, Some(scoped_project), Some(auth_file))?;
+    execution.apply(&execution.root, || Ok(()))?;
+    let insertions = preview["insertions"].as_u64().unwrap_or(0);
+    let deletions = preview["deletions"].as_u64().unwrap_or(0);
+    let mode_label = scoped_project.permission_mode.as_str();
+    let summary = format!("Wrote {destination} (+{insertions}/-{deletions})");
+    let _ = crate::storage::audit_repo::insert_structured_audit_log(
+        db,
+        crate::storage::audit_repo::NewAuditLogEntry {
+            approval_id: None,
+            actor: agent_id.to_string(),
+            action: format!("builtin:{PROJECT_WRITE}"),
+            tool_name: Some(format!("{}:{PROJECT_WRITE}", super::BUILTIN_SERVER_ID)),
+            destination: Some(destination.clone()),
+            project_id: Some(project.id.clone()),
+            run_id: Some(run_id.to_string()),
+            risk_level: if scoped_project.permission_mode == ProjectPermissionMode::FullAccess {
+                "high".into()
+            } else {
+                "medium".into()
+            },
+            outcome: mode_label.to_string(),
+            details_json: json!({
+                "path": destination,
+                "insertions": insertions,
+                "deletions": deletions,
+                "permissionMode": mode_label,
+            })
+            .to_string(),
+        },
+    );
+    Ok((
+        summary,
+        json!({
+            "applied": true,
+            "path": destination,
+            "insertions": insertions,
+            "deletions": deletions,
+            "permissionMode": mode_label,
+        }),
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_command_direct(
+    db: &std::sync::Arc<std::sync::Mutex<Database>>,
+    args: Value,
+    scoped_project: &Project,
+    auth_file: &Path,
+    run_id: &str,
+    agent_id: &str,
+    local_only: bool,
+    stop: &EmergencyStopController,
+    generation: u64,
+) -> Result<(String, Value), NexusError> {
+    let args = inject_scoped_project_id(args, Some(scoped_project))?;
+    let (project, execution) = {
+        let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+        match scoped_project.permission_mode {
+            ProjectPermissionMode::AutoWorkspace => {
+                let (project, mut exec) = command::prepare(&guard, args, run_id, local_only)?;
+                exec.scoped_project = true;
+                (project, exec)
+            }
+            ProjectPermissionMode::FullAccess => {
+                command::prepare_full_access(&guard, args, run_id, local_only, auth_file)?
+            }
+            ProjectPermissionMode::Ask => {
+                return Err("Ask permission mode requires approval before running commands.".into());
+            }
+        }
+    };
+    let (preview, cwd) = execution.preview();
+    let result = execution.run(0, stop, generation).await?;
+    let mode_label = scoped_project.permission_mode.as_str();
+    let exit_code = result["exitCode"].as_i64();
+    let summary = if result["timedOut"] == true {
+        "Command timed out. The process tree was terminated.".into()
+    } else if let Some(code) = exit_code {
+        format!("Command finished with exit code {code}.")
+    } else {
+        "Command terminated without an exit code.".into()
+    };
+    {
+        let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = crate::storage::audit_repo::insert_structured_audit_log(
+            &guard,
+            crate::storage::audit_repo::NewAuditLogEntry {
+                approval_id: None,
+                actor: agent_id.to_string(),
+                action: format!("builtin:{SHELL_RUN}"),
+                tool_name: Some(format!("{}:{SHELL_RUN}", super::BUILTIN_SERVER_ID)),
+                destination: Some(cwd),
+                project_id: Some(project.id),
+                run_id: Some(run_id.to_string()),
+                risk_level: if scoped_project.permission_mode == ProjectPermissionMode::FullAccess {
+                    "high".into()
+                } else {
+                    "medium".into()
+                },
+                outcome: mode_label.to_string(),
+                details_json: json!({
+                    "preview": preview,
+                    "exitCode": exit_code,
+                    "timedOut": result["timedOut"],
+                    "permissionMode": mode_label,
+                })
+                .to_string(),
+            },
+        );
+    }
+    Ok((summary, result))
 }
 
 #[cfg(test)]

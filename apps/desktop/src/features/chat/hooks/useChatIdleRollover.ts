@@ -4,6 +4,7 @@ import type { ChatThreadSummary } from "../../../types";
 
 export function useChatIdleRollover({
   activeRoute,
+  targetRoute = "chat",
   enabled,
   sessionIdleResetHours,
   isStreaming,
@@ -20,6 +21,7 @@ export function useChatIdleRollover({
   onRollover,
 }: {
   activeRoute: RouteId;
+  targetRoute?: RouteId;
   enabled: boolean;
   sessionIdleResetHours: number;
   isStreaming: boolean;
@@ -83,8 +85,8 @@ export function useChatIdleRollover({
   useEffect(() => {
     const prev = prevRouteRef.current;
     prevRouteRef.current = activeRoute;
-    if (prev !== "chat" && activeRoute === "chat") {
+    if (prev !== targetRoute && activeRoute === targetRoute) {
       checkRef.current();
     }
-  }, [activeRoute]);
+  }, [activeRoute, targetRoute]);
 }
