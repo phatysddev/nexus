@@ -2,9 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { Folder, FolderGit2, Menu } from "lucide-react";
 import { NavHeader } from "../../../app/NavHeader";
 import type { Project, ProjectPermissionMode } from "../../../types";
+import { ChatHistoryPopoverView } from "../../chat/components/ChatHistoryPopoverView";
 import type { ChatModel } from "../../chat/hooks/useChat";
 import { PERMISSION_META } from "../permissionMeta";
 import { ProjectMenuPopover } from "./ProjectMenuPopover";
+
+type ProjectPopoverView = "main" | "history" | "advanced";
 
 interface ProjectHeaderProps {
   project: Project;
@@ -28,27 +31,41 @@ export function ProjectHeader({
   onRemoveProject,
 }: ProjectHeaderProps) {
   const [open, setOpen] = useState(false);
+  const [popoverView, setPopoverView] = useState<ProjectPopoverView>("main");
   const containerRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const Icon = project.gitConnected ? FolderGit2 : Folder;
   const permission = PERMISSION_META[project.permissionMode ?? "ask"];
   const { refreshThreads } = model;
 
+  function closePopover() {
+    setOpen(false);
+    setPopoverView("main");
+  }
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setPopoverView("main");
+      return;
+    }
     void refreshThreads();
     function onPointerDown(event: PointerEvent) {
       const target = event.target as Element | null;
       if (target?.closest?.("[data-nexus-portal]")) return;
       if (!containerRef.current?.contains(target)) {
         setOpen(false);
+        setPopoverView("main");
       }
     }
     function onKeyDown(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
       event.preventDefault();
-      setOpen(false);
-      buttonRef.current?.focus();
+      if (popoverView !== "main") {
+        setPopoverView("main");
+      } else {
+        setOpen(false);
+        buttonRef.current?.focus();
+      }
     }
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -56,7 +73,14 @@ export function ProjectHeader({
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [open, refreshThreads]);
+  }, [open, popoverView, refreshThreads]);
+
+  const dialogLabel =
+    popoverView === "history"
+      ? "Project conversation history"
+      : popoverView === "advanced"
+        ? "Advanced project options"
+        : "Project options";
 
   return (
     <NavHeader
@@ -70,7 +94,10 @@ export function ProjectHeader({
           </span>
           <button
             type="button"
-            onClick={() => setOpen(true)}
+            onClick={() => {
+              setPopoverView("main");
+              setOpen(true);
+            }}
             title={`Permission level: ${permission.label}`}
             className={`shrink-0 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors hover:border-border-strong ${
               permission.tone === "amber"
@@ -91,7 +118,7 @@ export function ProjectHeader({
             aria-haspopup="dialog"
             aria-expanded={open}
             aria-controls="project-options"
-            onClick={() => setOpen((prev) => !prev)}
+            onClick={() => (open ? closePopover() : setOpen(true))}
             className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
               open
                 ? "bg-surface-elevated text-primary"
@@ -104,18 +131,35 @@ export function ProjectHeader({
             <div
               id="project-options"
               role="dialog"
-              aria-label="Project options"
-              className="popover-surface absolute right-0 top-full mt-2 w-[296px] max-w-[calc(100vw-32px)] overflow-hidden rounded-2xl border border-border-subtle"
+              aria-label={dialogLabel}
+              className={`popover-surface absolute right-0 top-full mt-2 flex max-h-[calc(100vh-64px)] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-2xl border border-border-subtle ${
+                popoverView === "main" ? "w-[264px]" : "w-[304px]"
+              }`}
             >
-              <ProjectMenuPopover
-                project={project}
-                model={model}
-                updatingPermission={updatingPermission}
-                removingProject={removingProject}
-                onChangePermission={onChangePermission}
-                onRemoveProject={onRemoveProject}
-                onClose={() => setOpen(false)}
-              />
+              {popoverView === "history" ? (
+                <ChatHistoryPopoverView
+                  model={model}
+                  onBack={() => setPopoverView("main")}
+                  onClose={closePopover}
+                />
+              ) : (
+                <ProjectMenuPopover
+                  view={popoverView}
+                  project={project}
+                  model={model}
+                  updatingPermission={updatingPermission}
+                  removingProject={removingProject}
+                  onOpenHistory={() => {
+                    void refreshThreads();
+                    setPopoverView("history");
+                  }}
+                  onOpenAdvanced={() => setPopoverView("advanced")}
+                  onBack={() => setPopoverView("main")}
+                  onChangePermission={onChangePermission}
+                  onRemoveProject={onRemoveProject}
+                  onClose={closePopover}
+                />
+              )}
             </div>
           )}
         </div>

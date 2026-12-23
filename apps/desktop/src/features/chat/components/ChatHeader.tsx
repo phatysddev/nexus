@@ -3,10 +3,11 @@ import { Menu } from "lucide-react";
 import { NavHeader } from "../../../app/NavHeader";
 import type { ChatViewProps } from "../chat";
 import type { ChatModel } from "../hooks/useChat";
+import { ChatAdvancedPopoverView } from "./ChatAdvancedPopoverView";
 import { ChatHistoryPopoverView } from "./ChatHistoryPopoverView";
 import { ChatMenuPopoverView } from "./ChatMenuPopoverView";
 
-type PopoverView = "menu" | "history";
+type PopoverView = "main" | "history" | "advanced";
 
 export function ChatHeader({
   model,
@@ -19,19 +20,19 @@ export function ChatHeader({
   "sidebarOpen" | "onToggleSidebar" | "runtimeOnline" | "onOpenSettings"
 > & { model: ChatModel }) {
   const [open, setOpen] = useState(false);
-  const [popoverView, setPopoverView] = useState<PopoverView>("menu");
+  const [popoverView, setPopoverView] = useState<PopoverView>("main");
   const containerRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const { temporaryChat, refreshThreads } = model;
 
   function closePopover() {
     setOpen(false);
-    setPopoverView("menu");
+    setPopoverView("main");
   }
 
   useEffect(() => {
     if (!open) {
-      setPopoverView("menu");
+      setPopoverView("main");
       return;
     }
     void refreshThreads();
@@ -40,14 +41,14 @@ export function ChatHeader({
       if (target?.closest?.("[data-nexus-portal]")) return;
       if (!containerRef.current?.contains(target)) {
         setOpen(false);
-        setPopoverView("menu");
+        setPopoverView("main");
       }
     }
     function onKeyDown(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
       event.preventDefault();
-      if (popoverView === "history") {
-        setPopoverView("menu");
+      if (popoverView !== "main") {
+        setPopoverView("main");
       } else {
         setOpen(false);
         menuButtonRef.current?.focus();
@@ -60,6 +61,13 @@ export function ChatHeader({
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [open, popoverView, refreshThreads]);
+
+  const dialogLabel =
+    popoverView === "history"
+      ? "Conversation history"
+      : popoverView === "advanced"
+        ? "Advanced chat options"
+        : "Chat options";
 
   return (
     <NavHeader
@@ -91,24 +99,33 @@ export function ChatHeader({
             <div
               id="chat-options"
               role="dialog"
-              aria-label={popoverView === "history" ? "Conversation history" : "Chat options"}
-              className="popover-surface absolute right-0 top-full mt-2 flex max-h-[calc(100vh-64px)] w-[312px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-2xl border border-border-subtle"
+              aria-label={dialogLabel}
+              className={`popover-surface absolute right-0 top-full mt-2 flex max-h-[calc(100vh-64px)] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-2xl border border-border-subtle ${
+                popoverView === "main" ? "w-[264px]" : "w-[304px]"
+              }`}
             >
               {popoverView === "history" ? (
                 <ChatHistoryPopoverView
                   model={model}
-                  onBack={() => setPopoverView("menu")}
+                  onBack={() => setPopoverView("main")}
+                  onClose={closePopover}
+                />
+              ) : popoverView === "advanced" ? (
+                <ChatAdvancedPopoverView
+                  model={model}
+                  runtimeOnline={runtimeOnline}
+                  onBack={() => setPopoverView("main")}
+                  onOpenSettings={onOpenSettings}
                   onClose={closePopover}
                 />
               ) : (
                 <ChatMenuPopoverView
                   model={model}
-                  runtimeOnline={runtimeOnline}
                   onOpenHistory={() => {
                     void refreshThreads();
                     setPopoverView("history");
                   }}
-                  onOpenSettings={onOpenSettings}
+                  onOpenAdvanced={() => setPopoverView("advanced")}
                   onClose={closePopover}
                 />
               )}
