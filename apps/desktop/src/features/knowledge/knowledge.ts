@@ -1,8 +1,10 @@
-import { type BrainScope, type MemoryEntry } from "../../types";
+import type { BrainIndexStatus, BrainScope, MemoryEntry } from "../../types";
 
 export interface KnowledgeViewProps {
   memories: MemoryEntry[];
   configDir?: string | null;
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
   onRefreshMemories: () => Promise<void>;
   onOpenSearchSettings?: () => void;
 }
@@ -10,8 +12,81 @@ export interface KnowledgeViewProps {
 export type MemoryTab = "all" | BrainScope;
 
 export const TABS: Array<{ id: MemoryTab; label: string }> = [
-  { id: "all", label: "All Memories" },
+  { id: "all", label: "All" },
   { id: "personal", label: "Personal" },
   { id: "agents", label: "Agents" },
   { id: "projects", label: "Projects" },
 ];
+
+export const SCOPE_LABEL: Record<BrainScope, string> = {
+  personal: "Personal",
+  agents: "Agents",
+  projects: "Projects",
+};
+
+/** Collapses OS home paths (`/Users/<name>` or `/home/<name>`) to `~` (HC-01). */
+export function collapseBrainPath(configDir?: string | null): string {
+  if (!configDir?.trim()) return "~/.config/nexus/brain/";
+  const collapsed = configDir
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/^\/(?:Users|home)\/[^/]+/, "~");
+  return collapsed.endsWith("/brain") ? `${collapsed}/` : `${collapsed}/brain/`;
+}
+
+/** Consistent English short relative timestamp to avoid mixed-locale strings. */
+export function formatShortRelativeTime(unixSeconds?: number | null): string {
+  if (!unixSeconds || !Number.isFinite(unixSeconds)) return "Not synced";
+  const diffSec = Math.max(0, Math.round(Date.now() / 1000 - unixSeconds));
+  if (diffSec < 5) return "Just now";
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const diffMin = Math.round(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.round(diffHr / 24);
+  if (diffDay < 30) return `${diffDay}d ago`;
+  return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(
+    new Date(unixSeconds * 1000),
+  );
+}
+
+/** Strips Markdown syntax and headings into a clean 1-line scannable excerpt. */
+export function stripMarkdownExcerpt(content: string): string {
+  const lines = content
+    .replace(/```[\s\S]*?```/g, " ")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("#") && !/^[-*_]{3,}$/.test(line));
+  const raw = lines.join(" ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^[-*+]\s+/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return raw || "Empty document";
+}
+
+export function displayMemoryTitle(entry: Pick<MemoryEntry, "title" | "path">): string {
+  const title = entry.title?.trim();
+  if (title) return title;
+  const base = entry.path.split("/").pop() ?? entry.path;
+  return base.replace(/\.md$/i, "");
+}
+
+export function formatIndexMode(status: BrainIndexStatus | null): {
+  label: string;
+  shortLabel: string;
+  tone: "mint" | "amber" | "neutral";
+} {
+  if (!status) return { label: "Indexing…", shortLabel: "Indexing…", tone: "neutral" };
+  if (!status.semanticSearchEnabled) {
+    return { label: "FTS5 keyword", shortLabel: "FTS5", tone: "neutral" };
+  }
+  if (status.vectorChunks > 0) {
+    return { label: "Hybrid (sqlite-vec + FTS5)", shortLabel: "Hybrid", tone: "mint" };
+  }
+  return { label: "FTS5 fallback", shortLabel: "FTS5 fallback", tone: "amber" };
+}

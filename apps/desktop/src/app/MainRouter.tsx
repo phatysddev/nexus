@@ -189,6 +189,8 @@ export function MainRouter({
         <KnowledgeView
           memories={memories}
           configDir={providersStatus?.configDir ?? null}
+          sidebarOpen={sidebarOpen}
+          onToggleSidebar={onToggleSidebar}
           onRefreshMemories={onRefreshMemories}
           onOpenSearchSettings={() => {
             onSelectSettingsSection("models");

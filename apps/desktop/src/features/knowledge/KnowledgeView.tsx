@@ -1,5 +1,6 @@
-import { MasterDetailLayout } from "../../components/ui";
-import { MemoryInspector } from "./components/MemoryInspector";
+import { KnowledgeNavHeader } from "./components/KnowledgeNavHeader";
+import { KnowledgeSubHeader } from "./components/KnowledgeSubHeader";
+import { MemoryDrawer } from "./components/MemoryDrawer";
 import { MemoryList } from "./components/MemoryList";
 import { useKnowledge } from "./hooks/useKnowledge";
 import { type KnowledgeViewProps } from "./knowledge";
@@ -8,12 +9,11 @@ export function KnowledgeView(props: KnowledgeViewProps) {
   const model = useKnowledge(props);
 
   return (
-    <MasterDetailLayout>
-      {/* Center Master List */}
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
+      <KnowledgeNavHeader model={model} />
+      <KnowledgeSubHeader model={model} />
       <MemoryList model={model} />
-
-      {/* Right Memory Inspector */}
-      <MemoryInspector model={model} />
-    </MasterDetailLayout>
+      <MemoryDrawer model={model} />
+    </div>
   );
 }

@@ -119,7 +119,8 @@ function AppShellContent({
       activeRoute !== "overview" &&
       activeRoute !== "chat" &&
       activeRoute !== "agents" &&
-      activeRoute !== "tasks"
+      activeRoute !== "tasks" &&
+      activeRoute !== "knowledge"
     ) {
       setSidebarOpen(true);
     }
@@ -223,7 +224,7 @@ function AppShellContent({
       )}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {activeRoute !== "overview" && activeRoute !== "chat" && activeRoute !== "agents" && activeRoute !== "tasks" && !isSettings && (
+        {activeRoute !== "overview" && activeRoute !== "chat" && activeRoute !== "agents" && activeRoute !== "tasks" && activeRoute !== "knowledge" && !isSettings && (
           <TopBar
             route={activeRoute}
             settingsSection={settingsSection}
