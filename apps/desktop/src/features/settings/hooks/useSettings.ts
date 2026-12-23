@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { redactSecrets } from "../../../lib/redact";
 import { useToast } from "../../../app/ToastProvider";
 import { findSettingsItem } from "../../../app/routes";
@@ -8,6 +8,7 @@ import {
   type ConfigureProviderInput,
   type OllamaModelsResult,
   type ProviderStatus,
+  type ProvidersStatus,
   type ProviderTestResult,
   type UpdateBudgetGuardInput,
   type UpdateMemorySearchSettingsInput,
@@ -37,6 +38,26 @@ export function useSettings({
   const currentItem = findSettingsItem(activeSection);
   const toast = useToast();
   const inTauri = isTauriRuntime();
+  const [providersState, setProvidersState] = useState<ProvidersStatus | null>(providersStatus);
+  const providersRef = useRef<ProvidersStatus | null>(providersStatus);
+  const pendingMutationsRef = useRef(0);
+  const routingRevRef = useRef(0);
+  const routingQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const budgetRevRef = useRef(0);
+  const budgetQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const memoryRevRef = useRef(0);
+  const memoryQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  useEffect(() => {
+    if (pendingMutationsRef.current > 0) return;
+    providersRef.current = providersStatus;
+    setProvidersState(providersStatus);
+  }, [providersStatus]);
+
+  function commitProvidersLocal(next: ProvidersStatus | null) {
+    providersRef.current = next;
+    setProvidersState(next);
+  }
   const [testingProvider, setTestingProvider] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<
     Record<string, ProviderTestResult>
@@ -139,21 +160,69 @@ export function useSettings({
     }
   }
 
-  async function handleUpdatePrivacyRouting(input: UpdatePrivacyRoutingInput) {
+  function handleUpdatePrivacyRouting(input: UpdatePrivacyRoutingInput) {
     if (!inTauri) return;
+    const prev = providersRef.current;
+    if (prev) {
+      const next: ProvidersStatus = {
+        ...prev,
+        privacy: {
+          ...prev.privacy,
+          ...(input.cloudModelUsage !== undefined
+            ? { cloudModelUsage: input.cloudModelUsage }
+            : {}),
+          ...(input.localOnlyRequests !== undefined
+            ? { localOnlyRequests: input.localOnlyRequests }
+            : {}),
+        },
+        models: {
+          ...prev.models,
+          ...(input.primaryModel !== undefined ? { primary: input.primaryModel } : {}),
+          ...(input.planningModel !== undefined ? { planning: input.planningModel } : {}),
+          ...(input.imageGenModel !== undefined ? { imageGen: input.imageGenModel } : {}),
+          ...(input.triageModel !== undefined ? { triage: input.triageModel } : {}),
+          ...(input.fallbackModel !== undefined ? { fallback: input.fallbackModel } : {}),
+          ...(input.imageFallbackModel !== undefined
+            ? { imageFallback: input.imageFallbackModel }
+            : {}),
+        },
+        routing: {
+          ...prev.routing,
+          ...(input.localInference !== undefined
+            ? { localInference: input.localInference }
+            : {}),
+        },
+      };
+      commitProvidersLocal(next);
+    }
+
+    const rev = ++routingRevRef.current;
+    pendingMutationsRef.current += 1;
     setSavingRouting(true);
     setRoutingError(null);
-    try {
-      const saved = await updatePrivacyRoutingFlags(input);
-      await onRefreshTelemetry(saved);
-      toast.success("Privacy & routing preferences saved");
-    } catch (err) {
-      const message = redactSecrets(String(err));
-      setRoutingError(message);
-      toast.error(message);
-    } finally {
-      setSavingRouting(false);
-    }
+
+    routingQueueRef.current = routingQueueRef.current.then(async () => {
+      try {
+        const saved = await updatePrivacyRoutingFlags(input);
+        if (rev === routingRevRef.current) {
+          commitProvidersLocal(saved);
+          await onRefreshTelemetry(saved);
+          toast.success("Privacy & routing preferences saved");
+        }
+      } catch (err) {
+        if (rev === routingRevRef.current && prev) {
+          commitProvidersLocal(prev);
+        }
+        const message = redactSecrets(String(err));
+        setRoutingError(message);
+        toast.error(message);
+      } finally {
+        pendingMutationsRef.current = Math.max(0, pendingMutationsRef.current - 1);
+        if (rev === routingRevRef.current) {
+          setSavingRouting(false);
+        }
+      }
+    });
   }
 
   function openProviderConfig(
@@ -168,18 +237,54 @@ export function useSettings({
     setConfiguringProvider(provider);
   }
 
-  async function handleUpdateBudgetGuard(input: UpdateBudgetGuardInput) {
+  function handleUpdateBudgetGuard(input: UpdateBudgetGuardInput) {
     if (!inTauri) return;
-    setSavingBudgetGuard(true);
-    try {
-      await updateBudgetGuardConfig(input);
-      await onRefreshTelemetry();
-      toast.success("Budget Guard settings saved");
-    } catch (err) {
-      toast.error(redactSecrets(String(err)));
-    } finally {
-      setSavingBudgetGuard(false);
+    const prev = providersRef.current;
+    if (prev) {
+      commitProvidersLocal({
+        ...prev,
+        budget: {
+          ...prev.budget,
+          ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+          ...(input.billingCycleDay !== undefined
+            ? { billingCycleDay: input.billingCycleDay }
+            : {}),
+          ...(input.downgradeAtPercent !== undefined
+            ? { downgradeAtPercent: input.downgradeAtPercent }
+            : {}),
+          ...(input.pauseBackgroundAtPercent !== undefined
+            ? { pauseBackgroundAtPercent: input.pauseBackgroundAtPercent }
+            : {}),
+          ...(input.onLimitReached !== undefined
+            ? { onLimitReached: input.onLimitReached }
+            : {}),
+        },
+      });
     }
+
+    const rev = ++budgetRevRef.current;
+    pendingMutationsRef.current += 1;
+    setSavingBudgetGuard(true);
+
+    budgetQueueRef.current = budgetQueueRef.current.then(async () => {
+      try {
+        await updateBudgetGuardConfig(input);
+        if (rev === budgetRevRef.current) {
+          await onRefreshTelemetry();
+          toast.success("Budget Guard settings saved");
+        }
+      } catch (err) {
+        if (rev === budgetRevRef.current && prev) {
+          commitProvidersLocal(prev);
+        }
+        toast.error(redactSecrets(String(err)));
+      } finally {
+        pendingMutationsRef.current = Math.max(0, pendingMutationsRef.current - 1);
+        if (rev === budgetRevRef.current) {
+          setSavingBudgetGuard(false);
+        }
+      }
+    });
   }
 
   async function handleConfigureProvider(input: ConfigureProviderInput) {
@@ -226,23 +331,57 @@ export function useSettings({
     }
   }
 
-  async function handleUpdateMemorySearch(
+  function handleUpdateMemorySearch(
     input: UpdateMemorySearchSettingsInput,
   ) {
     if (!inTauri) return;
+    const prev = providersRef.current;
+    if (prev) {
+      commitProvidersLocal({
+        ...prev,
+        memory: {
+          ...prev.memory,
+          ...(input.semanticSearchEnabled !== undefined
+            ? { semanticSearchEnabled: input.semanticSearchEnabled }
+            : {}),
+          ...(input.embeddingProvider !== undefined
+            ? { embeddingProvider: input.embeddingProvider }
+            : {}),
+          ...(input.embeddingModel !== undefined
+            ? { embeddingModel: input.embeddingModel }
+            : {}),
+          ...(input.clearEmbeddingModel ? { embeddingModel: null } : {}),
+          ...(input.topK !== undefined ? { topK: input.topK } : {}),
+        },
+      });
+    }
+
+    const rev = ++memoryRevRef.current;
+    pendingMutationsRef.current += 1;
     setSavingMemorySearch(true);
     setMemorySearchError(null);
-    try {
-      await updateMemorySearchSettings(input);
-      await onRefreshTelemetry();
-      toast.success("Memory search settings saved");
-    } catch (err) {
-      const message = redactSecrets(String(err));
-      setMemorySearchError(message);
-      toast.error(message);
-    } finally {
-      setSavingMemorySearch(false);
-    }
+
+    memoryQueueRef.current = memoryQueueRef.current.then(async () => {
+      try {
+        await updateMemorySearchSettings(input);
+        if (rev === memoryRevRef.current) {
+          await onRefreshTelemetry();
+          toast.success("Memory search settings saved");
+        }
+      } catch (err) {
+        if (rev === memoryRevRef.current && prev) {
+          commitProvidersLocal(prev);
+        }
+        const message = redactSecrets(String(err));
+        setMemorySearchError(message);
+        toast.error(message);
+      } finally {
+        pendingMutationsRef.current = Math.max(0, pendingMutationsRef.current - 1);
+        if (rev === memoryRevRef.current) {
+          setSavingMemorySearch(false);
+        }
+      }
+    });
   }
 
   return {
@@ -250,7 +389,7 @@ export function useSettings({
     onSelectSection,
     coreVersion,
     budget,
-    providersStatus,
+    providersStatus: providersState,
     onRefreshTelemetry,
     currentItem,
     inTauri,

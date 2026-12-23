@@ -102,7 +102,6 @@ export function ContainerSandboxCard({
         control={
           <Switch
             checked={cfg.enabled}
-            disabled={saving}
             label="Enable container sandbox"
             hideLabel
             onChange={(next) => onUpdate({ ...cfg, enabled: next })}
@@ -209,7 +208,6 @@ export function ContainerSandboxCard({
         control={
           <Switch
             checked={cfg.readOnlyRootfs}
-            disabled={saving}
             label="Read-only rootfs"
             hideLabel
             onChange={(next) => onUpdate({ ...cfg, readOnlyRootfs: next })}

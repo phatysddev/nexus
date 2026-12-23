@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChevronRight } from "lucide-react";
+import { useToast } from "../../../app/ToastProvider";
 import { Button } from "../../../components/ui";
 import { collapseEmbeddedHomePaths, collapseHomePath } from "../../../lib/format";
 import type { ScopedApprovalRule } from "../../../types";
@@ -24,22 +25,20 @@ function formatExpiry(expiresAt: string | null): string {
 
 export function ScopedApprovalsPanel() {
   const inTauri = isTauriRuntime();
+  const toast = useToast();
   const [rules, setRules] = useState<ScopedApprovalRule[]>([]);
   const [expanded, setExpanded] = useState(false);
   const [confirmRevokeAll, setConfirmRevokeAll] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   const loadRules = useCallback(async () => {
     if (!inTauri) return;
     try {
-      setError(null);
       setRules(await listScopedApprovals(false));
     } catch (e) {
-      setError(String(e));
+      toast.error(collapseEmbeddedHomePaths(String(e)));
     }
-  }, [inTauri]);
+  }, [inTauri, toast]);
 
   useEffect(() => {
     void loadRules();
@@ -47,13 +46,12 @@ export function ScopedApprovalsPanel() {
 
   async function handleRevoke(id: string) {
     setBusyId(id);
-    setNotice(null);
     try {
       await revokeScopedApproval(id);
-      setNotice(`Revoked scoped approval ${id}.`);
+      toast.success(`Revoked scoped approval ${id}`);
       await loadRules();
     } catch (e) {
-      setError(String(e));
+      toast.error(collapseEmbeddedHomePaths(String(e)));
     } finally {
       setBusyId(null);
     }
@@ -61,14 +59,13 @@ export function ScopedApprovalsPanel() {
 
   async function handleRevokeAll() {
     setBusyId("__all__");
-    setNotice(null);
     try {
       const count = await revokeAllScopedApprovals();
       setConfirmRevokeAll(false);
-      setNotice(`Revoked ${count} active scoped approval rule(s).`);
+      toast.success(`Revoked ${count} active scoped approval rule(s)`);
       await loadRules();
     } catch (e) {
-      setError(String(e));
+      toast.error(collapseEmbeddedHomePaths(String(e)));
     } finally {
       setBusyId(null);
     }
@@ -133,17 +130,6 @@ export function ScopedApprovalsPanel() {
             </button>
           </div>
         </div>
-      )}
-
-      {error && (
-        <p role="alert" className="py-2 text-xs text-danger">
-          {collapseEmbeddedHomePaths(error)}
-        </p>
-      )}
-      {notice && (
-        <p role="status" className="py-2 text-xs text-mint">
-          {collapseEmbeddedHomePaths(notice)}
-        </p>
       )}
 
       {expanded && (

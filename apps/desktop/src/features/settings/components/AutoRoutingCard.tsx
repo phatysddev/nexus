@@ -122,7 +122,6 @@ export function AutoRoutingCard({ model }: { model: SettingsModel }) {
                 onChange={(enabled) => update({ enabled })}
                 label="Enable auto-routing"
                 hideLabel
-                disabled={busy}
               />
             </div>
 

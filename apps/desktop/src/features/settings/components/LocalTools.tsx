@@ -55,7 +55,6 @@ export function LocalTools({ model }: { model: PluginsConnectionsModel }) {
           control={
             <Switch
               checked={enabled}
-              disabled={savingBuiltins}
               label="Built-in chat tools"
               hideLabel
               onChange={(next) => void handleToggleBuiltinTools(next)}

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useToast } from "../../../app/ToastProvider";
 import {
   type BuiltinToolsSettings,
   type GoogleAuthStatus,
@@ -25,6 +26,7 @@ import {
 
 export function useConnections() {
   const inTauri = isTauriRuntime();
+  const toast = useToast();
   const [servers, setServers] = useState<McpServerSummary[]>(
     inTauri ? [] : OFFLINE_FALLBACK_SERVERS,
   );
@@ -32,6 +34,9 @@ export function useConnections() {
     EMPTY_GOOGLE_AUTH_STATUS,
   );
   const [builtinTools, setBuiltinTools] = useState<BuiltinToolsSettings | null>(null);
+  const builtinRef = useRef<BuiltinToolsSettings | null>(null);
+  const builtinRevRef = useRef(0);
+  const builtinQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [savingBuiltins, setSavingBuiltins] = useState(false);
   const [loading, setLoading] = useState(inTauri);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -78,7 +83,10 @@ export function useConnections() {
       ]);
       setServers(list);
       setGoogleAuth(authStatus);
-      setBuiltinTools(builtins);
+      if (builtinRevRef.current === 0) {
+        builtinRef.current = builtins;
+        setBuiltinTools(builtins);
+      }
     } catch (err) {
       setLoadError(String(err));
     } finally {
@@ -155,15 +163,34 @@ export function useConnections() {
     }
   }
 
-  async function handleToggleBuiltinTools(enableBuiltinTools: boolean) {
-    if (!inTauri) return;
-    setSavingBuiltins(true);
-    try {
-      const updated = await updateBuiltinToolsSettings({ enableBuiltinTools });
-      setBuiltinTools(updated);
-    } finally {
-      setSavingBuiltins(false);
+  function handleToggleBuiltinTools(enableBuiltinTools: boolean) {
+    const prev = builtinRef.current;
+    if (prev) {
+      const next: BuiltinToolsSettings = { ...prev, enableBuiltinTools };
+      builtinRef.current = next;
+      setBuiltinTools(next);
     }
+    if (!inTauri) return;
+
+    const rev = ++builtinRevRef.current;
+    builtinQueueRef.current = builtinQueueRef.current.then(async () => {
+      try {
+        const updated = await updateBuiltinToolsSettings({ enableBuiltinTools });
+        if (rev === builtinRevRef.current) {
+          builtinRef.current = updated;
+          setBuiltinTools(updated);
+          toast.success(
+            enableBuiltinTools ? "Built-in chat tools enabled" : "Built-in chat tools disabled",
+          );
+        }
+      } catch (err) {
+        if (rev === builtinRevRef.current && prev) {
+          builtinRef.current = prev;
+          setBuiltinTools(prev);
+        }
+        toast.error(String(err));
+      }
+    });
   }
 
   async function handleSetBuiltinToolPolicy(name: string, permission: ToolPermission) {
@@ -171,7 +198,10 @@ export function useConnections() {
     setSavingBuiltins(true);
     try {
       const updated = await updateBuiltinToolsSettings({ policies: { [name]: permission } });
+      builtinRef.current = updated;
       setBuiltinTools(updated);
+    } catch (err) {
+      toast.error(String(err));
     } finally {
       setSavingBuiltins(false);
     }

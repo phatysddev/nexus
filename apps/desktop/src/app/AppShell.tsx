@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   NotificationsProvider,
   useNotifications,
@@ -347,6 +347,7 @@ function AppShell() {
   const [pendingApprovals, setPendingApprovals] = useState<number>(0);
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null);
   const [runtimeCheckFailed, setRuntimeCheckFailed] = useState(false);
+  const telemetrySeqRef = useRef(0);
 
   const inTauri = isTauriRuntime();
 
@@ -394,14 +395,16 @@ function AppShell() {
 
   const refreshTelemetry = useCallback(async (savedProviders?: ProvidersStatus) => {
     if (!inTauri) return;
+    const seq = ++telemetrySeqRef.current;
     if (savedProviders) setProvidersStatus(savedProviders);
     void refreshRuntimeStatus();
     try {
       const [b, p, count] = await Promise.all([
         getBudgetStatus(),
-        savedProviders ?? getProvidersStatus(),
+        savedProviders ? Promise.resolve(savedProviders) : getProvidersStatus(),
         getPendingAutonomousCount(),
       ]);
+      if (seq !== telemetrySeqRef.current) return;
       setBudget(b);
       setProvidersStatus(p);
       setPendingApprovals(count);

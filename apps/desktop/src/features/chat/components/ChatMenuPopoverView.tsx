@@ -59,7 +59,6 @@ export function ChatMenuPopoverView({
     autoRoute,
     setAutoRoute,
     builtinToolsEnabled,
-    builtinToolsSaving,
     handleToggleBuiltinTools,
     codingToolsEnabled,
     handleToggleCodingTools,
@@ -192,7 +191,7 @@ export function ChatMenuPopoverView({
             <Switch
               checked={builtinToolsEnabled}
               onChange={(next) => void handleToggleBuiltinTools(next)}
-              disabled={sending || builtinToolsSaving}
+              disabled={sending}
               label="Built-in tools"
               hideLabel
             />
@@ -202,7 +201,7 @@ export function ChatMenuPopoverView({
             <Switch
               checked={codingToolsEnabled && builtinToolsEnabled && !temporaryChat}
               onChange={(next) => void handleToggleCodingTools(next)}
-              disabled={sending || builtinToolsSaving || !builtinToolsEnabled || temporaryChat}
+              disabled={sending || !builtinToolsEnabled || temporaryChat}
               label="Coding tools (write & run)"
               hideLabel
             />

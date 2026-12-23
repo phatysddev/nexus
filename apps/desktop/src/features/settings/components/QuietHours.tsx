@@ -20,13 +20,14 @@ export function QuietHours({ model }: { model: NotificationsModel }) {
           </div>
         </div>
         <Switch
+          label="Enable quiet hours"
+          hideLabel
           checked={cfg.quietHours.enabled}
-          disabled={saving}
           onChange={(enabled) =>
-            void savePatch({
-              ...cfg,
-              quietHours: { ...cfg.quietHours, enabled },
-            })
+            model.patchConfig((prev) => ({
+              ...prev,
+              quietHours: { ...prev.quietHours, enabled },
+            }))
           }
         />
       </div>
@@ -86,13 +87,15 @@ export function QuietHours({ model }: { model: NotificationsModel }) {
           </div>
         </div>
         <Switch
+          label="Urgent override"
+          hideLabel
           checked={cfg.quietHours.urgentOverride}
-          disabled={!cfg.quietHours.enabled || saving}
+          disabled={!cfg.quietHours.enabled}
           onChange={(urgentOverride) =>
-            void savePatch({
-              ...cfg,
-              quietHours: { ...cfg.quietHours, urgentOverride },
-            })
+            model.patchConfig((prev) => ({
+              ...prev,
+              quietHours: { ...prev.quietHours, urgentOverride },
+            }))
           }
         />
       </div>

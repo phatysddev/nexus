@@ -47,8 +47,8 @@ export function AgentInspector({ model, agent, onClose }: {
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <Switch checked={agent.enabled} label={`Enable ${title}`} hideLabel
-              disabled={model.toggling || model.deleting || !isTauriRuntime()}
-              onChange={(next) => void model.handleToggleEnabled(agent, next)} />
+              disabled={model.deleting || !isTauriRuntime()}
+              onChange={(next) => model.handleToggleEnabled(agent, next)} />
             <AgentDisclosure key={agent.name} label="Agent actions" className="w-48 p-1"
               trigger={<MoreHorizontal className="size-4" strokeWidth={1.75} />}>
               {(close) => <>

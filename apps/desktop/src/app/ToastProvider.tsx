@@ -32,6 +32,7 @@ const ToastContext = createContext<ToastApi>(noop);
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
+  const itemsRef = useRef<ToastItem[]>([]);
   const nextIdRef = useRef(1);
   const timersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
 
@@ -41,19 +42,59 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       clearTimeout(timer);
       timersRef.current.delete(id);
     }
-    setItems((prev) => prev.filter((item) => item.id !== id));
+    setItems((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      itemsRef.current = next;
+      return next;
+    });
   }, []);
 
   const push = useCallback(
     (tone: ToastTone, message: string) => {
-      const id = nextIdRef.current++;
       const safeMessage = redactSecrets(message);
-      setItems((prev) => [...prev, { id, tone, message: safeMessage }].slice(-MAX_TOASTS));
+      const existing = itemsRef.current.find(
+        (item) => item.tone === tone && item.message === safeMessage,
+      );
+      if (existing) {
+        const oldTimer = timersRef.current.get(existing.id);
+        if (oldTimer) clearTimeout(oldTimer);
+        const timer = setTimeout(() => {
+          timersRef.current.delete(existing.id);
+          setItems((curr) => {
+            const next = curr.filter((item) => item.id !== existing.id);
+            itemsRef.current = next;
+            return next;
+          });
+        }, AUTO_DISMISS_MS);
+        timersRef.current.set(existing.id, timer);
+        return;
+      }
+
+      const id = nextIdRef.current++;
       const timer = setTimeout(() => {
         timersRef.current.delete(id);
-        setItems((prev) => prev.filter((item) => item.id !== id));
+        setItems((curr) => {
+          const next = curr.filter((item) => item.id !== id);
+          itemsRef.current = next;
+          return next;
+        });
       }, AUTO_DISMISS_MS);
       timersRef.current.set(id, timer);
+
+      const appended = [...itemsRef.current, { id, tone, message: safeMessage }];
+      if (appended.length > MAX_TOASTS) {
+        const evicted = appended.slice(0, appended.length - MAX_TOASTS);
+        for (const item of evicted) {
+          const oldTimer = timersRef.current.get(item.id);
+          if (oldTimer) {
+            clearTimeout(oldTimer);
+            timersRef.current.delete(item.id);
+          }
+        }
+      }
+      const next = appended.slice(-MAX_TOASTS);
+      itemsRef.current = next;
+      setItems(next);
     },
     [],
   );

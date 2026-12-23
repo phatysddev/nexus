@@ -63,6 +63,9 @@ export function useChat({
   const [builtinToolsEnabled, setBuiltinToolsEnabled] = useState(true);
   const [codingToolsEnabled, setCodingToolsEnabled] = useState(false);
   const [builtinToolsSaving, setBuiltinToolsSaving] = useState(false);
+  const builtinStateRef = useRef({ enableBuiltinTools: true, enableCodingTools: false });
+  const builtinRevRef = useRef(0);
+  const builtinQueueRef = useRef<Promise<void>>(Promise.resolve());
   const toast = useToast();
   const { copiedId, handleCopyPath, handleReveal, handleExportArtifact } =
     useArtifacts(setError);
@@ -73,42 +76,85 @@ export function useChat({
     if (!inTauri) return;
     void getBuiltinToolsSettings()
       .then((res) => {
+        if (builtinRevRef.current !== 0) return;
+        builtinStateRef.current = {
+          enableBuiltinTools: res.enableBuiltinTools,
+          enableCodingTools: res.enableCodingTools,
+        };
         setBuiltinToolsEnabled(res.enableBuiltinTools);
         setCodingToolsEnabled(res.enableCodingTools);
       })
       .catch(() => {});
   }, [inTauri]);
 
-  async function handleToggleBuiltinTools(next: boolean) {
+  function handleToggleBuiltinTools(next: boolean) {
+    const prev = builtinStateRef.current;
+    const optimistic = { ...prev, enableBuiltinTools: next };
+    builtinStateRef.current = optimistic;
     setBuiltinToolsEnabled(next);
     if (!inTauri) return;
+
+    const rev = ++builtinRevRef.current;
     setBuiltinToolsSaving(true);
-    try {
-      const updated = await updateBuiltinToolsSettings({ enableBuiltinTools: next });
-      setBuiltinToolsEnabled(updated.enableBuiltinTools);
-      setCodingToolsEnabled(updated.enableCodingTools);
-    } catch (err) {
-      setBuiltinToolsEnabled(!next);
-      setError(String(err));
-    } finally {
-      setBuiltinToolsSaving(false);
-    }
+    builtinQueueRef.current = builtinQueueRef.current.then(async () => {
+      try {
+        const updated = await updateBuiltinToolsSettings({ enableBuiltinTools: next });
+        if (rev === builtinRevRef.current) {
+          builtinStateRef.current = {
+            enableBuiltinTools: updated.enableBuiltinTools,
+            enableCodingTools: updated.enableCodingTools,
+          };
+          setBuiltinToolsEnabled(updated.enableBuiltinTools);
+          setCodingToolsEnabled(updated.enableCodingTools);
+        }
+      } catch (err) {
+        if (rev === builtinRevRef.current) {
+          builtinStateRef.current = prev;
+          setBuiltinToolsEnabled(prev.enableBuiltinTools);
+          setCodingToolsEnabled(prev.enableCodingTools);
+        }
+        toast.error(String(err));
+      } finally {
+        if (rev === builtinRevRef.current) {
+          setBuiltinToolsSaving(false);
+        }
+      }
+    });
   }
-  async function handleToggleCodingTools(next: boolean) {
-    if (!builtinToolsEnabled || temporaryChat || builtinToolsSaving) return;
+  function handleToggleCodingTools(next: boolean) {
+    if (!builtinStateRef.current.enableBuiltinTools || temporaryChat) return;
+    const prev = builtinStateRef.current;
+    const optimistic = { ...prev, enableCodingTools: next };
+    builtinStateRef.current = optimistic;
     setCodingToolsEnabled(next);
     if (!inTauri) return;
+
+    const rev = ++builtinRevRef.current;
     setBuiltinToolsSaving(true);
-    try {
-      const updated = await updateBuiltinToolsSettings({ enableCodingTools: next });
-      setBuiltinToolsEnabled(updated.enableBuiltinTools);
-      setCodingToolsEnabled(updated.enableCodingTools);
-    } catch (err) {
-      setCodingToolsEnabled(!next);
-      setError(String(err));
-    } finally {
-      setBuiltinToolsSaving(false);
-    }
+    builtinQueueRef.current = builtinQueueRef.current.then(async () => {
+      try {
+        const updated = await updateBuiltinToolsSettings({ enableCodingTools: next });
+        if (rev === builtinRevRef.current) {
+          builtinStateRef.current = {
+            enableBuiltinTools: updated.enableBuiltinTools,
+            enableCodingTools: updated.enableCodingTools,
+          };
+          setBuiltinToolsEnabled(updated.enableBuiltinTools);
+          setCodingToolsEnabled(updated.enableCodingTools);
+        }
+      } catch (err) {
+        if (rev === builtinRevRef.current) {
+          builtinStateRef.current = prev;
+          setBuiltinToolsEnabled(prev.enableBuiltinTools);
+          setCodingToolsEnabled(prev.enableCodingTools);
+        }
+        toast.error(String(err));
+      } finally {
+        if (rev === builtinRevRef.current) {
+          setBuiltinToolsSaving(false);
+        }
+      }
+    });
   }
   const localOnlyActive = Boolean(
     privacy?.localOnlyRequests || privacy?.cloudModelUsage === false,

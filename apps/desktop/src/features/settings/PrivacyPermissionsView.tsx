@@ -71,7 +71,6 @@ export function PrivacyPermissionsView({ model }: { model: SettingsModel }) {
     setConfirmStop,
     stopping,
     stopReport,
-    banner,
     error,
     setAutonomyLevel,
     setActionPolicy,
@@ -93,14 +92,6 @@ export function PrivacyPermissionsView({ model }: { model: SettingsModel }) {
           className="mb-5 rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-xs text-danger"
         >
           {collapseEmbeddedHomePaths(error)}
-        </div>
-      )}
-      {banner && (
-        <div
-          role="status"
-          className="mb-5 rounded-lg border border-mint/30 bg-mint-bg px-3 py-2 text-xs text-mint"
-        >
-          {banner}
         </div>
       )}
 

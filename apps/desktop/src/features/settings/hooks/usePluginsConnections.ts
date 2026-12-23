@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { useToast } from "../../../app/ToastProvider";
 import { type McpServerMode, type McpServerSummary } from "../../../types";
 import {
   disconnectGoogleOAuth,
@@ -18,6 +19,7 @@ import { useConnections } from "./useConnections";
 
 export function usePluginsConnections() {
   const connections = useConnections();
+  const toast = useToast();
   const {
     inTauri, setServers, servers, googleAuth, setGoogleAuth, activeTab,
     searchQuery, setManagingServer, setDraft, draft,
@@ -89,7 +91,7 @@ export function usePluginsConnections() {
   async function handleSaveDraft() {
     if (!draft) return;
     if (!inTauri) {
-      setSaveMessage("Saving configuration requires the Tauri desktop runtime.");
+      toast.info("Saving configuration requires the Tauri desktop runtime.");
       return;
     }
 
@@ -103,9 +105,9 @@ export function usePluginsConnections() {
       );
       setManagingServer(updated);
       setDraft(buildDraft(updated));
-      setSaveMessage("Saved to config.jsonc.");
+      toast.success(`Saved ${updated.label} configuration`);
     } catch (err) {
-      setSaveMessage(`Error: ${String(err)}`);
+      toast.error(String(err));
     } finally {
       setSaving(false);
     }

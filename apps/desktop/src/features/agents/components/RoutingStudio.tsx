@@ -37,8 +37,8 @@ export function RoutingStudio({ model }: { model: AgentsModel }) {
                     <StatusPill tone={included ? "mint" : "neutral"} dot
                       label={included ? "Included" : agent.enabled ? "Excluded" : "Agent disabled"} />
                     <Switch checked={agent.autoRouteEnabled} label={`Auto-Routing for ${name}`} hideLabel
-                      disabled={!isTauriRuntime() || model.toggling || model.deleting}
-                      onChange={(next) => void model.handleToggleAutoRouting(agent, next)} />
+                      disabled={!isTauriRuntime() || model.deleting}
+                      onChange={(next) => model.handleToggleAutoRouting(agent, next)} />
                     <Button variant="compact" aria-label={`Edit tags for ${name}`} disabled={model.toggling}
                       onClick={() => model.openEditStudio(agent)}>
                       Edit tags

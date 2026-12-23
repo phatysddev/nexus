@@ -11,7 +11,7 @@ import { type OverviewViewProps } from "./overview";
 
 export function OverviewView(props: OverviewViewProps) {
   const model = useOverview(props);
-  const { banner, error } = model;
+  const { error } = model;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
@@ -24,12 +24,6 @@ export function OverviewView(props: OverviewViewProps) {
           {error && (
             <div role="alert" className="rounded-xl border border-danger/30 bg-danger-bg px-4 py-2.5 text-xs text-danger">
               {error}
-            </div>
-          )}
-
-          {banner && (
-            <div role="status" className="rounded-xl border border-mint/30 bg-mint-bg px-4 py-2.5 text-xs text-mint">
-              {banner}
             </div>
           )}
 

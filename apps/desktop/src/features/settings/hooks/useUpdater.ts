@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useToast } from "../../../app/ToastProvider";
 import type {
   UpdateCheckResult,
   UpdateConfig,
@@ -16,11 +17,16 @@ import {
 
 export function useUpdater() {
   const inTauri = isTauriRuntime();
-  const [settings, setSettings] = useState<UpdateConfig>({
+  const toast = useToast();
+  const initialSettings: UpdateConfig = {
     channel: "stable",
     autoCheckOnStartup: true,
     endpointOverride: null,
-  });
+  };
+  const [settings, setSettings] = useState<UpdateConfig>(initialSettings);
+  const settingsRef = useRef<UpdateConfig>(initialSettings);
+  const revRef = useRef(0);
+  const queueRef = useRef<Promise<void>>(Promise.resolve());
   const [checkResult, setCheckResult] = useState<UpdateCheckResult | null>(null);
   const [checking, setChecking] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -36,7 +42,10 @@ export function useUpdater() {
     void getUpdateSettings()
       .then((cfg) => {
         if (!active) return;
-        setSettings(cfg);
+        if (revRef.current === 0) {
+          settingsRef.current = cfg;
+          setSettings(cfg);
+        }
         if (cfg.autoCheckOnStartup) {
           void checkForUpdates(false)
             .then((res) => {
@@ -59,18 +68,35 @@ export function useUpdater() {
     };
   }, [inTauri]);
 
-  async function saveSettings(next: UpdateConfig) {
+  function saveSettings(next: UpdateConfig) {
+    const prev = settingsRef.current;
+    settingsRef.current = next;
     setSettings(next);
     if (!inTauri) return;
+
+    const rev = ++revRef.current;
     setSaving(true);
     setError(null);
-    try {
-      setSettings(await updateUpdateSettings(next));
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setSaving(false);
-    }
+    queueRef.current = queueRef.current.then(async () => {
+      try {
+        const persisted = await updateUpdateSettings(next);
+        if (rev === revRef.current) {
+          settingsRef.current = persisted;
+          setSettings(persisted);
+          toast.success("Update preferences saved");
+        }
+      } catch (e) {
+        if (rev === revRef.current) {
+          settingsRef.current = prev;
+          setSettings(prev);
+        }
+        toast.error(String(e));
+      } finally {
+        if (rev === revRef.current) {
+          setSaving(false);
+        }
+      }
+    });
   }
 
   async function handleCheckManual() {

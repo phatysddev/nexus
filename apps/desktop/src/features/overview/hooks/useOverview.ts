@@ -1,11 +1,13 @@
-import { formatWorkspaceDate } from "../../../lib/format";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useToast } from "../../../app/ToastProvider";
+import { formatWorkspaceDate } from "../../../lib/format";
 import { type OverviewSummary } from "../../../types";
 import { getOverviewSummary, isTauriRuntime, runScheduledJobNow, subscribe } from "../api";
 import { type OverviewViewProps } from "../overview";
 
 export function useOverview(props: OverviewViewProps) {
   const { agents, budget, pendingApprovals, onRefreshApprovals } = props;
+  const toast = useToast();
   const inTauri = isTauriRuntime();
   const [quickPrompt, setQuickPrompt] = useState("");
   const quickInputRef = useRef<HTMLInputElement | null>(null);
@@ -14,7 +16,6 @@ export function useOverview(props: OverviewViewProps) {
   const [loading, setLoading] = useState(inTauri);
   const [runningJobId, setRunningJobId] = useState<string | null>(null);
   const [showMockCalendar, setShowMockCalendar] = useState(true);
-  const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
@@ -58,14 +59,13 @@ export function useOverview(props: OverviewViewProps) {
     if (!inTauri) return;
     setRunningJobId(jobId);
     setError(null);
-    setBanner(null);
     try {
       const rec = await runScheduledJobNow(jobId);
-      setBanner(`${rec.jobId} finished (${rec.status}): ${rec.summary}`);
+      toast.success(`${rec.jobId} finished (${rec.status}): ${rec.summary}`);
       await refresh();
       await onRefreshApprovals();
     } catch (e) {
-      setError(String(e));
+      toast.error(String(e));
     } finally {
       setRunningJobId(null);
     }
@@ -107,7 +107,6 @@ export function useOverview(props: OverviewViewProps) {
     hasMockCalendar,
     visibleEvents,
     monthSpendUsd,
-    banner,
     error,
     refresh,
     handleRunJobNow,

@@ -3,7 +3,7 @@ import { type SettingsModel } from "../hooks/useSettings";
 import { SettingsGroup, SettingsRow } from "./SettingsPrimitives";
 
 export function PrivacyRoutingCard({ model }: { model: SettingsModel }) {
-  const { providersStatus, savingRouting, handleUpdatePrivacyRouting } = model;
+  const { providersStatus, handleUpdatePrivacyRouting } = model;
   const privacy = providersStatus?.privacy ?? {
     cloudModelUsage: true,
     localOnlyRequests: false,
@@ -31,7 +31,6 @@ export function PrivacyRoutingCard({ model }: { model: SettingsModel }) {
         control={
           <Switch
             checked={privacy.cloudModelUsage}
-            disabled={savingRouting}
             label="Cloud model usage"
             hideLabel
             onChange={(next) =>
@@ -47,7 +46,6 @@ export function PrivacyRoutingCard({ model }: { model: SettingsModel }) {
         control={
           <Switch
             checked={privacy.localOnlyRequests}
-            disabled={savingRouting}
             label="Local-only requests"
             hideLabel
             onChange={(next) =>

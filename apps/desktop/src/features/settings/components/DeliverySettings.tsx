@@ -1,13 +1,10 @@
 import { Bell, Send } from "lucide-react";
-import { Button, Card, StatusPill } from "../../../components/ui";
+import { Button, Card } from "../../../components/ui";
 import { type NotificationsModel } from "../hooks/useNotifications";
 import { NotificationToggles } from "./NotificationToggles";
 
 export function DeliverySettings({ model }: { model: NotificationsModel }) {
-  const {
-    loading, testing,
-    testResult, saveNotice, handleSendTest,
-  } = model;
+  const { loading, testing, testResult, handleSendTest } = model;
   return (
     <Card as="section" variant="form">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -28,7 +25,6 @@ export function DeliverySettings({ model }: { model: NotificationsModel }) {
         </div>
 
         <div className="flex items-center gap-2">
-          {saveNotice && <StatusPill tone="mint" label={saveNotice} />}
           <Button
             onClick={() => void handleSendTest()}
             disabled={testing || loading}

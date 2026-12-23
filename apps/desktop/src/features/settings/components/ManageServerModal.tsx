@@ -16,7 +16,6 @@ export function ManageServerModal({ model }: { model: PluginsConnectionsModel })
     setDraft,
     draft,
     saving,
-    saveMessage,
     googleAuth,
     setGoogleModalOpen,
     handleTestConnection,
@@ -163,19 +162,6 @@ export function ManageServerModal({ model }: { model: PluginsConnectionsModel })
             {collapseEmbeddedHomePaths(testRes.message)}
             {testRes.toolCount > 0 ? ` · ${testRes.toolCount} tools` : ""}
             {testRes.latencyMs > 0 ? ` · ${testRes.latencyMs}ms` : ""}
-          </div>
-        )}
-
-        {saveMessage && (
-          <div
-            role="status"
-            className={`mt-2 rounded-lg border px-3 py-2 font-mono text-[11px] ${
-              saveMessage.startsWith("Error")
-                ? "border-danger/30 bg-danger-bg text-danger"
-                : "border-mint/30 bg-mint-bg text-mint"
-            }`}
-          >
-            {collapseEmbeddedHomePaths(saveMessage)}
           </div>
         )}
       </div>

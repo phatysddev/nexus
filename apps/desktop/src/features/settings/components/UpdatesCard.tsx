@@ -94,10 +94,10 @@ export function UpdatesCard() {
           </div>
           <Switch
             checked={settings.autoCheckOnStartup}
-            disabled={saving}
             label="Auto-check on startup"
+            hideLabel
             onChange={(next) =>
-              void saveSettings({ ...settings, autoCheckOnStartup: next })
+              saveSettings({ ...settings, autoCheckOnStartup: next })
             }
           />
         </div>

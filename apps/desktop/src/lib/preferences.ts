@@ -26,11 +26,21 @@ export function resolveTheme(theme: PreferencesConfig["theme"]): "dark" | "light
 export function applyPreferencesToDocument(prefs: PreferencesConfig) {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
-  root.dataset.theme = resolveTheme(prefs.theme);
-  root.dataset.density = prefs.density;
-  root.dataset.reduceMotion = prefs.reduceMotion ? "true" : "false";
-  const pct = Math.round((prefs.scale || 1.0) * 100);
-  root.style.fontSize = `${pct}%`;
+  const nextTheme = resolveTheme(prefs.theme);
+  if (root.getAttribute("data-theme") !== nextTheme) {
+    root.dataset.theme = nextTheme;
+  }
+  if (root.getAttribute("data-density") !== prefs.density) {
+    root.dataset.density = prefs.density;
+  }
+  const nextReduceMotion = prefs.reduceMotion ? "true" : "false";
+  if (root.getAttribute("data-reduce-motion") !== nextReduceMotion) {
+    root.dataset.reduceMotion = nextReduceMotion;
+  }
+  const nextFontSize = `${Math.round((prefs.scale || 1.0) * 100)}%`;
+  if (root.style.fontSize !== nextFontSize) {
+    root.style.fontSize = nextFontSize;
+  }
 }
 
 export function watchSystemTheme(onChange: () => void): () => void {

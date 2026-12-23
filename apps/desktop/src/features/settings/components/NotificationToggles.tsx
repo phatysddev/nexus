@@ -5,12 +5,12 @@ import type { NotificationsModel } from "../hooks/useNotifications";
 type NotificationFlag = Exclude<keyof NotificationsConfig, "quietHours">;
 
 interface NotificationTogglesProps {
-  model: Pick<NotificationsModel, "cfg" | "saving" | "savePatch">;
+  model: Pick<NotificationsModel, "cfg" | "patchConfig">;
   rows: [field: NotificationFlag, title: string, hint: string][];
 }
 
 export function NotificationToggles({ model, rows }: NotificationTogglesProps) {
-  const { cfg, saving, savePatch } = model;
+  const { cfg, patchConfig } = model;
   return (
     <div className="divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-canvas">
       {rows.map(([field, title, hint]) => (
@@ -23,9 +23,12 @@ export function NotificationToggles({ model, rows }: NotificationTogglesProps) {
             <div className="text-xs text-secondary">{hint}</div>
           </div>
           <Switch
+            label={title}
+            hideLabel
             checked={cfg[field]}
-            disabled={saving}
-            onChange={(val) => void savePatch({ ...cfg, [field]: val })}
+            onChange={(val) =>
+              patchConfig((prev) => ({ ...prev, [field]: val }))
+            }
           />
         </div>
       ))}

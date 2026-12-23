@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useToast } from "../../../app/ToastProvider";
 import type {
   AdapterDetectionResult,
@@ -63,6 +63,12 @@ export function useRuntimeDiagnostics() {
   const [stopping, setStopping] = useState(false);
   const [stopReport, setStopReport] = useState<EmergencyStopReport | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const statusRef = useRef<RuntimeStatus | null>(null);
+  const sandboxRef = useRef<SandboxStatusResponse | null>(null);
+  const runtimeRevRef = useRef(0);
+  const runtimeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const sandboxRevRef = useRef(0);
+  const sandboxQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const refreshStatusAndLogs = useCallback(
     async (filterValue?: string) => {
@@ -72,7 +78,14 @@ export function useRuntimeDiagnostics() {
           getRuntimeStatus(),
           getRuntimeLogs(filterValue ?? logFilter),
         ]);
-        setStatus(st);
+        if (runtimeRevRef.current === 0) {
+          statusRef.current = st;
+          setStatus(st);
+        } else {
+          setStatus((prev) =>
+            prev ? { ...st, config: prev.config } : st,
+          );
+        }
         setLogs(logList);
       } catch (e) {
         setError(String(e));
@@ -151,7 +164,14 @@ export function useRuntimeDiagnostics() {
         getSandboxStatus(),
         listRemoteRuntimes(),
       ]);
-      setSandboxStatus(sb);
+      if (sandboxRevRef.current === 0) {
+        sandboxRef.current = sb;
+        setSandboxStatus(sb);
+      } else {
+        setSandboxStatus((prev) =>
+          prev ? { ...sb, config: prev.config } : sb,
+        );
+      }
       setRemoteServers(remotes);
     } catch (e) {
       setError(String(e));
@@ -190,18 +210,30 @@ export function useRuntimeDiagnostics() {
     }
   }
 
-  async function saveSandboxConfig(next: SandboxConfig) {
+  function saveSandboxConfig(next: SandboxConfig) {
     if (!inTauri) return;
-    setSaving(true);
-    setError(null);
-    try {
-      await updateSandboxSettings(next);
-      await Promise.all([refreshSandboxAndRemotes(), refreshStatusAndLogs()]);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setSaving(false);
+    const prev = sandboxRef.current;
+    if (prev) {
+      const optimistic: SandboxStatusResponse = { ...prev, config: next };
+      sandboxRef.current = optimistic;
+      setSandboxStatus(optimistic);
     }
+
+    const rev = ++sandboxRevRef.current;
+    sandboxQueueRef.current = sandboxQueueRef.current.then(async () => {
+      try {
+        await updateSandboxSettings(next);
+        if (rev === sandboxRevRef.current) {
+          toast.success("Sandbox settings saved");
+        }
+      } catch (e) {
+        if (rev === sandboxRevRef.current && prev) {
+          sandboxRef.current = prev;
+          setSandboxStatus(prev);
+        }
+        toast.error(String(e));
+      }
+    });
   }
 
   async function handleSaveRemoteServer(
@@ -252,18 +284,30 @@ export function useRuntimeDiagnostics() {
     }
   }
 
-  async function saveRuntimeConfig(next: RuntimeConfig) {
+  function saveRuntimeConfig(next: RuntimeConfig) {
     if (!inTauri) return;
-    setSaving(true);
-    setError(null);
-    try {
-      await updateRuntimeSettings(next);
-      await refreshStatusAndLogs();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setSaving(false);
+    const prev = statusRef.current;
+    if (prev) {
+      const optimistic: RuntimeStatus = { ...prev, config: next };
+      statusRef.current = optimistic;
+      setStatus(optimistic);
     }
+
+    const rev = ++runtimeRevRef.current;
+    runtimeQueueRef.current = runtimeQueueRef.current.then(async () => {
+      try {
+        await updateRuntimeSettings(next);
+        if (rev === runtimeRevRef.current) {
+          toast.success("Runtime settings saved");
+        }
+      } catch (e) {
+        if (rev === runtimeRevRef.current && prev) {
+          statusRef.current = prev;
+          setStatus(prev);
+        }
+        toast.error(String(e));
+      }
+    });
   }
 
   async function handleRestartBridge() {

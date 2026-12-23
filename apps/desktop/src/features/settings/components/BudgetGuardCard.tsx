@@ -73,7 +73,6 @@ export function BudgetGuardCard({ model }: { model: SettingsModel }) {
 
         <Switch
           checked={budget.enabled}
-          disabled={savingBudgetGuard}
           label="Enable Budget Guard"
           hideLabel
           onChange={(next) => void handleUpdateBudgetGuard({ enabled: next })}

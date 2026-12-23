@@ -102,7 +102,6 @@ export function RuntimeView() {
           control={
             <Switch
               checked={cfg.startAtLogin}
-              disabled={saving}
               label="Start at login"
               hideLabel
               onChange={(next) =>
@@ -118,7 +117,6 @@ export function RuntimeView() {
           control={
             <Switch
               checked={cfg.continueInTray}
-              disabled={saving}
               label="Continue when window is closed"
               hideLabel
               onChange={(next) =>
@@ -134,7 +132,6 @@ export function RuntimeView() {
           control={
             <Switch
               checked={cfg.bridgeEnabled}
-              disabled={saving}
               label="Enable localhost bridge"
               hideLabel
               onChange={(next) =>

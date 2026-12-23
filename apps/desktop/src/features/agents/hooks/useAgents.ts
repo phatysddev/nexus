@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { type AgentSummary } from "../../../types";
 import { useToast } from "../../../app/ToastProvider";
 import { redactSecrets } from "../../../lib/redact";
@@ -33,15 +33,32 @@ export function useAgents({
     return () => window.removeEventListener("popstate", sync);
   }, []);
   const [toggling, setToggling] = useState(false);
+  const [optimisticFlags, setOptimisticFlags] = useState<
+    Record<string, Partial<Pick<AgentSummary, "enabled" | "autoRouteEnabled">>>
+  >({});
+  const optimisticFlagsRef = useRef<
+    Record<string, Partial<Pick<AgentSummary, "enabled" | "autoRouteEnabled">>>
+  >({});
+  const flagRevRef = useRef<Record<string, number>>({});
+  const flagQueueRef = useRef<Record<string, Promise<void>>>({});
   const [deleting, setDeleting] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [reindexing, setReindexing] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
+  const mergedAgents = useMemo(
+    () =>
+      agents.map((agent) => {
+        const override = optimisticFlags[agent.name];
+        return override ? { ...agent, ...override } : agent;
+      }),
+    [agents, optimisticFlags],
+  );
+
   const query = search.trim().toLocaleLowerCase();
   const nameQuery = query.replace(/^@/, "") || query;
-  const filteredAgents = agents.filter((a) => {
+  const filteredAgents = mergedAgents.filter((a) => {
     if (typeFilter !== "all" && a.archetype !== typeFilter) return false;
     if (!query) return true;
     return (
@@ -99,82 +116,124 @@ export function useAgents({
     setStudioTemplate(undefined);
   }
 
-  async function saveAgentFlags(agent: AgentSummary, flags: Pick<AgentSummary, "enabled" | "autoRouteEnabled">) {
-    if (!isTauriRuntime() || toggling || deleting) return;
+  function saveAgentFlags(
+    agent: AgentSummary,
+    patch: Partial<Pick<AgentSummary, "enabled" | "autoRouteEnabled">>,
+  ) {
+    if (!isTauriRuntime() || deleting) return;
+    const prevOverride = optimisticFlagsRef.current[agent.name];
+    const currentEnabled = prevOverride?.enabled ?? agent.enabled;
+    const currentAutoRoute = prevOverride?.autoRouteEnabled ?? agent.autoRouteEnabled;
+    const nextFlags = {
+      enabled: patch.enabled ?? currentEnabled,
+      autoRouteEnabled: patch.autoRouteEnabled ?? currentAutoRoute,
+    };
+
+    const nextOverrides = {
+      ...optimisticFlagsRef.current,
+      [agent.name]: nextFlags,
+    };
+    optimisticFlagsRef.current = nextOverrides;
+    setOptimisticFlags(nextOverrides);
     setError(null);
+
+    const rev = (flagRevRef.current[agent.name] ?? 0) + 1;
+    flagRevRef.current[agent.name] = rev;
     setToggling(true);
-    try {
-      await saveAgent({
-        name: agent.name,
-        displayName: agent.displayName,
-        description: agent.description,
-        icon: agent.icon,
-        archetype: agent.archetype,
-        provider: agent.provider,
-        tier: agent.tier,
-        model: agent.model,
-        triageModel: agent.triageModel,
-        temperature: agent.temperature,
-        promptEnhancerModel: agent.promptEnhancerModel,
-        imageModel: agent.imageModel,
-        stylePrompt: agent.stylePrompt,
-        styleReferences: agent.styleReferences,
-        enabled: flags.enabled,
-        brain: agent.brain,
-        systemPrompt: agent.systemPrompt,
-        category: agent.category,
-        outputType: agent.outputType,
-        capabilities: agent.capabilities,
-        routingExamples: agent.routingExamples,
-        routingTags: agent.routingTags,
-        antiRoutingExamples: agent.antiRoutingExamples,
-        autoRouteEnabled: flags.autoRouteEnabled,
-        aspectRatio: agent.aspectRatio,
-        outputFormat: agent.outputFormat,
-        preferredCurrency: agent.preferredCurrency,
-        includeSourceReferences: agent.includeSourceReferences,
-        reportUncertainty: agent.reportUncertainty,
-        autonomy: agent.autonomy,
-        maxToolCalls: agent.maxToolCalls,
-        maxDurationMins: agent.maxDurationMins,
-        executionBudgetUsd: agent.executionBudgetUsd,
-        mcpServers: agent.mcpServers,
-        toolPermissions: agent.toolPermissions,
-        background: agent.background,
-        imagesPerRun: agent.imagesPerRun,
-        outputDestination: agent.outputDestination,
-        referenceImagePolicy: agent.referenceImagePolicy,
-        generationBudgetCap: agent.generationBudgetCap,
-        referenceImages: agent.referenceImages,
-        variantDefaults: agent.variantDefaults,
-        referenceTransferPolicy: agent.referenceTransferPolicy,
-        adapter: agent.adapter,
-        executionRuntime: agent.executionRuntime,
-        remoteServerId: agent.remoteServerId,
-        sandboxImage: agent.sandboxImage,
-        sandboxNetworkMode: agent.sandboxNetworkMode,
-        projectId: agent.projectId,
-        workspacePath: agent.workspacePath,
-        workspaceAccess: agent.workspaceAccess,
-        executablePath: agent.executablePath,
-        timeoutMins: agent.timeoutMins,
-        maxConcurrentRuns: agent.maxConcurrentRuns,
-        sessionStrategy: agent.sessionStrategy,
-      });
-      await onRefreshAgents();
-    } catch (e) {
-      setError(redactSecrets(String(e)));
-    } finally {
-      setToggling(false);
-    }
+
+    const prevQueue = flagQueueRef.current[agent.name] ?? Promise.resolve();
+    flagQueueRef.current[agent.name] = prevQueue.then(async () => {
+      try {
+        await saveAgent({
+          name: agent.name,
+          displayName: agent.displayName,
+          description: agent.description,
+          icon: agent.icon,
+          archetype: agent.archetype,
+          provider: agent.provider,
+          tier: agent.tier,
+          model: agent.model,
+          triageModel: agent.triageModel,
+          temperature: agent.temperature,
+          promptEnhancerModel: agent.promptEnhancerModel,
+          imageModel: agent.imageModel,
+          stylePrompt: agent.stylePrompt,
+          styleReferences: agent.styleReferences,
+          enabled: nextFlags.enabled,
+          brain: agent.brain,
+          systemPrompt: agent.systemPrompt,
+          category: agent.category,
+          outputType: agent.outputType,
+          capabilities: agent.capabilities,
+          routingExamples: agent.routingExamples,
+          routingTags: agent.routingTags,
+          antiRoutingExamples: agent.antiRoutingExamples,
+          autoRouteEnabled: nextFlags.autoRouteEnabled,
+          aspectRatio: agent.aspectRatio,
+          outputFormat: agent.outputFormat,
+          preferredCurrency: agent.preferredCurrency,
+          includeSourceReferences: agent.includeSourceReferences,
+          reportUncertainty: agent.reportUncertainty,
+          autonomy: agent.autonomy,
+          maxToolCalls: agent.maxToolCalls,
+          maxDurationMins: agent.maxDurationMins,
+          executionBudgetUsd: agent.executionBudgetUsd,
+          mcpServers: agent.mcpServers,
+          toolPermissions: agent.toolPermissions,
+          background: agent.background,
+          imagesPerRun: agent.imagesPerRun,
+          outputDestination: agent.outputDestination,
+          referenceImagePolicy: agent.referenceImagePolicy,
+          generationBudgetCap: agent.generationBudgetCap,
+          referenceImages: agent.referenceImages,
+          variantDefaults: agent.variantDefaults,
+          referenceTransferPolicy: agent.referenceTransferPolicy,
+          adapter: agent.adapter,
+          executionRuntime: agent.executionRuntime,
+          remoteServerId: agent.remoteServerId,
+          sandboxImage: agent.sandboxImage,
+          sandboxNetworkMode: agent.sandboxNetworkMode,
+          projectId: agent.projectId,
+          workspacePath: agent.workspacePath,
+          workspaceAccess: agent.workspaceAccess,
+          executablePath: agent.executablePath,
+          timeoutMins: agent.timeoutMins,
+          maxConcurrentRuns: agent.maxConcurrentRuns,
+          sessionStrategy: agent.sessionStrategy,
+        });
+        if (rev === flagRevRef.current[agent.name]) {
+          await onRefreshAgents();
+          const cleaned = { ...optimisticFlagsRef.current };
+          delete cleaned[agent.name];
+          optimisticFlagsRef.current = cleaned;
+          setOptimisticFlags(cleaned);
+        }
+      } catch (e) {
+        if (rev === flagRevRef.current[agent.name]) {
+          const reverted = { ...optimisticFlagsRef.current };
+          if (prevOverride) {
+            reverted[agent.name] = prevOverride;
+          } else {
+            delete reverted[agent.name];
+          }
+          optimisticFlagsRef.current = reverted;
+          setOptimisticFlags(reverted);
+        }
+        toast.error(redactSecrets(String(e)));
+      } finally {
+        if (rev === flagRevRef.current[agent.name]) {
+          setToggling(false);
+        }
+      }
+    });
   }
 
   function handleToggleEnabled(agent: AgentSummary, enabled: boolean) {
-    return saveAgentFlags(agent, { enabled, autoRouteEnabled: agent.autoRouteEnabled });
+    saveAgentFlags(agent, { enabled });
   }
 
   function handleToggleAutoRouting(agent: AgentSummary, autoRouteEnabled: boolean) {
-    return saveAgentFlags(agent, { enabled: agent.enabled, autoRouteEnabled });
+    saveAgentFlags(agent, { autoRouteEnabled });
   }
 
   async function handleDelete(agent: AgentSummary) {
@@ -198,7 +257,7 @@ export function useAgents({
     onChatWithAgent, sidebarOpen, onToggleSidebar, runtimeOnline, localOnlyActive, onOpenSettings, setTab, tab, search,
     setSearch, typeFilter, setTypeFilter,
     studio, studioTemplate, closeStudio, toggling, error,
-    agents, filteredAgents,
+    agents: mergedAgents, filteredAgents,
     openCreateStudio: () => openStudio(null),
     openEditStudio: (agent: AgentSummary) => openStudio(agent.name),
     openTemplateStudio: (template: AgentTemplate) => openStudio(null, template),

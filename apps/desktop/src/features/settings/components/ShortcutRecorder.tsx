@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { Keyboard } from "lucide-react";
+import { useToast } from "../../../app/ToastProvider";
 import { Button, Card } from "../../../components/ui";
-import { isTauriRuntime, updateQuickbarShortcut } from "../api";
 import type { PreferencesConfig } from "../../../types";
+import { isTauriRuntime, updateQuickbarShortcut } from "../api";
 
 const IN_APP_SHORTCUTS = [
   { keys: "⌘K / Ctrl+K", label: "Open Command Palette / Quick Ask" },
@@ -31,28 +32,25 @@ export function ShortcutRecorder({
   onUpdated: (next: PreferencesConfig) => void;
 }) {
   const inTauri = isTauriRuntime();
+  const toast = useToast();
   const [recording, setRecording] = useState(false);
   const [draft, setDraft] = useState(shortcut);
   const [saving, setSaving] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   async function save(nextShortcut: string) {
     setSaving(true);
-    setError(null);
-    setNotice(null);
     try {
       if (!inTauri) {
         setDraft(nextShortcut);
-        setNotice("Preview updated (desktop runtime required to bind OS shortcut).");
+        toast.info("Preview updated (desktop runtime required to bind OS shortcut).");
         return;
       }
       const updated = await updateQuickbarShortcut(nextShortcut);
       setDraft(updated.quickBarShortcut);
       onUpdated(updated);
-      setNotice(`Global Quick Bar shortcut updated to ${updated.quickBarShortcut}.`);
+      toast.success(`Quick Bar shortcut updated to ${updated.quickBarShortcut}`);
     } catch (e) {
-      setError(String(e));
+      toast.error(String(e));
     } finally {
       setSaving(false);
       setRecording(false);
@@ -70,17 +68,6 @@ export function ShortcutRecorder({
           </p>
         </div>
       </div>
-
-      {error && (
-        <div className="rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-xs text-danger">
-          {error}
-        </div>
-      )}
-      {notice && (
-        <div className="rounded-lg border border-mint/30 bg-mint-bg px-3 py-2 text-xs text-mint">
-          {notice}
-        </div>
-      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-subtle bg-canvas p-3.5">
         <div>

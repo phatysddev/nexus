@@ -48,7 +48,7 @@ export function BackupCard({
             label="Automatic backup"
             hideLabel
             checked={config.autoEnabled}
-            disabled={!inTauri || busy}
+            disabled={!inTauri}
             onChange={(next) => onConfigChange({ autoEnabled: next })}
           />
         }

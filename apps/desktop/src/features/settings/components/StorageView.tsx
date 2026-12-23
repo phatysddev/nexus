@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Copy, FolderOpen } from "lucide-react";
+import { useToast } from "../../../app/ToastProvider";
 import { collapseEmbeddedHomePaths, collapseHomePath } from "../../../lib/format";
 import type {
   BackupConfig,
@@ -40,14 +41,16 @@ function formatBytes(bytes: number): string {
 
 export function StorageView({ model }: { model: SettingsModel }) {
   const { providersStatus, inTauri, handleOpenConfigFolder } = model;
+  const toast = useToast();
   const [breakdown, setBreakdown] = useState<StorageBreakdown | null>(null);
   const [backupCfg, setBackupCfg] = useState<BackupConfig>(DEFAULT_BACKUP_CFG);
+  const backupCfgRef = useRef<BackupConfig>(DEFAULT_BACKUP_CFG);
+  const backupRevRef = useRef(0);
+  const backupQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [backups, setBackups] = useState<BackupInfo[]>([]);
   const [inspection, setInspection] = useState<BackupInspection | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (!inTauri) return;
@@ -58,12 +61,15 @@ export function StorageView({ model }: { model: SettingsModel }) {
         listBackups(),
       ]);
       setBreakdown(bd);
-      setBackupCfg(cfg);
+      if (backupRevRef.current === 0) {
+        backupCfgRef.current = cfg;
+        setBackupCfg(cfg);
+      }
       setBackups(list);
     } catch (e) {
-      setError(String(e));
+      toast.error(collapseEmbeddedHomePaths(String(e)));
     }
-  }, [inTauri]);
+  }, [inTauri, toast]);
 
   useEffect(() => {
     void refresh();
@@ -72,29 +78,50 @@ export function StorageView({ model }: { model: SettingsModel }) {
   async function runTask(fn: () => Promise<void>) {
     if (!inTauri) return;
     setBusy(true);
-    setError(null);
-    setNotice(null);
     try {
       await fn();
     } catch (e) {
-      setError(String(e));
+      toast.error(collapseEmbeddedHomePaths(String(e)));
     } finally {
       setBusy(false);
     }
   }
 
-  const handleConfigChange = (patch: Partial<BackupConfig>) =>
-    void runTask(async () => {
-      const next = await updateBackupSettings({ ...backupCfg, ...patch });
-      setBackupCfg(next);
-      setNotice("Backup schedule updated.");
+  const handleConfigChange = (patch: Partial<BackupConfig>) => {
+    const prev = backupCfgRef.current;
+    const next: BackupConfig = { ...prev, ...patch };
+    backupCfgRef.current = next;
+    setBackupCfg(next);
+    if (!inTauri) return;
+
+    const rev = ++backupRevRef.current;
+    backupQueueRef.current = backupQueueRef.current.then(async () => {
+      try {
+        const persisted = await updateBackupSettings(next);
+        if (rev === backupRevRef.current) {
+          backupCfgRef.current = persisted;
+          setBackupCfg(persisted);
+          toast.success("Backup settings saved");
+        }
+      } catch (e) {
+        const rolledBack: BackupConfig = { ...backupCfgRef.current };
+        for (const key of Object.keys(patch) as Array<keyof BackupConfig>) {
+          if (rolledBack[key] === next[key]) {
+            (rolledBack as unknown as Record<string, unknown>)[key] = prev[key];
+          }
+        }
+        backupCfgRef.current = rolledBack;
+        setBackupCfg(rolledBack);
+        toast.error(collapseEmbeddedHomePaths(String(e)));
+      }
     });
+  };
 
   const handleCreateBackup = () =>
     void runTask(async () => {
       const res = await createBackup();
-      setNotice(
-        `Verified backup created (${res.filesIncluded} files, ${formatBytes(res.bytes)}): ${collapseHomePath(res.archivePath)}`,
+      toast.success(
+        `Backup created (${res.filesIncluded} files, ${formatBytes(res.bytes)}): ${collapseHomePath(res.archivePath)}`,
       );
       await refresh();
     });
@@ -109,7 +136,7 @@ export function StorageView({ model }: { model: SettingsModel }) {
     void runTask(async () => {
       const res = await restoreBackup(inspection.archivePath);
       setInspection(null);
-      setNotice(
+      toast.success(
         `Restored ${res.filesRestored} item(s). Safety snapshot saved; auth.json preserved; ${res.reindexedChunks} Brain chunk(s) indexed.`,
       );
       await refresh();
@@ -119,7 +146,7 @@ export function StorageView({ model }: { model: SettingsModel }) {
   const handleExport = () =>
     void runTask(async () => {
       const res = await exportPersonalData();
-      setNotice(
+      toast.success(
         `Exported ${res.filesIncluded} item(s) (${formatBytes(res.bytes)}) to ${collapseHomePath(res.archivePath)} — zero credentials.`,
       );
     });
@@ -127,7 +154,7 @@ export function StorageView({ model }: { model: SettingsModel }) {
   const handleClearCache = () =>
     void runTask(async () => {
       const res = await clearCache();
-      setNotice(
+      toast.success(
         `Cleared ${res.removedFiles} cache file(s) (${formatBytes(res.freedBytes)} freed).`,
       );
       await refresh();
@@ -136,7 +163,7 @@ export function StorageView({ model }: { model: SettingsModel }) {
   const handleDeleteAll = async (phrase: string) => {
     await runTask(async () => {
       const res = await deleteAllLocalData(phrase);
-      setNotice(
+      toast.success(
         `Reset complete: removed ${res.removedEntries} item(s) inside ${collapseHomePath(res.configDir)}.`,
       );
       await refresh();
@@ -168,23 +195,6 @@ export function StorageView({ model }: { model: SettingsModel }) {
         title="Storage & Backup"
         description="Plaintext XDG directory, local database, and backups."
       />
-
-      {error && (
-        <div
-          role="alert"
-          className="mb-5 rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-xs text-danger"
-        >
-          {collapseEmbeddedHomePaths(error)}
-        </div>
-      )}
-      {notice && (
-        <div
-          role="status"
-          className="mb-5 rounded-lg border border-mint/30 bg-mint-bg px-3 py-2 text-xs text-mint"
-        >
-          {collapseEmbeddedHomePaths(notice)}
-        </div>
-      )}
 
       <SettingsGroup title="Local data & footprint" divided={false}>
         <div className="py-3.5">

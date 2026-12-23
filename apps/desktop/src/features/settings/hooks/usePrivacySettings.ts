@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useToast } from "../../../app/ToastProvider";
 import type { EmergencyStopReport, PrivacySettings } from "../../../types";
 import {
   emergencyStopAll,
@@ -11,15 +12,17 @@ import { BROWSER_PREVIEW_PRIVACY } from "../browserPreviewDefaults";
 
 export function usePrivacySettings() {
   const inTauri = isTauriRuntime();
-  const [settings, setSettings] = useState<PrivacySettings | null>(() => inTauri ? null : BROWSER_PREVIEW_PRIVACY);
+  const toast = useToast();
+  const initial = inTauri ? null : BROWSER_PREVIEW_PRIVACY;
+  const [settings, setSettings] = useState<PrivacySettings | null>(() => initial);
+  const settingsRef = useRef<PrivacySettings | null>(initial);
+  const revRef = useRef(0);
+  const queueRef = useRef<Promise<void>>(Promise.resolve());
   const [loading, setLoading] = useState(inTauri);
   const [saving, setSaving] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [stopReport, setStopReport] = useState<EmergencyStopReport | null>(
-    null,
-  );
-  const [banner, setBanner] = useState<string | null>(null);
+  const [stopReport, setStopReport] = useState<EmergencyStopReport | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -28,7 +31,11 @@ export function usePrivacySettings() {
       return;
     }
     try {
-      setSettings(await getPrivacySettings());
+      const loaded = await getPrivacySettings();
+      if (revRef.current === 0) {
+        settingsRef.current = loaded;
+        setSettings(loaded);
+      }
     } catch (e) {
       setError(String(e));
     } finally {
@@ -47,48 +54,67 @@ export function usePrivacySettings() {
     });
   }, [inTauri]);
 
-  async function save(next: PrivacySettings) {
-    if (inTauri && !settings) { setError("Privacy settings are not loaded."); return; }
+  function save(updater: (prev: PrivacySettings) => PrivacySettings) {
+    const prev = settingsRef.current;
+    if (!prev) {
+      if (inTauri) toast.error("Privacy settings are not loaded.");
+      return;
+    }
+    const next = updater(prev);
+    settingsRef.current = next;
     setSettings(next);
     if (!inTauri) return;
+
+    const rev = ++revRef.current;
     setSaving(true);
-    setError(null);
-    setBanner(null);
-    try {
-      const persisted = await updatePrivacySettings(next);
-      setSettings(persisted);
-      setBanner("Privacy & autonomy policies saved to config.jsonc.");
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setSaving(false);
-    }
+    queueRef.current = queueRef.current.then(async () => {
+      try {
+        const persisted = await updatePrivacySettings(next);
+        if (rev === revRef.current) {
+          settingsRef.current = persisted;
+          setSettings(persisted);
+          toast.success("Privacy & autonomy settings saved");
+        }
+      } catch (e) {
+        if (rev === revRef.current) {
+          settingsRef.current = prev;
+          setSettings(prev);
+        }
+        toast.error(String(e));
+      } finally {
+        if (rev === revRef.current) {
+          setSaving(false);
+        }
+      }
+    });
   }
 
   function setAutonomyLevel(level: "manual" | "adaptive" | "autonomous") {
-    if (!settings) return;
-    void save({
-      ...settings,
-      governance: { ...settings.governance, autonomyLevel: level },
-    });
+    save((prev) => ({
+      ...prev,
+      governance: { ...prev.governance, autonomyLevel: level },
+    }));
   }
 
   function setActionPolicy(key: string, policy: "allow" | "ask" | "deny") {
-    if (!settings) return;
-    void save({
-      ...settings,
+    save((prev) => ({
+      ...prev,
       governance: {
-        ...settings.governance,
-        actionMatrix: { ...settings.governance.actionMatrix, [key]: policy },
+        ...prev.governance,
+        actionMatrix: { ...prev.governance.actionMatrix, [key]: policy },
       },
-    });
+    }));
   }
 
   function updateLimits(patch: Partial<PrivacySettings["governance"]>) {
-    setSettings((prev) => prev && ({
+    const prev = settingsRef.current;
+    if (!prev) return;
+    const next: PrivacySettings = {
       ...prev,
       governance: { ...prev.governance, ...patch },
-    }));
+    };
+    settingsRef.current = next;
+    setSettings(next);
   }
 
   async function handleEmergencyStop() {
@@ -100,7 +126,7 @@ export function usePrivacySettings() {
       setStopReport(report);
       setConfirmStop(false);
     } catch (e) {
-      setError(String(e));
+      toast.error(String(e));
     } finally {
       setStopping(false);
     }
@@ -114,12 +140,11 @@ export function usePrivacySettings() {
     setConfirmStop,
     stopping,
     stopReport,
-    banner,
     error,
     setAutonomyLevel,
     setActionPolicy,
     updateLimits,
-    saveCurrent: () => { if (settings) void save(settings); },
+    saveCurrent: () => save((prev) => prev),
     handleEmergencyStop,
   };
 }

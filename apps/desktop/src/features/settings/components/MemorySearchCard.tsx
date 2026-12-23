@@ -89,7 +89,6 @@ export function MemorySearchCard({ model }: { model: SettingsModel }) {
         control={
           <Switch
             checked={memory.semanticSearchEnabled}
-            disabled={savingMemorySearch}
             label="Enable semantic vector search"
             hideLabel
             onChange={(next) =>
