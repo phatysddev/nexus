@@ -1,241 +1,218 @@
-import { CheckCircle2, CheckSquare, Clock, Sparkles } from "lucide-react";
-import { EmptyState, Select, SkeletonRows, StatusPill } from "../../../components/ui";
+import { ChevronDown, ChevronRight, Plus } from "lucide-react";
+import { useState, type DragEvent } from "react";
+import { StatusPill } from "../../../components/ui";
+import type { TaskStatus } from "../../../types";
 import { type TasksModel } from "../hooks/useTasks";
-import { BOARD_COLUMNS, priorityTone, STATUS_LABEL, statusTone } from "../tasks";
-import type { TaskRecord, TaskStatus } from "../../../types";
-import { BacklogSprintView } from "./BacklogSprintView";
-import { TasksHeader } from "./TasksHeader";
-
-function TaskCardBadge({ task }: { task: TaskRecord }) {
-  if (task.status === "blocked" || task.status === "awaiting_approval") {
-    return <StatusPill tone="amber" label="Waiting for approval" />;
-  }
-  if (task.status === "in_progress") {
-    return <StatusPill tone="mint" label="Running" />;
-  }
-  if (task.status === "in_review") {
-    return <StatusPill tone="mint" label="Agent work completed" dot={false} />;
-  }
-  if (task.acceptanceStatus === "accepted") {
-    return <StatusPill tone="mint" label="Accepted" dot={false} />;
-  }
-  return null;
-}
+import { BOARD_COLUMNS, STATUS_LABEL, statusTone } from "../tasks";
+import { TaskCard } from "./TaskCard";
 
 export function TaskBoard({ model }: { model: TasksModel }) {
   const {
     filteredTasks,
-    activeTask,
-    viewMode,
-    loading,
-    setModalOpen,
+    selectedId,
     setSelectedId,
+    projects,
+    activeProjectFilter,
     handleMoveStatus,
+    handleQuickAdd,
     handleAcceptTask,
+    onOpenApprovals,
   } = model;
 
+  const [dragTaskId, setDragTaskId] = useState<string | null>(null);
+  const [dropCol, setDropCol] = useState<TaskStatus | null>(null);
+  const [quickCol, setQuickCol] = useState<TaskStatus | null>(null);
+  const [quickTitle, setQuickTitle] = useState("");
+  const [extraOpen, setExtraOpen] = useState(false);
+
+  const projectNames = new Map(projects.map((p) => [p.id, p.name]));
   const extraTasks = filteredTasks.filter(
     (t) => t.status === "failed" || t.status === "cancelled",
   );
 
+  function startQuickAdd(colId: TaskStatus) {
+    setQuickCol(colId);
+    setQuickTitle("");
+  }
+
+  async function submitQuickAdd(colId: TaskStatus) {
+    const trimmed = quickTitle.trim();
+    if (!trimmed) {
+      setQuickCol(null);
+      return;
+    }
+    setQuickTitle("");
+    setQuickCol(null);
+    await handleQuickAdd(trimmed, colId);
+  }
+
+  function handleDragStart(e: DragEvent<HTMLDivElement>, taskId: string) {
+    setDragTaskId(taskId);
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", taskId);
+  }
+
+  function handleDragOver(e: DragEvent<HTMLElement>, colId: TaskStatus) {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    if (dropCol !== colId) setDropCol(colId);
+  }
+
+  function handleDrop(e: DragEvent<HTMLElement>, colId: TaskStatus) {
+    e.preventDefault();
+    const id = e.dataTransfer.getData("text/plain") || dragTaskId;
+    setDropCol(null);
+    setDragTaskId(null);
+    if (!id) return;
+    const task = filteredTasks.find((t) => t.id === id);
+    const currentCol = task?.status === "awaiting_approval" ? "blocked" : task?.status;
+    if (currentCol === colId) return;
+    void handleMoveStatus(id, colId);
+  }
+
   return (
-    <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-      <TasksHeader model={model} />
+    <div className="flex min-h-0 flex-1 flex-col overflow-auto">
+      <div className="flex min-h-0 flex-1 gap-4 px-6 py-5 sm:px-8">
+        {BOARD_COLUMNS.map((col) => {
+          const items = filteredTasks.filter((t) =>
+            col.id === "blocked"
+              ? t.status === "blocked" || t.status === "awaiting_approval"
+              : t.status === col.id,
+          );
+          const isOver = dropCol === col.id;
+          const isAdding = quickCol === col.id;
 
-      <div className="flex-1 overflow-auto p-5">
-        {loading && filteredTasks.length === 0 ? (
-          <SkeletonRows rows={4} />
-        ) : viewMode === "backlog" || viewMode === "sprint" ? (
-          <BacklogSprintView model={model} />
-        ) : filteredTasks.length === 0 ? (
-          <EmptyState
-            icon={CheckSquare}
-            title="No tasks yet"
-            description="Create a goal or task to coordinate agents across the Kanban board and sprints."
-            action={{ label: "New goal", onClick: () => setModalOpen(true) }}
-          />
-        ) : viewMode === "board" ? (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-5">
-              {BOARD_COLUMNS.map((col) => {
-                const items = filteredTasks.filter((t) =>
-                  col.id === "blocked"
-                    ? t.status === "blocked" || t.status === "awaiting_approval"
-                    : t.status === col.id,
-                );
-                return (
-                  <div
-                    key={col.id}
-                    className="flex min-h-[280px] flex-col rounded-xl border border-border-subtle bg-surface p-3"
-                  >
-                    <div className="flex items-center justify-between border-b border-border-subtle pb-2">
-                      <span className="flex items-center gap-1.5 text-xs font-medium text-primary">
-                        <CheckSquare className="h-3.5 w-3.5 text-muted" strokeWidth={1.75} />
-                        {col.label}
-                      </span>
-                      <span className="font-mono text-[11px] text-muted">{items.length}</span>
-                    </div>
-
-                    <div className="mt-2.5 space-y-2">
-                      {items.length === 0 ? (
-                        <div className="py-8 text-center text-xs text-muted">Empty</div>
-                      ) : (
-                        items.map((task) => {
-                          const selected = activeTask?.id === task.id;
-                          return (
-                            <div
-                              key={task.id}
-                              onClick={() => setSelectedId(task.id)}
-                              className={`relative cursor-pointer rounded-lg border p-3 transition-colors ${
-                                selected
-                                  ? "border-mint/50 bg-surface-elevated"
-                                  : "border-border-subtle bg-canvas hover:border-border-strong"
-                              }`}
-                            >
-                              {selected && (
-                                <span className="absolute inset-y-2 left-0 w-0.5 rounded-r bg-mint" />
-                              )}
-                              <div className="flex items-start justify-between gap-2">
-                                <span className="text-xs font-medium leading-snug text-primary">
-                                  {task.title}
-                                </span>
-                                <StatusPill
-                                  tone={priorityTone(task.priority)}
-                                  label={task.priority}
-                                  dot={false}
-                                />
-                              </div>
-
-                              <div className="mt-2 flex flex-wrap items-center gap-1">
-                                <TaskCardBadge task={task} />
-                                {model.branches[task.id] && (
-                                  <StatusPill tone="mint" label={model.branches[task.id]} dot={false} />
-                                )}
-                              </div>
-
-                              <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[10px] text-muted">
-                                <span className="font-mono text-mint">
-                                  {task.assigneeId
-                                    ? `@${task.assigneeId}`
-                                    : task.assignedAgentId
-                                      ? `@${task.assignedAgentId}`
-                                      : "Owner"}
-                                </span>
-                                {task.dueDate && (
-                                  <span className="inline-flex items-center gap-1 font-mono">
-                                    <Clock className="h-3 w-3" strokeWidth={1.75} />
-                                    {task.dueDate}
-                                  </span>
-                                )}
-                              </div>
-
-                              <div
-                                className="mt-2 flex items-center justify-between gap-1 border-t border-border-subtle pt-2"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <Select
-                                    ariaLabel={`Move ${task.title}`}
-                                    size="sm"
-                                    value={
-                                      task.status === "awaiting_approval"
-                                        ? "blocked"
-                                        : task.status
-                                    }
-                                    onChange={(val) =>
-                                      void handleMoveStatus(task.id, val as TaskStatus)
-                                    }
-                                    options={BOARD_COLUMNS.map((c) => ({
-                                      value: c.id,
-                                      label: c.label,
-                                    }))}
-                                  />
-                                </div>
-                                {task.status === "in_review" && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleAcceptTask(task.id)}
-                                    className="inline-flex items-center gap-1 rounded bg-mint px-2 py-0.5 text-[10px] font-semibold text-mint-text hover:opacity-90"
-                                  >
-                                    <CheckCircle2 className="h-3 w-3" strokeWidth={1.75} />
-                                    <span>Accept</span>
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {extraTasks.length > 0 && (
-              <div className="rounded-xl border border-border-subtle bg-surface p-3.5">
-                <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted">
-                  Failed &amp; Cancelled ({extraTasks.length})
+          return (
+            <section
+              key={col.id}
+              aria-label={col.label}
+              onDragOver={(e) => handleDragOver(e, col.id)}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setDropCol((prev) => (prev === col.id ? null : prev));
+                }
+              }}
+              onDrop={(e) => handleDrop(e, col.id)}
+              className={`group/col flex min-w-[240px] flex-1 flex-col rounded-xl p-1.5 transition-colors ${
+                isOver ? "bg-mint-bg/40 ring-1 ring-mint/40" : ""
+              }`}
+            >
+              {/* Borderless column header */}
+              <div className="mb-2.5 flex items-center justify-between gap-2 px-1.5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span aria-hidden className={`size-2 shrink-0 rounded-full ${col.dotClass}`} />
+                  <h2 className="truncate text-[13px] font-medium text-primary">
+                    {col.label}
+                  </h2>
+                  <span className="font-mono text-[11px] tabular-nums text-muted">
+                    {items.length}
+                  </span>
                 </div>
-                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                  {extraTasks.map((task) => (
-                    <button
-                      key={task.id}
-                      type="button"
-                      onClick={() => setSelectedId(task.id)}
-                      className="flex items-center justify-between rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-left text-xs hover:border-border-strong"
-                    >
-                      <span className="truncate font-medium text-primary">{task.title}</span>
-                      <StatusPill
-                        tone={statusTone(task.status)}
-                        label={STATUS_LABEL[task.status]}
-                      />
-                    </button>
-                  ))}
-                </div>
+                <button
+                  type="button"
+                  aria-label={`Add task to ${col.label}`}
+                  onClick={() => startQuickAdd(col.id)}
+                  className="flex h-6 w-6 items-center justify-center rounded-md text-muted opacity-0 transition-opacity hover:bg-surface-elevated hover:text-primary focus-visible:opacity-100 group-hover/col:opacity-100"
+                >
+                  <Plus className="size-3.5" strokeWidth={1.75} />
+                </button>
               </div>
+
+              {/* Cards */}
+              <div className="flex flex-1 flex-col gap-2">
+                {items.map((task) => (
+                  <TaskCard
+                    key={task.id}
+                    task={task}
+                    selected={selectedId === task.id}
+                    projectName={
+                      activeProjectFilter === "all" && task.projectId
+                        ? projectNames.get(task.projectId) ?? null
+                        : null
+                    }
+                    onSelect={setSelectedId}
+                    onOpenApprovals={onOpenApprovals}
+                    onAccept={(id) => void handleAcceptTask(id)}
+                    onDragStart={handleDragStart}
+                  />
+                ))}
+
+                {/* Inline Quick-Add */}
+                {isAdding ? (
+                  <div className="rounded-xl border border-mint/50 bg-surface p-2.5 highlight-top">
+                    <input
+                      autoFocus
+                      type="text"
+                      value={quickTitle}
+                      placeholder={`Task in ${col.label}…`}
+                      onChange={(e) => setQuickTitle(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void submitQuickAdd(col.id);
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setQuickCol(null);
+                          setQuickTitle("");
+                        }
+                      }}
+                      onBlur={() => void submitQuickAdd(col.id)}
+                      className="w-full bg-transparent text-[13px] text-primary outline-none placeholder:text-muted"
+                    />
+                    <p className="mt-1.5 font-mono text-[10px] text-muted">
+                      Enter to add · Esc to cancel
+                    </p>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => startQuickAdd(col.id)}
+                    className="flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs text-muted transition-colors hover:bg-surface-elevated hover:text-primary"
+                  >
+                    <Plus className="size-3.5" strokeWidth={1.75} />
+                    <span>Add task</span>
+                  </button>
+                )}
+              </div>
+            </section>
+          );
+        })}
+      </div>
+
+      {/* Collapsible Failed & Cancelled footer section */}
+      {extraTasks.length > 0 && (
+        <div className="border-t border-border-subtle px-6 py-3 sm:px-8">
+          <button
+            type="button"
+            onClick={() => setExtraOpen((prev) => !prev)}
+            className="flex items-center gap-1.5 text-xs font-medium text-muted hover:text-primary"
+          >
+            {extraOpen ? (
+              <ChevronDown className="size-3.5" strokeWidth={1.75} />
+            ) : (
+              <ChevronRight className="size-3.5" strokeWidth={1.75} />
             )}
-          </div>
-        ) : filteredTasks.length === 0 ? (
-          <div className="rounded-xl border border-border-subtle bg-surface p-6 text-center">
-            <Sparkles className="mx-auto h-6 w-6 text-muted" strokeWidth={1.75} />
-            <p className="mt-3 text-sm font-medium text-primary">No tasks matched</p>
-            <p className="mt-1 text-xs text-secondary">
-              Adjust filters or create a task to track parallel runs.
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {filteredTasks.map((task) => {
-              const selected = activeTask?.id === task.id;
-              return (
+            <span>Failed &amp; Cancelled</span>
+            <span className="font-mono text-[11px] tabular-nums">{extraTasks.length}</span>
+          </button>
+          {extraOpen && (
+            <div className="mt-2 divide-y divide-[var(--border-subtle)] border-t border-border-subtle">
+              {extraTasks.map((task) => (
                 <button
                   key={task.id}
                   type="button"
                   onClick={() => setSelectedId(task.id)}
-                  className={`flex w-full items-center justify-between gap-4 rounded-xl border px-4 py-3 text-left transition-colors ${
-                    selected
-                      ? "border-mint/50 bg-surface-elevated"
-                      : "border-border-subtle bg-surface hover:border-border-strong"
-                  }`}
+                  className="flex w-full items-center justify-between gap-3 py-2 text-left text-xs hover:bg-surface-elevated/50"
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-medium text-primary">{task.title}</div>
-                    <div className="mt-0.5 truncate text-xs text-secondary">
-                      {task.goalPrompt}
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <TaskCardBadge task={task} />
-                    <StatusPill tone={priorityTone(task.priority)} label={task.priority} dot={false} />
-                    <StatusPill tone={statusTone(task.status)} label={STATUS_LABEL[task.status]} />
-                  </div>
+                  <span className="truncate font-medium text-primary">{task.title}</span>
+                  <StatusPill tone={statusTone(task.status)} label={STATUS_LABEL[task.status]} />
                 </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

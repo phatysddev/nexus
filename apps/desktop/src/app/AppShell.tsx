@@ -114,7 +114,9 @@ function AppShellContent({
   }, [lastNonSettingsRoute, setActiveRoute]);
 
   useEffect(() => {
-    if (activeRoute !== "chat" && activeRoute !== "agents") setSidebarOpen(true);
+    if (activeRoute !== "chat" && activeRoute !== "agents" && activeRoute !== "tasks") {
+      setSidebarOpen(true);
+    }
   }, [activeRoute]);
 
   useEffect(() => {
@@ -215,7 +217,7 @@ function AppShellContent({
       )}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {activeRoute !== "chat" && activeRoute !== "agents" && !isSettings && (
+        {activeRoute !== "chat" && activeRoute !== "agents" && activeRoute !== "tasks" && !isSettings && (
           <TopBar
             route={activeRoute}
             settingsSection={settingsSection}

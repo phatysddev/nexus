@@ -138,6 +138,21 @@ export function MainRouter({
       {route === "tasks" && (
         <TasksView
           projects={projects}
+          agents={agents}
+          sidebarOpen={sidebarOpen}
+          onToggleSidebar={onToggleSidebar}
+          runtimeOnline={Boolean(coreVersion)}
+          localOnlyActive={Boolean(
+            providersStatus?.privacy?.localOnlyRequests ||
+              providersStatus?.privacy?.cloudModelUsage === false,
+          )}
+          onOpenSettings={(section) => {
+            onSelectSettingsSection(section);
+            onNavigate("settings");
+          }}
+          onOpenChat={(prompt) =>
+            onOpenQuickAsk ? onOpenQuickAsk(prompt) : onNavigate("chat")
+          }
           onOpenApprovals={onOpenNotifications}
           onRefreshApprovals={onRefreshApprovals}
         />

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   SprintRecord,
   TaskLogEvent,
@@ -6,6 +6,7 @@ import type {
   TaskRecord,
   TaskRunRecord,
   TaskStatus,
+  UpdateTaskInput,
 } from "../../../types";
 import {
   acceptTask,
@@ -24,18 +25,20 @@ import {
   subscribe,
   updateTask,
 } from "../api";
-import {
-  defaultGoalSuggestion,
-  type TasksViewMode,
-  type TasksViewProps,
-} from "../tasks";
+import { type TasksViewMode, type TasksViewProps } from "../tasks";
 import { useTasksFilters } from "./useTasksFilters";
 
-export function useTasks({
-  projects,
-  onOpenApprovals,
-  onRefreshApprovals,
-}: TasksViewProps) {
+export interface OpenCreateOptions {
+  status?: TaskStatus;
+  runWithAgent?: boolean;
+  title?: string;
+  description?: string;
+  projectId?: string;
+  sprintId?: string | null;
+}
+
+export function useTasks(props: TasksViewProps) {
+  const { projects, onRefreshApprovals } = props;
   const inTauri = isTauriRuntime();
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [sprints, setSprints] = useState<SprintRecord[]>([]);
@@ -48,36 +51,85 @@ export function useTasks({
   const [viewMode, setViewMode] = useState<TasksViewMode>("board");
   const [loading, setLoading] = useState(inTauri);
   const [modalOpen, setModalOpen] = useState(false);
+  const [sprintFormOpen, setSprintFormOpen] = useState(false);
   const [dispatching, setDispatching] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [goalPrompt, setGoalPrompt] = useState(() =>
-    defaultGoalSuggestion(projects[0]),
-  );
+  const [createTitle, setCreateTitle] = useState("");
+  const [createDescription, setCreateDescription] = useState("");
+  const [createStatus, setCreateStatus] = useState<TaskStatus>("todo");
+  const [createDueDate, setCreateDueDate] = useState("");
+  const [createSprintId, setCreateSprintId] = useState("");
+  const [runWithAgent, setRunWithAgent] = useState(false);
   const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
-  const [priority, setPriority] = useState<TaskPriority>("high");
+  const [priority, setPriority] = useState<TaskPriority>("medium");
   const [synthetic, setSynthetic] = useState(false);
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const openCreateModal = useCallback(
+    (opts?: OpenCreateOptions) => {
+      setCreateTitle(opts?.title ?? "");
+      setCreateDescription(opts?.description ?? "");
+      setCreateStatus(opts?.status ?? "todo");
+      setCreateDueDate("");
+      setCreateSprintId(
+        opts?.sprintId === undefined
+          ? filters.activeSprint?.id ?? ""
+          : opts.sprintId ?? "",
+      );
+      setRunWithAgent(Boolean(opts?.runWithAgent));
+      setProjectId(
+        opts?.projectId ??
+          (filters.activeProjectFilter !== "all"
+            ? filters.activeProjectFilter
+            : projects[0]?.id ?? ""),
+      );
+      setPriority("medium");
+      setSynthetic(false);
+      setModalOpen(true);
+    },
+    [filters.activeProjectFilter, filters.activeSprint?.id, projects],
+  );
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+      const inEditable =
+        e.target instanceof Element &&
+        e.target.closest("input, textarea, select, [contenteditable], dialog, [role='dialog']");
+      if (e.key === "Escape" && !modalOpen && selectedId !== null && !inEditable) {
+        e.preventDefault();
+        setSelectedId(null);
+        return;
+      }
+      if (inEditable) return;
+      if (e.key === "/") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key === "n" || e.key === "N") {
+        e.preventDefault();
+        openCreateModal();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [modalOpen, openCreateModal, selectedId]);
 
   useEffect(() => {
     if (!inTauri) return;
     let live = true;
     void listWorktrees()
       .then((rows) => {
-        if (live) {
-          setBranches(
-            Object.fromEntries(
-              rows
-                .filter((row) =>
-                  ["active", "awaiting_approval"].includes(row.status),
-                )
-                .map((row) => [
-                  row.runId.replace(/-run-1$/, ""),
-                  row.branchName,
-                ]),
-            ),
-          );
-        }
+        if (!live) return;
+        setBranches(
+          Object.fromEntries(
+            rows
+              .filter((r) => ["active", "awaiting_approval"].includes(r.status))
+              .map((r) => [r.runId.replace(/-run-1$/, ""), r.branchName]),
+          ),
+        );
       })
       .catch((e) => {
         if (live) setError(String(e));
@@ -96,14 +148,11 @@ export function useTasks({
       const [taskList, sprintList] = await Promise.all([
         listTasks(),
         listSprints(
-          filters.activeProjectFilter === "all"
-            ? null
-            : filters.activeProjectFilter,
+          filters.activeProjectFilter === "all" ? null : filters.activeProjectFilter,
         ),
       ]);
       setTasks(taskList);
       setSprints(sprintList);
-      setSelectedId((prev) => prev ?? taskList[0]?.id ?? null);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -145,10 +194,7 @@ export function useTasks({
     };
   }, [inTauri]);
 
-  const activeTask =
-    filters.filteredTasks.find((t) => t.id === selectedId) ??
-    filters.filteredTasks[0] ??
-    null;
+  const activeTask = tasks.find((t) => t.id === selectedId) ?? null;
 
   useEffect(() => {
     if (!activeTask?.id) {
@@ -168,40 +214,54 @@ export function useTasks({
     }
   }
 
-  async function handleDispatchGoal() {
-    if (!inTauri || !goalPrompt.trim()) return;
-    setDispatching(true);
-    setLiveLogs([]);
-    setModalOpen(false);
-    await runAction(async () => {
-      const result = await planAndDispatchGoal({
-        goalPrompt: goalPrompt.trim(),
-        projectId: projectId.trim() || null,
-        priority,
-        synthetic,
-      });
-      setSelectedId(result.task.id);
-      setRuns(result.runs);
-      await refreshTasks();
-      await onRefreshApprovals();
-    });
-    setDispatching(false);
-  }
-
-  async function handleCreateTodo() {
-    if (!inTauri || !goalPrompt.trim()) return;
-    setDispatching(true);
+  async function handleQuickAdd(title: string, status: TaskStatus = "todo", sprintId?: string | null) {
+    const trimmed = title.trim();
+    if (!inTauri || !trimmed) return;
     await runAction(async () => {
       const created = await createTask({
-        title: goalPrompt.trim().slice(0, 72),
-        goalPrompt: goalPrompt.trim(),
-        projectId: projectId.trim() || null,
-        priority,
-        sprintId: filters.activeSprint?.id ?? null,
+        title: trimmed,
+        goalPrompt: trimmed,
+        projectId: filters.activeProjectFilter !== "all" ? filters.activeProjectFilter : null,
+        priority: "normal",
+        sprintId: sprintId === undefined ? filters.activeSprint?.id ?? null : sprintId,
       });
-      setSelectedId(created.id);
-      setModalOpen(false);
+      if (status !== "todo") await moveTaskStatus(created.id, status);
       await refreshTasks();
+    });
+  }
+
+  async function handleCreateFromModal() {
+    const title = createTitle.trim();
+    const prompt = (createDescription.trim() || title);
+    if (!inTauri || !prompt) return;
+    setDispatching(true);
+    await runAction(async () => {
+      if (runWithAgent) {
+        setLiveLogs([]);
+        setModalOpen(false);
+        const result = await planAndDispatchGoal({
+          goalPrompt: prompt,
+          projectId: projectId.trim() || null,
+          priority,
+          synthetic,
+        });
+        setSelectedId(result.task.id);
+        setRuns(result.runs);
+        await refreshTasks();
+        await onRefreshApprovals();
+      } else {
+        const created = await createTask({
+          title: title || prompt.slice(0, 72),
+          goalPrompt: prompt,
+          projectId: projectId.trim() || null,
+          priority,
+          sprintId: createSprintId || null,
+          dueDate: createDueDate || null,
+        });
+        if (createStatus !== "todo") await moveTaskStatus(created.id, createStatus);
+        setModalOpen(false);
+        await refreshTasks();
+      }
     });
     setDispatching(false);
   }
@@ -216,14 +276,28 @@ export function useTasks({
       await acceptTask(id);
       await refreshTasks();
     });
-  const handleAssignSprint = (id: string, sprintId: string | null) =>
+  const handleUpdateTask = (id: string, input: UpdateTaskInput) =>
     runAction(async () => {
-      await updateTask(id, { sprintId });
+      await updateTask(id, input);
       await refreshTasks();
     });
+  const handleAssignSprint = (id: string, sprintId: string | null) =>
+    handleUpdateTask(id, { sprintId });
   const handleCreateSprint = (pid: string, name: string, goal: string) =>
     runAction(async () => {
       await saveSprint({ projectId: pid, name, goal, status: "active" });
+      setSprintFormOpen(false);
+      await refreshTasks();
+    });
+  const handleCompleteSprint = (sprint: SprintRecord) =>
+    runAction(async () => {
+      await saveSprint({
+        id: sprint.id,
+        projectId: sprint.projectId,
+        name: sprint.name,
+        goal: sprint.goal,
+        status: "completed",
+      });
       await refreshTasks();
     });
   const handleCancelRun = async (taskId: string) => {
@@ -235,28 +309,22 @@ export function useTasks({
     });
     setCancelling(false);
   };
-  const handleRevealArtifact = (path: string) =>
-    runAction(() => revealArtifact(path));
-  const handleOpenRunLog = (runId: string) =>
-    runAction(async () => {
-      await openRunLog(runId);
-    });
 
-  const activeLiveLogs = activeTask
-    ? liveLogs.filter((l) => l.taskId === activeTask.id)
-    : [];
+  const activeLiveLogs = activeTask ? liveLogs.filter((l) => l.taskId === activeTask.id) : [];
 
   return {
-    ...filters,
-    branches, projects, tasks, sprints,
-    activeTask, runs, activeLiveLogs,
-    viewMode, setViewMode, loading, modalOpen, setModalOpen,
-    dispatching, cancelling, error, setSelectedId,
-    goalPrompt, setGoalPrompt, projectId, setProjectId,
-    priority, setPriority, synthetic, setSynthetic,
-    refreshTasks, handleDispatchGoal, handleCreateTodo,
-    handleMoveStatus, handleAcceptTask, handleAssignSprint, handleCreateSprint,
-    handleCancelRun, handleRevealArtifact, handleOpenRunLog, onOpenApprovals,
+    ...props, ...filters, branches, tasks, sprints, activeTask, runs, activeLiveLogs,
+    viewMode, setViewMode, loading, modalOpen, setModalOpen, sprintFormOpen, setSprintFormOpen,
+    dispatching, cancelling, error, selectedId, setSelectedId, searchInputRef,
+    createTitle, setCreateTitle, createDescription, setCreateDescription,
+    createStatus, setCreateStatus, createDueDate, setCreateDueDate,
+    createSprintId, setCreateSprintId, runWithAgent, setRunWithAgent,
+    projectId, setProjectId, priority, setPriority, synthetic, setSynthetic,
+    openCreateModal, refreshTasks, handleQuickAdd, handleCreateFromModal,
+    handleMoveStatus, handleAcceptTask, handleUpdateTask, handleAssignSprint,
+    handleCreateSprint, handleCompleteSprint, handleCancelRun,
+    handleRevealArtifact: (path: string) => runAction(() => revealArtifact(path)),
+    handleOpenRunLog: (runId: string) => runAction(async () => { await openRunLog(runId); }),
   };
 }
 

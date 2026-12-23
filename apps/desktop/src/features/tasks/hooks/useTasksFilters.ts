@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type { SprintRecord, TaskRecord } from "../../../types";
 
 export function useTasksFilters(tasks: TaskRecord[], sprints: SprintRecord[]) {
@@ -6,6 +6,8 @@ export function useTasksFilters(tasks: TaskRecord[], sprints: SprintRecord[]) {
   const [assigneeFilter, setAssigneeFilter] = useState<string>("all");
   const [priorityFilter, setPriorityFilter] = useState<string>("all");
   const [dueFilter, setDueFilter] = useState<string>("all");
+  const [search, setSearch] = useState<string>("");
+  const [showCompleted, setShowCompleted] = useState<boolean>(true);
 
   const assigneeOptions = useMemo(() => {
     const set = new Set<string>();
@@ -18,7 +20,11 @@ export function useTasksFilters(tasks: TaskRecord[], sprints: SprintRecord[]) {
   }, [tasks]);
 
   const filteredTasks = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return tasks.filter((t) => {
+      if (!showCompleted && (t.status === "done" || t.status === "cancelled")) {
+        return false;
+      }
       if (activeProjectFilter !== "all" && t.projectId !== activeProjectFilter) {
         return false;
       }
@@ -34,24 +40,62 @@ export function useTasksFilters(tasks: TaskRecord[], sprints: SprintRecord[]) {
       if (priorityFilter !== "all" && t.priority !== priorityFilter) return false;
       if (dueFilter === "scheduled" && !t.dueDate) return false;
       if (dueFilter === "unscheduled" && t.dueDate) return false;
+      if (q) {
+        const haystack = [
+          t.title,
+          t.goalPrompt,
+          t.assigneeId,
+          t.assignedAgentId,
+          t.summary,
+          ...t.participatingAgents,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
       return true;
     });
-  }, [tasks, activeProjectFilter, assigneeFilter, priorityFilter, dueFilter]);
+  }, [
+    tasks,
+    activeProjectFilter,
+    assigneeFilter,
+    priorityFilter,
+    dueFilter,
+    search,
+    showCompleted,
+  ]);
 
   const activeSprint = useMemo(
-    () => sprints.find((s) => s.status === "active") ?? sprints[0] ?? null,
+    () => sprints.find((s) => s.status === "active") ?? null,
     [sprints],
   );
 
   const sprintProgress = useMemo(() => {
-    if (!activeSprint) {
-      const done = filteredTasks.filter((t) => t.status === "done").length;
-      return { done, total: filteredTasks.length };
-    }
-    const scoped = filteredTasks.filter((t) => t.sprintId === activeSprint.id);
+    if (!activeSprint) return { done: 0, total: 0 };
+    const scoped = tasks.filter(
+      (t) =>
+        t.sprintId === activeSprint.id &&
+        (activeProjectFilter === "all" || t.projectId === activeProjectFilter),
+    );
     const done = scoped.filter((t) => t.status === "done").length;
     return { done, total: scoped.length };
-  }, [activeSprint, filteredTasks]);
+  }, [activeSprint, tasks, activeProjectFilter]);
+
+  const activeFilterCount =
+    (assigneeFilter !== "all" ? 1 : 0) +
+    (priorityFilter !== "all" ? 1 : 0) +
+    (dueFilter !== "all" ? 1 : 0) +
+    (!showCompleted ? 1 : 0);
+
+  const hasActiveFilters = activeFilterCount > 0;
+
+  const resetFilters = useCallback(() => {
+    setAssigneeFilter("all");
+    setPriorityFilter("all");
+    setDueFilter("all");
+    setShowCompleted(true);
+  }, []);
 
   return {
     activeProjectFilter,
@@ -62,6 +106,13 @@ export function useTasksFilters(tasks: TaskRecord[], sprints: SprintRecord[]) {
     setPriorityFilter,
     dueFilter,
     setDueFilter,
+    search,
+    setSearch,
+    showCompleted,
+    setShowCompleted,
+    activeFilterCount,
+    hasActiveFilters,
+    resetFilters,
     assigneeOptions,
     filteredTasks,
     activeSprint,

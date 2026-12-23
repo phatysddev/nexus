@@ -1,23 +1,37 @@
-import type { Project, TaskPriority, TaskStatus } from "../../types";
+import type { AgentSummary, Project, TaskPriority, TaskStatus } from "../../types";
 
 export interface TasksViewProps {
   projects: Project[];
+  agents: AgentSummary[];
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
+  runtimeOnline: boolean;
+  localOnlyActive: boolean;
+  onOpenSettings: (section: "preferences" | "runtime") => void;
+  onOpenChat: (prompt?: string) => void;
   onOpenApprovals: (approvalId?: number) => void;
   onRefreshApprovals: () => Promise<void>;
 }
 
 export type TasksViewMode = "board" | "list" | "backlog" | "sprint";
 
+export const VIEW_MODES: Array<{ id: TasksViewMode; label: string }> = [
+  { id: "board", label: "Board" },
+  { id: "list", label: "List" },
+  { id: "backlog", label: "Backlog" },
+  { id: "sprint", label: "Sprint" },
+];
+
 export const BOARD_COLUMNS: Array<{
   id: TaskStatus;
   label: string;
-  tone: "neutral" | "mint" | "amber" | "danger";
+  dotClass: string;
 }> = [
-  { id: "todo", label: "To Do", tone: "neutral" },
-  { id: "in_progress", label: "In Progress", tone: "mint" },
-  { id: "blocked", label: "Blocked", tone: "amber" },
-  { id: "in_review", label: "In Review", tone: "mint" },
-  { id: "done", label: "Done", tone: "mint" },
+  { id: "todo", label: "To Do", dotClass: "bg-muted" },
+  { id: "in_progress", label: "In Progress", dotClass: "bg-mint" },
+  { id: "blocked", label: "Blocked", dotClass: "bg-amber" },
+  { id: "in_review", label: "In Review", dotClass: "bg-mint" },
+  { id: "done", label: "Done", dotClass: "bg-mint" },
 ];
 
 export const STATUS_LABEL: Record<TaskStatus, string> = {
@@ -61,6 +75,57 @@ export function priorityTone(
     default:
       return "neutral";
   }
+}
+
+export function priorityDotClass(priority: TaskPriority): string {
+  switch (priority) {
+    case "high":
+      return "bg-danger";
+    case "medium":
+      return "bg-amber";
+    default:
+      return "bg-muted";
+  }
+}
+
+export function nextCycleStatus(status: TaskStatus): TaskStatus {
+  switch (status) {
+    case "todo":
+      return "in_progress";
+    case "in_progress":
+      return "in_review";
+    case "in_review":
+      return "done";
+    case "blocked":
+    case "awaiting_approval":
+      return "in_progress";
+    default:
+      return "todo";
+  }
+}
+
+export function formatDueMeta(
+  dueDate?: string | null,
+): { label: string; tone: "danger" | "amber" | "muted" } | null {
+  if (!dueDate) return null;
+  const parsed = new Date(`${dueDate}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) {
+    return { label: dueDate, tone: "muted" };
+  }
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diffDays = Math.round((parsed.getTime() - today.getTime()) / 86_400_000);
+  const label = new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+  }).format(parsed);
+  if (diffDays < 0) return { label, tone: "danger" };
+  if (diffDays === 0) return { label: "Today", tone: "amber" };
+  return { label, tone: "muted" };
+}
+
+export function shortenHomePath(path: string): string {
+  return path.replace(/^\/(?:Users|home)\/[^/]+/, "~");
 }
 
 export function defaultGoalSuggestion(project?: Project | null): string {
