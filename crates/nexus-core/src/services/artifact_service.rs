@@ -1435,6 +1435,8 @@ impl NexusRuntime {
             let rec = queue_execution_in_generation(
                 &db,
                 NewApproval {
+                    origin: crate::domain::approval::ApprovalOrigin::ChatInline,
+                    source_label: None,
                     run_id: run_id.to_string(),
                     agent_id: agent_name.to_string(),
                     project_name: IMAGE_TRANSFER_PROJECT.into(),

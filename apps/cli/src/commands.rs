@@ -92,7 +92,9 @@ pub async fn dispatch(
             AgentsCommand::Detect { verbose } => run_agents_detect(runtime, verbose, as_json).await,
         },
         Command::Approvals(args) => match args.command {
-            ApprovalsCommand::List { status } => run_approvals_list(runtime, status, as_json),
+            ApprovalsCommand::List { status, origin } => {
+                run_approvals_list(runtime, status, origin, as_json)
+            },
             ApprovalsCommand::Show { id } => run_approvals_show(runtime, id, as_json),
             ApprovalsCommand::Approve {
                 id,
@@ -523,28 +525,39 @@ async fn run_agents_detect(
     Ok(())
 }
 
-fn run_approvals_list(runtime: &NexusRuntime, status: String, as_json: bool) -> Result<(), String> {
+fn run_approvals_list(
+    runtime: &NexusRuntime,
+    status: String,
+    origin: String,
+    as_json: bool,
+) -> Result<(), String> {
+    let origin_filter = nexus_core::domain::approval::ApprovalOrigin::parse_filter(&origin)?;
     let filter = match status.trim().to_ascii_lowercase().as_str() {
         "all" => None,
         "history" => Some("history".to_string()),
         _ => Some("pending".to_string()),
     };
-    let items = runtime.list_approvals(filter).map_err(|e| e.to_string())?;
+    let items = runtime
+        .list_approvals_filtered(filter, origin_filter)
+        .map_err(|e| e.to_string())?;
     if as_json {
         return print_json(&json!({ "approvals": items }));
     }
 
     if items.is_empty() {
-        print_redacted(&format!("No approvals matching status `{status}`."));
+        print_redacted(&format!(
+            "No approvals matching status `{status}` and origin `{origin}`."
+        ));
         return Ok(());
     }
 
     for a in &items {
         print_redacted(&format!(
-            "  #{} [{} | {}] {} -> {} (agent=@{}, run={})",
+            "  #{} [{} | {} | {}] {} -> {} (agent=@{}, run={})",
             a.id,
             a.status.as_str(),
             a.risk_level.as_str(),
+            a.origin.as_str(),
             a.action_label,
             a.destination,
             a.agent_id,

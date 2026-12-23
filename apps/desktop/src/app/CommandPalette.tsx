@@ -10,6 +10,7 @@ interface CommandPaletteProps {
   agents: AgentSummary[];
   pendingApprovals: number;
   onNavigate: (route: RouteId) => void;
+  onOpenNotifications: (approvalId?: number) => void;
   onOpenSettings: (section?: SettingsSection) => void;
   onQuickAsk: (prompt: string, agentName?: string) => void;
   onEmergencyStop: () => void;
@@ -20,7 +21,6 @@ const QUICK_ROUTES: Array<{ id: RouteId; label: string }> = [
   { id: "chat", label: "Go to Chat" },
   { id: "agents", label: "Go to Agents" },
   { id: "tasks", label: "Go to Tasks" },
-  { id: "approvals", label: "Go to Approvals" },
   { id: "projects", label: "Go to Projects" },
   { id: "knowledge", label: "Go to Knowledge" },
 ];
@@ -31,6 +31,7 @@ export function CommandPalette({
   agents,
   pendingApprovals,
   onNavigate,
+  onOpenNotifications,
   onOpenSettings,
   onQuickAsk,
   onEmergencyStop,
@@ -51,6 +52,7 @@ export function CommandPalette({
   const matchingRoutes = QUICK_ROUTES.filter((r) =>
     r.label.toLowerCase().includes(q),
   );
+  const showNotificationsAction = "open notifications & approvals".includes(q);
   const matchingAgents = agents.filter((a) =>
     a.name.toLowerCase().includes(q),
   );
@@ -102,16 +104,29 @@ export function CommandPalette({
             <button
               type="button"
               onClick={() => {
-                onNavigate("approvals");
+                onOpenNotifications();
                 onClose();
               }}
               className="flex w-full items-center justify-between rounded-lg bg-amber-bg/40 px-3 py-2 text-left text-amber hover:bg-amber-bg"
             >
               <span className="inline-flex items-center gap-2">
                 <ShieldAlert className="h-3.5 w-3.5" strokeWidth={1.75} />
-                Review Pending Approvals
+                Review Pending Autonomous Approvals
               </span>
-              <span className="font-mono">{pendingApprovals}</span>
+              <span className="font-mono tabular-nums">{pendingApprovals}</span>
+            </button>
+          )}
+
+          {showNotificationsAction && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenNotifications();
+                onClose();
+              }}
+              className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-primary hover:bg-surface-elevated"
+            >
+              <span>Open Notifications &amp; Approvals</span>
             </button>
           )}
 

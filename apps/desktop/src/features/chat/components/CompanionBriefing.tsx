@@ -24,7 +24,7 @@ function BriefingRow({ item, model }: { item: BriefingItem; model: ChatModel }) 
   const title = redactSecrets(item.title);
   const date = new Date(item.timestamp);
   const action = item.kind === "approval"
-    ? { label: "Review approvals", run: model.onOpenApprovals }
+    ? { label: "Review notification", run: model.onOpenApprovals ? () => model.onOpenApprovals?.(Number(item.id.replace("approval-", ""))) : undefined }
     : item.kind === "task" ? { label: "Open tasks", run: model.onOpenTasks }
       : { label: "Ask about this", run: () => model.setDraft(`Tell me about this activity: ${title}`) };
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Menu, PanelLeft } from "lucide-react";
+import { NotificationBell } from "../../../components/notifications/NotificationBell";
 import type { ChatViewProps } from "../chat";
 import type { ChatModel } from "../hooks/useChat";
 import { ChatHistoryPopoverView } from "./ChatHistoryPopoverView";
@@ -73,54 +74,57 @@ export function ChatHeader({
         <PanelLeft className="h-4 w-4" strokeWidth={1.75} />
       </button>
 
-      <div ref={containerRef} className="relative">
-        <button
-          ref={menuButtonRef}
-          type="button"
-          aria-label="Chat options"
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          aria-controls="chat-options"
-          onClick={() => (open ? closePopover() : setOpen(true))}
-          className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
-            open
-              ? "bg-surface-elevated text-primary"
-              : "text-secondary hover:bg-surface-elevated hover:text-primary"
-          }`}
-        >
-          <Menu className="h-4 w-4" strokeWidth={1.75} />
-          {temporaryChat && (
-            <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-amber" />
-          )}
-        </button>
-
-        {open && (
-          <div
-            id="chat-options"
-            role="dialog"
-            aria-label={popoverView === "history" ? "Conversation history" : "Chat options"}
-            className="popover-surface absolute right-0 top-full mt-2 flex max-h-[calc(100vh-64px)] w-[312px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-2xl border border-border-subtle"
+      <div className="flex items-center gap-1">
+        <NotificationBell />
+        <div ref={containerRef} className="relative">
+          <button
+            ref={menuButtonRef}
+            type="button"
+            aria-label="Chat options"
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            aria-controls="chat-options"
+            onClick={() => (open ? closePopover() : setOpen(true))}
+            className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+              open
+                ? "bg-surface-elevated text-primary"
+                : "text-secondary hover:bg-surface-elevated hover:text-primary"
+            }`}
           >
-            {popoverView === "history" ? (
-              <ChatHistoryPopoverView
-                model={model}
-                onBack={() => setPopoverView("menu")}
-                onClose={closePopover}
-              />
-            ) : (
-              <ChatMenuPopoverView
-                model={model}
-                runtimeOnline={runtimeOnline}
-                onOpenHistory={() => {
-                  void refreshThreads();
-                  setPopoverView("history");
-                }}
-                onOpenSettings={onOpenSettings}
-                onClose={closePopover}
-              />
+            <Menu className="h-4 w-4" strokeWidth={1.75} />
+            {temporaryChat && (
+              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-amber" />
             )}
-          </div>
-        )}
+          </button>
+
+          {open && (
+            <div
+              id="chat-options"
+              role="dialog"
+              aria-label={popoverView === "history" ? "Conversation history" : "Chat options"}
+              className="popover-surface absolute right-0 top-full mt-2 flex max-h-[calc(100vh-64px)] w-[312px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-2xl border border-border-subtle"
+            >
+              {popoverView === "history" ? (
+                <ChatHistoryPopoverView
+                  model={model}
+                  onBack={() => setPopoverView("menu")}
+                  onClose={closePopover}
+                />
+              ) : (
+                <ChatMenuPopoverView
+                  model={model}
+                  runtimeOnline={runtimeOnline}
+                  onOpenHistory={() => {
+                    void refreshThreads();
+                    setPopoverView("history");
+                  }}
+                  onOpenSettings={onOpenSettings}
+                  onClose={closePopover}
+                />
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </header>
   );

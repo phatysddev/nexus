@@ -29,7 +29,7 @@ export function useBriefing(temporaryChat: boolean) {
     }
     function refreshApprovals() {
       const id = ++approvalId;
-      void listApprovals("pending").then((value) => {
+      void listApprovals("pending", "autonomous").then((value) => {
         if (live && id === approvalId) setApprovals(value);
       }).catch(() => {});
     }
@@ -38,8 +38,14 @@ export function useBriefing(temporaryChat: boolean) {
     refreshApprovals();
     const off = [
       subscribe("activity:updated", refreshOverview),
-      subscribe("approval:created", refreshApprovals),
-      subscribe("approval:resolved", refreshApprovals),
+      subscribe("approval:created", (payload) => {
+        if (payload.origin !== "autonomous") return;
+        refreshApprovals();
+      }),
+      subscribe("approval:resolved", (payload) => {
+        if (payload.origin === "chat_inline") return;
+        refreshApprovals();
+      }),
       subscribe("task:updated", refreshTasks),
     ];
     return () => {

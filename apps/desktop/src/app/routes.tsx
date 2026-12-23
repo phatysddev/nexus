@@ -12,7 +12,6 @@ import {
   LayoutDashboard,
   MessageSquare,
   Plug,
-  ShieldAlert,
   ShieldCheck,
   Sliders,
   User,
@@ -23,7 +22,6 @@ export type RouteId =
   | "chat"
   | "agents"
   | "tasks"
-  | "approvals"
   | "projects"
   | "knowledge"
   | "settings";
@@ -63,7 +61,6 @@ export const WORKSPACE_NAV: NavItem[] = [
   { id: "chat", label: "Chat", icon: MessageSquare },
   { id: "agents", label: "Agents", icon: Bot },
   { id: "tasks", label: "Tasks", icon: CheckSquare },
-  { id: "approvals", label: "Approvals", icon: ShieldAlert },
 ];
 
 export const LIBRARY_NAV: NavItem[] = [
@@ -162,7 +159,6 @@ const ROUTE_META: Record<RouteId, { section: string; label: string }> = {
   chat: { section: "Workspace", label: "Chat" },
   agents: { section: "Workspace", label: "Agents" },
   tasks: { section: "Workspace", label: "Tasks" },
-  approvals: { section: "Workspace", label: "Approvals" },
   projects: { section: "Library", label: "Projects" },
   knowledge: { section: "Library", label: "Knowledge" },
   settings: { section: "Settings", label: "Settings" },

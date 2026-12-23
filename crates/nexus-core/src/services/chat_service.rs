@@ -820,6 +820,8 @@ impl Router {
                                     let approval = queue_builtin_approval_in_generation(
                                         &self.db(),
                                         NewApproval {
+                                            origin: crate::domain::approval::ApprovalOrigin::ChatInline,
+                                            source_label: None,
                                             run_id: run_id.clone(),
                                             agent_id: agent_id.clone(),
                                             project_name: project_name.clone(),
@@ -1018,6 +1020,8 @@ impl Router {
                                 let approval = ApprovalGate::queue_in_generation(
                                     &self.db(),
                                     NewApproval {
+                                        origin: crate::domain::approval::ApprovalOrigin::ChatInline,
+                                        source_label: None,
                                         run_id: run_id.clone(),
                                         agent_id: agent_id.clone(),
                                         project_name: project_name.clone(),
@@ -1850,7 +1854,17 @@ impl NexusRuntime {
         Ok(id)
     }
 
-    pub async fn chat(&self, mut input: ChatInput) -> Result<ChatOutput, crate::NexusError> {
+    /// Interactive chat turn. Every approval it enqueues is tagged `chat_inline` and resolved
+    /// inside the originating thread, never in the global notification inbox.
+    pub async fn chat(&self, input: ChatInput) -> Result<ChatOutput, crate::NexusError> {
+        crate::governance::origin::scope(
+            crate::governance::origin::ApprovalContext::chat_inline(),
+            self.chat_interactive(input),
+        )
+        .await
+    }
+
+    async fn chat_interactive(&self, mut input: ChatInput) -> Result<ChatOutput, crate::NexusError> {
         let turn_started = std::time::Instant::now();
         let fence = self.stop_controller.fence();
         let cfg = crate::config::Config::load(self.paths().clone())?;
@@ -2764,16 +2778,22 @@ impl NexusRuntime {
             .config
             .privacy
             .is_local_only_enforced();
-        self.execute_generative_pipeline(input, self.stop_controller.fence(), true)
-            .await
+        crate::governance::origin::scope(
+            crate::governance::origin::ApprovalContext::chat_inline(),
+            self.execute_generative_pipeline(input, self.stop_controller.fence(), true),
+        )
+        .await
     }
 
     pub async fn run_agent(
         &self,
         input: RunAgentInput,
     ) -> Result<AgentRunOutput, crate::NexusError> {
-        self.run_agent_with_fence(input, self.stop_controller.fence(), true)
-            .await
+        crate::governance::origin::scope(
+            crate::governance::origin::ApprovalContext::chat_inline(),
+            self.run_agent_with_fence(input, self.stop_controller.fence(), true),
+        )
+        .await
     }
 
     async fn run_agent_with_fence(

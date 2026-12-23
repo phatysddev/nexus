@@ -14,7 +14,6 @@ import type { RouteId, SettingsSection } from "./routes";
 
 const ChatView = lazy(() => import("../features/chat/ChatView").then(m => ({ default: m.ChatView })));
 const AgentsView = lazy(() => import("../features/agents/AgentsView").then(m => ({ default: m.AgentsView })));
-const ApprovalsView = lazy(() => import("../features/approvals/ApprovalsView").then(m => ({ default: m.ApprovalsView })));
 const ProjectsView = lazy(() => import("../features/projects/ProjectsView").then(m => ({ default: m.ProjectsView })));
 const SettingsLayout = lazy(() => import("../features/settings/SettingsLayout").then(m => ({ default: m.SettingsLayout })));
 const TasksView = lazy(() => import("../features/tasks/TasksView").then(m => ({ default: m.TasksView })));
@@ -34,6 +33,7 @@ interface MainRouterProps {
   budget: BudgetStatus[];
   providersStatus: ProvidersStatus | null;
   pendingApprovals: number;
+  onOpenNotifications: (approvalId?: number) => void;
   onOpenQuickAsk?: (prompt?: string) => void;
   onNavigate: (route: RouteId) => void;
   onSelectSettingsSection: (section: SettingsSection) => void;
@@ -60,6 +60,7 @@ export function MainRouter({
   budget,
   providersStatus,
   pendingApprovals,
+  onOpenNotifications,
   onOpenQuickAsk,
   onNavigate,
   onSelectSettingsSection,
@@ -87,7 +88,7 @@ export function MainRouter({
           onOpenChat={(prompt) =>
             onOpenQuickAsk ? onOpenQuickAsk(prompt) : onNavigate("chat")
           }
-          onOpenApprovals={() => onNavigate("approvals")}
+          onOpenApprovals={onOpenNotifications}
           onOpenAgents={() => onNavigate("agents")}
           onRefreshApprovals={onRefreshApprovals}
         />
@@ -108,7 +109,7 @@ export function MainRouter({
           }}
           enterToSend={preferences?.chatEnterToSend ?? true}
           expandSummaryByDefault={preferences?.chatExpandSummaryByDefault ?? false}
-          onOpenApprovals={() => onNavigate("approvals")}
+          onOpenApprovals={onOpenNotifications}
           onOpenTasks={() => onNavigate("tasks")}
           projects={projects}
         />
@@ -137,14 +138,8 @@ export function MainRouter({
       {route === "tasks" && (
         <TasksView
           projects={projects}
-          onOpenApprovals={() => onNavigate("approvals")}
+          onOpenApprovals={onOpenNotifications}
           onRefreshApprovals={onRefreshApprovals}
-        />
-      )}
-      {route === "approvals" && (
-        <ApprovalsView
-          onResolved={onRefreshApprovals}
-          onOpenOverview={() => onNavigate("overview")}
         />
       )}
       {route === "projects" && (

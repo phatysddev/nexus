@@ -173,6 +173,7 @@ async fn general_chat_schema_prefix_and_temporary_gate() {
     let temp = rt.chat(input(true)).await.unwrap();
     assert!(temp.pending_approvals.is_empty());
     assert_eq!(rt.get_pending_approval_count().unwrap(), 0);
+    assert_eq!(rt.get_pending_autonomous_count().unwrap(), 0);
     assert!(!root.join("blocked.txt").exists());
     let requests = server.received_requests().await.unwrap();
     let bodies: Vec<Value> = requests

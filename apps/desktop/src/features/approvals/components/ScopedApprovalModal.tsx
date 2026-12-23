@@ -1,7 +1,17 @@
 import { useState } from "react";
 import { ShieldCheck, X } from "lucide-react";
 import { Button, Card, Modal, Select } from "../../../components/ui";
-import { type ApprovalsModel } from "../hooks/useApprovals";
+import { type ApprovalDecision, type ApprovalRecord, type ScopedApprovalConfigInput, type WorktreeStrategy } from "../../../types";
+
+export interface ScopedApprovalModalModel {
+  activeItem: ApprovalRecord | null;
+  resolving: boolean;
+  handleDecision: (
+    decision: ApprovalDecision,
+    strategy?: WorktreeStrategy,
+    scopedConfig?: ScopedApprovalConfigInput | null,
+  ) => Promise<void>;
+}
 
 type ExpiryOption = "24h" | "7d" | "30d" | "never";
 
@@ -18,26 +28,11 @@ function computeExpiresAt(option: ExpiryOption): string | null {
   return new Date(Date.now() + hours * 3600 * 1000).toISOString();
 }
 
-export function ScopedApprovalAction({ model }: { model: ApprovalsModel }) {
-  const { resolving, setScopedModalOpen } = model;
-  return (
-    <button
-      type="button"
-      disabled={resolving}
-      onClick={() => setScopedModalOpen(true)}
-      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border-strong bg-canvas px-2.5 py-2 text-[11px] font-medium text-primary transition-colors hover:border-mint/40 hover:text-mint disabled:opacity-50"
-    >
-      <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
-      <span>Configure scoped approval</span>
-    </button>
-  );
-}
-
 export function ScopedApprovalModal({
   model,
   onClose,
 }: {
-  model: Pick<ApprovalsModel, "activeItem" | "resolving" | "handleDecision">;
+  model: ScopedApprovalModalModel;
   onClose: () => void;
 }) {
   const { activeItem, resolving, handleDecision } = model;

@@ -33,6 +33,7 @@ export function useChatApprovals(
     .slice(0, 64).join(",");
 
   const apply = useCallback((delivery: ApprovalDelivery) => {
+    if (delivery.origin === "autonomous") return;
     if (delivery.threadId && delivery.threadId !== threadId) return;
     setMessages((previous) => previous.some((message) =>
       message.pendingApprovals?.some(({ id }) => id === delivery.approvalId))

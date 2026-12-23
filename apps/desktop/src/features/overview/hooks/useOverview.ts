@@ -48,8 +48,14 @@ export function useOverview({
     if (!inTauri) return;
     const disposers = [
       subscribe("activity:updated", refresh),
-      subscribe("approval:created", refresh),
-      subscribe("approval:resolved", refresh),
+      subscribe("approval:created", (payload) => {
+        if (payload.origin !== "autonomous") return;
+        void refresh();
+      }),
+      subscribe("approval:resolved", (payload) => {
+        if (payload.origin === "chat_inline") return;
+        void refresh();
+      }),
       subscribe("task:updated", refresh),
     ];
     return () => disposers.forEach((dispose) => dispose());

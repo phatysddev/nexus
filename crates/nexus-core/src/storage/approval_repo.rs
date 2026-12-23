@@ -23,6 +23,8 @@ fn row_to_approval(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalRecord> 
         resolved_at: row.get(12)?,
         execution_error: row.get(13)?,
         stop_generation: stop_generation.max(0) as u64,
+        origin: ApprovalOrigin::parse(&row.get::<_, String>(15)?),
+        source_label: row.get(16)?,
     })
 }
 
@@ -53,15 +55,17 @@ pub(crate) fn create_executable_approval_in_generation(
 
 fn insert_approval(
     db: &Database,
-    input: NewApproval,
+    mut input: NewApproval,
     execution_args_json: Option<String>,
     stop_generation: u64,
 ) -> Result<ApprovalRecord, DbError> {
+    crate::governance::origin::apply(&mut input);
     db.conn().execute(
         "INSERT INTO approvals
             (run_id, agent_id, project_name, server_id, tool_name, action_label, destination,
-             risk_level, status, preview_payload_json, created_at, execution_args_json, stop_generation)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, ?10, ?11, ?12)",
+             risk_level, status, preview_payload_json, created_at, execution_args_json, stop_generation,
+             origin, source_label)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             input.run_id,
             input.agent_id,
@@ -75,6 +79,8 @@ fn insert_approval(
             now_unix(),
             execution_args_json,
             stop_generation.min(i64::MAX as u64) as i64,
+            input.origin.as_str(),
+            input.source_label,
         ],
     )?;
     get_required_approval(db, db.conn().last_insert_rowid())
@@ -145,34 +151,35 @@ pub(crate) fn finish_approval(
     get_required_approval(db, id)
 }
 
+const APPROVAL_COLUMNS: &str = "id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, preview_payload_json, created_at, resolved_at, execution_error, stop_generation, origin, source_label";
+
 /// Lists approval records filtered by `"pending"`, `"history"`, or `"all"` / `None`.
 pub fn list_approvals(
     db: &Database,
     status_filter: Option<&str>,
 ) -> Result<Vec<ApprovalRecord>, DbError> {
-    let sql = match status_filter.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("pending") => {
-            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, preview_payload_json, created_at, resolved_at, execution_error, stop_generation
-             FROM approvals
-             WHERE status = 'pending'
-             ORDER BY created_at DESC, id DESC"
-        }
-        Some("history") => {
-            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, preview_payload_json, created_at, resolved_at, execution_error, stop_generation
-             FROM approvals
-             WHERE status != 'pending'
-             ORDER BY COALESCE(resolved_at, created_at) DESC, id DESC"
-        }
-        _ => {
-            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, preview_payload_json, created_at, resolved_at, execution_error, stop_generation
-             FROM approvals
-             ORDER BY created_at DESC, id DESC"
-        }
-    };
+    list_approvals_by_origin(db, status_filter, None)
+}
 
-    let mut stmt = db.conn().prepare(sql)?;
+/// Lists approvals filtered by status bucket and, optionally, by origin channel.
+pub fn list_approvals_by_origin(
+    db: &Database,
+    status_filter: Option<&str>,
+    origin: Option<ApprovalOrigin>,
+) -> Result<Vec<ApprovalRecord>, DbError> {
+    let (status_clause, order) = match status_filter.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("pending") => ("status = 'pending'", "created_at DESC, id DESC"),
+        Some("history") => ("status != 'pending'", "COALESCE(resolved_at, created_at) DESC, id DESC"),
+        _ => ("1 = 1", "created_at DESC, id DESC"),
+    };
+    let sql = format!(
+        "SELECT {APPROVAL_COLUMNS} FROM approvals
+         WHERE {status_clause} AND (?1 IS NULL OR origin = ?1)
+         ORDER BY {order}"
+    );
+    let mut stmt = db.conn().prepare(&sql)?;
     let rows = stmt
-        .query_map([], row_to_approval)?
+        .query_map(params![origin.map(ApprovalOrigin::as_str)], row_to_approval)?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(rows)
 }
@@ -180,8 +187,7 @@ pub fn list_approvals(
 pub fn get_approval(db: &Database, id: i64) -> Result<Option<ApprovalRecord>, DbError> {
     db.conn()
         .query_row(
-            "SELECT id, run_id, agent_id, project_name, server_id, tool_name, action_label, destination, risk_level, status, preview_payload_json, created_at, resolved_at, execution_error, stop_generation
-             FROM approvals WHERE id = ?1",
+            &format!("SELECT {APPROVAL_COLUMNS} FROM approvals WHERE id = ?1"),
             params![id],
             row_to_approval,
         )
@@ -234,6 +240,24 @@ pub fn pending_approval_count(db: &Database) -> Result<usize, DbError> {
         |r| r.get(0),
     )?;
     Ok(count.max(0) as usize)
+}
+
+/// Counts pending approvals for one origin channel.
+pub fn pending_approval_count_by_origin(
+    db: &Database,
+    origin: ApprovalOrigin,
+) -> Result<usize, DbError> {
+    let count: i64 = db.conn().query_row(
+        "SELECT COUNT(*) FROM approvals WHERE status = 'pending' AND origin = ?1",
+        params![origin.as_str()],
+        |r| r.get(0),
+    )?;
+    Ok(count.max(0) as usize)
+}
+
+/// Counts pending approvals routed to the global notification inbox.
+pub fn pending_autonomous_count(db: &Database) -> Result<usize, DbError> {
+    pending_approval_count_by_origin(db, ApprovalOrigin::Autonomous)
 }
 
 pub fn mark_approval_resolved(

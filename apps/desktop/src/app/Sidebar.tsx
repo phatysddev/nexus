@@ -13,7 +13,6 @@ interface SidebarProps {
   onNavigate: (route: RouteId) => void;
   onOpenSettings: (section?: SettingsSection) => void;
   version?: string | null;
-  pendingApprovals?: number;
   runtimeOnline?: boolean;
   showRuntimeWarningDot?: boolean;
   localOnlyActive?: boolean;
@@ -70,7 +69,6 @@ export function Sidebar({
   onNavigate,
   onOpenSettings,
   version,
-  pendingApprovals = 0,
   runtimeOnline = true,
   showRuntimeWarningDot = false,
   localOnlyActive = false,
@@ -110,7 +108,6 @@ export function Sidebar({
                 key={item.id}
                 item={item}
                 active={activeRoute === item.id}
-                badge={item.id === "approvals" ? pendingApprovals : undefined}
                 onClick={() => onNavigate(item.id)}
               />
             ))}

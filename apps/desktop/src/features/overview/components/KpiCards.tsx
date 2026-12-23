@@ -34,7 +34,7 @@ export function KpiCards({ model }: { model: OverviewModel }) {
 
       <button
         type="button"
-        onClick={onOpenApprovals}
+        onClick={() => onOpenApprovals()}
         className="rounded-xl border border-border-subtle bg-surface p-4 text-left transition-colors hover:border-border-strong hover:bg-surface-elevated"
       >
         <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">

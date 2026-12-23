@@ -23,6 +23,46 @@ impl RiskLevel {
     }
 }
 
+/// Where an approval request originated. Interactive chat approvals are resolved inline in
+/// their thread; autonomous approvals (scheduled jobs, background runs) go to the global inbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalOrigin {
+    #[default]
+    Autonomous,
+    ChatInline,
+}
+
+impl ApprovalOrigin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Autonomous => "autonomous",
+            Self::ChatInline => "chat_inline",
+        }
+    }
+
+    /// Lenient parse used for persisted rows: unknown values fall back to `Autonomous`
+    /// so legacy or corrupted rows are always surfaced in the global inbox.
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "chat_inline" | "chatinline" | "chat" => Self::ChatInline,
+            _ => Self::Autonomous,
+        }
+    }
+
+    /// Strict parse for user-supplied filters. `all` / empty yields `None`.
+    pub fn parse_filter(raw: &str) -> Result<Option<Self>, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "all" => Ok(None),
+            "autonomous" => Ok(Some(Self::Autonomous)),
+            "chat_inline" | "chatinline" => Ok(Some(Self::ChatInline)),
+            other => Err(format!(
+                "unknown approval origin `{other}` (expected autonomous, chat_inline or all)"
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalStatus {
@@ -109,6 +149,10 @@ pub struct ApprovalRecord {
     pub execution_error: Option<String>,
     #[serde(default)]
     pub stop_generation: u64,
+    #[serde(default)]
+    pub origin: ApprovalOrigin,
+    #[serde(default)]
+    pub source_label: Option<String>,
 }
 
 /// Parameters required to enqueue a new pending approval.
@@ -123,6 +167,10 @@ pub struct NewApproval {
     pub destination: String,
     pub risk_level: RiskLevel,
     pub payload_json: String,
+    /// Producer classification. An active approval-origin scope (see
+    /// `governance::origin`) takes precedence when present.
+    pub origin: ApprovalOrigin,
+    pub source_label: Option<String>,
 }
 
 /// Audit trail entry in SQLite `audit_log`.
@@ -145,6 +193,9 @@ pub struct ApprovalDelivery {
     pub approval_id: i64,
     pub status: ApprovalStatus,
     pub thread_id: Option<String>,
+    /// Origin of the resolved approval; absent on legacy persisted deliveries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<ApprovalOrigin>,
     pub action_label: String,
     pub destination: String,
     pub summary_text: String,
@@ -185,6 +236,7 @@ impl ApprovalDelivery {
             approval_id: approval.id,
             status: approval.status,
             thread_id: None,
+            origin: Some(approval.origin),
             action_label: crate::redact::redact(&approval.action_label).into_owned(),
             destination: crate::redact::redact(&approval.destination).into_owned(),
             summary_text: crate::redact::redact(&summary_text).into_owned(),

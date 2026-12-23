@@ -3,8 +3,17 @@ use super::*;
 pub fn list_approvals(
     state: State<'_, AppState>,
     status: Option<String>,
+    origin: Option<String>,
 ) -> Result<Vec<ApprovalRecord>, String> {
-    state.0.list_approvals(status).map_err(ipc_error)
+    let origin = match origin {
+        Some(raw) => nexus_core::domain::approval::ApprovalOrigin::parse_filter(&raw)?,
+        None => None,
+    };
+    state.0.list_approvals_filtered(status, origin).map_err(ipc_error)
+}
+#[tauri::command]
+pub fn get_pending_autonomous_count(state: State<'_, AppState>) -> Result<usize, String> {
+    state.0.get_pending_autonomous_count().map_err(ipc_error)
 }
 #[tauri::command]
 pub fn get_pending_approval_count(state: State<'_, AppState>) -> Result<usize, String> {

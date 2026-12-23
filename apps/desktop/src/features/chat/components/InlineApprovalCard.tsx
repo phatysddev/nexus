@@ -94,8 +94,7 @@ function InlineApprovalCard({ approval, model, message }: { approval: ApprovalRe
         </div>
         {open && (
           <div className="space-y-2 pb-1 pt-0.5 text-[11.5px] text-[var(--text-muted)]">
-            <InlineApprovalPreview approval={approval} pixelated={/pixel.art/i.test(message.sourcePrompt ?? "")}
-              onOpen={model.onOpenApprovals} />
+            <InlineApprovalPreview approval={approval} pixelated={/pixel.art/i.test(message.sourcePrompt ?? "")} />
           </div>
         )}
         {disabled ? (

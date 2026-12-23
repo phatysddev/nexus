@@ -1,6 +1,6 @@
 use super::{AgenticChatRequest, NexusRuntime, err_str};
 use crate::config::ScheduledJobConfig;
-use crate::governance::approvals::{ApprovalRecord, list_approvals as db_list_approvals};
+use crate::governance::approvals::ApprovalRecord;
 use crate::mcp::{NativeSyntheticTestRequest, run_native_synthetic_test};
 use crate::providers::router::{ChatMessage, Tier};
 use crate::scheduler::{
@@ -81,8 +81,9 @@ impl NexusRuntime {
                     ChatMessage::user(job.prompt.clone()),
                 ];
                 let router = self.router();
-                match router
-                    .chat_with_controls_in_generation(
+                match crate::governance::origin::scope(
+                    crate::governance::origin::ApprovalContext::autonomous("Scheduled job"),
+                    router.chat_with_controls_in_generation(
                         AgenticChatRequest {
                             agent_id: Some(ag.name.clone()),
                             run_id: Some(format!("Cron #{}", started_at % 10000)),
@@ -106,8 +107,9 @@ impl NexusRuntime {
                         None,
                         &crate::governance::limits::StopSignal::default(),
                         self.stop_controller.current_generation(),
-                    )
-                    .await
+                    ),
+                )
+                .await
                 {
                     Ok(resp) => {
                         pending_created = resp.pending_approvals;
@@ -259,7 +261,11 @@ impl NexusRuntime {
         let (tasks_today, pending_items, scheduled_jobs, recent, active_tasks) = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
             let tasks_today = tasks_today_count(&db)? + db.tasks_created_today_count()?;
-            let pending_items = db_list_approvals(&db, Some("pending"))?;
+            let pending_items = crate::storage::approval_repo::list_approvals_by_origin(
+                &db,
+                Some("pending"),
+                Some(crate::domain::approval::ApprovalOrigin::Autonomous),
+            )?;
             let scheduled_jobs = list_scheduled_job_views(&db, &cfg.config, &agents)?;
             let recent = recent_activity(&db, 12)?;
             let active_tasks = db.active_tasks_count()?;

@@ -132,6 +132,8 @@ impl NexusRuntime {
                 queue_execution_in_generation(
                     &db,
                     NewApproval {
+                        origin: crate::domain::approval::ApprovalOrigin::ChatInline,
+                        source_label: None,
                         run_id,
                         agent_id: GENERAL_CHAT_AGENT_ID.into(),
                         project_name: IMAGE_TRANSFER_PROJECT.into(),

@@ -2,7 +2,7 @@ import type { Project, TaskPriority, TaskStatus } from "../../types";
 
 export interface TasksViewProps {
   projects: Project[];
-  onOpenApprovals: () => void;
+  onOpenApprovals: (approvalId?: number) => void;
   onRefreshApprovals: () => Promise<void>;
 }
 

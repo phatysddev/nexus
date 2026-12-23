@@ -306,6 +306,9 @@ pub enum ApprovalsCommand {
         /// Filter by status (`pending`, `history`, or `all`)
         #[arg(long, default_value = "pending")]
         status: String,
+        /// Filter by origin (`autonomous`, `chat_inline`, or `all`)
+        #[arg(long, default_value = "all")]
+        origin: String,
     },
     /// Inspect an approval's redacted Data Preview or Git Diff
     Show {

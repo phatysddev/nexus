@@ -1682,6 +1682,8 @@ pub(crate) fn queue_remote_diff_approval_in_generation(
         };
 
     let input = NewApproval {
+        origin: crate::domain::approval::ApprovalOrigin::Autonomous,
+        source_label: Some("Remote worker".into()),
         run_id: diff.run_id.clone(),
         agent_id: diff.agent_id.clone(),
         project_name: format!("Remote · {}", server.name),

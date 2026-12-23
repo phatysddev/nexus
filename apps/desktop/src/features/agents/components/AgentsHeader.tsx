@@ -1,4 +1,5 @@
 import { PanelLeft } from "lucide-react";
+import { NotificationBell } from "../../../components/notifications/NotificationBell";
 import type { AgentsModel } from "../hooks/useAgents";
 import { AgentsOptions } from "./AgentsOptions";
 
@@ -16,7 +17,10 @@ export function AgentsHeader({ model }: { model: AgentsModel }) {
   return (
     <header className="relative z-20 flex h-[48px] shrink-0 items-center justify-between bg-canvas px-4">
       <AgentsSidebarToggle model={model} />
-      <AgentsOptions model={model} />
+      <div className="flex items-center gap-1">
+        <NotificationBell />
+        <AgentsOptions model={model} />
+      </div>
     </header>
   );
 }

@@ -271,6 +271,8 @@ async fn post_artifact(
             queue_mcp_approval(
                 &db,
                 NewApproval {
+                    origin: crate::domain::approval::ApprovalOrigin::Autonomous,
+                    source_label: Some("Remote worker".into()),
                     run_id: task_id,
                     agent_id: body.agent_id,
                     project_name: "Axum Bridge".into(),

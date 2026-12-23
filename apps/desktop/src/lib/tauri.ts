@@ -230,8 +230,15 @@ interface Commands {
   disconnect_google_oauth: Command<GoogleAuthStatus>;
   set_plugin_mode: Command<McpServerSummary, { serverId: string; mode: McpServerMode }>;
   get_approval_deliveries: Command<ApprovalDelivery[], { ids: number[] }>;
-  list_approvals: Command<ApprovalRecord[], { status: "pending" | "history" | "all" | null }>;
+  list_approvals: Command<
+    ApprovalRecord[],
+    {
+      status: "pending" | "history" | "all" | null;
+      origin?: ApprovalRecord["origin"] | "all" | null;
+    }
+  >;
   get_pending_approval_count: Command<number>;
+  get_pending_autonomous_count: Command<number>;
   list_worktrees: Command<Worktree[]>;
   get_worktree_diff: Command<WorktreeDiff, { runId: string }>;
   cleanup_worktree: Command<void, { runId: string }>;
@@ -661,12 +668,17 @@ export async function setPluginMode(
 
 export async function listApprovals(
   status?: "pending" | "history" | "all",
+  origin?: ApprovalRecord["origin"] | "all",
 ): Promise<ApprovalRecord[]> {
-  return invoke("list_approvals", { status: status ?? null });
+  return invoke("list_approvals", { status: status ?? null, origin: origin ?? null });
 }
 
 export async function getPendingApprovalCount(): Promise<number> {
   return invoke("get_pending_approval_count");
+}
+
+export async function getPendingAutonomousCount(): Promise<number> {
+  return invoke("get_pending_autonomous_count");
 }
 
 export const listWorktrees = () => invoke("list_worktrees");

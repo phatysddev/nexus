@@ -1,6 +1,7 @@
 import { EyeOff } from "lucide-react";
 import { Fragment } from "react";
 import { StatusPill, ToggleSwitch } from "../components/ui";
+import { NotificationBell } from "../components/notifications/NotificationBell";
 import {
   getBreadcrumb,
   type RouteId,
@@ -100,6 +101,7 @@ export function TopBar({
           dot={localOnlyActive}
           label={localOnlyActive ? "Local-only" : "Cloud + Local"}
         />
+        <NotificationBell />
       </div>
     </header>
   );

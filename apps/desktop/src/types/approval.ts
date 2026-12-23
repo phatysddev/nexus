@@ -7,6 +7,7 @@ export type ApprovalStatus =
   | "approved_once"
   | "approved_scoped"
   | "denied";
+export type ApprovalOrigin = "autonomous" | "chat_inline";
 export type ApprovalDecision = "approve_once" | "approve_scoped" | "deny";
 
 export interface ApprovalRecord {
@@ -24,6 +25,8 @@ export interface ApprovalRecord {
   createdAt: number;
   resolvedAt: number | null;
   executionError?: string | null;
+  origin: ApprovalOrigin;
+  sourceLabel?: string | null;
 }
 
 export interface ApprovalArtifact {
@@ -42,6 +45,7 @@ export interface ApprovalDelivery {
   approvalId: number;
   status: ApprovalStatus;
   threadId: string | null;
+  origin?: ApprovalOrigin | null;
   actionLabel: string;
   destination: string;
   summaryText: string;

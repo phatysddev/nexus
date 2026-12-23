@@ -233,6 +233,23 @@ impl NexusRuntime {
         db_list_approvals(&db, status.as_deref()).map_err(Into::into)
     }
 
+    /// Lists approvals filtered by status bucket and optional origin channel.
+    pub fn list_approvals_filtered(
+        &self,
+        status: Option<String>,
+        origin: Option<crate::domain::approval::ApprovalOrigin>,
+    ) -> Result<Vec<ApprovalRecord>, crate::NexusError> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        crate::storage::approval_repo::list_approvals_by_origin(&db, status.as_deref(), origin)
+            .map_err(Into::into)
+    }
+
+    /// Pending approvals routed to the global notification inbox (`autonomous` only).
+    pub fn get_pending_autonomous_count(&self) -> Result<usize, crate::NexusError> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        crate::storage::approval_repo::pending_autonomous_count(&db).map_err(Into::into)
+    }
+
     pub fn get_pending_approval_count(&self) -> Result<usize, crate::NexusError> {
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         pending_approval_count(&db).map_err(Into::into)
@@ -272,7 +289,13 @@ impl NexusRuntime {
         };
 
         let started = std::time::Instant::now();
-        let attempted = async {
+        // Secondary approvals raised while resolving (e.g. a worktree review after an
+        // interactive `project_write_file`) inherit the origin of the approval being resolved.
+        let origin_ctx = crate::governance::origin::ApprovalContext::from_record(
+            approval.origin,
+            approval.source_label.clone(),
+        );
+        let attempted = crate::governance::origin::scope(origin_ctx, async {
             if approval.server_id == "worktree" && approval.tool_name == "git_diff" {
                 let _guard = self.tree_lock.lock().await;
                 self.resolve_tree(id, parsed, strategy).await
@@ -322,7 +345,7 @@ impl NexusRuntime {
                     )
                     .await
             }
-        }
+        })
         .await;
         let mut res = match attempted {
             Ok(result) => result,
@@ -849,6 +872,8 @@ mod tests {
         let approval = queue_mcp_approval(
             &rt.db.lock().unwrap(),
             NewApproval {
+                origin: crate::domain::approval::ApprovalOrigin::Autonomous,
+                source_label: None,
                 run_id: "run-1".into(),
                 agent_id: agent.into(),
                 project_name: "Audit".into(),
@@ -983,6 +1008,8 @@ mod tests {
         let approval = queue_mcp_approval(
             &rt.db.lock().unwrap(),
             NewApproval {
+                origin: crate::domain::approval::ApprovalOrigin::Autonomous,
+                source_label: None,
                 run_id: "run-1".into(),
                 agent_id: agent.into(),
                 project_name: "Audit".into(),

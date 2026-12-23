@@ -68,11 +68,11 @@ export function TaskInspector({ model }: { model: TasksModel }) {
             {activeTask.approvalId !== null && (
               <button
                 type="button"
-                onClick={onOpenApprovals}
+                onClick={() => onOpenApprovals(activeTask.approvalId ?? undefined)}
                 className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-amber px-3 py-2 text-xs font-semibold text-amber-text hover:opacity-90"
               >
                 <ShieldAlert className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span>Approvals #{activeTask.approvalId}</span>
+                <span>Notification #{activeTask.approvalId}</span>
                 <ExternalLink className="h-3 w-3" strokeWidth={1.75} />
               </button>
             )}

@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
+import {
+  NotificationsProvider,
+  useNotifications,
+} from "../components/notifications/NotificationsContext";
 import { ChatSessionProvider, useChatSession } from "../features/chat/context/ChatSessionContext";
 import {
   applyPreferencesToDocument,
@@ -9,7 +13,7 @@ import {
   emergencyStopAll,
   getBudgetStatus,
   getCoreVersion,
-  getPendingApprovalCount,
+  getPendingAutonomousCount,
   getPreferences,
   getProvidersStatus,
   getRuntimeStatus,
@@ -86,6 +90,7 @@ function AppShellContent({
     setDraftInput,
     startNewConversation,
   } = useChatSession();
+  const { openNotifications } = useNotifications();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [lastNonSettingsRoute, setLastNonSettingsRoute] = useState<Exclude<RouteId, "settings">>(() =>
@@ -117,9 +122,14 @@ function AppShellContent({
     return subscribe("quickbar:handoff", (payload) => {
       if (payload.agent) setSelectedAgent(payload.agent);
       if (payload.prompt) setDraftInput(payload.prompt);
+      if (payload.route === "approvals") {
+        if (activeRoute === "settings") setActiveRoute("overview");
+        openNotifications();
+        return;
+      }
       setActiveRoute(payload.route as RouteId);
     });
-  }, [inTauri, setActiveRoute, setDraftInput, setSelectedAgent]);
+  }, [activeRoute, inTauri, openNotifications, setActiveRoute, setDraftInput, setSelectedAgent]);
 
   const handleOpenSettings = useCallback(
     (section?: SettingsSection) => {
@@ -196,7 +206,6 @@ function AppShellContent({
             onNavigate={handleNavigate}
             onOpenSettings={handleOpenSettings}
             version={coreVersion}
-            pendingApprovals={pendingApprovals}
             runtimeOnline={runtimeOnline}
             showRuntimeWarningDot={showRuntimeWarningDot}
             localOnlyActive={localOnlyActive}
@@ -234,6 +243,7 @@ function AppShellContent({
           budget={budget}
           providersStatus={providersStatus}
           pendingApprovals={pendingApprovals}
+          onOpenNotifications={openNotifications}
           onOpenQuickAsk={(prompt) => {
             if (prompt) setDraftInput(prompt);
             handleNavigate("chat");
@@ -255,6 +265,7 @@ function AppShellContent({
         agents={agents}
         pendingApprovals={pendingApprovals}
         onNavigate={handleNavigate}
+        onOpenNotifications={openNotifications}
         onOpenSettings={handleOpenSettings}
         onQuickAsk={(prompt, agentName) => {
           if (agentName) setSelectedAgent(agentName);
@@ -324,7 +335,7 @@ function AppShell() {
   const refreshApprovals = useCallback(async () => {
     if (!inTauri) return;
     try {
-      setPendingApprovals(await getPendingApprovalCount());
+      setPendingApprovals(await getPendingAutonomousCount());
     } catch {
       // Handled per-view.
     }
@@ -338,7 +349,7 @@ function AppShell() {
       const [b, p, count] = await Promise.all([
         getBudgetStatus(),
         savedProviders ?? getProvidersStatus(),
-        getPendingApprovalCount(),
+        getPendingAutonomousCount(),
       ]);
       setBudget(b);
       setProvidersStatus(p);
@@ -386,8 +397,14 @@ function AppShell() {
     void refreshProjects();
     void refreshTelemetry();
 
-    const unlistenCreated = subscribe("approval:created", refreshApprovals);
-    const unlistenResolved = subscribe("approval:resolved", refreshApprovals);
+    const unlistenCreated = subscribe("approval:created", (payload) => {
+      if (payload.origin !== "autonomous") return;
+      void refreshApprovals();
+    });
+    const unlistenResolved = subscribe("approval:resolved", (payload) => {
+      if (payload.origin === "chat_inline") return;
+      void refreshApprovals();
+    });
     const unlistenRuntime = subscribe("runtime:status", () => {
       void refreshRuntimeStatus();
     });
@@ -417,38 +434,49 @@ function AppShell() {
       : runtimeCheckFailed
     : !runtimeOnline;
 
+  const openPrivacyFromNotifications = useCallback(() => {
+    setSettingsSection("privacy");
+    setActiveRoute("settings");
+  }, []);
+
   return (
-    <ChatSessionProvider
-      activeRoute={activeRoute}
-      preferencesReady={preferencesReady}
-      defaultTemporaryChat={preferences.defaultTemporaryChat}
-      privacy={providersStatus?.privacy ?? null}
-      onAfterSend={refreshTelemetry}
+    <NotificationsProvider
+      isSettings={activeRoute === "settings"}
       onApprovalSync={refreshApprovals}
+      onOpenPrivacySettings={openPrivacyFromNotifications}
     >
-      <AppShellContent
+      <ChatSessionProvider
         activeRoute={activeRoute}
-        setActiveRoute={setActiveRoute}
-        settingsSection={settingsSection}
-        setSettingsSection={setSettingsSection}
-        preferences={preferences}
-        setPreferences={setPreferences}
-        coreVersion={coreVersion}
-        agents={agents}
-        memories={memories}
-        projects={projects}
-        budget={budget}
-        providersStatus={providersStatus}
-        pendingApprovals={pendingApprovals}
-        runtimeOnline={runtimeOnline}
-        showRuntimeWarningDot={showRuntimeWarningDot}
-        refreshAgents={refreshAgents}
-        refreshMemories={refreshMemories}
-        refreshProjects={refreshProjects}
-        refreshTelemetry={refreshTelemetry}
-        refreshApprovals={refreshApprovals}
-      />
-    </ChatSessionProvider>
+        preferencesReady={preferencesReady}
+        defaultTemporaryChat={preferences.defaultTemporaryChat}
+        privacy={providersStatus?.privacy ?? null}
+        onAfterSend={refreshTelemetry}
+        onApprovalSync={refreshApprovals}
+      >
+        <AppShellContent
+          activeRoute={activeRoute}
+          setActiveRoute={setActiveRoute}
+          settingsSection={settingsSection}
+          setSettingsSection={setSettingsSection}
+          preferences={preferences}
+          setPreferences={setPreferences}
+          coreVersion={coreVersion}
+          agents={agents}
+          memories={memories}
+          projects={projects}
+          budget={budget}
+          providersStatus={providersStatus}
+          pendingApprovals={pendingApprovals}
+          runtimeOnline={runtimeOnline}
+          showRuntimeWarningDot={showRuntimeWarningDot}
+          refreshAgents={refreshAgents}
+          refreshMemories={refreshMemories}
+          refreshProjects={refreshProjects}
+          refreshTelemetry={refreshTelemetry}
+          refreshApprovals={refreshApprovals}
+        />
+      </ChatSessionProvider>
+    </NotificationsProvider>
   );
 }
 

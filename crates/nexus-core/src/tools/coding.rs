@@ -443,6 +443,8 @@ pub(crate) fn queue(
     Ok(queue_execution_in_generation(
         db,
         NewApproval {
+            origin: crate::domain::approval::ApprovalOrigin::ChatInline,
+            source_label: None,
             run_id: run_id.into(),
             agent_id: "general-chat".into(),
             project_name: redact(&project.name).into_owned(),

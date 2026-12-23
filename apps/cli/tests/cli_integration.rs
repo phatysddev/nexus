@@ -185,6 +185,8 @@ fn cli_approvals_show_redacts_secrets_and_resolves_headlessly() {
     let created = create_approval(
         &db,
         NewApproval {
+            origin: nexus_core::domain::approval::ApprovalOrigin::Autonomous,
+            source_label: None,
             run_id: "Run #777".into(),
             agent_id: "my-subscription".into(),
             project_name: "Personal Workspace".into(),

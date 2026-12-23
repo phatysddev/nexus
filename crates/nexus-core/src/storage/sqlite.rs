@@ -84,6 +84,38 @@ CREATE TABLE IF NOT EXISTS approvals (
 CREATE INDEX IF NOT EXISTS idx_approvals_status_created ON approvals(status, created_at DESC);
 "#;
 
+/// Adds `origin` / `source_label` to `approvals` (idempotent) and classifies legacy rows that
+/// are linked to a chat thread as `chat_inline`. Every other row stays `autonomous`, so no
+/// pending request can disappear from the global inbox after an upgrade.
+fn ensure_approval_origin_columns(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    let mut stmt = tx.prepare("SELECT name FROM pragma_table_info('approvals')")?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(stmt);
+    if columns.is_empty() {
+        return Ok(());
+    }
+    if !columns.iter().any(|c| c == "origin") {
+        tx.execute_batch(
+            "ALTER TABLE approvals ADD COLUMN origin TEXT NOT NULL DEFAULT 'autonomous';",
+        )?;
+    }
+    if !columns.iter().any(|c| c == "source_label") {
+        tx.execute_batch("ALTER TABLE approvals ADD COLUMN source_label TEXT;")?;
+    }
+    tx.execute_batch(
+        "UPDATE approvals SET origin = 'chat_inline', source_label = COALESCE(source_label, 'Chat')
+         WHERE origin = 'autonomous' AND (
+             id IN (SELECT approval_id FROM chat_approval_messages)
+             OR id IN (SELECT approval_id FROM chat_approval_projection WHERE approval_id IS NOT NULL)
+         );
+         CREATE INDEX IF NOT EXISTS idx_approvals_origin_status
+             ON approvals(origin, status, created_at DESC);",
+    )?;
+    Ok(())
+}
+
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS api_usage (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -437,6 +469,10 @@ impl Database {
             tx.execute_batch(ARTIFACTS_SCHEMA)?;
             tx.execute_batch("ALTER TABLE artifacts ADD COLUMN edited_from TEXT;")?;
             tx.pragma_update(None, "user_version", 16)?;
+        }
+        if version < 17 {
+            ensure_approval_origin_columns(&tx)?;
+            tx.pragma_update(None, "user_version", 17)?;
         }
         tx.commit()?;
         Ok(Self {
@@ -794,6 +830,8 @@ mod tests {
         let approval = queue_mcp_approval(
             &db,
             NewApproval {
+                origin: crate::domain::approval::ApprovalOrigin::Autonomous,
+                source_label: None,
                 run_id: "run".into(),
                 agent_id: "agent".into(),
                 project_name: "project".into(),

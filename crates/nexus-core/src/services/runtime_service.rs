@@ -1009,6 +1009,8 @@ mod tests {
             let pending = crate::governance::approvals::queue_mcp_approval_in_generation(
                 &db,
                 crate::domain::approval::NewApproval {
+                    origin: crate::domain::approval::ApprovalOrigin::Autonomous,
+                    source_label: None,
                     run_id: "run-s14-active".into(),
                     agent_id: "my-subscription".into(),
                     project_name: "Test".into(),
@@ -1029,6 +1031,8 @@ mod tests {
             let exec_rec = crate::governance::approvals::queue_mcp_approval_in_generation(
                 &db,
                 crate::domain::approval::NewApproval {
+                    origin: crate::domain::approval::ApprovalOrigin::Autonomous,
+                    source_label: None,
                     run_id: "run-s14-active".into(),
                     agent_id: "my-subscription".into(),
                     project_name: "Test".into(),

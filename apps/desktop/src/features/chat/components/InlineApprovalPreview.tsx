@@ -1,4 +1,3 @@
-import { ArrowUpRight } from "lucide-react";
 import type { ApprovalRecord, WorktreeDiff } from "../../../types";
 import { formatUsd } from "../../../lib/format";
 import { redactSecrets } from "../../../lib/redact";
@@ -61,17 +60,7 @@ function Meta({ parts }: { parts: Array<string | false | undefined> }) {
   return <div className="break-words">{parts.filter(Boolean).join(" · ")}</div>;
 }
 
-function OpenLink({ onOpen }: { onOpen?: () => void }) {
-  if (!onOpen) return null;
-  return (
-    <button type="button" onClick={onOpen}
-      className="inline-flex items-center gap-0.5 rounded-sm text-[var(--text-muted)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]">
-      Open in Approvals <ArrowUpRight size={11} strokeWidth={1.75} aria-hidden />
-    </button>
-  );
-}
-
-export function InlineApprovalPreview({ approval, pixelated, onOpen }: { approval: ApprovalRecord; pixelated: boolean; onOpen?: () => void }) {
+export function InlineApprovalPreview({ approval, pixelated }: { approval: ApprovalRecord; pixelated: boolean }) {
   const risk = approval.riskLevel === "high" ? "High risk" : "Medium risk";
 
   if (isImageTransfer(approval)) {
@@ -89,7 +78,6 @@ export function InlineApprovalPreview({ approval, pixelated, onOpen }: { approva
           <Meta parts={["Cloud Image Transfer", risk,
             payload.variantCount != null && `${payload.variantCount} ${payload.variantCount === 1 ? "variant" : "variants"}`,
             typeof payload.estimatedCostUsd === "number" && `est. ${formatUsd(payload.estimatedCostUsd)}`, payload.exifStripped && "EXIF stripped", shortId(first?.id)]} />
-          <OpenLink onOpen={onOpen} />
         </div>
       </div>
     );
@@ -106,7 +94,6 @@ export function InlineApprovalPreview({ approval, pixelated, onOpen }: { approva
             {redactSecrets(diff.preview)}
           </pre>
         )}
-        <OpenLink onOpen={onOpen} />
       </div>
     );
   }
@@ -116,7 +103,6 @@ export function InlineApprovalPreview({ approval, pixelated, onOpen }: { approva
       <div className="space-y-1.5">
         <Meta parts={[risk, approval.actionLabel]} />
         <CodingApprovalPreview item={approval} />
-        <OpenLink onOpen={onOpen} />
       </div>
     );
   }
@@ -132,7 +118,6 @@ export function InlineApprovalPreview({ approval, pixelated, onOpen }: { approva
       <Meta parts={[previewLabel, risk, preview.rows.length > 0 && `${preview.rows.length} preview rows`,
         preview.excludedSecrets.length > 0 && `Excluded ${preview.excludedSecrets.map(redactSecrets).join(", ")}`]} />
       {rows.length > 0 && <ChatDataTable headers={headers} rows={rows.map((row) => row.slice(0, columns))} />}
-      <OpenLink onOpen={onOpen} />
     </div>
   );
 }

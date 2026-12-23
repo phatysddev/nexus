@@ -3,7 +3,7 @@ import { OctagonX, Send, ShieldAlert } from "lucide-react";
 import { NexusLogo, Select } from "../../components/ui";
 import {
   emergencyStopAll,
-  getPendingApprovalCount,
+  getPendingAutonomousCount,
   handoffToMain,
   hideQuickbar,
   isTauriRuntime,
@@ -24,7 +24,7 @@ export function QuickBarWindow() {
     inputRef.current?.focus();
     if (!inTauri) return;
     void listAgents().then(setAgents).catch(() => {});
-    void getPendingApprovalCount().then(setPendingApprovals).catch(() => {});
+    void getPendingAutonomousCount().then(setPendingApprovals).catch(() => {});
   }, [inTauri]);
 
   useEffect(() => {

@@ -273,6 +273,8 @@ mod tests {
         queue_mcp_approval(
             db,
             NewApproval {
+                origin: crate::domain::approval::ApprovalOrigin::Autonomous,
+                source_label: None,
                 agent_id: "audit-agent".into(),
                 project_name: "audit".into(),
                 run_id: "run-1".into(),

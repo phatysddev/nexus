@@ -473,6 +473,8 @@ pub(crate) fn queue_sheets_export_in_generation(
     queue_mcp_approval_in_generation(
         &guard,
         NewApproval {
+            origin: crate::domain::approval::ApprovalOrigin::Autonomous,
+            source_label: Some("Background task".into()),
             run_id: task_id.to_string(),
             agent_id: "nexus-orchestrator".to_string(),
             project_name: project_name.to_string(),

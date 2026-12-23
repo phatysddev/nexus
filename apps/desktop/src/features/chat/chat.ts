@@ -117,7 +117,7 @@ export interface ChatViewProps {
   expandSummaryByDefault?: boolean;
   showSourceReferences?: boolean;
   onOpenKnowledge?: (filePath?: string) => void;
-  onOpenApprovals?: () => void;
+  onOpenApprovals?: (approvalId?: number) => void;
   onOpenTasks?: () => void;
   projects?: Project[];
 }

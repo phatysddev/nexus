@@ -1487,6 +1487,8 @@ mod tests {
             queue_mcp_approval(
                 &guard,
                 NewApproval {
+                    origin: crate::domain::approval::ApprovalOrigin::Autonomous,
+                    source_label: None,
                     run_id: "Run #201".into(),
                     agent_id: "my-subscription".into(),
                     project_name: "Personal".into(),
@@ -1544,6 +1546,8 @@ mod tests {
             queue_mcp_approval(
                 &guard,
                 NewApproval {
+                    origin: crate::domain::approval::ApprovalOrigin::Autonomous,
+                    source_label: None,
                     run_id: "Run #202".into(),
                     agent_id: "calendar-agent".into(),
                     project_name: "Personal".into(),

@@ -860,6 +860,8 @@ pub(crate) fn queue_worktree_review(
 ) -> Result<ApprovalRecord, DbError> {
     let tx = db.conn().unchecked_transaction()?;
     let input = NewApproval {
+        origin: crate::domain::approval::ApprovalOrigin::Autonomous,
+        source_label: Some("Worktree review".into()),
         run_id: run.into(),
         agent_id: agent.into(),
         project_name: redact(project).into_owned(),
@@ -891,6 +893,8 @@ mod tests {
         let created = create_approval(
             &db,
             NewApproval {
+                origin: crate::domain::approval::ApprovalOrigin::Autonomous,
+                source_label: None,
                 run_id: "Run #0042".into(),
                 agent_id: "my-subscription".into(),
                 project_name: "Personal Workspace".into(),
@@ -928,6 +932,8 @@ mod tests {
             queue_mcp_approval(
                 &guard,
                 NewApproval {
+                    origin: crate::domain::approval::ApprovalOrigin::Autonomous,
+                    source_label: None,
                     run_id: "Run #0043".into(),
                     agent_id: "my-subscription".into(),
                     project_name: "Personal Workspace".into(),
@@ -975,6 +981,8 @@ mod tests {
             create_approval(
                 &guard,
                 NewApproval {
+                    origin: crate::domain::approval::ApprovalOrigin::Autonomous,
+                    source_label: None,
                     run_id: "Run #0044".into(),
                     agent_id: "my-subscription".into(),
                     project_name: "Personal Workspace".into(),
@@ -1072,6 +1080,8 @@ mod tests {
             queue_mcp_approval(
                 &guard,
                 NewApproval {
+                    origin: crate::domain::approval::ApprovalOrigin::Autonomous,
+                    source_label: None,
                     run_id: "Run #0099".into(),
                     agent_id: "calendar-assistant".into(),
                     project_name: "Personal Workspace".into(),

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowLeft, LayoutTemplate, Play } from "lucide-react";
 import { Button, Section } from "../../components/ui";
+import { NotificationBell } from "../../components/notifications/NotificationBell";
 import { AgentOverlay } from "./components/AgentOverlay";
 import { AgentIcon } from "./components/AgentIcon";
 import { Identity, PromptCapsule } from "./components/studio/StudioIdentity";
@@ -22,10 +23,11 @@ export function AgentStudioView(props: AgentStudioProps) {
   const title = props.agent ? model.form.displayName?.trim() || "Edit agent" : "New agent";
 
   return <div className="agent-studio flex min-h-0 min-w-0 flex-1 flex-col bg-canvas">
-    <header className="flex h-[48px] shrink-0 items-center border-b border-border-subtle px-4">
+    <header className="flex h-[48px] shrink-0 items-center justify-between border-b border-border-subtle px-4">
       <Button variant="ghost" onClick={props.onClose}>
         <ArrowLeft className="size-4" strokeWidth={1.75} /> Back
       </Button>
+      <NotificationBell />
     </header>
     <div className="studio-builder min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto max-w-[780px] space-y-6 px-6 pt-7 pb-28 sm:px-8">

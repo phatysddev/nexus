@@ -142,6 +142,7 @@ pub fn run() {
             commands::export_audit_log,
 commands::list_worktrees,commands::get_worktree_diff,commands::cleanup_worktree,
             commands::get_pending_approval_count,
+            commands::get_pending_autonomous_count,
             commands::get_notifications_config,
             commands::update_notifications_config,
             commands::send_test_notification,
