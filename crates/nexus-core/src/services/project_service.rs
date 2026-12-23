@@ -6,6 +6,7 @@ use crate::config::{
     DEFAULT_GRACEFUL_SHUTDOWN_SECS, ExternalAdapterConfig, update_external_adapter_config_in_file,
 };
 use crate::domain::agent::ExternalAdapterKind;
+use crate::domain::ascii_slug;
 use crate::domain::project::{Project, SaveProjectInput, WorkspaceAccess};
 use crate::orchestrator::{
     AdapterDetectionResult, AdapterOptions, SandboxValidationResult, adapter_for,
@@ -14,21 +15,6 @@ use crate::redact::collapse_home_path;
 use crate::storage::agent_store::AgentRegistry;
 use crate::storage::brain_store::{Brain, BrainError};
 use crate::storage::project_repo::detect_git_status;
-
-fn slugify_project_id(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut prev_dash = false;
-    for ch in raw.trim().to_ascii_lowercase().chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch);
-            prev_dash = false;
-        } else if !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
-        }
-    }
-    out.trim_matches('-').to_string()
-}
 
 fn valid_project_id(id: &str) -> bool {
     !id.is_empty()
@@ -121,7 +107,7 @@ impl NexusRuntime {
 
         let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(explicit) => explicit.to_string(),
-            None => slugify_project_id(&name),
+            None => ascii_slug(&name),
         };
         if !valid_project_id(&id) {
             return Err(format!(
@@ -135,7 +121,7 @@ impl NexusRuntime {
             .to_str()
             .ok_or("Project path must be UTF-8")?
             .to_owned();
-        let (git_connected, git_branch) = detect_git_status(root);
+        let (git_connected, git_branch) = detect_git_status(Path::new(&root_path));
         let default_access = input.default_access.unwrap_or(WorkspaceAccess::ReadOnly);
         let description = input.description.unwrap_or_default().trim().to_string();
 
@@ -184,7 +170,7 @@ impl NexusRuntime {
 
         let saved = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            db.upsert_project(&project)?
+            db.upsert_project_with_inspected_git(&project)?
         };
         Ok(saved)
     }
@@ -308,9 +294,7 @@ impl NexusRuntime {
 
     pub(super) fn registered_workspace(&self, id: &str) -> Result<String, crate::NexusError> {
         let db = self.db.lock().unwrap_or_else(|error| error.into_inner());
-        db.list_projects()?
-            .into_iter()
-            .find(|project| project.id == id)
+        db.get_project(id)?
             .map(|project| project.root_path)
             .ok_or_else(|| "Choose a registered project workspace.".into())
     }

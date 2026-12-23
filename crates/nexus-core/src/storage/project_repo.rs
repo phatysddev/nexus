@@ -11,18 +11,15 @@ fn parse_linked_agents(raw: &str) -> Vec<String> {
 }
 
 fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
-    let root_path: String = row.get(2)?;
-    let stored_git: bool = row.get::<_, i64>(3)? != 0;
-    let (live_git, git_branch) = detect_git_status(Path::new(&root_path));
     let access_raw: String = row.get(4)?;
     let linked_raw: String = row.get(7)?;
 
     Ok(Project {
         id: row.get(0)?,
         name: row.get(1)?,
-        root_path,
-        git_connected: live_git || stored_git,
-        git_branch,
+        root_path: row.get(2)?,
+        git_connected: row.get::<_, i64>(3)? != 0,
+        git_branch: None,
         default_access: WorkspaceAccess::parse(&access_raw),
         description: row.get(5)?,
         brain_doc: row.get(6)?,
@@ -30,6 +27,13 @@ fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
     })
+}
+
+fn with_live_git_status(mut project: Project) -> Project {
+    let (connected, branch) = detect_git_status(Path::new(&project.root_path));
+    project.git_connected |= connected;
+    project.git_branch = branch;
+    project
 }
 
 /// Inspects `<root_path>/.git` without spawning git subprocesses.
@@ -92,12 +96,16 @@ impl Database {
         let rows = stmt.query_map([], row_to_project)?;
         let mut out = Vec::new();
         for row in rows {
-            out.push(row?);
+            out.push(with_live_git_status(row?));
         }
         Ok(out)
     }
 
     pub fn get_project(&self, id: &str) -> Result<Option<Project>> {
+        Ok(self.get_stored_project(id)?.map(with_live_git_status))
+    }
+
+    fn get_stored_project(&self, id: &str) -> Result<Option<Project>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, root_path, git_connected, default_access, description,
                     brain_doc, linked_agents, created_at, updated_at
@@ -110,6 +118,17 @@ impl Database {
     }
 
     pub fn upsert_project(&self, project: &Project) -> Result<Project> {
+        self.write_project(project).map(with_live_git_status)
+    }
+
+    /// Use the Git snapshot already taken by the save operation.
+    pub(crate) fn upsert_project_with_inspected_git(&self, project: &Project) -> Result<Project> {
+        let mut saved = self.write_project(project)?;
+        saved.git_branch.clone_from(&project.git_branch);
+        Ok(saved)
+    }
+
+    fn write_project(&self, project: &Project) -> Result<Project> {
         let now = now_unix();
         let existing_created: Option<i64> = self
             .conn
@@ -156,7 +175,7 @@ impl Database {
             ],
         )?;
 
-        self.get_project(&project.id)?
+        self.get_stored_project(&project.id)?
             .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
     }
 
@@ -221,6 +240,41 @@ mod tests {
 
         assert!(db.delete_project("proovexa").unwrap());
         assert!(db.list_projects().unwrap().is_empty());
+    }
+
+    #[test]
+    fn inspected_save_uses_snapshot_and_reads_refresh_the_branch() {
+        let dir = TempDir::new().unwrap();
+        let git = dir.path().join(".git");
+        fs::create_dir(&git).unwrap();
+        fs::write(git.join("HEAD"), "ref: refs/heads/snapshot\n").unwrap();
+        let (git_connected, git_branch) = detect_git_status(dir.path());
+        let project = Project {
+            id: "project".into(),
+            name: "Project".into(),
+            root_path: dir.path().display().to_string(),
+            git_connected,
+            git_branch,
+            default_access: WorkspaceAccess::ReadOnly,
+            description: String::new(),
+            brain_doc: None,
+            linked_agents: Vec::new(),
+            created_at: 0,
+            updated_at: 0,
+        };
+        fs::write(git.join("HEAD"), "ref: refs/heads/current\n").unwrap();
+
+        let db = Database::open_in_memory().unwrap();
+        let saved = db.upsert_project_with_inspected_git(&project).unwrap();
+        assert_eq!(saved.git_branch.as_deref(), Some("snapshot"));
+        let current = db.get_project(&project.id).unwrap().unwrap();
+        assert_eq!(current.git_branch.as_deref(), Some("current"));
+        assert_eq!(db.list_projects().unwrap(), [current]);
+
+        fs::remove_dir_all(git).unwrap();
+        let current = db.get_project(&project.id).unwrap().unwrap();
+        assert!(current.git_connected);
+        assert_eq!(current.git_branch, None);
     }
 
     #[test]

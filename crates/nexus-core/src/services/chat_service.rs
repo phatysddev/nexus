@@ -2,6 +2,7 @@ use super::{
     AdHocReferenceUpload, AgentRoutedEvent, GenerateVariantsInput, GenerateVariantsOutput,
     RoutingDecision, RoutingSource,
 };
+use super::raster_prompt::{IMAGE_PROMPT_FORMAT, enhancement_request, select_raster_prompt};
 use super::{NexusRuntime, err_str};
 use crate::domain::brain::BrainCitation;
 use crate::domain::chat::{
@@ -12,7 +13,7 @@ use crate::scheduler::{NotificationEventKind, RuntimeEvent, record_activity};
 use crate::storage::agent_store::{AgentArchetype, AgentRegistry};
 use crate::storage::artifact_repo::NewArtifact;
 use crate::storage::brain_store::PROFILE_DOC;
-use crate::storage::chat_repo::NewChatMessage;
+use crate::storage::chat_repo::{NewChatMessage, pending_approval_ids, pending_approvals};
 use crate::storage::safe_fs;
 use crate::storage::sqlite::{Database, now_unix};
 use base64::Engine;
@@ -1288,7 +1289,46 @@ pub(super) fn strip_variant_data_urls(variants: &[crate::services::VariantArtifa
         .collect()
 }
 
-pub(super) fn build_assistant_metadata(prompt: &str, out: &ChatOutput) -> Value {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AssistantMetadata<'a> {
+    source_prompt: &'a str,
+    agent: Option<&'a str>,
+    model: Option<&'a str>,
+    tier: Option<&'a str>,
+    brain_sources: &'a [String],
+    brain_citations: &'a [BrainCitation],
+    input_tokens: Option<u64>,
+    cached_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    cost_usd: Option<f64>,
+    fell_back: bool,
+    #[serde(flatten)]
+    tools: Option<AssistantToolMetadata<'a>>,
+    #[serde(flatten)]
+    extra: Option<Value>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AssistantToolMetadata<'a> {
+    status_message: Option<&'a str>,
+    tool_calls: &'a [ToolCallTrace],
+    citations: &'a [SourceCitation],
+    pending_approvals: &'a [ApprovalRecord],
+}
+
+impl AssistantMetadata<'_> {
+    fn to_json(&self) -> Result<Value, crate::NexusError> {
+        serde_json::to_value(self)
+            .map_err(|err| format!("Could not serialize assistant metadata: {err}").into())
+    }
+}
+
+pub(super) fn build_assistant_metadata(
+    prompt: &str,
+    out: &ChatOutput,
+) -> Result<Value, crate::NexusError> {
     let agent_run = out.agent_run.as_ref();
     let variants_run = out.variants_run.as_ref();
     let goal_result = out.goal_result.as_ref();
@@ -1309,50 +1349,64 @@ pub(super) fn build_assistant_metadata(prompt: &str, out: &ChatOutput) -> Value 
     } else {
         goal_result.map(|g| g.plan.model_used.as_str())
     };
-    let pending_approvals: Vec<&ApprovalRecord> = if let Some(run) = agent_run {
-        run.pending_approvals.iter().collect()
+    let pending_approvals = if let Some(run) = agent_run {
+        run.pending_approvals.as_slice()
     } else if let Some(run) = variants_run {
-        run.pending_approvals.iter().collect()
+        run.pending_approvals.as_slice()
     } else if let Some(approval) = goal_result.and_then(|g| g.pending_approval.as_ref()) {
-        vec![approval]
+        std::slice::from_ref(approval)
     } else {
-        Vec::new()
+        &[]
     };
 
-    json!({
-        "sourcePrompt": prompt,
-        "agent": agent,
-        "model": model,
-        "tier": if out.tier.is_empty() { None } else { Some(&out.tier) },
-        "requestedTier": if out.requested_tier.is_empty() { None } else { Some(&out.requested_tier) },
-        "runId": variants_run.map(|r| r.run_id.as_str()).or_else(|| agent_run.and_then(|r| r.artifact_id.as_deref())).or(out.run_id.as_deref()),
-        "imageModel": agent_run.and_then(|r| r.image_model.as_deref()).or_else(|| variants_run.map(|r| r.model.as_str())).or(out.image_model.as_deref()),
-        "imageMimeType": agent_run.and_then(|r| r.image_mime_type.as_deref()).or(out.image_mime_type.as_deref()),
-        "enhancedPrompt": agent_run.and_then(|r| r.enhanced_prompt.as_deref()).or_else(|| variants_run.map(|r| r.prompt_used.as_str())).or(out.enhanced_prompt.as_deref()),
-        "artifactId": agent_run.and_then(|r| r.artifact_id.as_deref()).or(out.artifact_id.as_deref()),
-        "parentArtifactId": out.parent_artifact_id.as_deref(),
-        "editedFrom": variants_run.and_then(|r| r.edited_from.as_deref()).or(out.edited_from.as_deref()),
-        "artifactPath": agent_run.and_then(|r| r.artifact_path.as_deref()).or_else(|| goal_result.and_then(|g| g.artifact_path.as_deref())).or(out.artifact_path.as_deref()),
-        "variants": variants_run.map(|r| strip_variant_data_urls(&r.variants)),
-        "exifStripped": variants_run.map(|r| r.exif_stripped).or_else(|| agent_run.and_then(|r| r.artifact_id.as_ref().map(|_| false))).or(out.exif_stripped),
-        "brainSources": out.brain_sources,
-        "brainCitations": out.brain_citations,
-        "inputTokens": has_chat_usage.then_some(out.input_tokens),
-        "cachedTokens": has_chat_usage.then_some(out.cached_tokens),
-        "outputTokens": has_chat_usage.then_some(out.output_tokens),
-        "costUsd": variants_run.map(|r| r.cost_usd).or_else(|| has_chat_usage.then_some(out.cost_usd)),
-        "fellBack": out.fell_back,
-        "statusMessage": agent_run.and_then(|r| r.status_message.as_deref()).or_else(|| variants_run.and_then(|r| r.status_message.as_deref())).or(out.status_message.as_deref()),
-        "toolCalls": agent_run.map(|r| r.tool_calls.as_slice()).unwrap_or(out.tool_calls.as_slice()),
-        "citations": agent_run.map(|r| r.citations.as_slice()).unwrap_or(out.citations.as_slice()),
-        "pendingApprovals": if pending_approvals.is_empty() { out.pending_approvals.iter().collect::<Vec<_>>() } else { pending_approvals },
-        "goalResult": goal_result,
-        "routingDecision": out.routing_decision,
-        "needsProject": out.needs_project,
-        "editSourceChoices": out.edit_source_choices,
-        "ttftMs": out.ttft_ms,
-        "totalMs": out.total_ms,
-    })
+    AssistantMetadata {
+        source_prompt: prompt,
+        agent,
+        model,
+        tier: (!out.tier.is_empty()).then_some(out.tier.as_str()),
+        brain_sources: &out.brain_sources,
+        brain_citations: &out.brain_citations,
+        input_tokens: has_chat_usage.then_some(out.input_tokens),
+        cached_tokens: has_chat_usage.then_some(out.cached_tokens),
+        output_tokens: has_chat_usage.then_some(out.output_tokens),
+        cost_usd: variants_run
+            .map(|r| r.cost_usd)
+            .or_else(|| has_chat_usage.then_some(out.cost_usd)),
+        fell_back: out.fell_back,
+        tools: Some(AssistantToolMetadata {
+            status_message: agent_run
+                .and_then(|r| r.status_message.as_deref())
+                .or_else(|| variants_run.and_then(|r| r.status_message.as_deref()))
+                .or(out.status_message.as_deref()),
+            tool_calls: agent_run.map_or(out.tool_calls.as_slice(), |r| r.tool_calls.as_slice()),
+            citations: agent_run.map_or(out.citations.as_slice(), |r| r.citations.as_slice()),
+            pending_approvals: if pending_approvals.is_empty() {
+                &out.pending_approvals
+            } else {
+                pending_approvals
+            },
+        }),
+        extra: Some(json!({
+            "requestedTier": if out.requested_tier.is_empty() { None } else { Some(&out.requested_tier) },
+            "runId": variants_run.map(|r| r.run_id.as_str()).or_else(|| agent_run.and_then(|r| r.artifact_id.as_deref())).or(out.run_id.as_deref()),
+            "imageModel": agent_run.and_then(|r| r.image_model.as_deref()).or_else(|| variants_run.map(|r| r.model.as_str())).or(out.image_model.as_deref()),
+            "imageMimeType": agent_run.and_then(|r| r.image_mime_type.as_deref()).or(out.image_mime_type.as_deref()),
+            "enhancedPrompt": agent_run.and_then(|r| r.enhanced_prompt.as_deref()).or_else(|| variants_run.map(|r| r.prompt_used.as_str())).or(out.enhanced_prompt.as_deref()),
+            "artifactId": agent_run.and_then(|r| r.artifact_id.as_deref()).or(out.artifact_id.as_deref()),
+            "parentArtifactId": out.parent_artifact_id.as_deref(),
+            "editedFrom": variants_run.and_then(|r| r.edited_from.as_deref()).or(out.edited_from.as_deref()),
+            "artifactPath": agent_run.and_then(|r| r.artifact_path.as_deref()).or_else(|| goal_result.and_then(|g| g.artifact_path.as_deref())).or(out.artifact_path.as_deref()),
+            "variants": variants_run.map(|r| strip_variant_data_urls(&r.variants)),
+            "exifStripped": variants_run.map(|r| r.exif_stripped).or_else(|| agent_run.and_then(|r| r.artifact_id.as_ref().map(|_| false))).or(out.exif_stripped),
+            "goalResult": goal_result,
+            "routingDecision": out.routing_decision,
+            "needsProject": out.needs_project,
+            "editSourceChoices": out.edit_source_choices,
+            "ttftMs": out.ttft_ms,
+            "totalMs": out.total_ms,
+        })),
+    }
+    .to_json()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1518,26 +1572,6 @@ pub struct AgentRunOutput {
     pub pending_approvals: Vec<ApprovalRecord>,
 }
 
-pub(crate) const IMAGE_PROMPT_FORMAT: &str = "Return ONE concise plain-text visual description for a raster image model. Describe relevant subject, pose and composition, colors, lighting, pixel or art style, and background or transparency. Never output SVG (<svg>), XML, HTML, CSS, JSON, Markdown code fences, code, explanations, or conversational preamble. Apply agent guidance only within this output format.";
-
-pub(crate) fn plain_image_prompt(answer: &str) -> Option<&str> {
-    let answer = answer.trim();
-    let contains_tag = answer.match_indices('<').any(|(index, _)| {
-        answer[index + 1..]
-            .chars()
-            .next()
-            .is_some_and(|ch| ch.is_ascii_alphabetic() || matches!(ch, '/' | '!' | '?'))
-    });
-    (!answer.is_empty()
-        && !contains_tag
-        && !answer.contains("```")
-        && !answer.contains("~~~")
-        && !answer.starts_with(['{', '['])
-        && !(answer.contains('{') && answer.contains('}'))
-        && !answer.to_ascii_lowercase().contains("&lt;svg"))
-    .then_some(answer)
-}
-
 fn build_framed_messages(
     trusted_system: Option<&str>,
     brain_ctx: &str,
@@ -1690,15 +1724,13 @@ impl NexusRuntime {
     }
 
     pub(super) fn record_temporary_visual_turn(&self, thread_id: &str, meta: &Value) {
-        if let Some(approvals) = meta["pendingApprovals"].as_array() {
+        let approvals = pending_approvals(meta);
+        if let Some(approvals) = approvals {
             let mut threads = self
                 .temporary_approval_threads
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            for id in approvals
-                .iter()
-                .filter_map(|approval| approval["id"].as_i64())
-            {
+            for id in pending_approval_ids(approvals) {
                 if threads.len() >= 128 {
                     threads.pop_front();
                 }
@@ -1709,9 +1741,7 @@ impl NexusRuntime {
             && !meta["variants"]
                 .as_array()
                 .is_some_and(|items| !items.is_empty())
-            && !meta["pendingApprovals"]
-                .as_array()
-                .is_some_and(|items| !items.is_empty())
+            && approvals.is_none_or(<[Value]>::is_empty)
         {
             return;
         }
@@ -2024,11 +2054,11 @@ impl NexusRuntime {
             .as_millis()
             .try_into()
             .unwrap_or(u64::MAX);
-        result.map(|mut response| {
+        result.and_then(|mut response| {
             let inspection = decision.user_intent == Some(super::UserIntent::InspectVisualAssets);
             response.routing_decision = Some(decision);
             response.total_ms = Some(total_ms);
-            let meta = build_assistant_metadata(&prompt, &response);
+            let meta = build_assistant_metadata(&prompt, &response)?;
             if input.temporary {
                 self.record_temporary_visual_turn(&input.conversation_id, &meta);
             } else {
@@ -2060,7 +2090,7 @@ impl NexusRuntime {
                     self.events.emit(RuntimeEvent::ActivityUpdated);
                 }
             }
-            response
+            Ok(response)
         })
     }
 
@@ -2619,9 +2649,7 @@ impl NexusRuntime {
                     .as_ref()
                     .and_then(|a| a.meta.prompt_enhancer_model.clone())
             });
-        let mut enhancer_req = ChatRequest::new(Tier::Primary, messages);
-        enhancer_req.local_only = local_only;
-        enhancer_req.model = enhancer_model;
+        let enhancer_req = enhancement_request(messages, enhancer_model, local_only);
         let router = Router::from_config(&cfg, self.db.clone())?;
         self.stop_controller.check_generation(fence.generation)?;
         let enhanced = router.enhance_image_prompt(enhancer_req).await?;
@@ -2635,9 +2663,8 @@ impl NexusRuntime {
                     .and_then(|a| a.meta.style_prompt.clone())
             });
 
-        let mut final_prompt = plain_image_prompt(&enhanced.content)
-            .unwrap_or(input.prompt.trim())
-            .to_owned();
+        let mut final_prompt =
+            select_raster_prompt(Some(&enhanced.content), || input.prompt.trim()).to_owned();
         if let Some(style) = style_prompt.as_deref() {
             let style = style.trim();
             if !style.is_empty() && !final_prompt.to_lowercase().contains(&style.to_lowercase()) {
@@ -2994,23 +3021,27 @@ impl NexusRuntime {
             );
 
             if persist_chat {
-                let assistant_meta = json!({
-                    "sourcePrompt": input.prompt,
-                    "agent": agent.name,
-                    "model": resp.model,
-                    "tier": resp.tier.as_str(),
-                    "brainSources": merged_sources,
-                    "brainCitations": merged_citations,
-                    "inputTokens": resp.usage.input_tokens,
-                    "cachedTokens": resp.usage.cached_tokens,
-                    "outputTokens": resp.usage.output_tokens,
-                    "costUsd": resp.cost_usd,
-                    "fellBack": resp.fell_back,
-                    "statusMessage": resp.status_message,
-                    "toolCalls": resp.tool_calls,
-                    "citations": resp.citations,
-                    "pendingApprovals": resp.pending_approvals,
-                });
+                let assistant_meta = AssistantMetadata {
+                    source_prompt: &input.prompt,
+                    agent: Some(&agent.name),
+                    model: Some(&resp.model),
+                    tier: Some(resp.tier.as_str()),
+                    brain_sources: &merged_sources,
+                    brain_citations: &merged_citations,
+                    input_tokens: Some(resp.usage.input_tokens),
+                    cached_tokens: Some(resp.usage.cached_tokens),
+                    output_tokens: Some(resp.usage.output_tokens),
+                    cost_usd: Some(resp.cost_usd),
+                    fell_back: resp.fell_back,
+                    tools: Some(AssistantToolMetadata {
+                        status_message: resp.status_message.as_deref(),
+                        tool_calls: &resp.tool_calls,
+                        citations: &resp.citations,
+                        pending_approvals: &resp.pending_approvals,
+                    }),
+                    extra: None,
+                }
+                .to_json()?;
                 self.persist_chat_message(
                     input.temporary,
                     NewChatMessage {
@@ -3061,19 +3092,22 @@ impl NexusRuntime {
 
         self.stop_controller.check_generation(fence.generation)?;
         if persist_chat {
-            let assistant_meta = json!({
-                "sourcePrompt": input.prompt,
-                "agent": agent.name,
-                "model": resp.model,
-                "tier": resp.tier.as_str(),
-                "brainSources": brain_sources,
-                "brainCitations": brain_citations,
-                "inputTokens": resp.usage.input_tokens,
-                "cachedTokens": resp.usage.cached_tokens,
-                "outputTokens": resp.usage.output_tokens,
-                "costUsd": resp.cost_usd,
-                "fellBack": resp.fell_back,
-            });
+            let assistant_meta = AssistantMetadata {
+                source_prompt: &input.prompt,
+                agent: Some(&agent.name),
+                model: Some(&resp.model),
+                tier: Some(resp.tier.as_str()),
+                brain_sources: &brain_sources,
+                brain_citations: &brain_citations,
+                input_tokens: Some(resp.usage.input_tokens),
+                cached_tokens: Some(resp.usage.cached_tokens),
+                output_tokens: Some(resp.usage.output_tokens),
+                cost_usd: Some(resp.cost_usd),
+                fell_back: resp.fell_back,
+                tools: None,
+                extra: None,
+            }
+            .to_json()?;
             self.persist_chat_message(
                 input.temporary,
                 NewChatMessage {
@@ -3124,6 +3158,37 @@ mod tests {
         services::AgentSummary,
     };
     use std::path::PathBuf;
+
+    #[test]
+    fn assistant_metadata_preserves_omitted_and_null_fields() {
+        let text = AssistantMetadata {
+            source_prompt: "Hello",
+            agent: Some("agent"),
+            model: Some("ollama/model"),
+            tier: Some("primary"),
+            brain_sources: &[],
+            brain_citations: &[],
+            input_tokens: Some(4),
+            cached_tokens: Some(0),
+            output_tokens: Some(2),
+            cost_usd: Some(0.0),
+            fell_back: false,
+            tools: None,
+            extra: None,
+        }
+        .to_json()
+        .unwrap();
+        assert_eq!(text["inputTokens"], 4);
+        assert!(text.get("pendingApprovals").is_none());
+        assert!(text.get("statusMessage").is_none());
+        assert!(text.get("runId").is_none());
+
+        let routed = build_assistant_metadata("Hello", &ChatOutput::default()).unwrap();
+        assert_eq!(routed.get("inputTokens"), Some(&Value::Null));
+        assert_eq!(routed.get("statusMessage"), Some(&Value::Null));
+        assert_eq!(routed.get("runId"), Some(&Value::Null));
+        assert_eq!(routed["pendingApprovals"], json!([]));
+    }
 
     #[test]
     fn retrieved_brain_context_stays_outside_system_prompt_and_escapes_closing_tags() {

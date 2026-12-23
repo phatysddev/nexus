@@ -1,3 +1,4 @@
+use crate::storage::safe_fs;
 use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -88,33 +89,9 @@ pub fn resolve_safe_asset_path(base_dir: &Path, relative_path: &str) -> Result<P
     let canonical_base = base_dir.canonicalize()?;
     let joined = canonical_base.join(rel);
 
-    if joined.exists() {
-        let canonical = joined.canonicalize()?;
-        if !canonical.starts_with(&canonical_base) {
-            return Err(format!("Asset `{trimmed}` escapes NEXUS assets directory.").into());
-        }
-        return Ok(canonical);
-    }
-
-    let mut cursor = joined.as_path();
-    let mut tail = Vec::new();
-    while !cursor.exists() {
-        let Some(name) = cursor.file_name() else {
-            break;
-        };
-        tail.push(name.to_os_string());
-        let Some(parent) = cursor.parent() else {
-            break;
-        };
-        cursor = parent;
-    }
-    let mut resolved = cursor.canonicalize()?;
-    for seg in tail.into_iter().rev() {
-        resolved.push(seg);
-    }
-    if !resolved.starts_with(&canonical_base) {
-        return Err(format!("Asset `{trimmed}` escapes NEXUS assets directory.").into());
-    }
+    let resolved = safe_fs::canonicalize_allow_missing(&joined)?;
+    safe_fs::relative_within(&canonical_base, &resolved)
+        .map_err(|_| format!("Asset `{trimmed}` escapes NEXUS assets directory."))?;
     Ok(resolved)
 }
 

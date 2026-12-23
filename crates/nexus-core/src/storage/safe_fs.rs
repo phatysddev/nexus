@@ -64,6 +64,31 @@ fn absolute(p: &Path) -> io::Result<PathBuf> {
     }
     std::path::absolute(p)
 }
+
+/// Check component-wise containment of paths already normalized by the caller.
+pub(crate) fn relative_within<'a>(root: &Path, path: &'a Path) -> io::Result<&'a Path> {
+    path.strip_prefix(root).map_err(|_| denied(path))
+}
+
+/// Canonicalize the nearest existing ancestor and append the missing suffix.
+/// This follows aliases. Callers must validate containment and enforce their path policy.
+pub(crate) fn canonicalize_allow_missing(path: &Path) -> io::Result<PathBuf> {
+    let mut ancestor = path;
+    let mut tail = Vec::new();
+    while !ancestor.exists() {
+        let (Some(name), Some(parent)) = (ancestor.file_name(), ancestor.parent()) else {
+            break;
+        };
+        tail.push(name);
+        ancestor = parent;
+    }
+    let mut resolved = ancestor.canonicalize()?;
+    for name in tail.into_iter().rev() {
+        resolved.push(name);
+    }
+    Ok(resolved)
+}
+
 fn inspect(p: &Path) -> io::Result<Option<Metadata>> {
     let path = absolute(p)?;
     let mut current = PathBuf::new();
@@ -97,16 +122,15 @@ fn inspect(p: &Path) -> io::Result<Option<Metadata>> {
 pub(crate) fn check(root: &Path, p: &Path) -> io::Result<Option<Metadata>> {
     let base = absolute(root)?;
     let target = absolute(p)?;
-    if !target.starts_with(&base) {
-        return Err(denied(p));
-    }
+    relative_within(&base, &target).map_err(|_| denied(p))?;
     let m = inspect(&target)?;
     let mut ancestor = target.as_path();
     while ancestor != base && fs::symlink_metadata(ancestor).is_err() {
         ancestor = ancestor.parent().ok_or_else(|| denied(p))?;
     }
-    if ancestor != base && !ancestor.canonicalize()?.starts_with(base.canonicalize()?) {
-        return Err(denied(p));
+    if ancestor != base {
+        let resolved = ancestor.canonicalize()?;
+        relative_within(&base.canonicalize()?, &resolved).map_err(|_| denied(p))?;
     }
     Ok(m)
 }

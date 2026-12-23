@@ -8,8 +8,7 @@ use serde_json::{Value, json};
 use crate::config::{ToolPermission, resolve_model_id};
 use crate::domain::approval::{ApprovalRecord, NewApproval, RiskLevel};
 use crate::domain::chat::{
-    ChatMessage, ChatRequest, ImageRequest, ImageResponse, ImageVariantRequest, ModelRef,
-    ReferenceImageInput, Tier,
+    ChatMessage, ImageRequest, ImageResponse, ImageVariantRequest, ModelRef, ReferenceImageInput,
 };
 use crate::governance::approvals::{ApprovalExecution, queue_execution_in_generation};
 use crate::providers::router::{Router, RouterError, save_image_artifact};
@@ -19,10 +18,11 @@ use crate::services::artifact_service::{
     ConversationalEdit, GenerateVariantsInput, IMAGE_TRANSFER_ACTION, IMAGE_TRANSFER_PROJECT,
     IMAGE_TRANSFER_SERVER, IMAGE_TRANSFER_TOOL, ImageTransferArgs, image_scope_target,
 };
-use crate::services::chat_service::{
-    GENERAL_CHAT_AGENT_ID, IMAGE_PROMPT_FORMAT, plain_image_prompt, short_prompt,
-};
+use crate::services::chat_service::{GENERAL_CHAT_AGENT_ID, short_prompt};
 use crate::services::image_sanitizer::{sha256_hex, validate_and_sanitize_image};
+use crate::services::raster_prompt::{
+    IMAGE_PROMPT_FORMAT, enhancement_request, select_raster_prompt,
+};
 use crate::storage::artifact_repo::NewArtifact;
 use crate::storage::safe_fs;
 
@@ -85,13 +85,11 @@ async fn enhance_prompt_safely(
         ChatMessage::system(format!("{IMAGE_PROMPT_FORMAT}\n\n{system_guidance}")),
         ChatMessage::user(raw_prompt),
     ];
-    let mut enhancer_req = ChatRequest::new(Tier::Primary, messages);
-    enhancer_req.local_only = ctx.local_only;
+    let enhancer_req = enhancement_request(messages, None, ctx.local_only);
     match ctx.router.enhance_image_prompt(enhancer_req).await {
         Ok(enhanced) => {
-            let text = plain_image_prompt(&enhanced.content)
-                .unwrap_or(raw_prompt.trim())
-                .to_owned();
+            let text =
+                select_raster_prompt(Some(&enhanced.content), || raw_prompt.trim()).to_owned();
             Ok((
                 text,
                 enhanced.cost_usd,

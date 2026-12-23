@@ -1,3 +1,4 @@
+use crate::storage::safe_fs;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
@@ -92,49 +93,17 @@ impl WorkspaceIsolation {
             self.root_path.join(raw)
         };
 
+        let outside_workspace = || OrchestratorError::PathTraversalDenied {
+            path: raw.display().to_string(),
+            root: self.root_path.clone(),
+        };
         let normalized = normalize_lexical(&joined);
-        if !normalized.starts_with(&self.root_path) {
-            return Err(OrchestratorError::PathTraversalDenied {
-                path: raw.display().to_string(),
-                root: self.root_path.clone(),
-            });
-        }
+        safe_fs::relative_within(&self.root_path, &normalized)
+            .map_err(|_| outside_workspace())?;
 
-        if normalized.exists() {
-            let canonical = normalized.canonicalize()?;
-            if !canonical.starts_with(&self.root_path) {
-                return Err(OrchestratorError::PathTraversalDenied {
-                    path: raw.display().to_string(),
-                    root: self.root_path.clone(),
-                });
-            }
-            return Ok(canonical);
-        }
-
-        // For non-existing leaf paths, verify the nearest existing ancestor
-        // canonicalizes within `self.root_path` so symlinked parent dirs cannot escape.
-        let mut cursor = normalized.as_path();
-        let mut tail = Vec::new();
-        while !cursor.exists() {
-            let Some(name) = cursor.file_name() else {
-                break;
-            };
-            tail.push(name.to_os_string());
-            let Some(parent) = cursor.parent() else {
-                break;
-            };
-            cursor = parent;
-        }
-        let mut resolved = cursor.canonicalize()?;
-        for seg in tail.into_iter().rev() {
-            resolved.push(seg);
-        }
-        if !resolved.starts_with(&self.root_path) {
-            return Err(OrchestratorError::PathTraversalDenied {
-                path: raw.display().to_string(),
-                root: self.root_path.clone(),
-            });
-        }
+        let resolved = safe_fs::canonicalize_allow_missing(&normalized)?;
+        safe_fs::relative_within(&self.root_path, &resolved)
+            .map_err(|_| outside_workspace())?;
         Ok(resolved)
     }
 
@@ -423,6 +392,8 @@ mod tests {
 
         let iso = WorkspaceIsolation::new(&root, WorkspaceAccess::ReadOnly).unwrap();
         let err = iso.resolve_path("escape/secret.txt").unwrap_err();
+        assert!(matches!(err, OrchestratorError::PathTraversalDenied { .. }));
+        let err = iso.resolve_path("escape/new/subdir/file.txt").unwrap_err();
         assert!(matches!(err, OrchestratorError::PathTraversalDenied { .. }));
     }
 

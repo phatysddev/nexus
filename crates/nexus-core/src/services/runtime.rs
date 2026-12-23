@@ -167,9 +167,8 @@ impl NexusRuntime {
     pub fn artifact_path(&self, path: String) -> Result<std::path::PathBuf, crate::NexusError> {
         let artifacts_root = self.config.paths.artifacts_dir().canonicalize()?;
         let target = Path::new(&path).canonicalize()?;
-        if !target.starts_with(&artifacts_root) {
-            return Err("artifact path is outside the NEXUS artifacts directory".into());
-        }
+        crate::storage::safe_fs::relative_within(&artifacts_root, &target)
+            .map_err(|_| "artifact path is outside the NEXUS artifacts directory")?;
         Ok(target)
     }
     pub fn backups_dir(&self) -> std::path::PathBuf {

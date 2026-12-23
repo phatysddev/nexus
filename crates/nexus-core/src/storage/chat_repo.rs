@@ -13,6 +13,14 @@ use crate::domain::chat::{
 };
 use crate::redact::redact;
 
+pub(crate) fn pending_approvals(metadata: &Value) -> Option<&[Value]> {
+    metadata.get("pendingApprovals")?.as_array().map(Vec::as_slice)
+}
+
+pub(crate) fn pending_approval_ids(approvals: &[Value]) -> impl Iterator<Item = i64> + '_ {
+    approvals.iter().filter_map(|approval| approval.get("id")?.as_i64())
+}
+
 pub(crate) const CHAT_SESSIONS_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS chat_threads (
     id              TEXT    PRIMARY KEY,
@@ -450,9 +458,9 @@ impl Database {
         )?;
 
         if msg.role == "assistant"
-            && let Some(approvals) = clean_metadata["pendingApprovals"].as_array()
+            && let Some(approvals) = pending_approvals(&clean_metadata)
         {
-            for id in approvals.iter().filter_map(|approval| approval["id"].as_i64()) {
+            for id in pending_approval_ids(approvals) {
                 if let Some(mut delivery) = load_delivery(&tx, id)? {
                     attach_delivery(&tx, &mut delivery)?;
                     write_delivery(&tx, &delivery)?;

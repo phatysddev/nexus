@@ -88,9 +88,10 @@ impl NexusRuntime {
             .open_worktrees()?)
     }
     fn tree(&self, run: &str) -> Result<WorktreeRecord> {
-        self.list_worktrees()?
-            .into_iter()
-            .find(|r| r.run_id == run)
+        self.db
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_open_worktree(run)?
             .ok_or("Worktree unavailable".into())
     }
     pub async fn get_worktree_diff(&self, run: &str) -> Result<Diff> {

@@ -236,7 +236,7 @@ fn shared_no_redirect_http_client(error_body_limit: usize) -> Result<reqwest::Cl
         return Ok(client.clone());
     }
     let built = build_pooled_client(
-        reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()),
+        crate::config::locality::no_redirect_client(),
         error_body_limit,
     )?;
     let _ = SHARED_NO_REDIRECT_HTTP_CLIENT.set(built.clone());
@@ -1498,10 +1498,9 @@ pub struct ProviderTestResult {
 /// Tests connectivity and authentication for `provider` (`openai` or `gemini`)
 /// using the key resolved from `Env > auth.json > config.jsonc`.
 fn provider_probe_client() -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder()
+    crate::config::locality::no_redirect_client()
         .timeout(Duration::from_secs(15))
         .connect_timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
         .build()
 }
 

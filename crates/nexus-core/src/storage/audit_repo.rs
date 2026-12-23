@@ -1,7 +1,8 @@
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use rusqlite::{params, types::Value};
 
 use super::sqlite::{Database, Result, now_unix};
+use super::unix_seconds_rfc3339;
 use crate::domain::approval::{AuditLogEntry, AuditLogPage, AuditLogQuery};
 use crate::redact::redact;
 
@@ -18,12 +19,6 @@ pub struct NewAuditLogEntry {
     pub risk_level: String,
     pub outcome: String,
     pub details_json: String,
-}
-
-fn ts_to_iso(ts: i64) -> String {
-    DateTime::<Utc>::from_timestamp(ts, 0)
-        .map(|dt| dt.to_rfc3339())
-        .unwrap_or_else(|| Utc::now().to_rfc3339())
 }
 
 fn derive_agent_id(actor: &str) -> &str {
@@ -104,7 +99,7 @@ fn row_to_structured_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditLog
 
     Ok(AuditLogEntry {
         id: row.get(0)?,
-        timestamp: timestamp_opt.unwrap_or_else(|| ts_to_iso(ts)),
+        timestamp: timestamp_opt.unwrap_or_else(|| unix_seconds_rfc3339(ts)),
         actor: actor_opt.unwrap_or_else(|| {
             if agent_id == "owner" || agent_id == "scheduler" || agent_id.starts_with("scoped_rule:")
             {

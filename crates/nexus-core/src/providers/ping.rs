@@ -129,7 +129,7 @@ fn build_probe_client(provider: &str) -> Result<reqwest::Client, NexusError> {
     let builder = if provider == "ollama" {
         crate::config::locality::client()
     } else {
-        reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
+        crate::config::locality::no_redirect_client()
     };
     builder
         .timeout(PING_REQUEST_TIMEOUT)

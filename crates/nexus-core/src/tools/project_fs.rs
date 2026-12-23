@@ -164,7 +164,7 @@ pub(crate) fn check_project_path(
     let meta = safe_fs::check(root, &target).map_err(|_| ())?;
     if meta.is_some() {
         let resolved = target.canonicalize().map_err(|_| ())?;
-        let resolved_rel = resolved.strip_prefix(root).map_err(|_| ())?;
+        let resolved_rel = safe_fs::relative_within(root, &resolved).map_err(|_| ())?;
         if is_secret_or_blocked_path(resolved_rel) {
             return Err(());
         }

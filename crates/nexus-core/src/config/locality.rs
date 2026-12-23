@@ -58,6 +58,12 @@ pub(crate) fn permitted(raw: &str, restricted: bool, lan: bool) -> bool {
     }
 }
 
+/// Stop at a redirect response without changing the client's proxy or DNS policy.
+pub(crate) fn no_redirect_client() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
+}
+
+/// For locality-checked endpoints, reject redirects and bypass system proxies.
 pub(crate) fn client() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .no_proxy()
