@@ -13,7 +13,7 @@ import { extractSummaryMetrics, extractUncertaintyNotes } from "./structuredOutp
 
 export function AgentOutputFrame({
   message, agentName, agents, progress, notice, onGeneral, noticeAction, onRegenerate, busy,
-  defaultSummaryOpen = false, summaryMetrics, uncertaintyNotes, showSourceReferences = true,
+  chatExpandSummaryByDefault = false, summaryMetrics, uncertaintyNotes, showSourceReferences = true,
   onOpenKnowledge, children,
 }: {
   message?: UiMessage;
@@ -25,7 +25,7 @@ export function AgentOutputFrame({
   noticeAction?: ReactNode;
   onRegenerate?: () => void;
   busy?: boolean;
-  defaultSummaryOpen?: boolean;
+  chatExpandSummaryByDefault?: boolean;
   summaryMetrics?: SummaryMetric[];
   uncertaintyNotes?: string | string[];
   showSourceReferences?: boolean;
@@ -33,8 +33,12 @@ export function AgentOutputFrame({
   children?: ReactNode;
 }) {
   const detailsId = useId();
-  const [expandedByUser, setExpandedByUser] = useState<boolean>();
-  const expanded = expandedByUser ?? defaultSummaryOpen;
+  const defaultOpen = chatExpandSummaryByDefault === true;
+  const [disclosure, setDisclosure] = useState({ defaultOpen, expanded: defaultOpen });
+  const expanded = disclosure.defaultOpen === defaultOpen ? disclosure.expanded : defaultOpen;
+  if (disclosure.defaultOpen !== defaultOpen) {
+    setDisclosure({ defaultOpen, expanded: defaultOpen });
+  }
   const details = message && getExecutionDetails(message);
   const { duration, toolLabel } = details ?? {};
   const traceLabel = agentName || (toolLabel ? (duration ? "Worked for" : toolLabel) : undefined);
@@ -44,11 +48,13 @@ export function AgentOutputFrame({
   const uncertainty = uncertaintyNotes ?? extractUncertaintyNotes(message);
 
   function toggleDetails() {
-    setExpandedByUser(!expanded);
+    setDisclosure({ defaultOpen, expanded: !expanded });
   }
 
   const trace = message && details && (
-    <AgentExecutionSummary id={detailsId} expanded={expanded} message={message} details={details} agents={agents} />
+    <div id={detailsId} hidden={!expanded}>
+      {expanded && <AgentExecutionSummary message={message} details={details} agents={agents} />}
+    </div>
   );
   const traceText = (
     <>

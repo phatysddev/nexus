@@ -77,6 +77,8 @@ pub fn default_builtin_tool_policies() -> BTreeMap<String, ToolPermission> {
         ("approvals_list".into(), ToolPermission::Allow),
         ("runtime_status".into(), ToolPermission::Allow),
         ("budget_status".into(), ToolPermission::Allow),
+        ("usage_summary".into(), ToolPermission::Allow),
+        ("agents_list".into(), ToolPermission::Allow),
         ("projects_list".into(), ToolPermission::Allow),
         ("project_read_file".into(), ToolPermission::Allow),
         ("project_search_files".into(), ToolPermission::Allow),
@@ -1737,5 +1739,24 @@ mod catalog_tests {
         for invalid in ["", "openai/", "\tb", "a b", "x\u{2003}y"] {
             assert!(normalize_catalog("openai", [invalid.into()]).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod preferences_tests {
+    use super::*;
+
+    #[test]
+    fn execution_details_are_collapsed_by_default() {
+        assert!(
+            !NexusConfig::default()
+                .preferences
+                .chat_expand_summary_by_default
+        );
+        let loaded: NexusConfig = serde_json::from_value(serde_json::json!({
+            "preferences": {}
+        }))
+        .unwrap();
+        assert!(!loaded.preferences.chat_expand_summary_by_default);
     }
 }

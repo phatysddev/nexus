@@ -74,10 +74,8 @@ export function getExecutionDetails(message: UiMessage) {
 }
 
 export function AgentExecutionSummary({
-  id, expanded, message, details, agents,
+  message, details, agents,
 }: {
-  id: string;
-  expanded: boolean;
   message: UiMessage;
   details: NonNullable<ReturnType<typeof getExecutionDetails>>;
   agents: AgentSummary[];
@@ -87,8 +85,6 @@ export function AgentExecutionSummary({
 
   return (
     <dl
-      id={id}
-      hidden={!expanded}
       title={!hasTelemetry ? timestamp?.toLocaleString() : undefined}
       className="agent-execution-trace mt-2 mb-3 space-y-1.5 border-l border-border-subtle pl-3 text-[11.5px] leading-5"
     >

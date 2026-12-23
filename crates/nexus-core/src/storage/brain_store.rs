@@ -36,11 +36,15 @@ pub use crate::domain::brain::*;
 #[derive(Debug, Clone)]
 pub struct Brain {
     root: PathBuf,
+    pub(super) index_sync: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Brain {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            index_sync: Default::default(),
+        }
     }
 
     pub fn root(&self) -> &Path {

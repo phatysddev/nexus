@@ -129,6 +129,31 @@ impl Database {
     }
 
     /// `YYYY-MM` (UTC) for a unix timestamp.
+    pub(crate) fn usage_totals(
+        &self,
+        since: i64,
+        until: i64,
+    ) -> Result<Vec<crate::domain::usage::ProviderUsageTotals>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT provider, SUM(input_tokens), SUM(cached_tokens), SUM(output_tokens),
+                    SUM(images), SUM(cost_usd)
+             FROM api_usage WHERE ts BETWEEN ?1 AND ?2
+             GROUP BY provider ORDER BY provider",
+        )?;
+        let rows = stmt.query_map(params![since, until], |row| {
+            let provider: String = row.get(0)?;
+            Ok(crate::domain::usage::ProviderUsageTotals {
+                provider: crate::redact::redact(&provider).into_owned(),
+                input_tokens: row.get::<_, i64>(1)? as u64,
+                cached_tokens: row.get::<_, i64>(2)? as u64,
+                output_tokens: row.get::<_, i64>(3)? as u64,
+                images: row.get::<_, i64>(4)? as u64,
+                cost_usd: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     pub fn month_of(&self, ts: i64) -> Result<String> {
         Ok(self
             .conn

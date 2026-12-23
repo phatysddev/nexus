@@ -216,7 +216,7 @@ export function PreferencesView({
                 Default to Temporary Chat
               </div>
               <div className="text-[11px] text-muted">
-                Skip persisting new chat sessions to SQLite and Personal Brain.
+                Start in Temporary Chat when NEXUS opens. Chat history and note and task writes are disabled in this mode.
               </div>
             </div>
             <Switch

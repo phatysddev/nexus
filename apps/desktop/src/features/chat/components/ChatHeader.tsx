@@ -73,6 +73,11 @@ export function ChatHeader({
     <NavHeader
       sidebarOpen={sidebarOpen}
       onToggleSidebar={onToggleSidebar}
+      left={temporaryChat && (
+        <span className="truncate text-xs text-amber" title="Note and task writes are disabled in this chat.">
+          Temporary Chat
+        </span>
+      )}
       menu={
         <div ref={containerRef} className="relative">
           <button

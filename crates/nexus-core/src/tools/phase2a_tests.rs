@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use serde_json::{Value, json};
@@ -22,15 +22,39 @@ use crate::tools::{
     effective_builtin_permission_with_config, execute_builtin_tool, find_builtin_tool,
 };
 
-struct NoopEvents;
-impl EventEmitter for NoopEvents {
-    fn emit(&self, _: RuntimeEvent<'_>) {}
+#[derive(Default)]
+struct IndexEvents(Mutex<Vec<crate::domain::brain::BrainIndexSyncReport>>);
+
+impl EventEmitter for IndexEvents {
+    fn emit(&self, event: RuntimeEvent<'_>) {
+        if let RuntimeEvent::BrainIndexUpdated(report) = event {
+            self.0.lock().unwrap().push(report.clone());
+        }
+    }
     fn notify(&self, _: &str, _: &str) -> Result<(), String> {
         Ok(())
     }
 }
 
-fn setup_runtime(server: &MockServer, image_gen: Option<&str>, local_only: bool) -> (TempDir, NexusRuntime) {
+fn setup_runtime(
+    server: &MockServer,
+    image_gen: Option<&str>,
+    local_only: bool,
+) -> (TempDir, NexusRuntime) {
+    setup_runtime_with_events(
+        server,
+        image_gen,
+        local_only,
+        Arc::new(IndexEvents::default()),
+    )
+}
+
+fn setup_runtime_with_events(
+    server: &MockServer,
+    image_gen: Option<&str>,
+    local_only: bool,
+    events: Arc<IndexEvents>,
+) -> (TempDir, NexusRuntime) {
     let dir = TempDir::new().unwrap();
     let paths = NexusPaths::from_root(dir.path());
     std::fs::create_dir_all(paths.root()).unwrap();
@@ -55,8 +79,87 @@ fn setup_runtime(server: &MockServer, image_gen: Option<&str>, local_only: bool)
     cfg.memory.embedding_provider = crate::config::EmbeddingProvider::Openai;
 
     std::fs::write(paths.config_file(), serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
-    let rt = NexusRuntime::at(paths, Arc::new(NoopEvents)).unwrap();
+    let rt = NexusRuntime::at(paths, events).unwrap();
     (dir, rt)
+}
+
+#[tokio::test]
+async fn general_chat_advertises_interactive_tools_only_in_persistent_threads() {
+    let server = MockServer::start().await;
+    let (_dir, rt) = setup_runtime(&server, Some("openai/gpt-image-2.5-sunburst"), false);
+    let cfg = crate::config::Config::load(rt.paths().clone()).unwrap();
+    assert!(cfg.config.chat.enable_builtin_tools);
+    assert!(!cfg.config.chat.enable_coding_tools);
+    assert!(!rt.get_preferences().chat_expand_summary_by_default);
+
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+            "usage": {"prompt_tokens": 20, "completion_tokens": 4}
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    for temporary in [false, true] {
+        rt.chat(ChatInput {
+            conversation_id: format!("schema-mode-{temporary}"),
+            messages: vec![ChatMessage::user("บันทึกโน้ตลง Personal Brain")],
+            auto_route: Some(false),
+            temporary,
+            project_id: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    }
+
+    let requests = server.received_requests().await.unwrap();
+    for (request, temporary) in requests.iter().zip([false, true]) {
+        let body: Value = request.body_json().unwrap();
+        let names: Vec<_> = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["function"]["name"].as_str())
+            .collect();
+        for tool in [
+            "time_now",
+            "brain_search",
+            "tasks_list",
+            "projects_list",
+            "project_read_file",
+            "project_search_files",
+            "git_status_diff",
+            "runtime_status",
+            "usage_summary",
+            "agents_list",
+            "image_generate",
+            "image_edit",
+        ] {
+            assert!(
+                names.contains(&builtin_fn_name(tool).as_str()),
+                "{tool} missing"
+            );
+        }
+        for tool in ["brain_write", "tasks_create", "tasks_update"] {
+            assert_eq!(
+                names.contains(&builtin_fn_name(tool).as_str()),
+                !temporary,
+                "{tool}"
+            );
+        }
+        assert!(!names.contains(&"builtin__project_write_file"));
+        assert!(!names.contains(&"builtin__shell_run"));
+        assert_eq!(
+            body["messages"]
+                .to_string()
+                .contains("This session is in Temporary Chat."),
+            temporary
+        );
+    }
+    server.verify().await;
 }
 
 #[tokio::test]
@@ -65,8 +168,8 @@ async fn phase2a_schemas_append_deterministically_and_respect_deny() {
     let (_dir, rt) = setup_runtime(&server, Some("openai/gpt-image-2.5-sunburst"), false);
 
     let specs = builtin_tool_specs();
-    assert_eq!(specs.len(), 16);
-    let tail: Vec<&str> = specs[12..].iter().map(|s| s.name).collect();
+    assert_eq!(specs.len(), 18);
+    let tail: Vec<&str> = specs[12..16].iter().map(|s| s.name).collect();
     assert_eq!(
         tail,
         vec!["brain_write", "tasks_update", "image_generate", "image_edit"]
@@ -189,6 +292,7 @@ async fn brain_write_validates_redacts_indexes_approves_and_blocks_temporary_cha
     let ctx = BuiltinToolContext {
         db: &rt.db,
         brain: &rt.brain,
+        brain_index_events: None,
         router: &router,
         mcp: &mcp,
         paths: rt.paths(),
@@ -324,7 +428,8 @@ async fn brain_write_validates_redacts_indexes_approves_and_blocks_temporary_cha
     assert!(!rt.brain.exists("personal/temp.md"));
 
     // 7. Approval Gate pause on `ask` and execution on `approve_once`.
-    let (_dir2, rt2) = setup_runtime(&server, None, false);
+    let events = Arc::new(IndexEvents::default());
+    let (_dir2, rt2) = setup_runtime_with_events(&server, None, false, events.clone());
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -359,6 +464,11 @@ async fn brain_write_validates_redacts_indexes_approves_and_blocks_temporary_cha
         .unwrap();
     assert_eq!(paused.pending_approvals.len(), 1);
     assert!(!rt2.brain.exists("personal/approved-note.md"));
+    assert_eq!(
+        paused.pending_approvals[0].origin,
+        crate::domain::approval::ApprovalOrigin::ChatInline
+    );
+    assert_eq!(paused.tool_calls[0].status, "approval_required");
 
     let approval_id = paused.pending_approvals[0].id;
     let resolved = rt2
@@ -368,6 +478,30 @@ async fn brain_write_validates_redacts_indexes_approves_and_blocks_temporary_cha
     assert!(resolved.executed);
     assert_eq!(resolved.approval.status, ApprovalStatus::ApprovedOnce);
     assert!(rt2.brain.exists("personal/approved-note.md"));
+    {
+        let db = rt2.db.lock().unwrap();
+        let (files, chunks): (i64, i64) = db.conn().query_row(
+            "SELECT (SELECT count(*) FROM brain_files WHERE file_path = ?1),
+                    (SELECT count(*) FROM brain_chunks WHERE file_path = ?1 AND content LIKE '%Saved via gate%')",
+            ["personal/approved-note.md"],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!((files, chunks), (1, 1));
+    }
+    let thread = rt2.get_chat_thread("conv-bw-ask".into()).unwrap().unwrap();
+    let assistant = thread.messages.last().unwrap();
+    assert_eq!(assistant.content, "Created personal/approved-note.md");
+    assert_eq!(assistant.metadata["toolCalls"][0]["status"], "executed");
+    assert_eq!(assistant.metadata["pendingApprovals"], json!([]));
+    assert!(assistant.metadata["statusMessage"].is_null());
+    let patch = resolved.delivery.unwrap().message_patch.unwrap();
+    assert_eq!(patch["content"], assistant.content);
+    assert_eq!(patch["toolCalls"], assistant.metadata["toolCalls"]);
+    let emitted = events.0.lock().unwrap();
+    assert_eq!(emitted.len(), 1);
+    assert!(emitted[0].status.indexed_files > 0);
+    assert!(emitted[0].status.indexed_chunks > 0);
+    assert!(!emitted[0].status.watcher_running);
 }
 
 #[tokio::test]
@@ -410,6 +544,7 @@ async fn tasks_update_validates_redacts_and_blocks_temporary_chat() {
     let ctx = BuiltinToolContext {
         db: &rt.db,
         brain: &rt.brain,
+        brain_index_events: None,
         router: &router,
         mcp: &mcp,
         paths: rt.paths(),
@@ -511,6 +646,7 @@ async fn image_generate_checks_config_local_only_saves_metadata_and_caps_per_tur
     let ctx_unset = BuiltinToolContext {
         db: &rt_unset.db,
         brain: &rt_unset.brain,
+        brain_index_events: None,
         router: &r_unset,
         mcp: &m_unset,
         paths: rt_unset.paths(),
@@ -541,6 +677,7 @@ async fn image_generate_checks_config_local_only_saves_metadata_and_caps_per_tur
     let ctx_local = BuiltinToolContext {
         db: &rt_local.db,
         brain: &rt_local.brain,
+        brain_index_events: None,
         router: &r_local,
         mcp: &m_local,
         paths: rt_local.paths(),
@@ -736,6 +873,7 @@ async fn image_edit_rejects_cross_thread_strips_exif_pauses_and_preserves_lineag
     let ctx_a = BuiltinToolContext {
         db: &rt.db,
         brain: &rt.brain,
+        brain_index_events: None,
         router: &router,
         mcp: &mcp,
         paths: rt.paths(),

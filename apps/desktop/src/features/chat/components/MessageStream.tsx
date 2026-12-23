@@ -52,21 +52,31 @@ function visibleContent(message: UiMessage) {
   return message.content.replace(imageReceipt, "").trim();
 }
 
-const approvalPause = /^[^\n]*paused at the Approval Gate\.?$/i;
+const approvalPause = /^(?:Execution paused for Governed Autonomy review\.|[^\n]*paused at the Approval Gate\.?$)/i;
 
 function EditSourceChoices({ model, message }: { model: ChatModel; message: UiMessage }) {
   const prompt = message.sourcePrompt;
-  if (!prompt || !message.editSourceChoices?.length || model.localOnlyActive) return null;
+  const choices = message.editSourceChoices;
+  if (!prompt || !choices?.length || model.localOnlyActive) return null;
+  if (choices.length === 1) {
+    // Older saved turns may contain a picker for a single image.
+    return (
+      <Button variant="secondary" disabled={model.sending}
+        onClick={() => void model.submitPrompt(prompt, { sourceArtifactId: choices[0] })}>
+        {/[\u0e01-\u0e5b]/.test(prompt) ? "แก้ไขรูปนี้" : "Edit this image"}
+      </Button>
+    );
+  }
   const images = new Map(model.messages.flatMap(normalizeMessageImages)
     .map((image) => [image.artifactId, image]));
   return (
     <div className="mt-2 flex flex-wrap gap-2">
-      {message.editSourceChoices.map((id) => {
+      {choices.map((id) => {
         const image = images.get(id);
         if (!image) return null;
         return (
           <button key={id} type="button" disabled={model.sending} title={image.alt}
-            onClick={() => void model.submitPrompt(prompt, { artifactId: id })}
+            onClick={() => void model.submitPrompt(prompt, { sourceArtifactId: id })}
             className="rounded-md border border-border-subtle bg-surface hover:border-border-strong focus-visible:outline-2 focus-visible:outline-mint">
             <img src={image.src} alt={image.alt} className="h-14 w-14 rounded-md object-contain" />
           </button>
@@ -80,7 +90,7 @@ function AssistantBody({ model, message }: { model: ChatModel; message: UiMessag
   const content = visibleContent(message);
   return (
     <>
-      {content &&
+      {content && message.editSourceChoices?.length !== 1 &&
         !((message.pendingApprovals?.length || message.approvalOutcomes?.length) && approvalPause.test(message.content.trim())) &&
         <ChatMarkdown content={content} />}
       <EditSourceChoices model={model} message={message} />
@@ -116,7 +126,7 @@ export function MessageStream({
   runtimeOnline: boolean;
   emptyState?: ReactNode;
 }) {
-  const { activity, agents, clearActivity, messageScrollRef, expandSummaryByDefault, messages, sending, submitPrompt } = model;
+  const { activity, agents, clearActivity, messageScrollRef, chatExpandSummaryByDefault, messages, sending, submitPrompt } = model;
   const turns = activity ? [...messages, activity] : messages;
   if (turns.length === 0 && !sending) {
     const expiredThread = !model.temporaryChat ? model.expiredPreviousThread : null;
@@ -197,7 +207,7 @@ export function MessageStream({
                   onRegenerate={message?.imageDataUrl && !message.variants?.length && prompt
                     ? () => void submitPrompt(prompt) : undefined}
                   busy={sending}
-                  defaultSummaryOpen={expandSummaryByDefault}
+                  chatExpandSummaryByDefault={chatExpandSummaryByDefault}
                   showSourceReferences={model.showSourceReferences !== false && agent?.includeSourceReferences !== false}
                   onOpenKnowledge={model.onOpenKnowledge}
                 >

@@ -125,6 +125,7 @@ async fn project_scoped_read_search_git_default_and_reject_other_project() {
     let ctx = BuiltinToolContext {
         db: &rt.db,
         brain: &rt.brain,
+        brain_index_events: None,
         router: &router,
         mcp: &mcp,
         paths: rt.paths(),

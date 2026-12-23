@@ -119,6 +119,7 @@ pub struct BuiltinToolInfo {
 pub struct BuiltinToolContext<'a> {
     pub db: &'a Arc<Mutex<Database>>,
     pub brain: &'a Brain,
+    pub brain_index_events: Option<(&'a dyn crate::scheduler::EventEmitter, bool)>,
     pub router: &'a Arc<Router>,
     pub mcp: &'a Arc<McpManager>,
     pub paths: &'a NexusPaths,
@@ -442,6 +443,24 @@ const BUILTIN_SPECS: &[BuiltinToolSpec] = &[
         default_permission: ToolPermission::Ask,
         mutating: false,
     },
+    BuiltinToolSpec {
+        name: "usage_summary",
+        label: "Usage Summary",
+        category: "System",
+        description: "Read recorded token, image, and cost totals per provider for the current billing cycle.",
+        input_schema: empty_schema,
+        default_permission: ToolPermission::Allow,
+        mutating: false,
+    },
+    BuiltinToolSpec {
+        name: "agents_list",
+        label: "List Agents",
+        category: "System",
+        description: "Read installed agent IDs, display names, types, and enabled status.",
+        input_schema: empty_schema,
+        default_permission: ToolPermission::Allow,
+        mutating: false,
+    },
 ];
 
 /// Returns Phase 1 and Phase 2A built-in specs in deterministic static order.
@@ -567,6 +586,8 @@ pub async fn execute_builtin_tool(
         "approvals_list" => exec_approvals_list(ctx, args).map_err(Into::into),
         "runtime_status" => exec_runtime_status(ctx).await.map_err(Into::into),
         "budget_status" => exec_budget_status(ctx).map_err(Into::into),
+        "usage_summary" => exec_usage_summary(ctx).map_err(Into::into),
+        "agents_list" => exec_agents_list(ctx).map_err(Into::into),
         "projects_list" => exec_projects_list(ctx).map_err(Into::into),
         "project_read_file" => exec_project_read_file(ctx, args).map_err(Into::into),
         "project_search_files" => exec_project_search_files(ctx, args).map_err(Into::into),
@@ -970,6 +991,48 @@ async fn exec_runtime_status(ctx: &BuiltinToolContext<'_>) -> Result<BuiltinTool
     })
 }
 
+fn exec_usage_summary(ctx: &BuiltinToolContext<'_>) -> Result<BuiltinToolOutput, String> {
+    let now = now_unix();
+    let (start, cycle) = crate::storage::usage_repo::billing_cycle_start_unix(
+        now,
+        ctx.config.config.budget.billing_cycle_day,
+    );
+    let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+    let totals = db
+        .usage_totals(start, now)
+        .map_err(|error| redact(&error.to_string()).into_owned())?;
+    Ok(BuiltinToolOutput {
+        payload: json!({"cycle": cycle, "cycleStart": start, "providers": totals}),
+        summary: format!("Usage for {cycle} across {} providers", totals.len()),
+        ..Default::default()
+    })
+}
+
+fn exec_agents_list(ctx: &BuiltinToolContext<'_>) -> Result<BuiltinToolOutput, String> {
+    let (registry, _) = AgentRegistry::load_dir(&ctx.paths.agents_dir())
+        .map_err(|error| redact(&error.to_string()).into_owned())?;
+    let mut agents: Vec<_> = registry.list().collect();
+    agents.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    let total = agents.len();
+    let entries: Vec<_> = agents
+        .into_iter()
+        .take(100)
+        .map(|agent| {
+            json!({
+                "id": redact(&agent.name),
+                "displayName": agent.meta.display_name.as_deref().map(redact),
+                "archetype": agent.archetype(),
+                "enabled": agent.is_enabled(),
+            })
+        })
+        .collect();
+    Ok(BuiltinToolOutput {
+        payload: json!({"agents": entries, "total": total}),
+        summary: format!("Returned {} of {total} installed agents", entries.len()),
+        ..Default::default()
+    })
+}
+
 fn exec_budget_status(ctx: &BuiltinToolContext<'_>) -> Result<BuiltinToolOutput, String> {
     let budget_cfg = &ctx.config.config.budget;
     let mut providers = BTreeSet::from([
@@ -1365,17 +1428,25 @@ async fn exec_brain_write(
         _ => return Err("invalid write mode".into()),
     }
 
-    // Trigger incremental brain_index update immediately so brain_search sees the note
-    // without waiting for watcher debounce (FTS5-only when local_only is active).
-    let _ = sync_brain_index_with_privacy(
+    let watcher_running = ctx.brain_index_events.is_some_and(|(_, running)| running);
+    let report = sync_brain_index_with_privacy(
         ctx.brain,
         ctx.db,
         ctx.router,
         &ctx.config.config,
-        false,
+        watcher_running,
         ctx.local_only,
     )
-    .await;
+    .await
+    .map_err(|error| {
+        format!(
+            "Saved {rel_path}, but indexing failed: {}",
+            redact(&error.to_string())
+        )
+    })?;
+    if let Some((events, _)) = ctx.brain_index_events {
+        events.emit(crate::scheduler::RuntimeEvent::BrainIndexUpdated(&report));
+    }
 
     let heading = clean_content
         .lines()

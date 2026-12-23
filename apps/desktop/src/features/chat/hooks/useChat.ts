@@ -17,7 +17,7 @@ export function useChat({
   routing,
   privacy,
   enterToSend = true,
-  expandSummaryByDefault = false,
+  chatExpandSummaryByDefault = false,
   showSourceReferences = true,
   onOpenKnowledge,
   onOpenApprovals,
@@ -260,7 +260,7 @@ export function useChat({
 
   return {
     selectedAgent, onSelectAgent, models, routing, localOnlyActive, temporaryChat,
-    expandSummaryByDefault, showSourceReferences, onOpenKnowledge, enterToSend,
+    chatExpandSummaryByDefault, showSourceReferences, onOpenKnowledge, enterToSend,
     onOpenApprovals, onOpenTasks, messages, setDraft, draft,
     attachedImages, handleAttachFiles, handleRemoveAttachment,
     handleUseImageAsReference, applyApproval, activeArtifactId, selectActiveArtifact, handleGenerateMoreVariants, handleExportArtifact,

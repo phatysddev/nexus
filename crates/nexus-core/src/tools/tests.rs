@@ -345,6 +345,7 @@ async fn project_fs_enforces_containment_denylist_redaction_and_untrusted_bounda
     let ctx = BuiltinToolContext {
         db: &db,
         brain: &brain,
+        brain_index_events: None,
         router: &router,
         mcp: &mcp,
         paths: &paths,
@@ -513,6 +514,7 @@ async fn git_status_diff_redacts_secrets_and_wraps_untrusted_boundary() {
     let ctx = BuiltinToolContext {
         db: &db,
         brain: &brain,
+        brain_index_events: None,
         router: &router,
         mcp: &mcp,
         paths: &paths,
@@ -602,6 +604,7 @@ async fn brain_search_works_under_local_only_using_fts5_without_cloud_embeddings
     let ctx = BuiltinToolContext {
         db: &db,
         brain: &brain,
+        brain_index_events: None,
         router: &router,
         mcp: &mcp,
         paths: &paths,
@@ -634,6 +637,7 @@ async fn max_tool_calls_deny_override_temporary_chat_and_graceful_degradation() 
     let ctx = BuiltinToolContext {
         db: &rt.db,
         brain: &rt.brain,
+        brain_index_events: None,
         router: &router,
         mcp: &mcp,
         paths: rt.paths(),
@@ -915,6 +919,7 @@ async fn multi_turn_tool_loop_works_across_gemini_anthropic_and_ollama() {
     let ctx = BuiltinToolContext {
         db: &db,
         brain: &brain,
+        brain_index_events: None,
         router: &router,
         mcp: &mcp,
         paths: &paths,
@@ -1100,6 +1105,7 @@ async fn runtime_status_separates_connector_modes_and_reports_private_storage_la
     let ctx = BuiltinToolContext {
         db: &db,
         brain: &brain,
+        brain_index_events: None,
         router: &router,
         mcp: &mcp,
         paths: &paths,

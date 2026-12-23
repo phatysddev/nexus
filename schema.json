@@ -50,6 +50,7 @@
           "topK": 8
         },
         "builtinToolPolicies": {
+          "agents_list": "allow",
           "approvals_list": "allow",
           "brain_read": "allow",
           "brain_search": "allow",
@@ -66,7 +67,8 @@
           "tasks_create": "ask",
           "tasks_list": "allow",
           "tasks_update": "ask",
-          "time_now": "allow"
+          "time_now": "allow",
+          "usage_summary": "allow"
         },
         "enableBuiltinTools": true,
         "enableCodingTools": false,
@@ -582,6 +584,7 @@
             "$ref": "#/$defs/ToolPermission"
           },
           "default": {
+            "agents_list": "allow",
             "approvals_list": "allow",
             "brain_read": "allow",
             "brain_search": "allow",
@@ -598,7 +601,8 @@
             "tasks_create": "ask",
             "tasks_list": "allow",
             "tasks_update": "ask",
-            "time_now": "allow"
+            "time_now": "allow",
+            "usage_summary": "allow"
           }
         },
         "enableBuiltinTools": {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { type BrainIndexStatus, type BrainSearchHit } from "../../../types";
 import {
   getBrainIndexStatus,
@@ -26,28 +26,42 @@ export function useBrainSearch({
   const [indexStatus, setIndexStatus] = useState<BrainIndexStatus | null>(null);
   const [reindexing, setReindexing] = useState(false);
   const [searching, setSearching] = useState(false);
+  const statusRequest = useRef(0);
+  const [indexRevision, setIndexRevision] = useState(0);
   const [searchHits, setSearchHits] = useState<BrainSearchHit[]>([]);
 
   const refreshIndexStatus = useCallback(async () => {
     if (!inTauri) return;
+    const request = ++statusRequest.current;
     try {
-      setIndexStatus(await getBrainIndexStatus());
+      const status = await getBrainIndexStatus();
+      if (request === statusRequest.current) setIndexStatus(status);
     } catch {
       // Non-fatal in browser preview or transient startup.
     }
   }, [inTauri]);
 
   useEffect(() => {
-    void refreshIndexStatus();
     if (!inTauri) return;
-    return subscribe("brain:index_updated", (report) => {
+    const unsubscribe = subscribe("brain:index_updated", (report) => {
+      statusRequest.current++;
       setIndexStatus(report.status);
+      if (report.filesUpdated || report.filesRemoved) setIndexRevision((revision) => revision + 1);
       void onRefreshMemories();
     });
+    void onRefreshMemories();
+    void refreshIndexStatus();
+    return () => {
+      statusRequest.current++;
+      unsubscribe();
+    };
   }, [inTauri, onRefreshMemories, refreshIndexStatus]);
 
+  const previousSearch = useRef<{ query: string; tab: MemoryTab } | undefined>(undefined);
   useEffect(() => {
     const q = search.trim();
+    const changed = previousSearch.current?.query !== q || previousSearch.current?.tab !== tab;
+    previousSearch.current = { query: q, tab };
     if (!q || !inTauri) {
       setSearchHits([]);
       setSearching(false);
@@ -55,7 +69,7 @@ export function useBrainSearch({
     }
 
     let cancelled = false;
-    setSearching(true);
+    if (changed) setSearching(true);
     const timer = window.setTimeout(() => {
       const scopes = tab === "all" ? null : [tab];
       void searchBrain({ query: q, scopes })
@@ -74,13 +88,13 @@ export function useBrainSearch({
         .finally(() => {
           if (!cancelled) setSearching(false);
         });
-    }, 220);
+    }, changed ? 220 : 0);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [inTauri, onError, search, tab]);
+  }, [inTauri, indexRevision, onError, search, tab]);
 
   async function handleReindex() {
     if (!inTauri) {

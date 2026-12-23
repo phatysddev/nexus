@@ -175,6 +175,7 @@ export interface ChatInput {
   agentName?: string;
   projectId?: string;
   activeArtifactId?: string | null;
+  sourceArtifactId?: string | null;
   referenceUploads?: AdHocReferenceUpload[];
 }
 

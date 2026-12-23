@@ -1,7 +1,17 @@
 import { useCallback, useEffect, type Dispatch, type SetStateAction } from "react";
-import type { ApprovalDelivery } from "../../../types";
+import type { ApprovalDelivery, ToolCallTrace } from "../../../types";
 import { getApprovalDeliveries, isTauriRuntime, subscribe } from "../api";
 import type { UiMessage } from "../chat";
+
+const awaitingApproval = (trace: ToolCallTrace) =>
+  ["awaiting_approval", "approval_required", "pending"].includes(trace.status);
+
+function mergeToolCalls(current: ToolCallTrace[], patch: ToolCallTrace[]) {
+  // A polled receipt can carry an older snapshot than a delivery received live.
+  return [...patch.map((trace, index) =>
+    awaitingApproval(trace) && current[index] && !awaitingApproval(current[index])
+      ? current[index] : trace), ...current.slice(patch.length)];
+}
 
 function applyDelivery(message: UiMessage, result: ApprovalDelivery): UiMessage {
   if (!message.pendingApprovals?.some(({ id }) => id === result.approvalId)) return message;
@@ -13,12 +23,16 @@ function applyDelivery(message: UiMessage, result: ApprovalDelivery): UiMessage 
   return {
     ...message,
     ...result.messagePatch,
+    ...(result.messagePatch?.toolCalls && {
+      toolCalls: mergeToolCalls(message.toolCalls ?? [], result.messagePatch.toolCalls),
+    }),
     pendingApprovals: message.pendingApprovals.filter(({ id }) => id !== result.approvalId),
     approvalOutcomes: [...(message.approvalOutcomes ?? []), result],
     goalResult: message.goalResult?.pendingApproval?.id === result.approvalId
       ? { ...message.goalResult, pendingApproval: null } : message.goalResult,
     ...(variants.length > 0 && { variants }),
-    ...((variants.length > 0 || result.executionCostUsd != null) && { content: result.summaryText }),
+    ...(result.messagePatch?.content === undefined &&
+      (variants.length > 0 || result.executionCostUsd != null) && { content: result.summaryText }),
   };
 }
 

@@ -125,7 +125,7 @@ export function ChatMenuPopoverView({
 
       <div className="space-y-0.5 border-t border-border-subtle p-1.5">
         <div
-          title="Starts a new chat; memory and history off"
+          title="Switching starts a new chat. In Temporary Chat, history and local writes are disabled."
           className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2"
         >
           <span className="flex min-w-0 items-center gap-2 text-xs font-medium text-primary">

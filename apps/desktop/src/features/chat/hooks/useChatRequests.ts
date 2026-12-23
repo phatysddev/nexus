@@ -185,7 +185,7 @@ export function useChatRequests({
     });
   }
 
-  async function submitPrompt(rawPrompt: string, options?: { general?: boolean; agent?: string; projectId?: string; artifactId?: string }) {
+  async function submitPrompt(rawPrompt: string, options?: { general?: boolean; agent?: string; projectId?: string; sourceArtifactId?: string }) {
     const prompt = rawPrompt.trim();
     if (!prompt || requestInFlight.current) return;
     if (!isTauriRuntime()) {
@@ -236,7 +236,8 @@ export function useChatRequests({
         autoRoute: shouldRoute,
         agentName,
         projectId: options?.projectId ?? projectId,
-        activeArtifactId: options?.general || currentAttachments.length ? undefined : options?.artifactId ?? activeArtifactId,
+        sourceArtifactId: options?.sourceArtifactId,
+        activeArtifactId: options?.general || options?.sourceArtifactId || currentAttachments.length ? undefined : activeArtifactId,
         referenceUploads: currentAttachments.map(({ filename, dataUrl }) => ({ filename, dataBase64: dataUrl })),
       }));
     });

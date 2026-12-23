@@ -742,6 +742,11 @@ impl NexusRuntime {
         let ctx = crate::tools::BuiltinToolContext {
             db: &self.db,
             brain: &self.brain,
+            brain_index_events: Some((
+                self.events.as_ref(),
+                self.brain_watcher_running
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            )),
             router: &router,
             mcp: &mcp,
             paths: self.paths(),

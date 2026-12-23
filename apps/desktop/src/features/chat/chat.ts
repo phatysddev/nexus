@@ -114,7 +114,7 @@ export interface ChatViewProps {
   runtimeOnline: boolean;
   onOpenSettings: (section: "models" | "privacy") => void;
   enterToSend?: boolean;
-  expandSummaryByDefault?: boolean;
+  chatExpandSummaryByDefault?: boolean;
   showSourceReferences?: boolean;
   onOpenKnowledge?: (filePath?: string) => void;
   onOpenApprovals?: (approvalId?: number) => void;

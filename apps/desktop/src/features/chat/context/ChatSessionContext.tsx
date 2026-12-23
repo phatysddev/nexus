@@ -61,7 +61,7 @@ export interface ChatSessionContextValue {
   deleteThread: (threadId: string) => Promise<void>;
   submitPrompt: (
     rawPrompt: string,
-    options?: { general?: boolean; agent?: string; projectId?: string; artifactId?: string },
+    options?: { general?: boolean; agent?: string; projectId?: string; sourceArtifactId?: string },
   ) => Promise<void>;
   handleGenerateMoreVariants: (
     sourcePrompt: string,

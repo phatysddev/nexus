@@ -32,7 +32,7 @@ export interface ProjectChatViewProps {
   onToggleSidebar: () => void;
   runtimeOnline: boolean;
   enterToSend?: boolean;
-  expandSummaryByDefault?: boolean;
+  chatExpandSummaryByDefault?: boolean;
   onOpenSettings: (section: "models" | "privacy") => void;
   onOpenApprovals?: (approvalId?: number) => void;
   onOpenTasks?: () => void;
@@ -54,7 +54,7 @@ function ProjectChatInner({
   onToggleSidebar,
   runtimeOnline,
   enterToSend,
-  expandSummaryByDefault,
+  chatExpandSummaryByDefault,
   onOpenSettings,
   onOpenApprovals,
   onOpenTasks,
@@ -72,7 +72,7 @@ function ProjectChatInner({
     runtimeOnline,
     onOpenSettings,
     enterToSend,
-    expandSummaryByDefault,
+    chatExpandSummaryByDefault,
     onOpenApprovals,
     onOpenTasks,
     projects,

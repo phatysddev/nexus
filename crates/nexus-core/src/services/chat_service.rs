@@ -208,6 +208,7 @@ impl Router {
 
         if req.enable_builtin_tools && let Some(ctx) = builtin_ctx {
             let scoped_project = ctx.scoped_project.as_ref();
+            let temporary = req.temporary || ctx.temporary;
             let include_coding = scoped_project.is_some()
                 || (req.agent_id.as_deref() == Some(GENERAL_CHAT_AGENT_ID)
                     && ctx.config.config.chat.enable_coding_tools);
@@ -250,7 +251,7 @@ impl Router {
                 if permission == ToolPermission::Deny {
                     continue;
                 }
-                if req.temporary && spec.mutating {
+                if temporary && spec.mutating {
                     continue;
                 }
                 let (description, input_schema) = if spec.name == crate::tools::coding::SHELL_RUN
@@ -1557,6 +1558,7 @@ pub struct ChatInput {
     #[serde(default)]
     pub project_id: Option<String>,
     pub active_artifact_id: Option<String>,
+    pub source_artifact_id: Option<String>,
     #[serde(default)]
     pub reference_uploads: Vec<AdHocReferenceUpload>,
 }
@@ -1929,6 +1931,10 @@ impl NexusRuntime {
                 .map(|(id, metadata)| (Some(id), metadata))
                 .collect()
         };
+        let selected_id = input
+            .source_artifact_id
+            .as_deref()
+            .or(input.active_artifact_id.as_deref());
         let mut recent: Vec<RecentArtifactSummary> = Vec::new();
         for (turns_ago, (message_id, meta)) in turns.iter().enumerate() {
             let mut ids: Vec<String> = meta["artifactId"]
@@ -1957,7 +1963,7 @@ impl NexusRuntime {
                 ids.push(id);
             }
             for id in ids {
-                let is_active_selection = input.active_artifact_id.as_deref() == Some(&id);
+                let is_active_selection = selected_id == Some(&id);
                 if recent.iter().any(|item| item.artifact_id == id) {
                     continue;
                 }
@@ -1988,8 +1994,7 @@ impl NexusRuntime {
                 });
             }
         }
-        if input.active_artifact_id.is_some() && !recent.iter().any(|item| item.is_active_selection)
-        {
+        if selected_id.is_some() && !recent.iter().any(|item| item.is_active_selection) {
             return Err("The selected image is unavailable in this chat’s recent turns.".into());
         }
         Ok(recent)
@@ -2052,6 +2057,9 @@ impl NexusRuntime {
             .rfind(|m| m.role == Role::User)
             .map(|m| m.content.clone())
             .unwrap_or_default();
+        if input.source_artifact_id.is_some() && !input.reference_uploads.is_empty() {
+            return Err("Select a chat image or upload a reference image for this edit.".into());
+        }
         let recent = if input.reference_uploads.is_empty() {
             self.recent_visual_context(&input)?
         } else {
@@ -2061,7 +2069,9 @@ impl NexusRuntime {
             return Err("A chat turn accepts up to six reference images.".into());
         }
         if input.local_only
-            && (!input.reference_uploads.is_empty() || input.active_artifact_id.is_some())
+            && (!input.reference_uploads.is_empty()
+                || input.active_artifact_id.is_some()
+                || input.source_artifact_id.is_some())
         {
             return Err(crate::NexusError::LocalOnlyPolicyBlocked(
                 "Cloud image editing is blocked while Local-only privacy mode is active.".into(),
@@ -2163,7 +2173,30 @@ impl NexusRuntime {
             input.auto_route.unwrap_or(true)
         };
 
-        let (decision, prefetched_brain) = if should_prefetch_brain {
+        let (decision, prefetched_brain) = if let Some(source_id) =
+            input.source_artifact_id.as_deref()
+        {
+            let source = recent
+                .iter()
+                .find(|item| item.artifact_id == source_id)
+                .ok_or("The selected image is unavailable in this chat’s recent turns.")?;
+            let (registry, _) = AgentRegistry::load_dir(&self.paths().agents_dir())?;
+            let mut decision = RoutingDecision::fallback("Explicit image selection");
+            decision.user_intent = Some(super::UserIntent::EditExistingVisualAsset);
+            decision.target_artifact_id = Some(source.artifact_id.clone());
+            decision.use_recent_artifact = true;
+            if let Ok(agent) = registry.get(&source.agent_id)
+                && agent.is_enabled()
+                && agent.archetype() == AgentArchetype::Generative
+            {
+                decision.select(
+                    agent,
+                    RoutingSource::ExplicitSelection,
+                    "Explicit image selection".into(),
+                );
+            }
+            (decision, None)
+        } else if should_prefetch_brain {
             tokio::select! {
                 biased;
                 _ = fence.token.cancelled() => return Err(crate::NexusError::EmergencyStopped("Chat routing stopped".into())),
@@ -2220,6 +2253,9 @@ impl NexusRuntime {
                     "Cloud image editing is blocked while Local-only privacy mode is active."
                         .into(),
                 ))
+            } else if let Some(target) = decision.target_artifact_id.as_deref() {
+                Box::pin(self.edit_general_chat_image(&input, &prompt, &recent, target, fence))
+                    .await
             } else {
                 let thai = prompt
                     .chars()
@@ -2291,6 +2327,87 @@ impl NexusRuntime {
             }
             Ok(response)
         })
+    }
+
+    async fn edit_general_chat_image(
+        &self,
+        input: &ChatInput,
+        prompt: &str,
+        recent: &[RecentArtifactSummary],
+        target: &str,
+        fence: StopFence,
+    ) -> Result<ChatOutput, crate::NexusError> {
+        let cfg = crate::config::Config::load(self.paths().clone())?;
+        if !cfg.config.chat.enable_builtin_tools {
+            return Err("Image editing requires built-in chat tools.".into());
+        }
+        let router = self.router();
+        let mcp = self.mcp();
+        let ctx = crate::tools::BuiltinToolContext {
+            db: &self.db,
+            brain: &self.brain,
+            brain_index_events: None,
+            router: &router,
+            mcp: &mcp,
+            paths: self.paths(),
+            config: &cfg,
+            local_only: input.local_only,
+            temporary: input.temporary,
+            thread_id: Some(&input.conversation_id),
+            recent_artifacts: recent,
+            run_id: None,
+            stop_generation: fence.generation,
+            scoped_project: None,
+            stop_controller: Some(&self.stop_controller),
+        };
+        let args = json!({"prompt": prompt, "target_artifact_id": target});
+        let result = tokio::select! {
+            biased;
+            _ = fence.token.cancelled() => return Err(crate::NexusError::EmergencyStopped("Image edit stopped".into())),
+            result = crate::tools::execute_builtin_tool(&ctx, "image_edit", &args) => result,
+        }
+        .map_err(|error| match error {
+            crate::tools::BuiltinToolError::LocalOnly(message) => crate::NexusError::LocalOnlyPolicyBlocked(message),
+            crate::tools::BuiltinToolError::Message(message) => message.into(),
+        })?;
+        let mut response = ChatOutput::default();
+        if let Some(approval) = result.pending_approval {
+            self.events.emit(RuntimeEvent::ApprovalCreated(&approval));
+            self.events.emit(RuntimeEvent::ActivityUpdated);
+            response.content = "Cloud image transfer paused at the Approval Gate.".into();
+            response.pending_approvals.push(approval);
+            response.status_message = Some("Awaiting cloud image transfer approval".into());
+        }
+        if let Some(image) = result.generated_image {
+            response.run_id = Some(image.run_id);
+            response.model = image.image_model.clone();
+            response.image_model = Some(image.image_model);
+            response.image_mime_type = Some(image.image_mime_type);
+            response.enhanced_prompt = image.enhanced_prompt;
+            response.image_data_url = Some(image.image_data_url);
+            response.artifact_path = Some(image.artifact_path);
+            response.artifact_id = Some(image.artifact_id);
+            response.parent_artifact_id = image.parent_artifact_id;
+            response.edited_from = image.edited_from;
+            response.exif_stripped = Some(image.exif_stripped);
+            response.cost_usd = image.cost_usd;
+            response.input_tokens = image.input_tokens;
+            response.cached_tokens = image.cached_tokens;
+            response.output_tokens = image.output_tokens;
+        }
+        response.tool_calls.push(ToolCallTrace {
+            server_id: crate::tools::BUILTIN_SERVER_ID.into(),
+            tool_name: "image_edit".into(),
+            status: if response.pending_approvals.is_empty() {
+                "ok"
+            } else {
+                "approval_required"
+            }
+            .into(),
+            source_count: result.source_count,
+            summary: result.summary,
+        });
+        Ok(response)
     }
 
     fn record_chat_routing(
@@ -2558,8 +2675,13 @@ impl NexusRuntime {
             }
         };
         let tool_guidance = if use_builtins { GENERAL_CHAT_TOOLS } else { "" };
+        let session_policy = if input.temporary {
+            "This session is in Temporary Chat. Note and task writes are disabled. If asked to save or update a note or task, explain in the user's language that they can turn off Temporary Chat from Chat options to enable writes. Never claim a write succeeded."
+        } else {
+            "This session is a normal chat. Use the available governed tools for requested writes."
+        };
         let system_prompt = format!(
-            "{GENERAL_CHAT_PROMPT}{tool_guidance}\n{CHAT_STORAGE_POLICY}\n\n{UNTRUSTED_DATA_POLICY}"
+            "{GENERAL_CHAT_PROMPT}{tool_guidance}\n{CHAT_STORAGE_POLICY}\n{session_policy}\n\n{UNTRUSTED_DATA_POLICY}"
         );
         let mut messages =
             build_framed_messages(Some(&system_prompt), &brain_ctx, &input.messages, None);
@@ -2633,6 +2755,11 @@ impl NexusRuntime {
             let builtin_ctx = crate::tools::BuiltinToolContext {
                 db: &self.db,
                 brain: &self.brain,
+                brain_index_events: Some((
+                    self.events.as_ref(),
+                    self.brain_watcher_running
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                )),
                 router: &router,
                 mcp: &mcp,
                 paths: self.paths(),
@@ -3140,6 +3267,11 @@ impl NexusRuntime {
             let builtin_ctx = crate::tools::BuiltinToolContext {
                 db: &self.db,
                 brain: &self.brain,
+                brain_index_events: Some((
+                    self.events.as_ref(),
+                    self.brain_watcher_running
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                )),
                 router: &router,
                 mcp: &mcp,
                 paths: self.paths(),

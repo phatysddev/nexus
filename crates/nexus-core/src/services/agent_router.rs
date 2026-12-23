@@ -113,7 +113,7 @@ pub struct AgentReindexReport {
 }
 
 impl RoutingDecision {
-    fn fallback(reason: &str) -> Self {
+    pub(super) fn fallback(reason: &str) -> Self {
         Self {
             selected_agent_id: None,
             selected_agent_name: None,
@@ -157,7 +157,7 @@ impl RoutingDecision {
         }
     }
 
-    fn select(&mut self, agent: &Agent, source: RoutingSource, reason: String) {
+    pub(super) fn select(&mut self, agent: &Agent, source: RoutingSource, reason: String) {
         self.selected_agent_id = Some(agent.name.clone());
         self.selected_agent_name = Some(agent.name.clone());
         self.selected_agent_kind = Some(agent.archetype());
@@ -190,6 +190,24 @@ impl RoutingDecision {
                 UserIntent::InspectVisualAssets
             });
             return;
+        }
+        if output.user_intent == UserIntent::EditExistingVisualAsset {
+            let target = output
+                .target_artifact_id
+                .as_deref()
+                .and_then(|id| recent.iter().find(|item| item.artifact_id == id))
+                .or_else(|| recent.iter().find(|item| item.is_active_selection))
+                .or_else(|| {
+                    let first = recent.first()?;
+                    (recent.len() == 1
+                        || output.use_recent_artifact && recent[1].turns_ago != first.turns_ago)
+                        .then_some(first)
+                });
+            if let Some(target) = target {
+                self.use_recent_artifact = true;
+                self.target_artifact_id = Some(target.artifact_id.clone());
+                self.variant_count = output.variant_count.filter(|count| (2..=6).contains(count));
+            }
         }
         let Some(best) = self.scores.first() else {
             return;
@@ -227,32 +245,10 @@ impl RoutingDecision {
             } else {
                 best.reason.clone()
             };
-            if output.user_intent == UserIntent::EditExistingVisualAsset {
-                if agent.archetype() != AgentArchetype::Generative {
-                    return;
-                }
-                let target = if let Some(id) = output.target_artifact_id.as_deref() {
-                    recent.iter().find(|artifact| artifact.artifact_id == id)
-                } else {
-                    recent
-                        .iter()
-                        .find(|artifact| artifact.is_active_selection)
-                        .or_else(|| {
-                            let first = recent.first()?;
-                            let next = recent.get(1);
-                            (next.is_none()
-                                || output.use_recent_artifact
-                                    && next.is_some_and(|next| next.turns_ago != first.turns_ago))
-                            .then_some(first)
-                        })
-                };
-                let Some(target) = target else {
-                    self.reason = "Decision model did not choose an eligible recent image".into();
-                    return;
-                };
-                self.use_recent_artifact = true;
-                self.target_artifact_id = Some(target.artifact_id.clone());
-                self.variant_count = output.variant_count.filter(|count| (2..=6).contains(count));
+            if output.user_intent == UserIntent::EditExistingVisualAsset
+                && (agent.archetype() != AgentArchetype::Generative || !self.use_recent_artifact)
+            {
+                return;
             }
             self.select(agent, RoutingSource::DecisionModel, reason);
         }
@@ -1972,7 +1968,182 @@ mod tests {
         assert_eq!(ambiguous.edit_source_choices.last(), Some(&source));
         assert!(ambiguous.variants_run.is_none());
         server.verify().await;
+        server.reset().await;
 
+        visual_config(&runtime, "ask");
+        let explicit = runtime
+            .chat(ChatInput {
+                source_artifact_id: Some(source.clone()),
+                ..chat_turn("visual-thread", "ทำให้สว่างขึ้นได้ไหม")
+            })
+            .await
+            .unwrap();
+        assert!(explicit.edit_source_choices.is_empty());
+        assert_eq!(explicit.variants_run.unwrap().pending_approvals.len(), 1);
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn general_chat_edit_uses_single_image_or_explicit_picker_selection() {
+        use crate::services::chat_service::GENERAL_CHAT_AGENT_ID;
+        use crate::services::image_sanitizer::tests::minimal_png;
+        use crate::storage::artifact_repo::NewArtifact;
+        use crate::storage::chat_repo::NewChatMessage;
+
+        let server = MockServer::start().await;
+        let (_dir, runtime) = visual_runtime(&server);
+        visual_config(&runtime, "ask");
+        let images = runtime.artifacts_dir();
+        std::fs::create_dir_all(&images).unwrap();
+        {
+            let db = runtime.db.lock().unwrap();
+            for id in ["compass", "second", "third", "foreign"] {
+                let file = images.join(format!("{id}.png"));
+                std::fs::write(&file, minimal_png(24, 24, false)).unwrap();
+                db.insert_artifact(NewArtifact {
+                    id: id.into(),
+                    agent_id: GENERAL_CHAT_AGENT_ID.into(),
+                    kind: "image".into(),
+                    file_path: file.display().to_string(),
+                    model: "openai/mock-image".into(),
+                    provider: "openai".into(),
+                    run_id: id.into(),
+                    parent_artifact_id: None,
+                    edited_from: None,
+                    variant_index: 0,
+                    prompt_used: "Draw a compass".into(),
+                    reference_ids_json: "[]".into(),
+                    cost_usd: 0.0,
+                })
+                .unwrap();
+            }
+        }
+        let save_turn = |thread_id, metadata: Value| {
+            runtime
+                .db
+                .lock()
+                .unwrap()
+                .append_chat_message(&NewChatMessage {
+                    thread_id,
+                    role: "assistant",
+                    metadata: &metadata,
+                    content: "",
+                    agent_id: None,
+                    model_id: None,
+                    title_hint: None,
+                    project_id: None,
+                    now: crate::storage::sqlite::now_unix(),
+                })
+                .unwrap();
+        };
+        save_turn("general-images", json!({"artifactId": "compass"}));
+        save_turn("other-thread", json!({"artifactId": "foreign"}));
+        let prompt = "เปลี่ยนเข็มทิศในภาพนี้เป็นสีเขียวมิ้นต์";
+        let general_edit = || {
+            completion(&json!({
+                "user_intent": "edit_existing_visual_asset",
+                "general_chat_score": 0.9,
+                "scores": [],
+                "selected_agent_id": null,
+                "use_recent_artifact": true,
+                "target_artifact_id": null
+            }).to_string())
+        };
+        mock_route(&server, general_edit()).await;
+        let single = runtime
+            .chat(ChatInput {
+                auto_route: Some(false),
+                ..chat_turn("general-images", prompt)
+            })
+            .await
+            .unwrap();
+        assert!(single.edit_source_choices.is_empty());
+        assert_eq!(single.pending_approvals.len(), 1);
+        assert_eq!(
+            single.pending_approvals[0].server_id,
+            "cloud_image_transfer"
+        );
+        assert_eq!(
+            single
+                .routing_decision
+                .unwrap()
+                .target_artifact_id
+                .as_deref(),
+            Some("compass")
+        );
+        server.verify().await;
+        server.reset().await;
+
+        save_turn("general-images", json!({"artifactId": "second"}));
+        mock_route(&server, general_edit()).await;
+        let latest = runtime
+            .chat(ChatInput {
+                auto_route: Some(false),
+                ..chat_turn("general-images", prompt)
+            })
+            .await
+            .unwrap();
+        assert!(latest.edit_source_choices.is_empty());
+        assert_eq!(latest.pending_approvals.len(), 1);
+        assert_eq!(
+            latest.routing_decision.unwrap().target_artifact_id.as_deref(),
+            Some("second")
+        );
+        server.verify().await;
+        server.reset().await;
+
+        save_turn(
+            "general-images",
+            json!({"variants": [{"artifactId": "second"}, {"artifactId": "third"}]}),
+        );
+        mock_route(&server, general_edit()).await;
+        let picker = runtime
+            .chat(ChatInput {
+                auto_route: Some(false),
+                ..chat_turn("general-images", prompt)
+            })
+            .await
+            .unwrap();
+        assert_eq!(picker.content, "เลือกรูปที่ต้องการแก้ไข");
+        assert_eq!(picker.edit_source_choices, ["second", "third", "compass"]);
+        assert!(picker.pending_approvals.is_empty());
+        server.verify().await;
+        server.reset().await;
+
+        let selected = runtime
+            .chat(ChatInput {
+                source_artifact_id: Some("third".into()),
+                ..chat_turn("general-images", prompt)
+            })
+            .await
+            .unwrap();
+        assert!(selected.edit_source_choices.is_empty());
+        assert_eq!(selected.pending_approvals.len(), 1);
+        let approval = &selected.pending_approvals[0];
+        assert_eq!(approval.server_id, "cloud_image_transfer");
+        assert_eq!(
+            approval.origin,
+            crate::domain::approval::ApprovalOrigin::ChatInline
+        );
+        assert_eq!(
+            selected
+                .routing_decision
+                .unwrap()
+                .target_artifact_id
+                .as_deref(),
+            Some("third")
+        );
+        for id in ["forged", "foreign"] {
+            let error = runtime
+                .chat(ChatInput {
+                    source_artifact_id: Some(id.into()),
+                    ..chat_turn("general-images", prompt)
+                })
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("unavailable"));
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -2113,6 +2284,7 @@ mod tests {
                     .contains("unavailable")
             );
         }
+        visual_config(&runtime, "ask");
         for id in [bad_id, "art-does-not-exist"] {
             mock_route(
                 &server,
@@ -2123,8 +2295,20 @@ mod tests {
                 .chat(chat_turn("visual-thread", prompt))
                 .await
                 .unwrap();
-            assert!(!result.routing_decision.unwrap().use_recent_artifact);
-            assert!(result.variants_run.is_none());
+            assert_eq!(
+                result
+                    .routing_decision
+                    .unwrap()
+                    .target_artifact_id
+                    .as_deref(),
+                Some(source.as_str())
+            );
+            let queued = result.variants_run.unwrap().pending_approvals;
+            assert_eq!(queued.len(), 1);
+            runtime
+                .resolve_approval(queued[0].id, "deny".into())
+                .await
+                .unwrap();
             assert_eq!(server.received_requests().await.unwrap().len(), 1);
             server.verify().await;
             server.reset().await;

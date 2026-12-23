@@ -14,7 +14,10 @@ import { approvalAsk, InlineApprovalPreview, isImageTransfer } from "./InlineApp
 const buttonClass = "inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-50";
 const excludedFromScope = /delete_project_files|delete project files|filesystem:delete|delete_file|send_email|delete_email|git_push|git:push|git push/i;
 
-function ApprovalReceipt({ receipt }: { receipt: ApprovalDelivery }) {
+function ApprovalReceipt({ receipt, content }: { receipt: ApprovalDelivery; content: string }) {
+  const path = (receipt.structuredOutput as { path?: unknown } | null)?.path;
+  const showSummary = !content.includes(receipt.summaryText) &&
+    !(typeof path === "string" && path && content.includes(path));
   const approved = receipt.status === "approved_once" || receipt.status === "approved_scoped";
   const failed = receipt.status === "failed" || receipt.status === "emergency_stopped";
   const status = receipt.status === "approved_scoped" ? "Approved (Scoped)" :
@@ -28,10 +31,10 @@ function ApprovalReceipt({ receipt }: { receipt: ApprovalDelivery }) {
       <div className="flex min-w-0 items-center gap-1.5">
         <Icon strokeWidth={1.75} aria-hidden
           className={`inline h-3.5 w-3.5 shrink-0 ${approved ? "text-[var(--accent-mint)]" : "text-[var(--status-danger)]"}`} />
-        <span className="truncate">{status} · <span className="font-mono text-[11.5px]">{redactSecrets(subject)}</span></span>
+        <span className={`truncate ${approved ? "text-mint" : "text-danger"}`}>{status} · <span className="font-mono text-[11.5px]">{redactSecrets(subject)}</span></span>
       </div>
       {failed && receipt.error && <p className="mt-0.5 break-words text-[11.5px] text-[var(--status-danger)]">{redactSecrets(receipt.error)}</p>}
-      {approved && receipt.artifacts.length === 0 && receipt.executionCostUsd == null && receipt.summaryText && <p className="mt-0.5 text-[11.5px]">{redactSecrets(receipt.summaryText)}</p>}
+      {showSummary && approved && receipt.artifacts.length === 0 && receipt.executionCostUsd == null && receipt.summaryText && <p className="mt-0.5 text-[11.5px]">{redactSecrets(receipt.summaryText)}</p>}
       {approved && receipt.structuredOutput != null && (
         <details className="mt-0.5 text-[11.5px]">
           <summary className="cursor-pointer hover:text-[var(--text-primary)]">Execution result</summary>
@@ -136,7 +139,7 @@ export function InlineApprovals({ model, message }: { model: ChatModel; message:
   return (
     <>
       {message.pendingApprovals?.map((approval) => <InlineApprovalCard key={approval.id} approval={approval} model={model} message={message} />)}
-      {message.approvalOutcomes?.map((receipt) => <ApprovalReceipt key={receipt.approvalId} receipt={receipt} />)}
+      {message.approvalOutcomes?.map((receipt) => <ApprovalReceipt key={receipt.approvalId} receipt={receipt} content={message.content} />)}
     </>
   );
 }

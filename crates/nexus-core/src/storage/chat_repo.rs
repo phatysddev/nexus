@@ -265,6 +265,34 @@ fn write_delivery(conn: &Connection, delivery: &ApprovalDelivery) -> Result<()> 
     Ok(())
 }
 
+fn approval_confirmation(outcome: &Value, thai: bool) -> String {
+    let action = outcome["actionLabel"].as_str().unwrap_or_default();
+    let summary = outcome["summaryText"].as_str().unwrap_or_default();
+    match outcome["status"].as_str() {
+        Some("approved_once" | "approved_scoped") => {
+            let path = &outcome["structuredOutput"]["path"];
+            let mode = &outcome["structuredOutput"]["mode"];
+            if thai && let Some(path) = path.as_str() {
+                match mode.as_str() {
+                    Some("create") => return format!("สร้างบันทึก `{path}` แล้ว"),
+                    Some("append" | "overwrite") => return format!("อัปเดตบันทึก `{path}` แล้ว"),
+                    _ => {}
+                }
+            }
+            if summary.is_empty() {
+                format!("Completed {action}.")
+            } else {
+                summary.into()
+            }
+        }
+        Some("denied") if thai => format!("ยกเลิกการดำเนินการ {action} แล้ว"),
+        Some("denied") => format!("Skipped {action} after approval was denied."),
+        Some("emergency_stopped") => format!("Stopped {action}."),
+        _ if thai => format!("ดำเนินการ {action} ไม่สำเร็จ"),
+        _ => format!("Could not complete {action}."),
+    }
+}
+
 /// Update the original assistant turn once, for both SQLite and Temporary Chat.
 pub(crate) fn apply_approval_delivery(
     meta: &mut Value,
@@ -282,21 +310,67 @@ pub(crate) fn apply_approval_delivery(
     else {
         return Ok(false);
     };
-    let approval_run_id = pending
+    let Some(index) = pending
         .iter()
-        .find(|item| item["id"].as_i64() == Some(delivery.approval_id))
-        .and_then(|item| item["runId"].as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let before = pending.len();
-    pending.retain(|item| item["id"].as_i64() != Some(delivery.approval_id));
-    if before == pending.len() {
+        .position(|item| item["id"].as_i64() == Some(delivery.approval_id))
+    else {
         return Ok(false);
-    }
+    };
+    let approval = pending.remove(index);
+    let approval_run_id = approval["runId"].as_str().filter(|id| !id.is_empty());
+    let all_resolved = pending.is_empty();
     let mut patch = serde_json::Map::new();
-    if pending.is_empty() {
+    if all_resolved {
         patch.insert("statusMessage".into(), Value::Null);
     }
+    let mut traces = fields
+        .get("toolCalls")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let trace_suffix = format!("#{}", delivery.approval_id);
+    let awaiting = |trace: &Value| {
+        matches!(
+            trace["status"].as_str(),
+            Some("approval_required" | "awaiting_approval" | "pending")
+        )
+    };
+    let trace_index = traces
+        .iter()
+        .position(|trace| {
+            awaiting(trace)
+                && trace["summary"]
+                    .as_str()
+                    .is_some_and(|summary| summary.ends_with(&trace_suffix))
+        })
+        .or_else(|| {
+            traces.iter().position(|trace| {
+                awaiting(trace)
+                    && trace["serverId"] == approval["serverId"]
+                    && trace["toolName"] == approval["toolName"]
+                    && trace["summary"]
+                        .as_str()
+                        .is_none_or(|summary| !summary.contains("Approval #"))
+            })
+        });
+    let status = match delivery.status {
+        crate::domain::approval::ApprovalStatus::ApprovedOnce
+        | crate::domain::approval::ApprovalStatus::ApprovedScoped => "executed",
+        status => status.as_str(),
+    };
+    if let Some(index) = trace_index {
+        traces[index]["status"] = json!(status);
+        traces[index]["summary"] = json!(delivery.summary_text);
+    } else {
+        traces.push(json!({
+            "serverId": approval["serverId"],
+            "toolName": approval["toolName"],
+            "status": status,
+            "summary": delivery.summary_text,
+            "sourceCount": null
+        }));
+    }
+    patch.insert("toolCalls".into(), Value::Array(traces));
     if let Some(goal) = fields.get_mut("goalResult")
         && goal["pendingApproval"]["id"].as_i64() == Some(delivery.approval_id)
     {
@@ -319,7 +393,7 @@ pub(crate) fn apply_approval_delivery(
         if let Some(parent_id) = &primary.parent_artifact_id {
             patch.insert("parentArtifactId".into(), json!(parent_id));
         }
-        if let Some(ref run_id) = approval_run_id {
+        if let Some(run_id) = approval_run_id {
             patch.insert("runId".into(), json!(run_id));
         }
         patch.insert("artifactPath".into(), json!(primary.file_path));
@@ -355,9 +429,40 @@ pub(crate) fn apply_approval_delivery(
         if let Some(duration) = delivery.duration_ms {
             patch.insert("totalMs".into(), json!(duration));
         }
-        content.clone_from(&delivery.summary_text);
     }
+    let replace_pause = all_resolved
+        && (content.is_empty()
+            || content.starts_with("Execution paused for Governed Autonomy review.")
+            || content.ends_with("paused at the Approval Gate."));
+    let updated_content = if replace_pause {
+        let thai = fields
+            .get("sourcePrompt")
+            .and_then(Value::as_str)
+            .is_some_and(|prompt| {
+                prompt
+                    .chars()
+                    .any(|ch| ('\u{0e01}'..='\u{0e5b}').contains(&ch))
+            });
+        let summaries = fields
+            .get("approvalOutcomes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|outcome| approval_confirmation(outcome, thai))
+            .collect::<Vec<_>>();
+        Some(summaries.join("\n\n"))
+    } else if all_resolved
+        && (!delivery.artifacts.is_empty() || delivery.execution_cost_usd.is_some())
+    {
+        Some(delivery.summary_text.clone())
+    } else {
+        None
+    };
     fields.extend(patch.clone());
+    if let Some(updated_content) = updated_content {
+        *content = updated_content;
+        patch.insert("content".into(), json!(content));
+    }
     delivery.message_patch = Some(Value::Object(patch));
     Ok(true)
 }

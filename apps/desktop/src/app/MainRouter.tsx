@@ -1,6 +1,5 @@
 import { lazy, Suspense } from "react";
 import { SkeletonCards, SkeletonRows } from "../components/ui";
-import { KnowledgeView } from "../features/knowledge/KnowledgeView";
 import { OverviewView } from "../features/overview/OverviewView";
 import type {
   AgentSummary,
@@ -16,6 +15,7 @@ const ChatView = lazy(() => import("../features/chat/ChatView").then(m => ({ def
 const AgentsView = lazy(() => import("../features/agents/AgentsView").then(m => ({ default: m.AgentsView })));
 const ProjectChatView = lazy(() => import("../features/projects/ProjectChatView").then(m => ({ default: m.ProjectChatView })));
 const SettingsLayout = lazy(() => import("../features/settings/SettingsLayout").then(m => ({ default: m.SettingsLayout })));
+const KnowledgeView = lazy(() => import("../features/knowledge/KnowledgeView").then(m => ({ default: m.KnowledgeView })));
 const TasksView = lazy(() => import("../features/tasks/TasksView").then(m => ({ default: m.TasksView })));
 
 interface MainRouterProps {
@@ -135,7 +135,7 @@ export function MainRouter({
             onNavigate("settings");
           }}
           enterToSend={preferences?.chatEnterToSend ?? true}
-          expandSummaryByDefault={preferences?.chatExpandSummaryByDefault ?? false}
+          chatExpandSummaryByDefault={preferences?.chatExpandSummaryByDefault === true}
           onOpenApprovals={onOpenNotifications}
           onOpenTasks={() => onNavigate("tasks")}
           projects={projects}
@@ -197,7 +197,7 @@ export function MainRouter({
           onToggleSidebar={onToggleSidebar}
           runtimeOnline={Boolean(coreVersion)}
           enterToSend={preferences?.chatEnterToSend ?? true}
-          expandSummaryByDefault={preferences?.chatExpandSummaryByDefault ?? false}
+          chatExpandSummaryByDefault={preferences?.chatExpandSummaryByDefault === true}
           onOpenSettings={(section) => {
             onSelectSettingsSection(section);
             onNavigate("settings");

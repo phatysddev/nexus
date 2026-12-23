@@ -660,6 +660,8 @@ async fn sync_brain_index_inner(
     force_rebuild: bool,
     local_only: bool,
 ) -> Result<BrainIndexSyncReport, NexusError> {
+    // An older watcher scan must not commit after a sync triggered by a write.
+    let _sync = brain.index_sync.lock().await;
     let disk_files = collect_disk_brain_files(brain)?;
     let files_scanned = disk_files.len();
     let disk_paths: HashSet<String> = disk_files.iter().map(|f| f.file_path.clone()).collect();

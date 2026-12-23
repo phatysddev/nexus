@@ -1,3 +1,4 @@
+import type { ToolCallTrace } from "./mcp";
 export type RiskLevel = "high" | "medium";
 export type ApprovalStatus =
   | "pending"
@@ -57,6 +58,8 @@ export interface ApprovalDelivery {
   executionCostUsd?: number | null;
   enhancedPrompt?: string | null;
   messagePatch?: {
+    content?: string;
+    toolCalls?: ToolCallTrace[];
     enhancedPrompt?: string | null;
     statusMessage?: string | null;
     model?: string;

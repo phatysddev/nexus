@@ -9,8 +9,10 @@ const outcomes: Record<string, { label: string; color: string }> = {
   allowed: { label: "Allowed", color: "text-mint" },
   deny: { label: "Denied", color: "text-danger" },
   denied: { label: "Denied", color: "text-danger" },
-  approved_once: { label: "Approved once", color: "text-amber" },
-  approved_scoped: { label: "Scoped", color: "text-amber" },
+  executed: { label: "Done", color: "text-mint" },
+  approved_once: { label: "Approved once", color: "text-mint" },
+  approved_scoped: { label: "Scoped", color: "text-mint" },
+  awaiting_approval: { label: "Awaiting approval", color: "text-amber" },
   pending: { label: "Awaiting approval", color: "text-amber" },
   approval_required: { label: "Awaiting approval", color: "text-amber" },
   failed: { label: "Failed", color: "text-danger" },
@@ -24,7 +26,6 @@ export function AgentGovernanceTrace({ message }: { message: UiMessage }) {
   const traces = message.toolCalls ?? [];
   const approvals = (message.pendingApprovals ?? []).filter((approval) =>
     !traces.some((trace) => trace.status === "approval_required" && approval.status === "pending" &&
-      trace.serverId === approval.serverId && trace.toolName === approval.toolName &&
       trace.summary?.endsWith(`Approval #${approval.id}`)),
   );
   const rows = [
