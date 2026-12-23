@@ -33,10 +33,14 @@ import type {
   RuntimeStatus,
 } from "../types";
 import { CreateProjectOverlay } from "../features/projects/components/CreateProjectOverlay";
+import { AppBootScreen, type BootPhase } from "./AppBootScreen";
 import { CommandPalette } from "./CommandPalette";
 import { MainRouter } from "./MainRouter";
 import { studioRoute, type RouteId, type SettingsSection } from "./routes";
 import { Sidebar } from "./Sidebar";
+
+const BOOT_TIMEOUT_MS = 12_000;
+const BOOT_MIN_VISIBLE_MS = 140;
 
 interface ShellInnerProps {
   activeRoute: RouteId;
@@ -332,12 +336,13 @@ function AppShellContent({
 }
 
 function AppShell() {
+  const inTauri = isTauriRuntime();
   const [activeRoute, setActiveRoute] = useState<RouteId>(() =>
     studioRoute() || window.location.pathname === "/agents" ? "agents" : "chat",
   );
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("models");
   const [preferences, setPreferences] = useState<PreferencesConfig>(DEFAULT_PREFERENCES);
-  const [preferencesReady, setPreferencesReady] = useState(false);
+  const [preferencesReady, setPreferencesReady] = useState(!inTauri);
   const [coreVersion, setCoreVersion] = useState<string | null>(null);
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
@@ -347,9 +352,12 @@ function AppShell() {
   const [pendingApprovals, setPendingApprovals] = useState<number>(0);
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null);
   const [runtimeCheckFailed, setRuntimeCheckFailed] = useState(false);
+  const [bootPhase, setBootPhase] = useState<BootPhase>(inTauri ? "preferences" : "ready");
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [bootDismissed, setBootDismissed] = useState(!inTauri);
+  const [bootAttempt, setBootAttempt] = useState(0);
+  const bootDoneRef = useRef(!inTauri);
   const telemetrySeqRef = useRef(0);
-
-  const inTauri = isTauriRuntime();
 
   const refreshRuntimeStatus = useCallback(async () => {
     if (!inTauri) return;
@@ -393,25 +401,30 @@ function AppShell() {
     }
   }, [inTauri]);
 
-  const refreshTelemetry = useCallback(async (savedProviders?: ProvidersStatus) => {
-    if (!inTauri) return;
-    const seq = ++telemetrySeqRef.current;
-    if (savedProviders) setProvidersStatus(savedProviders);
-    void refreshRuntimeStatus();
-    try {
-      const [b, p, count] = await Promise.all([
-        getBudgetStatus(),
-        savedProviders ? Promise.resolve(savedProviders) : getProvidersStatus(),
-        getPendingAutonomousCount(),
-      ]);
-      if (seq !== telemetrySeqRef.current) return;
-      setBudget(b);
-      setProvidersStatus(p);
-      setPendingApprovals(count);
-    } catch {
-      // Handled per-view.
-    }
-  }, [inTauri, refreshRuntimeStatus]);
+  const refreshTelemetry = useCallback(
+    async (savedProviders?: ProvidersStatus, options?: { skipRuntime?: boolean }) => {
+      if (!inTauri) return;
+      const seq = ++telemetrySeqRef.current;
+      if (savedProviders) setProvidersStatus(savedProviders);
+      if (!options?.skipRuntime) {
+        void refreshRuntimeStatus();
+      }
+      try {
+        const [b, p, count] = await Promise.all([
+          getBudgetStatus(),
+          savedProviders ? Promise.resolve(savedProviders) : getProvidersStatus(),
+          getPendingAutonomousCount(),
+        ]);
+        if (seq !== telemetrySeqRef.current) return;
+        setBudget(b);
+        setProvidersStatus(p);
+        setPendingApprovals(count);
+      } catch {
+        // Handled per-view.
+      }
+    },
+    [inTauri, refreshRuntimeStatus],
+  );
 
   useEffect(() => {
     applyPreferencesToDocument(preferences);
@@ -433,24 +446,105 @@ function AppShell() {
     return () => window.removeEventListener("popstate", sync);
   }, []);
 
+  // Cold-boot sequence: runs once on initial mount (and on explicit Retry).
   useEffect(() => {
-    if (!inTauri) {
-      setPreferencesReady(true);
-      return;
-    }
-    void getCoreVersion().then(setCoreVersion).catch(() => {});
-    void getPreferences()
-      .then((prefs) => {
-        setPreferences(prefs);
-        applyPreferencesToDocument(prefs);
-      })
-      .catch(() => {})
-      .finally(() => setPreferencesReady(true));
-    void refreshAgents().catch(() => {});
-    void refreshMemories();
-    void refreshProjects();
-    void refreshTelemetry();
+    if (!inTauri || bootDoneRef.current) return;
+    let disposed = false;
+    let timedOut = false;
+    const startedAt = performance.now();
+    setBootPhase("preferences");
+    setBootError(null);
 
+    const timeoutId = window.setTimeout(() => {
+      if (disposed || bootDoneRef.current) return;
+      timedOut = true;
+      setRuntimeCheckFailed(true);
+      setBootError("Timed out while waiting for the local NEXUS runtime.");
+      setBootPhase("error");
+    }, BOOT_TIMEOUT_MS);
+
+    const prefsPromise = getPreferences();
+    const runtimePromise = getRuntimeStatus();
+    const versionPromise = getCoreVersion();
+    const telemetryPromise = refreshTelemetry(undefined, { skipRuntime: true });
+    const workspacePromise = Promise.allSettled([
+      refreshAgents(),
+      refreshMemories(),
+      refreshProjects(),
+    ]);
+
+    void (async () => {
+      try {
+        const prefs = await prefsPromise;
+        if (!disposed) {
+          setPreferences(prefs);
+          applyPreferencesToDocument(prefs);
+        }
+      } catch {
+        // Keep defaults if preferences cannot be loaded yet.
+      } finally {
+        if (!disposed) {
+          setPreferencesReady(true);
+        }
+      }
+
+      if (disposed || timedOut || bootDoneRef.current) return;
+      setBootPhase("runtime");
+
+      const [runtimeResult, versionResult] = await Promise.allSettled([
+        runtimePromise,
+        versionPromise,
+      ]);
+      if (disposed || timedOut || bootDoneRef.current) return;
+
+      if (versionResult.status === "fulfilled") {
+        setCoreVersion(versionResult.value);
+      }
+      if (runtimeResult.status === "fulfilled") {
+        setRuntimeStatus(runtimeResult.value);
+        setRuntimeCheckFailed(false);
+      } else {
+        window.clearTimeout(timeoutId);
+        setRuntimeCheckFailed(true);
+        setBootError(String(runtimeResult.reason));
+        setBootPhase("error");
+        return;
+      }
+
+      setBootPhase("preparing");
+      await Promise.allSettled([telemetryPromise, workspacePromise]);
+      window.clearTimeout(timeoutId);
+      if (disposed || timedOut || bootDoneRef.current) return;
+
+      const reduced =
+        document.documentElement.dataset.reduceMotion === "true" ||
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      const elapsed = performance.now() - startedAt;
+      if (!reduced && elapsed < BOOT_MIN_VISIBLE_MS) {
+        await new Promise((resolve) => window.setTimeout(resolve, BOOT_MIN_VISIBLE_MS - elapsed));
+      }
+      if (disposed || timedOut || bootDoneRef.current) return;
+
+      bootDoneRef.current = true;
+      setBootPhase("ready");
+    })();
+
+    return () => {
+      disposed = true;
+      window.clearTimeout(timeoutId);
+    };
+  }, [
+    bootAttempt,
+    inTauri,
+    refreshAgents,
+    refreshMemories,
+    refreshProjects,
+    refreshTelemetry,
+  ]);
+
+  // Shell-level event subscriptions & periodic telemetry refresh (mounted once).
+  useEffect(() => {
+    if (!inTauri) return;
     const unlistenCreated = subscribe("approval:created", (payload) => {
       if (payload.origin !== "autonomous") return;
       void refreshApprovals();
@@ -471,15 +565,23 @@ function AppShell() {
       unlistenResolved();
       unlistenRuntime();
     };
-  }, [
-    inTauri,
-    refreshAgents,
-    refreshApprovals,
-    refreshMemories,
-    refreshProjects,
-    refreshRuntimeStatus,
-    refreshTelemetry,
-  ]);
+  }, [inTauri, refreshApprovals, refreshRuntimeStatus, refreshTelemetry]);
+
+  const handleBootRetry = useCallback(() => {
+    bootDoneRef.current = false;
+    setBootDismissed(false);
+    setBootAttempt((prev) => prev + 1);
+  }, []);
+
+  const handleBootContinue = useCallback(() => {
+    bootDoneRef.current = true;
+    setPreferencesReady(true);
+    setBootPhase("ready");
+  }, []);
+
+  const handleBootExited = useCallback(() => {
+    setBootDismissed(true);
+  }, []);
 
   const runtimeOnline = runtimeStatus ? runtimeStatus.running : Boolean(coreVersion);
   const showRuntimeWarningDot = inTauri
@@ -529,6 +631,15 @@ function AppShell() {
           refreshTelemetry={refreshTelemetry}
           refreshApprovals={refreshApprovals}
         />
+        {!bootDismissed && (
+          <AppBootScreen
+            phase={bootPhase}
+            errorDetail={bootError}
+            onRetry={handleBootRetry}
+            onContinue={handleBootContinue}
+            onExited={handleBootExited}
+          />
+        )}
       </ChatSessionProvider>
     </NotificationsProvider>
   );

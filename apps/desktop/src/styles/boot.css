@@ -1,0 +1,127 @@
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--bg-canvas, #0B0E11);
+  color: var(--text-primary, #F1F5F9);
+  font-family: var(--font-ui, "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+}
+
+[data-window="quickbar"],
+[data-window="quickbar"] body,
+[data-window="quickbar"] #root {
+  background-color: transparent;
+}
+
+.nexus-boot-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background-color: var(--bg-canvas, #0B0E11);
+  color: var(--text-primary, #F1F5F9);
+  opacity: 1;
+  transition: opacity 200ms ease-out;
+}
+
+.nexus-boot-screen--exiting {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.nexus-boot-drag-region {
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: 32px;
+}
+
+.nexus-boot-logo-fallback {
+  display: block;
+  flex: none;
+  color: var(--accent-mint, #6EE7B7);
+  border: 1px solid var(--border-subtle, #222A33);
+  border-radius: 24%;
+  background-color: var(--bg-canvas, #0B0E11);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 0 14px var(--accent-mint-glow, rgba(110, 231, 183, 0.2));
+}
+
+.nexus-boot-wordmark {
+  margin-top: 20px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  color: var(--text-primary, #F1F5F9);
+  user-select: none;
+}
+
+.nexus-boot-status {
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--text-muted, #64748B);
+  user-select: none;
+  text-align: center;
+}
+
+.nexus-boot-track {
+  margin-top: 18px;
+  width: 140px;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 9999px;
+  background-color: var(--border-subtle, #222A33);
+}
+
+.nexus-boot-bar {
+  height: 100%;
+  width: 42%;
+  border-radius: 9999px;
+  background-color: var(--accent-mint, #6EE7B7);
+  will-change: transform;
+  animation: nexus-boot-slide 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes nexus-boot-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+[data-reduce-motion="true"] .nexus-boot-screen {
+  transition: none;
+}
+
+[data-reduce-motion="true"] .nexus-boot-bar {
+  animation: none;
+  width: 56%;
+  transform: translateX(39%);
+  opacity: 0.7;
+}
+
+[data-reduce-motion="true"] .nexus-boot-logo-fallback {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nexus-boot-screen {
+    transition: none;
+  }
+
+  .nexus-boot-bar {
+    animation: none;
+    width: 56%;
+    transform: translateX(39%);
+    opacity: 0.7;
+  }
+
+  .nexus-boot-logo-fallback {
+    animation: none;
+  }
+}

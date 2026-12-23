@@ -8,6 +8,10 @@ import "./styles/index.css";
 const params = new URLSearchParams(window.location.search);
 const isQuickBar = params.get("window") === "quickbar";
 
+if (isQuickBar) {
+  document.documentElement.dataset.window = "quickbar";
+}
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     {isQuickBar ? (

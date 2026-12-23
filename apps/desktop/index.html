@@ -6,10 +6,30 @@
     <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>NEXUS</title>
+    <link rel="stylesheet" href="/src/styles/boot.css" />
   </head>
 
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="nexus-boot-screen" aria-hidden="true">
+        <div class="nexus-boot-drag-region" data-tauri-drag-region></div>
+        <svg
+          aria-hidden="true"
+          class="nexus-boot-logo-fallback"
+          width="52"
+          height="52"
+          viewBox="0 0 100 100"
+          fill="currentColor"
+        >
+          <path d="M19 19H34.5L58.7 35.4V51.8L34.5 35.4V81H19Z M81 81H65.5L41.3 64.6V48.2L65.5 64.6V19H81Z" />
+        </svg>
+        <div class="nexus-boot-wordmark">NEXUS</div>
+        <div class="nexus-boot-status">Starting NEXUS…</div>
+        <div class="nexus-boot-track">
+          <div class="nexus-boot-bar"></div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
