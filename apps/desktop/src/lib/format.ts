@@ -4,10 +4,6 @@ export function formatUsd(amount: number, digits = amount > 0 && amount < 0.01 ?
   return `$${amount.toFixed(digits)}`;
 }
 
-export function formatThb(amount: number) {
-  return amount.toFixed(2);
-}
-
 export function budgetPercentage(spent: number, cap: number | null) {
   return cap && cap > 0 ? Math.min(1, Math.max(0, spent / cap)) * 100 : 0;
 }
@@ -28,14 +24,6 @@ export function formatQuietHours({ start, end }: Pick<QuietHoursConfig, "start" 
 export function formatUnix(ts: number | null, fallback = "—"): string {
   if (!ts) return fallback;
   return new Date(ts * 1000).toLocaleString();
-}
-
-export function formatMemoryTime(ts: number): string {
-  if (!ts) return "Unknown";
-  return new Intl.DateTimeFormat("en-US", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(ts * 1000));
 }
 
 export function greetingForHour(hour: number): string {

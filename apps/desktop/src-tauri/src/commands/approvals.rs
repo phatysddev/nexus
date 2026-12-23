@@ -16,10 +16,6 @@ pub fn get_pending_autonomous_count(state: State<'_, AppState>) -> Result<usize,
     state.0.get_pending_autonomous_count().map_err(ipc_error)
 }
 #[tauri::command]
-pub fn get_pending_approval_count(state: State<'_, AppState>) -> Result<usize, String> {
-    state.0.get_pending_approval_count().map_err(ipc_error)
-}
-#[tauri::command]
 pub async fn resolve_approval(
     state: State<'_, AppState>,
     id: i64,

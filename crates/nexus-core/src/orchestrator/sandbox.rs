@@ -155,10 +155,6 @@ impl ContainerRegistry {
         }
     }
 
-    pub fn set_cleanup_hook(&self, hook: Option<ContainerCleanupHook>) {
-        *self.cleanup_hook.lock().unwrap_or_else(|e| e.into_inner()) = hook;
-    }
-
     pub fn register(
         &self,
         run_id: impl Into<String>,

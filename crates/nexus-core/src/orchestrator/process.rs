@@ -123,7 +123,7 @@ mod win_job {
 }
 
 /// Verifies a Win32 `TerminateJobObject` return code (`0` indicates failure).
-#[allow(dead_code)]
+#[cfg(any(windows, test))]
 pub(crate) fn check_terminate_job_result(
     rc: i32,
     os_error: impl FnOnce() -> std::io::Error,
@@ -137,7 +137,7 @@ pub(crate) fn check_terminate_job_result(
 
 /// Fail-closed guard for Windows Job Object creation/assignment: if supervision
 /// cannot be attached, terminates the spawned child immediately and returns an error.
-#[allow(dead_code)]
+#[cfg(any(windows, test))]
 pub(crate) fn check_win_job_assignment<T>(
     assigned: std::io::Result<T>,
     kill_child: impl FnOnce(),
@@ -451,7 +451,6 @@ impl ManagedProcess {
             cmd.process_group(0);
         }
 
-        #[allow(unused_mut)]
         let mut child = cmd.spawn()?;
         let pid = child.id().unwrap_or(0);
 

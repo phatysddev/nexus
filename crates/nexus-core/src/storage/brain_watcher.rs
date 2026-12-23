@@ -69,10 +69,6 @@ impl Drop for BrainWatcherHandle {
 }
 
 impl BrainWatcherHandle {
-    pub fn is_running(&self) -> bool {
-        self.running.load(Ordering::Relaxed)
-    }
-
     /// Starts a recursive watcher on `root` with `debounce` coalescing, invoking
     /// `on_change()` whenever relevant `.md` files are created, modified, or deleted.
     pub fn start<F, Fut>(

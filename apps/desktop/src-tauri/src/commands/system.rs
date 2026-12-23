@@ -74,11 +74,6 @@ pub fn core_version() -> String {
 }
 
 #[tauri::command]
-pub fn get_config_dir(state: State<'_, AppState>) -> String {
-    state.0.paths().root().display().to_string()
-}
-
-#[tauri::command]
 pub fn open_config_dir(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     let dir = state.0.paths().root().to_string_lossy().into_owned();
     app.opener()

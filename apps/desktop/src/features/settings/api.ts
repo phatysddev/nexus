@@ -8,7 +8,6 @@ export {
   createBackup,
   deleteAllLocalData,
   deleteRemoteRuntime,
-  detectExternalAdapter,
   disconnectGoogleOAuth,
   downloadAndInstallUpdate,
   emergencyStopAll,

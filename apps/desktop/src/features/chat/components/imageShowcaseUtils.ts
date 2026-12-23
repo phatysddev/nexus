@@ -157,32 +157,6 @@ export function normalizeMessageImages(msg: UiMessage): ShowcaseImageItem[] {
   ];
 }
 
-export function buildCaptionParts(
-  item: ShowcaseImageItem,
-  index: number,
-  total: number,
-  dims?: ImageDimensions,
-): string[] {
-  const parts: string[] = [];
-  if (total > 1) {
-    parts.push(`V${index + 1} / ${total}`);
-  }
-  if (dims && dims.width > 0 && dims.height > 0) {
-    parts.push(`${dims.width}×${dims.height}`);
-  }
-  if (item.format) {
-    parts.push(item.format);
-  }
-  if (item.exifStripped === true) {
-    parts.push("EXIF stripped");
-  }
-  if (item.filePath) {
-    const collapsed = collapseHomePath(item.filePath);
-    if (collapsed) parts.push(collapsed);
-  }
-  return parts;
-}
-
 export function parseAspectRatioCss(ratio?: string | null): string | undefined {
   if (!ratio) return undefined;
   const match = /^\s*(\d+(?:\.\d+)?)\s*[:x×/]\s*(\d+(?:\.\d+)?)\s*$/i.exec(ratio);

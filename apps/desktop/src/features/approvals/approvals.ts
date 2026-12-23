@@ -1,10 +1,3 @@
-import { type ApprovalRecord } from "../../types";
-
-export interface ApprovalsViewProps {
-  onResolved: () => Promise<void>;
-  onOpenOverview?: () => void;
-}
-
 export interface ParsedPayload {
   rows: string[][];
   excludedSecrets: string[];
@@ -46,27 +39,5 @@ export function parsePayload(raw: string): ParsedPayload {
       excludedSecrets: ["API keys", "OAuth tokens", "auth.json"],
       rawArguments: null,
     };
-  }
-}
-
-export function statusPillProps(status: ApprovalRecord["status"]): {
-  tone: "amber" | "mint" | "danger" | "neutral";
-  label: string;
-} {
-  switch (status) {
-    case "pending":
-      return { tone: "amber", label: "Pending" };
-    case "executing":
-      return { tone: "amber", label: "Executing" };
-    case "failed":
-      return { tone: "danger", label: "Failed" };
-    case "emergency_stopped":
-      return { tone: "danger", label: "Emergency stopped" };
-    case "approved_once":
-      return { tone: "mint", label: "Approved once" };
-    case "approved_scoped":
-      return { tone: "mint", label: "Scoped allowed" };
-    case "denied":
-      return { tone: "danger", label: "Denied" };
   }
 }

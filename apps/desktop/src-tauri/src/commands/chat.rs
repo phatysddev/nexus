@@ -1,7 +1,6 @@
 use super::*;
 use nexus_core::domain::chat::{ActiveSessionResolution, ChatThreadDetail, ChatThreadSummary};
 use nexus_core::services::{GenerateVariantsInput, GenerateVariantsOutput};
-use nexus_core::storage::artifact_repo::ArtifactRecord;
 
 #[tauri::command]
 pub fn resolve_active_chat_session(
@@ -46,21 +45,6 @@ pub async fn run_generative_agent(
     input: RunGenerativeAgentInput,
 ) -> Result<AgentRunOutput, String> {
     state.0.run_generative_agent(input).await.map_err(ipc_error)
-}
-#[tauri::command]
-pub async fn run_agent(
-    state: State<'_, AppState>,
-    input: RunAgentInput,
-) -> Result<AgentRunOutput, String> {
-    state.0.run_agent(input).await.map_err(ipc_error)
-}
-#[tauri::command]
-pub fn list_artifacts(
-    state: State<'_, AppState>,
-    agent_id: Option<String>,
-    limit: Option<usize>,
-) -> Result<Vec<ArtifactRecord>, String> {
-    state.0.list_artifacts(agent_id, limit).map_err(ipc_error)
 }
 #[tauri::command]
 pub async fn generate_asset_variants(

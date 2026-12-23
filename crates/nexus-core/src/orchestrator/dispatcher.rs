@@ -33,12 +33,6 @@ pub fn default_adapter_factory() -> AdapterFactory {
     Arc::new(adapter_for)
 }
 
-/// Parses structured findings from JSON (`{"findings":[...]}` / `[...]`) or
-/// Markdown tables (`| Severity | Finding | File | Recommendation |`).
-pub fn parse_structured_findings(raw_output: &str, agent_id: &str) -> Vec<AuditFinding> {
-    extract_structured_findings(raw_output, agent_id).findings
-}
-
 fn push_ring_line(log_lines: &mut Vec<String>, line: String) {
     if log_lines.len() >= MAX_IN_MEMORY_LOG_LINES {
         log_lines.remove(0);

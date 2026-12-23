@@ -1184,16 +1184,6 @@ pub fn update_auto_routing_in_file(
     update_config_sections_with_env(path, &[("chat", chat)], &|k| std::env::var(k).ok())
 }
 
-/// Updates `chat.enableBuiltinTools` and `chat.builtinToolPolicies` in `config.jsonc`
-/// while preserving `chat.autoRouting`, `chat.sessionIdleResetHours`, and `{env:...}` placeholders.
-pub fn update_builtin_tools_in_file(
-    path: &Path,
-    enable_builtin_tools: bool,
-    builtin_tool_policies: &BTreeMap<String, ToolPermission>,
-) -> Result<NexusConfig> {
-    update_chat_tools_in_file(path, enable_builtin_tools, None, builtin_tool_policies)
-}
-
 pub(crate) fn update_chat_tools_in_file(
     path: &Path,
     enable_builtin_tools: bool,
@@ -1496,11 +1486,6 @@ pub struct Config {
 }
 
 impl Config {
-    /// Loads from the resolved platform directory using the real environment.
-    pub fn load_default() -> Result<Self> {
-        Self::load(NexusPaths::resolve()?)
-    }
-
     pub fn load(paths: NexusPaths) -> Result<Self> {
         Self::load_with_env(paths, &|k| std::env::var(k).ok())
     }

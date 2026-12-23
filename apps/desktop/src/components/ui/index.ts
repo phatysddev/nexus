@@ -1,4 +1,3 @@
-export { BudgetBar } from "./BudgetBar";
 export { Button } from "./Button";
 export { Card } from "./Card";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
@@ -20,6 +19,5 @@ export { Select, type SelectOption, type SelectProps } from "./Select";
 export { Skeleton, SkeletonCards, SkeletonRows } from "./Skeleton";
 export { StatusPill, type StatusTone } from "./StatusPill";
 export { Switch, type SwitchProps } from "./Switch";
-export { Tabs } from "./Tabs";
 export { ToastStack, type ToastItem, type ToastTone } from "./Toast";
 export { ToggleSwitch } from "./ToggleSwitch";

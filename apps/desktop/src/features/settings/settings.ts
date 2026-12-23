@@ -12,10 +12,3 @@ export interface SettingsLayoutProps {
   preferences?: PreferencesConfig;
   onPreferencesUpdated?: (next: PreferencesConfig) => void;
 }
-
-export const PROVIDER_DISPLAY: Record<string, string> = {
-  openai: "OpenAI",
-  gemini: "Google Gemini",
-  anthropic: "Anthropic",
-  ollama: "Ollama (Local)",
-};

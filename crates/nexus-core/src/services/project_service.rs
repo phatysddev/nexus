@@ -8,8 +8,7 @@ use crate::config::{
 use crate::domain::agent::ExternalAdapterKind;
 use crate::domain::project::{Project, SaveProjectInput, WorkspaceAccess};
 use crate::orchestrator::{
-    AdapterConnectionTestResult, AdapterDetectionResult, AdapterOptions, SandboxValidationResult,
-    adapter_for,
+    AdapterDetectionResult, AdapterOptions, SandboxValidationResult, adapter_for,
 };
 use crate::redact::collapse_home_path;
 use crate::storage::agent_store::AgentRegistry;
@@ -307,28 +306,6 @@ impl NexusRuntime {
             .unwrap_or(next))
     }
 
-    pub async fn detect_external_adapter(
-        &self,
-        adapter: ExternalAdapterKind,
-        executable_path: Option<String>,
-        synthetic: bool,
-    ) -> Result<AdapterDetectionResult, crate::NexusError> {
-        let opts = self.adapter_options(adapter, executable_path, synthetic);
-        let runner = adapter_for(adapter);
-        runner.detect_installation(&opts).await.map_err(Into::into)
-    }
-
-    pub async fn test_external_adapter(
-        &self,
-        adapter: ExternalAdapterKind,
-        executable_path: Option<String>,
-        synthetic: bool,
-    ) -> Result<AdapterConnectionTestResult, crate::NexusError> {
-        let opts = self.adapter_options(adapter, executable_path, synthetic);
-        let runner = adapter_for(adapter);
-        runner.test_connection(&opts).await.map_err(Into::into)
-    }
-
     pub(super) fn registered_workspace(&self, id: &str) -> Result<String, crate::NexusError> {
         let db = self.db.lock().unwrap_or_else(|error| error.into_inner());
         db.list_projects()?
@@ -352,23 +329,6 @@ impl NexusRuntime {
         let access = input.workspace_access.unwrap_or(WorkspaceAccess::ReadOnly);
         adapter_for(adapter)
             .run_sandbox_validation(Some(&workspace), access, &options)
-            .await
-            .map_err(Into::into)
-    }
-
-    pub async fn validate_external_sandbox(
-        &self,
-        adapter: ExternalAdapterKind,
-        workspace_path: Option<String>,
-        workspace_access: Option<WorkspaceAccess>,
-        executable_path: Option<String>,
-        synthetic: bool,
-    ) -> Result<SandboxValidationResult, crate::NexusError> {
-        let opts = self.adapter_options(adapter, executable_path, synthetic);
-        let runner = adapter_for(adapter);
-        let access = workspace_access.unwrap_or(WorkspaceAccess::ReadOnly);
-        runner
-            .run_sandbox_validation(workspace_path.as_deref(), access, &opts)
             .await
             .map_err(Into::into)
     }

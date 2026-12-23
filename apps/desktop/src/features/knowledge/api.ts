@@ -6,5 +6,4 @@ export {
   saveMemory,
   searchBrain,
   subscribe,
-  updateMemorySearchSettings,
 } from "../../lib/tauri";

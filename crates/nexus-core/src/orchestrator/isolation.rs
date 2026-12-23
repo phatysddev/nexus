@@ -185,10 +185,6 @@ impl WorkspaceIsolation {
             .collect()
     }
 
-    pub fn apply_to_command(&self, cmd: &mut tokio::process::Command) {
-        self.apply_to_command_with_allowlist(cmd, &[]);
-    }
-
     pub fn apply_to_command_with_allowlist(
         &self,
         cmd: &mut tokio::process::Command,

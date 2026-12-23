@@ -485,10 +485,6 @@ impl Database {
         &self.pricing
     }
 
-    pub fn pricing_mut(&mut self) -> &mut Pricing {
-        &mut self.pricing
-    }
-
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
     }

@@ -64,19 +64,6 @@ export function statusTone(
   }
 }
 
-export function priorityTone(
-  priority: TaskPriority,
-): "neutral" | "amber" | "danger" {
-  switch (priority) {
-    case "high":
-      return "danger";
-    case "medium":
-      return "amber";
-    default:
-      return "neutral";
-  }
-}
-
 export function priorityDotClass(priority: TaskPriority): string {
   switch (priority) {
     case "high":
@@ -126,11 +113,4 @@ export function formatDueMeta(
 
 export function shortenHomePath(path: string): string {
   return path.replace(/^\/(?:Users|home)\/[^/]+/, "~");
-}
-
-export function defaultGoalSuggestion(project?: Project | null): string {
-  if (project?.name?.trim()) {
-    return `Run a read-only security audit on ${project.name.trim()} and prepare a summary report.`;
-  }
-  return "Run a read-only security audit on the selected project and prepare a summary report.";
 }

@@ -2,12 +2,6 @@ use super::*;
 use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
-pub async fn test_native_agent(
-    input: NativeSyntheticTestRequest,
-) -> Result<NativeSyntheticTestResult, String> {
-    Ok(run_native_synthetic_test(input).await)
-}
-#[tauri::command]
 pub fn list_mcp_servers(state: State<'_, AppState>) -> Result<Vec<McpServerSummary>, String> {
     state.0.list_mcp_servers().map_err(ipc_error)
 }

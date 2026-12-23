@@ -8,8 +8,7 @@ use nexus_core::{
     db::BudgetStatus,
     mcp::{
         GoogleAuthStatus, McpConnectionTestResult, McpServerMode, McpServerSummary, McpTool,
-        NativeSyntheticTestRequest, NativeSyntheticTestResult, StartGoogleOAuthInput,
-        StartGoogleOAuthResponse, run_native_synthetic_test,
+        StartGoogleOAuthInput, StartGoogleOAuthResponse,
     },
     router::ProviderTestResult,
     scheduler::JobRunRecord,

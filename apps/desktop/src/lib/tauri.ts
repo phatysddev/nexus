@@ -3,7 +3,6 @@ import type { Worktree, WorktreeDiff, WorktreeStrategy } from "../types/worktree
 import { invoke as invokeCommand } from "@tauri-apps/api/core";
 import { listen as listenEvent } from "@tauri-apps/api/event";
 import type {
-  AdapterConnectionTestResult,
   AdapterDetectionResult,
   AgentSummary,
   ExternalAdapterConfig,
@@ -38,14 +37,12 @@ import type {
   ActiveSessionResolution,
   AgentRunOutput,
   AutoRoutingSettings,
-  ArtifactRecord,
   ChatInput,
   ChatOutput,
   ChatThreadDetail,
   ChatThreadSummary,
   GenerateVariantsInput,
   GenerateVariantsOutput,
-  RunAgentInput,
   RunGenerativeAgentInput,
   RoutingDecision,
   UploadReferenceImageInput,
@@ -58,15 +55,13 @@ import type {
   McpServerMode,
   McpServerSummary,
   McpTool,
-  NativeSyntheticTestRequest,
   UpdateBuiltinToolsSettingsInput,
-  NativeSyntheticTestResult,
   StartGoogleOAuthInput,
   StartGoogleOAuthResponse,
   UpdateMcpServerInput,
 } from "../types/mcp";
 import type { JobRunRecord, OverviewSummary } from "../types/overview";
-import type { Project, SaveProjectInput, WorkspaceAccess } from "../types/project";
+import type { Project, SaveProjectInput } from "../types/project";
 import type {
   BackupConfig,
   BackupInfo,
@@ -156,14 +151,12 @@ type Command<Result, Args = undefined> = {
 
 interface Commands {
   core_version: Command<string>;
-  get_config_dir: Command<string>;
   open_config_dir: Command<string>;
   reveal_artifact: Command<void, { path: string }>;
   list_agents: Command<AgentSummary[]>;
   save_agent: Command<AgentSummary, { input: SaveAgentInput }>;
   draft_agent_from_prompt: Command<AgentDraftSuggestion, { input: DraftAgentRequest }>;
   preview_agent_markdown: Command<string, { input: SaveAgentInput }>;
-  preview_studio_route: Command<RoutingDecision, { prompt: string; input: SaveAgentInput; localOnly?: boolean }>;
   test_studio_external: Command<SandboxValidationResult, { projectId: string; input: SaveAgentInput }>;
   test_studio_native: Command<{ content: string; model: string; awaiting_approval: boolean }, { input: NativePromptTest }>;
   delete_agent: Command<void, { name: string }>;
@@ -209,9 +202,7 @@ interface Commands {
   >;
   get_chat_thread: Command<ChatThreadDetail | null, { threadId: string }>;
   delete_chat_thread: Command<boolean, { threadId: string }>;
-  run_agent: Command<AgentRunOutput, { input: RunAgentInput }>;
   run_generative_agent: Command<AgentRunOutput, { input: RunGenerativeAgentInput }>;
-  list_artifacts: Command<ArtifactRecord[], { agentId: string | null; limit: number | null }>;
   generate_asset_variants: Command<
     GenerateVariantsOutput,
     { input: GenerateVariantsInput; selectionTokens?: string[] | null }
@@ -220,7 +211,6 @@ interface Commands {
     string,
     { artifactPath: string; destinationPath: string; selectionToken?: string | null }
   >;
-  test_native_agent: Command<NativeSyntheticTestResult, { input: NativeSyntheticTestRequest }>;
   list_mcp_servers: Command<McpServerSummary[]>;
   test_mcp_connection: Command<McpConnectionTestResult, { serverId: string }>;
   list_mcp_tools: Command<McpTool[], { serverId: string }>;
@@ -237,7 +227,6 @@ interface Commands {
       origin?: ApprovalRecord["origin"] | "all" | null;
     }
   >;
-  get_pending_approval_count: Command<number>;
   get_pending_autonomous_count: Command<number>;
   list_worktrees: Command<Worktree[]>;
   get_worktree_diff: Command<WorktreeDiff, { runId: string }>;
@@ -265,24 +254,6 @@ interface Commands {
   save_project: Command<Project, { input: SaveProjectInput }>;
   delete_project: Command<void, { id: string }>;
   pick_directory: Command<string | null>;
-  detect_external_adapter: Command<
-    AdapterDetectionResult,
-    { adapter: ExternalAdapterKind; executablePath: string | null; synthetic?: boolean }
-  >;
-  test_external_adapter: Command<
-    AdapterConnectionTestResult,
-    { adapter: ExternalAdapterKind; executablePath: string | null; synthetic?: boolean }
-  >;
-  validate_external_sandbox: Command<
-    SandboxValidationResult,
-    {
-      adapter: ExternalAdapterKind;
-      workspacePath: string | null;
-      workspaceAccess: WorkspaceAccess | null;
-      executablePath: string | null;
-      synthetic?: boolean;
-    }
-  >;
   list_tasks: Command<TaskRecord[]>;
   create_task: Command<TaskRecord, { input: CreateTaskInput }>;
   update_task: Command<TaskRecord, { id: string; input: UpdateTaskInput }>;
@@ -397,10 +368,6 @@ export function isTauriRuntime(): boolean {
 
 export async function getCoreVersion(): Promise<string> {
   return invoke("core_version");
-}
-
-export async function getConfigDir(): Promise<string> {
-  return invoke("get_config_dir");
 }
 
 export async function openConfigDir(): Promise<string> {
@@ -579,25 +546,11 @@ export async function deleteChatThread(threadId: string): Promise<boolean> {
   return invoke("delete_chat_thread", { threadId });
 }
 
-export async function runAgent(params: RunAgentInput): Promise<AgentRunOutput> {
-  return invoke("run_agent", { input: params });
-}
-
 export async function runGenerativeAgent(
   input: RunGenerativeAgentInput,
 ): Promise<AgentRunOutput> {
   return invoke("run_generative_agent", {
     input: { ...input, localOnly: input.localOnly ?? false },
-  });
-}
-
-export async function listArtifacts(params?: {
-  agentId?: string | null;
-  limit?: number | null;
-}): Promise<ArtifactRecord[]> {
-  return invoke("list_artifacts", {
-    agentId: params?.agentId ?? null,
-    limit: params?.limit ?? null,
   });
 }
 
@@ -617,12 +570,6 @@ export async function saveArtifactAs(
     destinationPath,
     selectionToken: selectionToken ?? null,
   });
-}
-
-export async function testNativeAgent(
-  input: NativeSyntheticTestRequest,
-): Promise<NativeSyntheticTestResult> {
-  return invoke("test_native_agent", { input });
 }
 
 export async function listMcpServers(): Promise<McpServerSummary[]> {
@@ -671,10 +618,6 @@ export async function listApprovals(
   origin?: ApprovalRecord["origin"] | "all",
 ): Promise<ApprovalRecord[]> {
   return invoke("list_approvals", { status: status ?? null, origin: origin ?? null });
-}
-
-export async function getPendingApprovalCount(): Promise<number> {
-  return invoke("get_pending_approval_count");
 }
 
 export async function getPendingAutonomousCount(): Promise<number> {
@@ -761,46 +704,6 @@ export async function deleteProject(id: string): Promise<void> {
 
 export async function pickDirectory(): Promise<string | null> {
   return invoke("pick_directory");
-}
-
-export async function detectExternalAdapter(
-  adapter: ExternalAdapterKind,
-  executablePath?: string | null,
-  synthetic = false,
-): Promise<AdapterDetectionResult> {
-  return invoke("detect_external_adapter", {
-    adapter,
-    executablePath: executablePath ?? null,
-    synthetic,
-  });
-}
-
-export async function testExternalAdapter(
-  adapter: ExternalAdapterKind,
-  executablePath?: string | null,
-  synthetic = false,
-): Promise<AdapterConnectionTestResult> {
-  return invoke("test_external_adapter", {
-    adapter,
-    executablePath: executablePath ?? null,
-    synthetic,
-  });
-}
-
-export async function validateExternalSandbox(params: {
-  adapter: ExternalAdapterKind;
-  workspacePath?: string | null;
-  workspaceAccess?: WorkspaceAccess | null;
-  executablePath?: string | null;
-  synthetic?: boolean;
-}): Promise<SandboxValidationResult> {
-  return invoke("validate_external_sandbox", {
-    adapter: params.adapter,
-    workspacePath: params.workspacePath ?? null,
-    workspaceAccess: params.workspaceAccess ?? null,
-    executablePath: params.executablePath ?? null,
-    synthetic: params.synthetic ?? false,
-  });
 }
 
 export async function listTasks(): Promise<TaskRecord[]> {
@@ -1116,10 +1019,6 @@ export function draftAgentFromPrompt(input: DraftAgentRequest) {
 
 export function previewAgentMarkdown(input: SaveAgentInput) {
   return invoke("preview_agent_markdown", { input });
-}
-
-export function previewStudioRoute(prompt: string, input: SaveAgentInput, localOnly?: boolean) {
-  return invoke("preview_studio_route", { prompt, input, localOnly });
 }
 
 export function testStudioNative(input: NativePromptTest) {

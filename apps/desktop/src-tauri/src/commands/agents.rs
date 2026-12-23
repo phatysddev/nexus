@@ -1,9 +1,6 @@
 use super::*;
-use nexus_core::domain::agent::{ExternalAdapterKind, ReferenceImageEntry, ReferencePrivacyTier};
-use nexus_core::domain::project::WorkspaceAccess;
-use nexus_core::orchestrator::{
-    AdapterConnectionTestResult, AdapterDetectionResult, SandboxValidationResult,
-};
+use nexus_core::domain::agent::{ReferenceImageEntry, ReferencePrivacyTier};
+use nexus_core::orchestrator::SandboxValidationResult;
 use nexus_core::services::UploadReferenceImageInput;
 
 #[tauri::command]
@@ -67,56 +64,6 @@ pub fn save_agent(
 #[tauri::command]
 pub fn delete_agent(state: State<'_, AppState>, name: String) -> Result<(), String> {
     state.0.delete_agent(&name).map_err(ipc_error)
-}
-
-#[tauri::command]
-pub async fn detect_external_adapter(
-    state: State<'_, AppState>,
-    adapter: ExternalAdapterKind,
-    executable_path: Option<String>,
-    synthetic: Option<bool>,
-) -> Result<AdapterDetectionResult, String> {
-    state
-        .0
-        .detect_external_adapter(adapter, executable_path, synthetic.unwrap_or(false))
-        .await
-        .map_err(ipc_error)
-}
-
-#[tauri::command]
-pub async fn test_external_adapter(
-    state: State<'_, AppState>,
-    adapter: ExternalAdapterKind,
-    executable_path: Option<String>,
-    synthetic: Option<bool>,
-) -> Result<AdapterConnectionTestResult, String> {
-    state
-        .0
-        .test_external_adapter(adapter, executable_path, synthetic.unwrap_or(false))
-        .await
-        .map_err(ipc_error)
-}
-
-#[tauri::command]
-pub async fn validate_external_sandbox(
-    state: State<'_, AppState>,
-    adapter: ExternalAdapterKind,
-    workspace_path: Option<String>,
-    workspace_access: Option<WorkspaceAccess>,
-    executable_path: Option<String>,
-    synthetic: Option<bool>,
-) -> Result<SandboxValidationResult, String> {
-    state
-        .0
-        .validate_external_sandbox(
-            adapter,
-            workspace_path,
-            workspace_access,
-            executable_path,
-            synthetic.unwrap_or(false),
-        )
-        .await
-        .map_err(ipc_error)
 }
 
 #[tauri::command]
@@ -197,20 +144,6 @@ pub fn preview_agent_markdown(
     input: SaveAgentInput,
 ) -> Result<String, String> {
     state.0.preview_agent_markdown(input).map_err(ipc_error)
-}
-
-#[tauri::command]
-pub async fn preview_studio_route(
-    state: State<'_, AppState>,
-    prompt: String,
-    input: SaveAgentInput,
-    local_only: Option<bool>,
-) -> Result<nexus_core::services::RoutingDecision, String> {
-    state
-        .0
-        .preview_studio_route(&prompt, input, local_only.unwrap_or(false))
-        .await
-        .map_err(ipc_error)
 }
 
 #[tauri::command]

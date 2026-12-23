@@ -13,7 +13,6 @@ use crate::domain::approval::{ApprovalDelivery, ApprovalRecord};
 use crate::domain::brain::BrainIndexSyncReport;
 use crate::domain::task::{TaskLogEvent, TaskRecord};
 use crate::governance::limits::EmergencyStopReport;
-use chrono::Timelike;
 pub enum RuntimeEvent<'a> {
     ApprovalCreated(&'a ApprovalRecord),
     ApprovalResolved(&'a ApprovalDelivery),
@@ -132,16 +131,6 @@ pub fn should_dispatch_notification(
         return urgent && cfg.quiet_hours.urgent_override;
     }
     true
-}
-
-/// Convenience wrapper evaluating against the local wall clock.
-pub fn should_dispatch_now(
-    cfg: &NotificationsConfig,
-    kind: NotificationEventKind,
-    urgent: bool,
-) -> bool {
-    let now = chrono::Local::now();
-    should_dispatch_notification(cfg, kind, urgent, now.hour(), now.minute())
 }
 
 /// Formats a notification body, redacting secrets and obscuring sensitive
