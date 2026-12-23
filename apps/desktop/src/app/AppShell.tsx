@@ -89,6 +89,7 @@ function AppShellContent({
     setSelectedAgent,
     setDraftInput,
     startNewConversation,
+    submitPrompt,
   } = useChatSession();
   const { openNotifications } = useNotifications();
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -114,7 +115,12 @@ function AppShellContent({
   }, [lastNonSettingsRoute, setActiveRoute]);
 
   useEffect(() => {
-    if (activeRoute !== "chat" && activeRoute !== "agents" && activeRoute !== "tasks") {
+    if (
+      activeRoute !== "overview" &&
+      activeRoute !== "chat" &&
+      activeRoute !== "agents" &&
+      activeRoute !== "tasks"
+    ) {
       setSidebarOpen(true);
     }
   }, [activeRoute]);
@@ -217,7 +223,7 @@ function AppShellContent({
       )}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {activeRoute !== "chat" && activeRoute !== "agents" && activeRoute !== "tasks" && !isSettings && (
+        {activeRoute !== "overview" && activeRoute !== "chat" && activeRoute !== "agents" && activeRoute !== "tasks" && !isSettings && (
           <TopBar
             route={activeRoute}
             settingsSection={settingsSection}
@@ -246,6 +252,11 @@ function AppShellContent({
           providersStatus={providersStatus}
           pendingApprovals={pendingApprovals}
           onOpenNotifications={openNotifications}
+          onOpenCommandPalette={() => setPaletteOpen(true)}
+          onQuickAskSend={(prompt) => {
+            setActiveRoute("chat");
+            void submitPrompt(prompt);
+          }}
           onOpenQuickAsk={(prompt) => {
             if (prompt) setDraftInput(prompt);
             handleNavigate("chat");

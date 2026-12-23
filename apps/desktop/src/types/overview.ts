@@ -42,6 +42,7 @@ export interface CalendarEventView {
   location: string | null;
   attendees: string[];
   source: string;
+  isMock?: boolean;
 }
 
 export interface OverviewSummary {

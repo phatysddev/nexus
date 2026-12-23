@@ -1,61 +1,72 @@
-import { RefreshCw, Sparkles } from "lucide-react";
+import { ArrowUp, Sparkles } from "lucide-react";
+import { Keycap } from "../../../components/ui";
 import { greetingForHour } from "../../../lib/format";
 import { type OverviewModel } from "../hooks/useOverview";
 
 export function QuickAskBar({ model }: { model: OverviewModel }) {
   const {
-    onOpenChat, quickPrompt, setQuickPrompt, quickInputRef,
-    loading, refresh, now, formattedDate,
+    now,
+    formattedDate,
+    quickPrompt,
+    setQuickPrompt,
+    quickInputRef,
+    onQuickAskSend,
+    onOpenCommandPalette,
   } = model;
+
+  const hasText = quickPrompt.trim().length > 0;
+
+  function submit() {
+    const trimmed = quickPrompt.trim();
+    if (!trimmed) return;
+    setQuickPrompt("");
+    onQuickAskSend(trimmed);
+  }
+
   return (
-    <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-      <div>
-        <div className="text-xs font-medium text-muted">
-          {formattedDate}
-        </div>
-        <h1 className="mt-0.5 text-2xl font-semibold tracking-tight text-primary">
+    <div className="space-y-4">
+      <div className="space-y-1">
+        <p className="text-[12.5px] text-muted">{formattedDate}</p>
+        <h1 className="text-[24px] font-semibold tracking-tight text-primary">
           {greetingForHour(now.getHours())}, Local User
         </h1>
       </div>
 
-      <div className="flex w-full max-w-lg items-center gap-2">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            onOpenChat(quickPrompt.trim() || undefined);
-          }}
-          className="flex flex-1 items-center gap-2.5 rounded-xl border border-border-subtle bg-surface px-3.5 py-2 focus-within:border-border-strong"
-        >
-          <Sparkles
-            className="h-4 w-4 shrink-0 text-mint"
-            strokeWidth={1.75}
-          />
-          <input
-            ref={quickInputRef}
-            type="text"
-            value={quickPrompt}
-            onChange={(e) => setQuickPrompt(e.target.value)}
-            placeholder="Quick Ask NEXUS…"
-            className="min-w-0 flex-1 bg-transparent text-[13px] text-primary placeholder:text-muted focus:outline-none"
-          />
-          <kbd className="rounded-md border border-border-subtle bg-canvas px-1.5 py-0.5 font-mono text-[11px] text-muted">
-            ⌘K
-          </kbd>
-        </form>
-
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit();
+        }}
+        className="flex h-12 w-full items-center gap-3 rounded-2xl border border-border-subtle bg-surface px-4 transition-colors focus-within:border-mint/50 composer-surface"
+      >
+        <Sparkles className="size-4 shrink-0 text-mint" strokeWidth={1.75} />
+        <input
+          ref={quickInputRef}
+          type="text"
+          value={quickPrompt}
+          onChange={(e) => setQuickPrompt(e.target.value)}
+          placeholder="Ask NEXUS anything…"
+          aria-label="Ask NEXUS anything"
+          className="min-w-0 flex-1 bg-transparent text-[14px] text-primary outline-none placeholder:text-muted"
+        />
         <button
           type="button"
-          onClick={() => void refresh()}
-          disabled={loading}
-          title="Refresh overview"
-          className="inline-flex items-center gap-1.5 rounded-xl border border-border-subtle bg-surface px-3 py-2.5 text-xs font-medium text-secondary transition-colors hover:border-border-strong hover:text-primary disabled:opacity-50"
+          onClick={onOpenCommandPalette}
+          aria-label="Open command palette"
+          className="shrink-0 rounded-md transition-opacity hover:opacity-80"
         >
-          <RefreshCw
-            className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
-            strokeWidth={1.75}
-          />
+          <Keycap>⌘K</Keycap>
         </button>
-      </div>
+        {hasText && (
+          <button
+            type="submit"
+            aria-label="Send to Chat"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-mint text-mint-text transition-opacity hover:opacity-90"
+          >
+            <ArrowUp className="size-4" strokeWidth={2} />
+          </button>
+        )}
+      </form>
     </div>
   );
 }

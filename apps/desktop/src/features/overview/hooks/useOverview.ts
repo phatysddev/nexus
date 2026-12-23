@@ -1,18 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useToast } from "../../../app/ToastProvider";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type OverviewSummary } from "../../../types";
-import { getOverviewSummary, isTauriRuntime, resolveApproval, runScheduledJobNow, subscribe } from "../api";
+import { getOverviewSummary, isTauriRuntime, runScheduledJobNow, subscribe } from "../api";
 import { type OverviewViewProps } from "../overview";
 
-export function useOverview({
-  agents,
-  pendingApprovals,
-  onOpenChat,
-  onOpenApprovals,
-  onOpenAgents,
-  onRefreshApprovals,
-}: OverviewViewProps) {
-  const toast = useToast();
+export function useOverview(props: OverviewViewProps) {
+  const { agents, budget, pendingApprovals, onRefreshApprovals } = props;
   const inTauri = isTauriRuntime();
   const [quickPrompt, setQuickPrompt] = useState("");
   const quickInputRef = useRef<HTMLInputElement | null>(null);
@@ -20,7 +12,7 @@ export function useOverview({
   const [summary, setSummary] = useState<OverviewSummary | null>(null);
   const [loading, setLoading] = useState(inTauri);
   const [runningJobId, setRunningJobId] = useState<string | null>(null);
-  const [resolvingId, setResolvingId] = useState<number | null>(null);
+  const [showMockCalendar, setShowMockCalendar] = useState(true);
   const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -61,18 +53,6 @@ export function useOverview({
     return () => disposers.forEach((dispose) => dispose());
   }, [inTauri, refresh]);
 
-  // ⌘K / Ctrl+K shortcut to focus Quick Ask
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        quickInputRef.current?.focus();
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
-
   async function handleRunJobNow(jobId: string) {
     if (!inTauri) return;
     setRunningJobId(jobId);
@@ -80,7 +60,7 @@ export function useOverview({
     setBanner(null);
     try {
       const rec = await runScheduledJobNow(jobId);
-      setBanner(`Scheduled job "${rec.jobId}" finished (${rec.status}): ${rec.summary}`);
+      setBanner(`${rec.jobId} finished (${rec.status}): ${rec.summary}`);
       await refresh();
       await onRefreshApprovals();
     } catch (e) {
@@ -90,36 +70,27 @@ export function useOverview({
     }
   }
 
-  async function handleQuickApproval(
-    id: number,
-    decision: "approve_once" | "deny",
-  ) {
-    if (!inTauri) return;
-    setResolvingId(id);
-    setError(null);
-    setBanner(null);
-    try {
-      const res = await resolveApproval(id, decision);
-      setBanner(res.executionOutcome);
-      toast.success(decision === "deny" ? "Action denied" : "Action approved");
-      await refresh();
-      await onRefreshApprovals();
-    } catch (e) {
-      const message = String(e);
-      setError(message);
-      toast.error(message);
-    } finally {
-      setResolvingId(null);
-    }
-  }
-
   const now = new Date();
-  const formattedDate = now.toLocaleDateString(undefined, {
+  const formattedDate = new Intl.DateTimeFormat("en-US", {
     weekday: "long",
     month: "long",
     day: "numeric",
-    year: "numeric",
-  });
+  }).format(now);
+
+  const upcomingEvents = useMemo(() => summary?.upcomingEvents ?? [], [summary?.upcomingEvents]);
+  const hasMockCalendar = useMemo(
+    () => upcomingEvents.some((ev) => ev.isMock),
+    [upcomingEvents],
+  );
+  const visibleEvents = useMemo(
+    () => (showMockCalendar ? upcomingEvents : upcomingEvents.filter((ev) => !ev.isMock)),
+    [showMockCalendar, upcomingEvents],
+  );
+
+  const monthSpendUsd = useMemo(
+    () => budget.reduce((acc, row) => acc + (Number.isFinite(row.spentUsd) ? row.spentUsd : 0), 0),
+    [budget],
+  );
 
   const effectivePending = summary?.pendingApprovals ?? pendingApprovals;
   const effectiveAgentsWorking =
@@ -127,11 +98,26 @@ export function useOverview({
   const effectiveTasksToday = summary?.tasksToday ?? 0;
 
   return {
-    agents, onOpenChat, onOpenApprovals, onOpenAgents,
-    quickPrompt, setQuickPrompt, quickInputRef, summary,
-    loading, runningJobId, resolvingId, banner,
-    error, refresh, handleRunJobNow, handleQuickApproval,
-    now, formattedDate, effectivePending, effectiveAgentsWorking,
+    ...props,
+    quickPrompt,
+    setQuickPrompt,
+    quickInputRef,
+    summary,
+    loading,
+    runningJobId,
+    showMockCalendar,
+    setShowMockCalendar,
+    hasMockCalendar,
+    visibleEvents,
+    monthSpendUsd,
+    banner,
+    error,
+    refresh,
+    handleRunJobNow,
+    now,
+    formattedDate,
+    effectivePending,
+    effectiveAgentsWorking,
     effectiveTasksToday,
   };
 }

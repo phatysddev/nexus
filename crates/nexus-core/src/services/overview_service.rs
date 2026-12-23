@@ -225,10 +225,23 @@ impl NexusRuntime {
         else {
             return Vec::new();
         };
+        let is_mock = res
+            .structured
+            .as_ref()
+            .and_then(|s| s.get("synthetic"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
         let Some(events_val) = res.structured.as_ref().and_then(|s| s.get("events")) else {
             return Vec::new();
         };
-        serde_json::from_value::<Vec<CalendarEventView>>(events_val.clone()).unwrap_or_default()
+        let mut events =
+            serde_json::from_value::<Vec<CalendarEventView>>(events_val.clone()).unwrap_or_default();
+        if is_mock {
+            for ev in &mut events {
+                ev.is_mock = true;
+            }
+        }
+        events
     }
 
     pub async fn sync_calendar_reminders(&self) -> usize {
@@ -273,6 +286,17 @@ impl NexusRuntime {
         };
 
         let pending_approvals = pending_items.len();
+        let mut recent = recent;
+        for act in &mut recent {
+            if act.status == "pending" || act.status == "awaiting_approval" {
+                let has_live_match = pending_items
+                    .iter()
+                    .any(|p| p.agent_id == act.agent_id);
+                if pending_approvals == 0 || (act.kind == "approval_required" && !has_live_match) {
+                    act.status = "requested".into();
+                }
+            }
+        }
         let agents_working = agents.iter().filter(|a| a.is_enabled()).count().max(active_tasks);
         let upcoming_events = self.fetch_upcoming_calendar_events().await;
 

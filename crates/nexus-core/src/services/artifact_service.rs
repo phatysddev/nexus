@@ -1464,7 +1464,7 @@ impl NexusRuntime {
                     private_images.len(),
                     model_spec
                 ),
-                "pending",
+                "requested",
             );
             rec
         };

@@ -426,6 +426,7 @@ mod tests {
             location: Some("Google Meet".into()),
             attendees: vec![],
             source: "google-calendar".into(),
+            is_mock: false,
         };
 
         let mut cfg = NotificationsConfig::default();

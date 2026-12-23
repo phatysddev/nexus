@@ -1,67 +1,91 @@
-import { Activity } from "lucide-react";
-import { Card, StatusPill } from "../../../components/ui";
+import { formatRelativeTime } from "../../../lib/format";
+import { redactSecrets } from "../../../lib/redact";
 import { type OverviewModel } from "../hooks/useOverview";
+
+function activityMeta(rawStatus: string): { dot: string; label: string; text: string } {
+  const s = rawStatus.trim().toLowerCase();
+  if (s === "ok" || s === "done" || s === "completed" || s === "accepted" || s === "approved") {
+    return { dot: "bg-mint", label: "Done", text: "text-muted" };
+  }
+  if (s === "failed" || s === "error") {
+    return { dot: "bg-danger", label: "Failed", text: "text-danger" };
+  }
+  if (s === "pending" || s === "awaiting_approval") {
+    return { dot: "bg-amber", label: "Pending", text: "text-amber" };
+  }
+  if (s === "requested") {
+    return { dot: "bg-muted", label: "Requested", text: "text-muted" };
+  }
+  if (s === "denied" || s === "cancelled") {
+    return { dot: "bg-muted", label: s === "denied" ? "Denied" : "Cancelled", text: "text-muted" };
+  }
+  if (s === "todo") {
+    return { dot: "bg-muted", label: "To Do", text: "text-muted" };
+  }
+  return { dot: "bg-muted", label: rawStatus, text: "text-muted" };
+}
 
 export function RecentActivityFeed({ model }: { model: OverviewModel }) {
   const { summary } = model;
+  const items = summary?.recentActivity ?? [];
+
   return (
-    <Card as="section" variant="compact">
+    <section aria-label="Recent activity" className="space-y-2.5">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Activity
-            className="h-4 w-4 text-mint"
-            strokeWidth={1.75}
-          />
-          <h2 className="text-sm font-medium text-primary">
-            Recent activity
-          </h2>
-        </div>
-        <span className="text-[11px] text-muted">
-          SQLite activity_log
-        </span>
+        <h2 className="text-[13px] font-medium text-primary">Recent activity</h2>
       </div>
 
-      {(summary?.recentActivity.length ?? 0) === 0 ? (
-        <p className="text-[13px] text-secondary">
-          No activity recorded yet. Run a scheduled check or send a chat
-          message to populate this feed.
-        </p>
+      {items.length === 0 ? (
+        <div className="border-t border-border-subtle py-4 text-[13px] text-muted">
+          No activity recorded yet. Start a chat or run a scheduled check to populate this feed.
+        </div>
       ) : (
-        <div className="divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-canvas">
-          {summary?.recentActivity.map((act) => (
-            <div
-              key={act.id}
-              className="flex items-start justify-between gap-3 px-4 py-2.5 text-xs"
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="font-medium text-primary">
-                    {act.title}
-                  </span>
-                  <span className="font-mono text-[11px] text-mint">
-                    @{act.agentId}
-                  </span>
+        <div className="divide-y divide-[var(--border-subtle)] border-t border-border-subtle">
+          {items.map((act) => {
+            const meta = activityMeta(act.status);
+            return (
+              <div
+                key={act.id}
+                className="flex items-start justify-between gap-4 py-3 text-xs"
+              >
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <span
+                    aria-hidden
+                    className={`mt-1.5 size-1.5 shrink-0 rounded-full ${meta.dot}`}
+                  />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-baseline gap-x-2">
+                      <span className="text-[13px] font-medium text-primary">
+                        {redactSecrets(act.title)}
+                      </span>
+                      <span className="font-mono text-[11px] text-muted">
+                        @{redactSecrets(act.agentId)}
+                      </span>
+                    </div>
+                    {act.detail && (
+                      <p className="mt-0.5 truncate text-[11.5px] text-muted">
+                        {redactSecrets(act.detail)}
+                      </p>
+                    )}
+                  </div>
                 </div>
-                <p className="mt-0.5 truncate text-secondary">
-                  {act.detail}
-                </p>
+
+                <div className="flex shrink-0 items-center gap-3 pt-0.5 text-[11px]">
+                  <span className={`hidden sm:inline ${meta.text}`}>
+                    {meta.label}
+                  </span>
+                  <time
+                    className="font-mono tabular-nums text-muted"
+                    title={new Date(act.ts * 1000).toLocaleString()}
+                  >
+                    {formatRelativeTime(act.ts)}
+                  </time>
+                </div>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <StatusPill
-                  tone={
-                    act.status === "ok"
-                      ? "mint"
-                      : act.status === "failed"
-                        ? "danger"
-                        : "amber"
-                  }
-                  label={act.status}
-                />
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
-    </Card>
+    </section>
   );
 }

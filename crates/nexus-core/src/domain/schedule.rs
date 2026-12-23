@@ -49,4 +49,6 @@ pub struct CalendarEventView {
     pub location: Option<String>,
     pub attendees: Vec<String>,
     pub source: String,
+    #[serde(default)]
+    pub is_mock: bool,
 }

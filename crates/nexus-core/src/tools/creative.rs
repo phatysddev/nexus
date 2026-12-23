@@ -448,7 +448,7 @@ fn queue_image_edit_approval(
         GENERAL_CHAT_AGENT_ID,
         "Cloud Image Transfer Approval Required",
         &format!("1 private image awaiting approval for {model_spec}"),
-        "pending",
+        "requested",
     );
     Ok(rec)
 }

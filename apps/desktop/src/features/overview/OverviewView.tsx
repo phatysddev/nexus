@@ -1,7 +1,8 @@
-import { SkeletonCards, SkeletonRows } from "../../components/ui";
-import { AgentStatusCard } from "./components/AgentStatusCard";
-import { KpiCards } from "./components/KpiCards";
-import { NeedsYouCard } from "./components/NeedsYouCard";
+import { SkeletonRows } from "../../components/ui";
+import { AgentStatusList } from "./components/AgentStatusList";
+import { MetricsStrip } from "./components/MetricsStrip";
+import { NeedsYouBanner } from "./components/NeedsYouBanner";
+import { OverviewNavHeader } from "./components/OverviewNavHeader";
 import { QuickAskBar } from "./components/QuickAskBar";
 import { RecentActivityFeed } from "./components/RecentActivityFeed";
 import { UpNextList } from "./components/UpNextList";
@@ -13,60 +14,44 @@ export function OverviewView(props: OverviewViewProps) {
   const { banner, error } = model;
 
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-6">
-      <div className="mx-auto max-w-6xl space-y-6">
-        {/* Date & Greeting + Quick Ask Bar (⌘K) */}
-        <QuickAskBar model={model} />
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
+      <OverviewNavHeader model={model} />
 
-        {error && (
-          <div className="rounded-xl border border-danger/30 bg-danger-bg px-4 py-3 text-xs text-danger">
-            {error}
-          </div>
-        )}
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto w-full max-w-[920px] space-y-8 px-6 py-8 sm:px-8">
+          <QuickAskBar model={model} />
 
-        {banner && (
-          <div className="rounded-xl border border-mint/30 bg-mint-bg px-4 py-3 text-xs text-mint">
-            {banner}
-          </div>
-        )}
-
-        {model.loading && !model.summary ? (
-          <div className="space-y-4">
-            <SkeletonCards count={4} />
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-              <div className="lg:col-span-2">
-                <SkeletonRows rows={3} />
-              </div>
-              <SkeletonRows rows={2} />
+          {error && (
+            <div role="alert" className="rounded-xl border border-danger/30 bg-danger-bg px-4 py-2.5 text-xs text-danger">
+              {error}
             </div>
-          </div>
-        ) : (
-          <>
-            {/* KPI Cards */}
-            <KpiCards model={model} />
+          )}
 
-            {/* Asymmetric 2-column Dashboard */}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-              {/* Left Column: Up next + Recent activity */}
-              <div className="space-y-4 lg:col-span-2">
-                {/* Up next */}
+          {banner && (
+            <div role="status" className="rounded-xl border border-mint/30 bg-mint-bg px-4 py-2.5 text-xs text-mint">
+              {banner}
+            </div>
+          )}
+
+          {model.loading && !model.summary ? (
+            <div className="space-y-6">
+              <SkeletonRows rows={3} />
+              <SkeletonRows rows={3} />
+            </div>
+          ) : (
+            <>
+              <MetricsStrip model={model} />
+              <NeedsYouBanner model={model} />
+
+              <div className="grid grid-cols-1 gap-10 lg:grid-cols-[minmax(0,1fr)_280px]">
                 <UpNextList model={model} />
-
-                {/* Recent activity */}
-                <RecentActivityFeed model={model} />
+                <AgentStatusList model={model} />
               </div>
 
-              {/* Right Column: Needs you + Agent status */}
-              <div className="space-y-4">
-                {/* Needs you approval card */}
-                <NeedsYouCard model={model} />
-
-                {/* Agent status card */}
-                <AgentStatusCard model={model} />
-              </div>
-            </div>
-          </>
-        )}
+              <RecentActivityFeed model={model} />
+            </>
+          )}
+        </div>
       </div>
     </div>
   );

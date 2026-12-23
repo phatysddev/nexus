@@ -34,6 +34,8 @@ interface MainRouterProps {
   providersStatus: ProvidersStatus | null;
   pendingApprovals: number;
   onOpenNotifications: (approvalId?: number) => void;
+  onOpenCommandPalette: () => void;
+  onQuickAskSend: (prompt: string) => void;
   onOpenQuickAsk?: (prompt?: string) => void;
   onNavigate: (route: RouteId) => void;
   onSelectSettingsSection: (section: SettingsSection) => void;
@@ -61,6 +63,8 @@ export function MainRouter({
   providersStatus,
   pendingApprovals,
   onOpenNotifications,
+  onOpenCommandPalette,
+  onQuickAskSend,
   onOpenQuickAsk,
   onNavigate,
   onSelectSettingsSection,
@@ -84,12 +88,28 @@ export function MainRouter({
       {route === "overview" && (
         <OverviewView
           agents={agents}
+          budget={budget}
           pendingApprovals={pendingApprovals}
+          sidebarOpen={sidebarOpen}
+          onToggleSidebar={onToggleSidebar}
+          runtimeOnline={Boolean(coreVersion)}
+          localOnlyActive={Boolean(
+            providersStatus?.privacy?.localOnlyRequests ||
+              providersStatus?.privacy?.cloudModelUsage === false,
+          )}
           onOpenChat={(prompt) =>
             onOpenQuickAsk ? onOpenQuickAsk(prompt) : onNavigate("chat")
           }
+          onQuickAskSend={onQuickAskSend}
+          onOpenCommandPalette={onOpenCommandPalette}
           onOpenApprovals={onOpenNotifications}
           onOpenAgents={() => onNavigate("agents")}
+          onOpenTasks={() => onNavigate("tasks")}
+          onChatWithAgent={onChatWithAgent}
+          onOpenSettings={(section) => {
+            if (section) onSelectSettingsSection(section);
+            onNavigate("settings");
+          }}
           onRefreshApprovals={onRefreshApprovals}
         />
       )}
@@ -104,7 +124,7 @@ export function MainRouter({
           onToggleSidebar={onToggleSidebar}
           runtimeOnline={Boolean(coreVersion)}
           onOpenSettings={(section) => {
-            onSelectSettingsSection(section);
+            if (section) onSelectSettingsSection(section);
             onNavigate("settings");
           }}
           enterToSend={preferences?.chatEnterToSend ?? true}
@@ -130,7 +150,7 @@ export function MainRouter({
           localOnlyActive={Boolean(providersStatus?.privacy?.localOnlyRequests ||
             providersStatus?.privacy?.cloudModelUsage === false)}
           onOpenSettings={(section) => {
-            onSelectSettingsSection(section);
+            if (section) onSelectSettingsSection(section);
             onNavigate("settings");
           }}
         />
@@ -147,7 +167,7 @@ export function MainRouter({
               providersStatus?.privacy?.cloudModelUsage === false,
           )}
           onOpenSettings={(section) => {
-            onSelectSettingsSection(section);
+            if (section) onSelectSettingsSection(section);
             onNavigate("settings");
           }}
           onOpenChat={(prompt) =>

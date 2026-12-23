@@ -608,30 +608,38 @@ const SYNTHETIC_DRIVE_FILES: &[SyntheticDriveFile] = &[
 struct SyntheticCalendarEvent {
     id: &'static str,
     title: &'static str,
-    start: &'static str,
-    end: &'static str,
+    day_offset: i64,
+    start_hm: &'static str,
+    end_hm: &'static str,
     calendar: &'static str,
     location: Option<&'static str>,
     attendees: &'static [&'static str],
     notes: &'static str,
 }
 
+fn relative_calendar_iso(day_offset: i64, hm: &str) -> String {
+    let dt = chrono::Local::now() + chrono::Duration::days(day_offset);
+    format!("{}T{hm}:00{}", dt.format("%Y-%m-%d"), dt.format("%:z"))
+}
+
 const SYNTHETIC_CALENDAR_EVENTS: &[SyntheticCalendarEvent] = &[
     SyntheticCalendarEvent {
         id: "evt_001",
         title: "Weekly Architecture Sync",
-        start: "2026-12-19T09:30:00+07:00",
-        end: "2026-12-19T10:15:00+07:00",
+        day_offset: 0,
+        start_hm: "09:30",
+        end_hm: "10:15",
         calendar: "Primary",
         location: Some("Google Meet"),
         attendees: &["alex@nexus.local", "maya@nexus.local"],
-        notes: "Review v0.4.0 release checklist and MCP governance rules.",
+        notes: "Sample calendar event for local preview.",
     },
     SyntheticCalendarEvent {
         id: "evt_002",
         title: "Subscription Budget Review",
-        start: "2026-12-19T14:00:00+07:00",
-        end: "2026-12-19T14:30:00+07:00",
+        day_offset: 0,
+        start_hm: "14:00",
+        end_hm: "14:30",
         calendar: "Personal",
         location: None,
         attendees: &["finance@nexus.local"],
@@ -639,13 +647,14 @@ const SYNTHETIC_CALENDAR_EVENTS: &[SyntheticCalendarEvent] = &[
     },
     SyntheticCalendarEvent {
         id: "evt_003",
-        title: "Deep Work: NEXUS v0.4 Release",
-        start: "2026-12-20T10:00:00+07:00",
-        end: "2026-12-20T12:00:00+07:00",
+        title: "Deep Work: Workspace Planning",
+        day_offset: 1,
+        start_hm: "10:00",
+        end_hm: "12:00",
         calendar: "Focus",
         location: Some("Local Studio"),
         attendees: &[],
-        notes: "Finalize headless CLI integration tests and tag v0.4.0.",
+        notes: "Sample focus block for local calendar preview.",
     },
 ];
 
@@ -1242,12 +1251,13 @@ fn call_synthetic_tool(
                     json!({
                         "id": ev.id,
                         "title": ev.title,
-                        "start": ev.start,
-                        "end": ev.end,
+                        "start": relative_calendar_iso(ev.day_offset, ev.start_hm),
+                        "end": relative_calendar_iso(ev.day_offset, ev.end_hm),
                         "calendar": ev.calendar,
                         "location": ev.location,
                         "attendees": ev.attendees,
-                        "source": "google-calendar"
+                        "source": "google-calendar",
+                        "isMock": true
                     })
                 })
                 .collect();
@@ -1277,13 +1287,14 @@ fn call_synthetic_tool(
                 "synthetic": true,
                 "id": ev.id,
                 "title": ev.title,
-                "start": ev.start,
-                "end": ev.end,
+                "start": relative_calendar_iso(ev.day_offset, ev.start_hm),
+                "end": relative_calendar_iso(ev.day_offset, ev.end_hm),
                 "calendar": ev.calendar,
                 "location": ev.location,
                 "attendees": ev.attendees,
                 "notes": ev.notes,
-                "source": "google-calendar"
+                "source": "google-calendar",
+                "isMock": true
             });
             Ok(McpToolCallResult {
                 server_id: server_id.to_string(),
@@ -1294,10 +1305,11 @@ fn call_synthetic_tool(
             })
         }
         ("google-calendar", "find_free_slots") => {
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
             let date = arguments
                 .get("date")
                 .and_then(Value::as_str)
-                .unwrap_or("2026-12-19");
+                .unwrap_or(&today);
             let duration_mins = arguments
                 .get("durationMins")
                 .and_then(Value::as_u64)
