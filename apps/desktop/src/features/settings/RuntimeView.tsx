@@ -1,9 +1,17 @@
-import { Card, Switch } from "../../components/ui";
+import { Switch } from "../../components/ui";
+import { collapseEmbeddedHomePaths } from "../../lib/format";
 import { AdapterHealthCard } from "./components/AdapterHealthCard";
 import { ContainerSandboxCard } from "./components/ContainerSandboxCard";
+import { EmergencyStopCard } from "./components/EmergencyStopCard";
 import { RemoteRuntimesCard } from "./components/RemoteRuntimesCard";
 import { RuntimeBridgeCard } from "./components/RuntimeBridgeCard";
 import { RuntimeLogsCard } from "./components/RuntimeLogsCard";
+import {
+  SettingsGroup,
+  SettingsNumberStepper,
+  SettingsPageHeader,
+  SettingsRow,
+} from "./components/SettingsPrimitives";
 import { SystemDoctorCard } from "./components/SystemDoctorCard";
 import { useRuntimeDiagnostics } from "./hooks/useRuntimeDiagnostics";
 
@@ -27,6 +35,10 @@ export function RuntimeView() {
     remoteServers,
     remoteTestResults,
     testingRemoteId,
+    confirmStop,
+    setConfirmStop,
+    stopping,
+    stopReport,
     error,
     refreshStatusAndLogs,
     refreshSandboxAndRemotes,
@@ -42,6 +54,7 @@ export function RuntimeView() {
     handleRestartBridge,
     handleCopyToken,
     handleCopyLogs,
+    handleEmergencyStop,
   } = useRuntimeDiagnostics();
 
   const cfg = status?.config ?? {
@@ -59,10 +72,18 @@ export function RuntimeView() {
   );
 
   return (
-    <div className="space-y-5">
+    <div className="pb-6">
+      <SettingsPageHeader
+        title="Runtime"
+        description="Local Rust runtime status, bridge port, and adapter health."
+      />
+
       {error && (
-        <div className="rounded-xl border border-danger/30 bg-danger-bg px-4 py-3 text-xs text-danger">
-          {error}
+        <div
+          role="alert"
+          className="mb-5 rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-xs text-danger"
+        >
+          {collapseEmbeddedHomePaths(error)}
         </div>
       )}
 
@@ -74,123 +95,95 @@ export function RuntimeView() {
         onCopyToken={() => void handleCopyToken()}
       />
 
-      <Card variant="form">
-        <h2 className="text-sm font-medium text-primary">
-          Daemon &amp; Concurrency Behavior
-        </h2>
-        <div className="space-y-3 rounded-xl border border-border-subtle bg-canvas p-4">
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <div className="text-xs font-medium text-primary">
-                Start at login
-              </div>
-              <div className="text-[11px] text-muted">
-                Launch NEXUS automatically via OS autostart when you sign in.
-              </div>
-            </div>
+      <SettingsGroup title="Daemon & concurrency" className="mt-8">
+        <SettingsRow
+          label="Start at login"
+          description="Launch NEXUS automatically via OS autostart when you sign in."
+          control={
             <Switch
               checked={cfg.startAtLogin}
               disabled={saving}
               label="Start at login"
+              hideLabel
               onChange={(next) =>
                 void saveRuntimeConfig({ ...cfg, startAtLogin: next })
               }
             />
-          </div>
+          }
+        />
 
-          <div className="flex items-center justify-between gap-4 border-t border-border-subtle pt-3">
-            <div>
-              <div className="text-xs font-medium text-primary">
-                Continue when window is closed
-              </div>
-              <div className="text-[11px] text-muted">
-                Keep proactive schedules and local bridge alive in the system tray.
-              </div>
-            </div>
+        <SettingsRow
+          label="Continue when window is closed"
+          description="Keep proactive schedules and local bridge alive in the system tray."
+          control={
             <Switch
               checked={cfg.continueInTray}
               disabled={saving}
-              label="Continue in tray"
+              label="Continue when window is closed"
+              hideLabel
               onChange={(next) =>
                 void saveRuntimeConfig({ ...cfg, continueInTray: next })
               }
             />
-          </div>
+          }
+        />
 
-          <div className="flex items-center justify-between gap-4 border-t border-border-subtle pt-3">
-            <div>
-              <div className="text-xs font-medium text-primary">
-                Enable Localhost Axum Bridge
-              </div>
-              <div className="text-[11px] text-muted">
-                Allow Antigravity/IDE agents to pull tasks over 127.0.0.1.
-              </div>
-            </div>
+        <SettingsRow
+          label="Enable localhost bridge"
+          description="Allow IDE and external agents to pull tasks over 127.0.0.1."
+          control={
             <Switch
               checked={cfg.bridgeEnabled}
               disabled={saving}
-              label="Enable bridge"
+              label="Enable localhost bridge"
+              hideLabel
               onChange={(next) =>
                 void saveRuntimeConfig({ ...cfg, bridgeEnabled: next })
               }
             />
-          </div>
+          }
+        />
 
-          <div className="flex items-center justify-between gap-4 border-t border-border-subtle pt-3">
-            <div>
-              <div className="text-xs font-medium text-primary">
-                Maximum concurrent runs
-              </div>
-              <div className="text-[11px] text-muted">
-                Upper bound for parallel external agent sub-processes (1–8).
-              </div>
-            </div>
-            <input
-              type="number"
+        <SettingsRow
+          label="Maximum concurrent runs"
+          description="Upper bound for parallel external agent sub-processes (1–8)."
+          control={
+            <SettingsNumberStepper
+              ariaLabel="Maximum concurrent runs"
               min={1}
               max={8}
+              step={1}
+              disabled={saving}
               value={cfg.maxConcurrentRuns}
-              onChange={(e) =>
-                void saveRuntimeConfig({
-                  ...cfg,
-                  maxConcurrentRuns: Math.max(
-                    1,
-                    Math.min(8, Number(e.target.value) || 2),
-                  ),
-                })
+              onChange={(next) =>
+                void saveRuntimeConfig({ ...cfg, maxConcurrentRuns: next })
               }
-              className="w-20 rounded-lg border border-border-subtle bg-surface px-3 py-1 text-center font-mono text-xs text-primary focus:border-border-strong focus:outline-none"
             />
-          </div>
+          }
+        />
 
-          <div className="flex items-center justify-between gap-4 border-t border-border-subtle pt-3">
-            <div>
-              <div className="text-xs font-medium text-primary">
-                Max log size per run (MiB)
-              </div>
-              <div className="text-[11px] text-muted">
-                Bound per-run redacted logs under logs/runs/&lt;run_id&gt;.log (default 2 MiB).
-              </div>
-            </div>
-            <input
-              type="number"
+        <SettingsRow
+          label="Max log size per run"
+          description="Bound per-run redacted logs under logs/runs/<run_id>.log."
+          control={
+            <SettingsNumberStepper
+              ariaLabel="Max log size per run in MiB"
               min={1}
               max={64}
+              step={1}
+              suffix="MiB"
+              disabled={saving}
               value={logLimitMib}
-              onChange={(e) =>
+              onChange={(next) =>
                 void saveRuntimeConfig({
                   ...cfg,
-                  maxLogBytesPerRun:
-                    Math.max(1, Math.min(64, Number(e.target.value) || 2)) *
-                    1024 *
-                    1024,
+                  maxLogBytesPerRun: next * 1024 * 1024,
                 })
               }
-              className="w-20 rounded-lg border border-border-subtle bg-surface px-3 py-1 text-center font-mono text-xs text-primary focus:border-border-strong focus:outline-none"
             />
-          </div>
-        </div>
-      </Card>
+          }
+        />
+      </SettingsGroup>
 
       <AdapterHealthCard
         adapterHealth={adapterHealth}
@@ -235,6 +228,14 @@ export function RuntimeView() {
         copiedLogs={copiedLogs}
         onRefresh={() => void refreshStatusAndLogs()}
         onCopyLogs={() => void handleCopyLogs()}
+      />
+
+      <EmergencyStopCard
+        confirmStop={confirmStop}
+        onConfirmChange={setConfirmStop}
+        stopping={stopping}
+        stopReport={stopReport}
+        onTriggerStop={() => void handleEmergencyStop()}
       />
     </div>
   );

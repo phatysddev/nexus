@@ -26,7 +26,7 @@ export function ModelsProvidersView({ model }: { model: SettingsModel }) {
   );
 
   return (
-    <div>
+    <div className="pb-6">
       <header className="mb-8 flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-[22px] font-semibold tracking-tight text-primary">

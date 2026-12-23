@@ -5,48 +5,38 @@ export function StdioFields({ model }: { model: PluginsConnectionsModel }) {
   const { setDraft, draft } = model;
   if (!draft) return null;
   return (
-    <div className="space-y-3 rounded-xl border border-border-subtle bg-canvas p-4">
-      <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-        Stdio Transport
-      </div>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+    <div className="space-y-3.5">
+      <div className="text-xs font-medium text-muted">Stdio transport</div>
+
+      <div className="space-y-3">
         <div>
-          <label className="block text-xs font-medium text-secondary">
-            Command
-          </label>
+          <label className="block text-xs text-secondary">Command</label>
           <input
             type="text"
             value={draft.command}
-            onChange={(e) =>
-              setDraft({ ...draft, command: e.target.value })
-            }
+            onChange={(e) => setDraft({ ...draft, command: e.target.value })}
             placeholder="e.g. npx or /usr/local/bin/gmail-mcp"
-            className="mt-1 w-full rounded-lg border border-border-subtle bg-surface px-3 py-1.5 font-mono text-xs text-primary placeholder:text-muted focus:border-border-strong focus:outline-none"
+            className="mt-1 h-8 w-full rounded-lg border border-border-subtle bg-surface-recessed px-3 font-mono text-xs text-primary placeholder:text-muted outline-none focus:border-border-strong"
           />
         </div>
         <div>
-          <label className="block text-xs font-medium text-secondary">
-            Arguments
-          </label>
+          <label className="block text-xs text-secondary">Arguments</label>
           <input
             type="text"
             value={draft.argsText}
-            onChange={(e) =>
-              setDraft({ ...draft, argsText: e.target.value })
-            }
+            onChange={(e) => setDraft({ ...draft, argsText: e.target.value })}
             placeholder="e.g. -y @modelcontextprotocol/server-gmail"
-            className="mt-1 w-full rounded-lg border border-border-subtle bg-surface px-3 py-1.5 font-mono text-xs text-primary placeholder:text-muted focus:border-border-strong focus:outline-none"
+            className="mt-1 h-8 w-full rounded-lg border border-border-subtle bg-surface-recessed px-3 font-mono text-xs text-primary placeholder:text-muted outline-none focus:border-border-strong"
           />
         </div>
       </div>
 
-      {/* Environment variables */}
-      <div className="pt-1">
-        <div className="flex items-center justify-between">
-          <label className="text-xs font-medium text-secondary">
-            Environment Variables{" "}
+      <div>
+        <div className="flex items-center justify-between gap-2">
+          <label className="text-xs text-secondary">
+            Environment variables{" "}
             <span className="font-mono text-[11px] text-muted">
-              (supports {"{env:VAR_NAME}"})
+              ({"{env:VAR_NAME}"})
             </span>
           </label>
           <button
@@ -57,17 +47,15 @@ export function StdioFields({ model }: { model: PluginsConnectionsModel }) {
                 envRows: [...draft.envRows, { key: "", value: "" }],
               })
             }
-            className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface px-2 py-1 text-[11px] font-medium text-secondary hover:border-border-strong hover:text-primary"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-secondary transition-colors hover:bg-surface-elevated/60 hover:text-primary"
           >
             <Plus className="h-3 w-3" strokeWidth={1.75} />
-            Add variable
+            <span>Add</span>
           </button>
         </div>
 
         {draft.envRows.length === 0 ? (
-          <p className="mt-1.5 text-xs text-muted">
-            No custom environment variables configured.
-          </p>
+          <p className="mt-1 text-xs text-muted">No custom variables configured.</p>
         ) : (
           <div className="mt-2 space-y-2">
             {draft.envRows.map((row, idx) => (
@@ -81,7 +69,7 @@ export function StdioFields({ model }: { model: PluginsConnectionsModel }) {
                     setDraft({ ...draft, envRows: next });
                   }}
                   placeholder="ENV_KEY"
-                  className="w-44 rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5 font-mono text-xs text-primary placeholder:text-muted focus:border-border-strong focus:outline-none"
+                  className="h-8 w-36 rounded-lg border border-border-subtle bg-surface-recessed px-2.5 font-mono text-xs text-primary placeholder:text-muted outline-none focus:border-border-strong"
                 />
                 <input
                   type="text"
@@ -92,17 +80,15 @@ export function StdioFields({ model }: { model: PluginsConnectionsModel }) {
                     setDraft({ ...draft, envRows: next });
                   }}
                   placeholder="{env:MY_SECRET}"
-                  className="flex-1 rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5 font-mono text-xs text-primary placeholder:text-muted focus:border-border-strong focus:outline-none"
+                  className="h-8 min-w-0 flex-1 rounded-lg border border-border-subtle bg-surface-recessed px-2.5 font-mono text-xs text-primary placeholder:text-muted outline-none focus:border-border-strong"
                 />
                 <button
                   type="button"
                   onClick={() => {
-                    const next = draft.envRows.filter(
-                      (_, i) => i !== idx,
-                    );
+                    const next = draft.envRows.filter((_, i) => i !== idx);
                     setDraft({ ...draft, envRows: next });
                   }}
-                  className="rounded-lg p-1.5 text-muted hover:bg-danger-bg hover:text-danger"
+                  className="rounded-lg p-1.5 text-muted transition-colors hover:bg-danger-bg hover:text-danger"
                   aria-label="Remove variable"
                 >
                   <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />

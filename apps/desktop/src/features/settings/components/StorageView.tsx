@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { FolderOpen } from "lucide-react";
-import { Button, Card } from "../../../components/ui";
+import { Copy, FolderOpen } from "lucide-react";
+import { collapseEmbeddedHomePaths, collapseHomePath } from "../../../lib/format";
 import type {
   BackupConfig,
   BackupInfo,
@@ -20,10 +20,11 @@ import {
   updateBackupSettings,
 } from "../api";
 import { type SettingsModel } from "../hooks/useSettings";
-import { MemorySearchCard } from "./MemorySearchCard";
 import { BackupCard } from "./BackupCard";
 import { DangerZoneCard } from "./DangerZoneCard";
+import { MemorySearchCard } from "./MemorySearchCard";
 import { RestoreModal } from "./RestoreModal";
+import { SettingsGroup, SettingsPageHeader } from "./SettingsPrimitives";
 
 const DEFAULT_BACKUP_CFG: BackupConfig = {
   autoEnabled: false,
@@ -43,6 +44,7 @@ export function StorageView({ model }: { model: SettingsModel }) {
   const [backupCfg, setBackupCfg] = useState<BackupConfig>(DEFAULT_BACKUP_CFG);
   const [backups, setBackups] = useState<BackupInfo[]>([]);
   const [inspection, setInspection] = useState<BackupInspection | null>(null);
+  const [copiedPath, setCopiedPath] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -92,7 +94,7 @@ export function StorageView({ model }: { model: SettingsModel }) {
     void runTask(async () => {
       const res = await createBackup();
       setNotice(
-        `Verified backup created (${res.filesIncluded} files, ${formatBytes(res.bytes)}): ${res.archivePath}`,
+        `Verified backup created (${res.filesIncluded} files, ${formatBytes(res.bytes)}): ${collapseHomePath(res.archivePath)}`,
       );
       await refresh();
     });
@@ -118,7 +120,7 @@ export function StorageView({ model }: { model: SettingsModel }) {
     void runTask(async () => {
       const res = await exportPersonalData();
       setNotice(
-        `Exported ${res.filesIncluded} item(s) (${formatBytes(res.bytes)}) to ${res.archivePath} — zero credentials.`,
+        `Exported ${res.filesIncluded} item(s) (${formatBytes(res.bytes)}) to ${collapseHomePath(res.archivePath)} — zero credentials.`,
       );
     });
 
@@ -135,83 +137,117 @@ export function StorageView({ model }: { model: SettingsModel }) {
     await runTask(async () => {
       const res = await deleteAllLocalData(phrase);
       setNotice(
-        `Reset complete: removed ${res.removedEntries} item(s) inside ${res.configDir}.`,
+        `Reset complete: removed ${res.removedEntries} item(s) inside ${collapseHomePath(res.configDir)}.`,
       );
       await refresh();
     });
   };
 
+  const rawConfigDir =
+    breakdown?.configDir ?? providersStatus?.configDir ?? "~/.config/nexus";
+  const displayConfigDir = collapseHomePath(rawConfigDir);
+
+  async function handleCopyPath() {
+    await navigator.clipboard?.writeText(displayConfigDir);
+    setCopiedPath(true);
+    window.setTimeout(() => setCopiedPath(false), 1800);
+  }
+
   const total = Math.max(breakdown?.totalBytes ?? 0, 1);
   const segments = [
-    { label: "SQLite & Conversations", bytes: breakdown?.databaseBytes ?? 0, color: "bg-mint" },
-    { label: "Knowledge & Agents", bytes: breakdown?.knowledgeBytes ?? 0, color: "bg-mint/70" },
+    { label: "SQLite", bytes: breakdown?.databaseBytes ?? 0, color: "bg-mint" },
+    { label: "Knowledge", bytes: breakdown?.knowledgeBytes ?? 0, color: "bg-mint/55" },
     { label: "Artifacts", bytes: breakdown?.artifactsBytes ?? 0, color: "bg-amber" },
-    { label: "Logs", bytes: breakdown?.logsBytes ?? 0, color: "bg-sky-400/70" },
-    { label: "Cache", bytes: breakdown?.cacheBytes ?? 0, color: "bg-muted" },
+    { label: "Logs", bytes: breakdown?.logsBytes ?? 0, color: "bg-secondary" },
+    { label: "Cache", bytes: breakdown?.cacheBytes ?? 0, color: "bg-muted/60" },
   ];
 
   return (
-    <div className="space-y-4">
+    <div className="pb-6">
+      <SettingsPageHeader
+        title="Storage & Backup"
+        description="Plaintext XDG directory, local database, and backups."
+      />
+
       {error && (
-        <div className="rounded-xl border border-danger/30 bg-danger-bg px-4 py-3 text-xs text-danger">
-          {error}
+        <div
+          role="alert"
+          className="mb-5 rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-xs text-danger"
+        >
+          {collapseEmbeddedHomePaths(error)}
         </div>
       )}
       {notice && (
-        <div className="rounded-xl border border-mint/30 bg-mint-bg px-4 py-3 text-xs text-mint">
-          {notice}
+        <div
+          role="status"
+          className="mb-5 rounded-lg border border-mint/30 bg-mint-bg px-3 py-2 text-xs text-mint"
+        >
+          {collapseEmbeddedHomePaths(notice)}
         </div>
       )}
 
-      <Card>
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h2 className="text-sm font-medium text-primary">
-              Local Data Directory (XDG Plaintext)
-            </h2>
-            <p className="mt-1.5 font-mono text-xs text-primary">
-              {breakdown?.configDir ?? providersStatus?.configDir ?? "~/.config/nexus"}
-            </p>
-            <p className="mt-2 text-[13px] text-secondary">
-              Total local footprint:{" "}
-              <span className="font-mono font-medium text-primary">
-                {formatBytes(breakdown?.totalBytes ?? 0)}
-              </span>
-            </p>
-          </div>
-          <Button
-            variant="outlinedAction"
-            disabled={!inTauri}
-            onClick={() => void handleOpenConfigFolder()}
-          >
-            <FolderOpen className="h-3.5 w-3.5" strokeWidth={1.75} />
-            <span>Open folder</span>
-          </Button>
-        </div>
-
-        <div className="mt-4 flex h-2.5 w-full overflow-hidden rounded-full bg-canvas">
-          {segments.map((seg) => (
-            <div
-              key={seg.label}
-              className={seg.color}
-              style={{ width: `${Math.max((seg.bytes / total) * 100, seg.bytes > 0 ? 4 : 0)}%` }}
-              title={`${seg.label}: ${formatBytes(seg.bytes)}`}
-            />
-          ))}
-        </div>
-
-        <div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
-          {segments.map((seg) => (
-            <div key={seg.label} className="rounded-lg border border-border-subtle bg-canvas p-2">
-              <div className="flex items-center gap-1.5 text-[11px] text-muted">
-                <span className={`h-2 w-2 rounded-full ${seg.color}`} />
-                <span className="truncate">{seg.label}</span>
+      <SettingsGroup title="Local data & footprint" divided={false}>
+        <div className="py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-mono text-[13.5px] font-medium text-primary">
+                {displayConfigDir}
               </div>
-              <div className="mt-1 font-mono text-primary">{formatBytes(seg.bytes)}</div>
+              <p className="mt-0.5 text-xs text-muted">
+                Total local footprint:{" "}
+                <span className="font-mono tabular-nums text-secondary">
+                  {formatBytes(breakdown?.totalBytes ?? 0)}
+                </span>
+              </p>
             </div>
-          ))}
+
+            <div className="flex shrink-0 items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => void handleCopyPath()}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-secondary transition-colors hover:bg-surface-elevated/60 hover:text-primary"
+              >
+                <Copy className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>{copiedPath ? "Copied" : "Copy"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={!inTauri}
+                onClick={() => void handleOpenConfigFolder()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle px-2.5 py-1.5 text-secondary transition-colors hover:border-border-strong hover:text-primary disabled:opacity-45"
+              >
+                <FolderOpen className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>Open folder</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-4 flex h-2 w-full overflow-hidden rounded-full bg-surface-recessed">
+            {segments.map((seg) => (
+              <div
+                key={seg.label}
+                className={seg.color}
+                style={{
+                  width: `${Math.max((seg.bytes / total) * 100, seg.bytes > 0 ? 3 : 0)}%`,
+                }}
+                title={`${seg.label}: ${formatBytes(seg.bytes)}`}
+              />
+            ))}
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs">
+            {segments.map((seg) => (
+              <span key={seg.label} className="inline-flex items-center gap-1.5">
+                <span className={`h-2 w-2 shrink-0 rounded-full ${seg.color}`} />
+                <span className="text-muted">{seg.label}</span>
+                <span className="font-mono tabular-nums text-primary">
+                  {formatBytes(seg.bytes)}
+                </span>
+              </span>
+            ))}
+          </div>
         </div>
-      </Card>
+      </SettingsGroup>
 
       <MemorySearchCard model={model} />
 

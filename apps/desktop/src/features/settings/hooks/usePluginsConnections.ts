@@ -12,13 +12,14 @@ import {
   LOCAL_TOOLS,
   buildDraft,
   draftToUpdateInput,
+  honestServerStatus,
 } from "../plugins";
 import { useConnections } from "./useConnections";
 
 export function usePluginsConnections() {
   const connections = useConnections();
   const {
-    inTauri, setServers, servers, setGoogleAuth, activeTab,
+    inTauri, setServers, servers, googleAuth, setGoogleAuth, activeTab,
     searchQuery, setManagingServer, setDraft, draft,
     setModalTools, setLoadingTools, setToolsError, setSaving,
     setSaveMessage, setOauthPending, setOauthMessage,
@@ -167,11 +168,73 @@ export function usePluginsConnections() {
     }
   }
 
+  async function handleToggleServerModeOrOff(
+    server: McpServerSummary,
+    nextValue: McpServerMode | "off",
+  ) {
+    if (nextValue === "off") {
+      if (!inTauri) {
+        setServers((prev) =>
+          prev.map((s) =>
+            s.id === server.id ? { ...s, enabled: false, status: "disabled" } : s,
+          ),
+        );
+        return;
+      }
+      setSwitchingModeId(server.id);
+      try {
+        const updated = await updateMcpServerConfig(
+          draftToUpdateInput({ ...buildDraft(server), enabled: false }),
+        );
+        setServers((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      } finally {
+        setSwitchingModeId(null);
+      }
+      return;
+    }
+
+    if (!server.enabled) {
+      if (!inTauri) {
+        setServers((prev) =>
+          prev.map((s) =>
+            s.id === server.id
+              ? {
+                  ...s,
+                  enabled: true,
+                  mode: nextValue,
+                  synthetic: nextValue === "mock",
+                  status: "connected",
+                }
+              : s,
+          ),
+        );
+        return;
+      }
+      setSwitchingModeId(server.id);
+      try {
+        const updated = await updateMcpServerConfig(
+          draftToUpdateInput({
+            ...buildDraft(server),
+            enabled: true,
+            mode: nextValue,
+            synthetic: nextValue === "mock",
+          }),
+        );
+        setServers((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      } finally {
+        setSwitchingModeId(null);
+      }
+      return;
+    }
+
+    await handleSetPluginMode(server.id, nextValue);
+  }
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const filteredServers = useMemo(() => {
     return servers.filter((s) => {
-      const isConnected = s.status === "connected";
+      const isConnected = honestServerStatus(s, googleAuth).live;
       if (activeTab === "connected" && !isConnected) return false;
       if (activeTab === "available" && isConnected) return false;
       if (!normalizedQuery) return true;
@@ -183,7 +246,7 @@ export function usePluginsConnections() {
         toolNames.includes(normalizedQuery)
       );
     });
-  }, [servers, activeTab, normalizedQuery]);
+  }, [servers, googleAuth, activeTab, normalizedQuery]);
 
   const filteredComingLater = useMemo(() => {
     if (activeTab === "connected") return [];
@@ -210,9 +273,9 @@ export function usePluginsConnections() {
   }, [activeTab, normalizedQuery]);
 
   const tabCounts = useMemo(() => {
-    const connectedCloud = servers.filter((s) => s.status === "connected").length;
+    const connectedCloud = servers.filter((s) => honestServerStatus(s, googleAuth).live).length;
     const availableCloud =
-      servers.filter((s) => s.status !== "connected").length +
+      servers.filter((s) => !honestServerStatus(s, googleAuth).live).length +
       COMING_LATER_CLOUD.length;
     const total = servers.length + COMING_LATER_CLOUD.length + LOCAL_TOOLS.length;
     const connected = connectedCloud + LOCAL_TOOLS.length;
@@ -221,7 +284,7 @@ export function usePluginsConnections() {
       connected,
       available: availableCloud,
     };
-  }, [servers]);
+  }, [servers, googleAuth]);
 
   const noMatches =
     filteredServers.length === 0 &&
@@ -232,6 +295,7 @@ export function usePluginsConnections() {
     ...connections,
     openManageModal, handleSaveDraft, handleStartGoogleOAuth,
     handleDisconnectGoogleOAuth, handleSetPluginMode,
+    handleToggleServerModeOrOff,
     filteredServers, filteredComingLater,
     filteredLocalTools, tabCounts, noMatches,
   };

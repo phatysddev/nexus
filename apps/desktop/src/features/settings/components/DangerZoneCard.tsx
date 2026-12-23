@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { AlertTriangle, Trash2 } from "lucide-react";
 import { Button, Card, Modal } from "../../../components/ui";
+import { SettingsGroup, SettingsRow } from "./SettingsPrimitives";
 
 const CONFIRM_PHRASE = "DELETE NEXUS DATA";
 
@@ -32,46 +33,45 @@ export function DangerZoneCard({
 
   return (
     <>
-      <div className="space-y-3 rounded-xl border border-danger/35 bg-danger-bg p-5">
-        <div className="flex items-center gap-2 text-danger">
-          <AlertTriangle className="h-4 w-4" strokeWidth={1.75} />
-          <h2 className="text-sm font-semibold">Danger Zone</h2>
-        </div>
+      <SettingsGroup title="Maintenance & danger zone" danger className="mt-8">
+        <SettingsRow
+          label="Clear temporary cache"
+          description="Removes transient cache files without touching Brain, Agents, or SQLite data."
+          control={
+            <Button
+              variant="secondary"
+              disabled={!inTauri || busy}
+              onClick={onClearCache}
+            >
+              Clear cache
+            </Button>
+          }
+        />
 
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/25 bg-canvas/80 px-4 py-3">
-          <div>
-            <div className="text-xs font-medium text-primary">Clear temporary cache</div>
-            <div className="text-[11px] text-secondary">
-              Removes transient cache files without touching Brain, Agents, or SQLite data.
-            </div>
-          </div>
-          <Button variant="secondary" disabled={!inTauri || busy} onClick={onClearCache}>
-            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-            <span>Clear temporary cache</span>
-          </Button>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/35 bg-canvas/80 px-4 py-3">
-          <div>
-            <div className="text-xs font-medium text-danger">Delete all local data</div>
-            <div className="text-[11px] text-secondary">
-              Stops active tasks and wipes only the NEXUS config directory (never external git repos).
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={!inTauri || busy}
-            onClick={() => setModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-danger px-3 py-1.5 text-xs font-semibold text-danger-text transition-opacity hover:opacity-90 disabled:opacity-50"
-          >
-            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-            <span>Delete all local data</span>
-          </button>
-        </div>
-      </div>
+        <SettingsRow
+          label={<span className="text-danger">Delete all local data</span>}
+          description="Stops active tasks and wipes only the NEXUS config directory (never external git repos)."
+          control={
+            <button
+              type="button"
+              disabled={!inTauri || busy}
+              onClick={() => setModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-danger px-3.5 py-2 text-xs font-semibold text-danger-text transition-opacity hover:opacity-90 disabled:opacity-50"
+            >
+              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>Delete all data</span>
+            </button>
+          }
+        />
+      </SettingsGroup>
 
       {modalOpen && (
-        <Modal variant="settings" role="dialog" aria-modal="true" aria-label="Delete all local data">
+        <Modal
+          variant="settings"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Delete all local data"
+        >
           <div className="w-full max-w-md">
             <Card variant="form">
               <div className="space-y-4">
@@ -96,7 +96,7 @@ export function DangerZoneCard({
                     value={phrase}
                     onChange={(e) => setPhrase(e.target.value)}
                     placeholder={CONFIRM_PHRASE}
-                    className="mt-1.5 w-full rounded-lg border border-danger/40 bg-canvas px-3 py-1.5 font-mono text-xs text-primary focus:outline-none"
+                    className="mt-1.5 h-9 w-full rounded-lg border border-danger/40 bg-surface-recessed px-3 font-mono text-xs text-primary outline-none"
                   />
                 </div>
                 <div className="flex items-center justify-end gap-2 border-t border-border-subtle pt-3">
@@ -114,7 +114,7 @@ export function DangerZoneCard({
                     type="button"
                     disabled={deleting || phrase !== CONFIRM_PHRASE}
                     onClick={() => void confirmWipe()}
-                    className="rounded-lg bg-danger px-3 py-1.5 text-xs font-semibold text-danger-text hover:opacity-90 disabled:opacity-40"
+                    className="rounded-lg bg-danger px-3 py-1.5 text-xs font-semibold text-danger-text transition-opacity hover:opacity-90 disabled:opacity-40"
                   >
                     {deleting ? "Deleting…" : "Wipe local data"}
                   </button>

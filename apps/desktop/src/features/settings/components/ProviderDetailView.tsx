@@ -25,9 +25,11 @@ function ProviderDetailForm({ model }: { model: SettingsModel }) {
     setFocusBudgetOnOpen,
     budget,
     savingProvider,
+    clearingApiKey,
     providerSaveError,
     setProviderSaveError,
     handleConfigureProvider,
+    handleClearProviderApiKey,
     handleTestConnection,
     testingProvider,
     testResults,
@@ -275,6 +277,17 @@ function ProviderDetailForm({ model }: { model: SettingsModel }) {
             setClearApiKey={(value) => {
               setClearApiKey(value);
               setEndpointPingResult(null);
+            }}
+            clearingKey={clearingApiKey || savingProvider}
+            onClearKey={() => {
+              void handleClearProviderApiKey(configuringProvider.id).then((cleared) => {
+                if (!cleared) return;
+                setApiKey("");
+                setEditingKey(false);
+                setShowKey(false);
+                setClearApiKey(false);
+                setEndpointPingResult(null);
+              });
             }}
           />
         )}

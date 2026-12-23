@@ -26,7 +26,7 @@ export function ModelRoutingCard({ model }: { model: SettingsModel }) {
           {routingError}
         </p>
       )}
-      <div className="divide-y divide-border-subtle border-t border-border-subtle">
+      <div className="divide-y divide-border-subtle border-t border-border-subtle pb-2">
         <CatalogRoutingField
           layout="row"
           label="Primary chat"

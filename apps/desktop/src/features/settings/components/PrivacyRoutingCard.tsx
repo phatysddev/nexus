@@ -1,6 +1,6 @@
-import { Lock, ShieldAlert } from "lucide-react";
-import { Card, StatusPill, Switch } from "../../../components/ui";
+import { StatusDot, Switch } from "../../../components/ui";
 import { type SettingsModel } from "../hooks/useSettings";
+import { SettingsGroup, SettingsRow } from "./SettingsPrimitives";
 
 export function PrivacyRoutingCard({ model }: { model: SettingsModel }) {
   const { providersStatus, savingRouting, handleUpdatePrivacyRouting } = model;
@@ -12,86 +12,60 @@ export function PrivacyRoutingCard({ model }: { model: SettingsModel }) {
     privacy.localOnlyRequests || !privacy.cloudModelUsage;
 
   return (
-    <Card as="section" variant="form">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-            Privacy
-          </div>
-          <p className="mt-0.5 text-xs text-secondary">
-            Control outbound cloud calls and enforce strictly local Ollama
-            inference across Chat and Native Agents.
-          </p>
-        </div>
-        <StatusPill
-          tone={localOnlyEnforced ? "mint" : "neutral"}
-          dot={localOnlyEnforced}
-          label={localOnlyEnforced ? "Local-only Active" : "Cloud + Local"}
-        />
-      </div>
-
-      <div className="divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-canvas">
-        <div className="flex items-center justify-between gap-4 px-4 py-3.5">
-          <div className="min-w-0">
-            <div className="text-[13px] font-medium text-primary">
-              Cloud model usage
-            </div>
-            <p className="mt-0.5 text-xs text-secondary">
-              Allow OpenAI, Google Gemini, and Anthropic API requests when not
-              overridden by Local-only mode.
-            </p>
-          </div>
+    <SettingsGroup
+      title="Cloud & local privacy"
+      action={
+        <span
+          className={`inline-flex items-center gap-1.5 text-xs ${
+            localOnlyEnforced ? "text-mint" : "text-muted"
+          }`}
+        >
+          <StatusDot tone={localOnlyEnforced ? "mint" : "muted"} />
+          <span>{localOnlyEnforced ? "Local-only" : "Cloud + Local"}</span>
+        </span>
+      }
+    >
+      <SettingsRow
+        label="Cloud model usage"
+        description="Allow OpenAI, Google Gemini, and Anthropic API requests when not overridden by Local-only mode."
+        control={
           <Switch
             checked={privacy.cloudModelUsage}
             disabled={savingRouting}
+            label="Cloud model usage"
+            hideLabel
             onChange={(next) =>
               void handleUpdatePrivacyRouting({ cloudModelUsage: next })
             }
-            label="Cloud model usage"
-            className="[&>span:last-child]:sr-only"
           />
-        </div>
+        }
+      />
 
-        <div className="flex items-center justify-between gap-4 px-4 py-3.5">
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-[13px] font-medium text-primary">
-              <Lock className="h-3.5 w-3.5 text-mint" strokeWidth={1.75} />
-              <span>Local-only requests</span>
-            </div>
-            <p className="mt-0.5 text-xs text-secondary">
-              Strictly block all outbound calls to OpenAI, Gemini, and Anthropic
-              and route exclusively to local Ollama (never silently falls back
-              to cloud). Remote workers require loopback unless you explicitly allow a private LAN IP.
-            </p>
-          </div>
+      <SettingsRow
+        label="Local-only requests"
+        description="Block outbound cloud model calls and route strictly to local Ollama. Remote workers require loopback unless explicitly allowlisted."
+        control={
           <Switch
             checked={privacy.localOnlyRequests}
             disabled={savingRouting}
+            label="Local-only requests"
+            hideLabel
             onChange={(next) =>
               void handleUpdatePrivacyRouting({ localOnlyRequests: next })
             }
-            label="Local-only requests"
-            className="[&>span:last-child]:sr-only"
           />
-        </div>
-      </div>
+        }
+      />
 
       {localOnlyEnforced && (
-        <div className="flex items-start gap-2.5 rounded-lg border border-mint/30 bg-mint-bg px-3.5 py-2.5 text-xs text-primary">
-          <ShieldAlert
-            className="mt-0.5 h-4 w-4 shrink-0 text-mint"
-            strokeWidth={1.75}
-          />
-          <span>
-            Enforced Local-Only Policy is active. All chat and native agent
-            requests route exclusively to{" "}
-            <code className="font-mono text-mint">
-              {providersStatus?.routing?.localInference ?? "an Ollama model selected in Default Models"}
-            </code>{" "}
-            and fail closed if Ollama is unreachable.
-          </span>
-        </div>
+        <p className="py-2.5 text-xs text-muted">
+          Local-only policy active. Requests route exclusively to{" "}
+          <code className="font-mono text-mint">
+            {providersStatus?.routing?.localInference ?? "the selected Ollama model"}
+          </code>{" "}
+          and fail closed if unreachable.
+        </p>
       )}
-    </Card>
+    </SettingsGroup>
   );
 }

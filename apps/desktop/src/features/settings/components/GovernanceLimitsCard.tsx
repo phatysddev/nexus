@@ -1,5 +1,10 @@
-import { Button, Card } from "../../../components/ui";
+import { Button } from "../../../components/ui";
 import type { PrivacySettings } from "../../../types";
+import {
+  SettingsGroup,
+  SettingsNumberStepper,
+  SettingsRow,
+} from "./SettingsPrimitives";
 
 export function GovernanceLimitsCard({
   settings,
@@ -13,49 +18,48 @@ export function GovernanceLimitsCard({
   saveCurrent: () => void;
 }) {
   return (
-    <Card variant="form">
-      <div className="flex items-center justify-between gap-2">
-        <div>
-          <h2 className="text-sm font-medium text-primary">
-            Execution Limits
-          </h2>
-          <p className="mt-0.5 text-xs text-secondary">
-            Per-run safety ceilings enforced by NEXUS.
-          </p>
-        </div>
-        <Button variant="primarySmall" disabled={saving} onClick={saveCurrent}>
+    <SettingsGroup
+      title="Execution limits"
+      description="Per-run safety ceilings enforced by NEXUS."
+      className="mt-8"
+      action={
+        <Button variant="secondary" disabled={saving} onClick={saveCurrent}>
           {saving ? "Saving…" : "Save limits"}
         </Button>
-      </div>
-
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <label className="block text-[11px] text-muted">Max Tool Calls / Run</label>
-          <input
-            type="number"
+      }
+    >
+      <SettingsRow
+        label="Max tool calls per run"
+        description="Stop execution if an agent exceeds this tool-call count (1–100)."
+        control={
+          <SettingsNumberStepper
+            ariaLabel="Max tool calls per run"
             min={1}
             max={100}
+            step={1}
+            disabled={saving}
             value={settings.governance.maxToolCalls}
-            onChange={(e) =>
-              updateLimits({ maxToolCalls: Number(e.target.value) || 12 })
-            }
-            className="mt-1 w-full rounded-lg border border-border-subtle bg-canvas px-3 py-1.5 font-mono text-xs text-primary focus:border-border-strong focus:outline-none"
+            onChange={(next) => updateLimits({ maxToolCalls: next })}
           />
-        </div>
-        <div>
-          <label className="block text-[11px] text-muted">Max Duration (mins)</label>
-          <input
-            type="number"
+        }
+      />
+
+      <SettingsRow
+        label="Max run duration"
+        description="Cooperative deadline applied to governed runs (1–240 mins)."
+        control={
+          <SettingsNumberStepper
+            ariaLabel="Max run duration in minutes"
             min={1}
             max={240}
+            step={1}
+            suffix="mins"
+            disabled={saving}
             value={settings.governance.maxDurationMins}
-            onChange={(e) =>
-              updateLimits({ maxDurationMins: Number(e.target.value) || 30 })
-            }
-            className="mt-1 w-full rounded-lg border border-border-subtle bg-canvas px-3 py-1.5 font-mono text-xs text-primary focus:border-border-strong focus:outline-none"
+            onChange={(next) => updateLimits({ maxDurationMins: next })}
           />
-        </div>
-      </div>
-    </Card>
+        }
+      />
+    </SettingsGroup>
   );
 }

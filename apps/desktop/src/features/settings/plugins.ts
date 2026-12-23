@@ -241,6 +241,35 @@ export function serverStatusBadge(status: string): { tone: StatusTone; label: st
   return { tone: "amber", label: "Needs setup" };
 }
 
+export function honestServerStatus(
+  server: McpServerSummary,
+  googleAuth: GoogleAuthStatus,
+): { tone: "mint" | "amber" | "muted"; label: string; live: boolean; hollow?: boolean } {
+  if (!server.enabled || server.status === "disabled") {
+    return { tone: "muted", label: "Disabled", live: false, hollow: true };
+  }
+  if (server.mode === "mock") {
+    return { tone: "amber", label: "Mock", live: false };
+  }
+  if (server.mode === "live_native") {
+    if (server.status === "reauth_required" || googleAuth.reauthRequired) {
+      return { tone: "amber", label: "Re-auth required", live: false };
+    }
+    if (server.status === "connected" && googleAuth.connected) {
+      return { tone: "mint", label: "Live", live: true };
+    }
+    return { tone: "muted", label: "Needs setup", live: false };
+  }
+  if (server.status === "connected") {
+    return { tone: "mint", label: "Stdio", live: true };
+  }
+  return { tone: "amber", label: "Needs setup", live: false };
+}
+
+export function summarizePermissions(summary: McpServerSummary["permissionSummary"]): string {
+  return `${summary.allow} allow · ${summary.ask} ask · ${summary.deny} deny`;
+}
+
 export interface EnvRow {
   key: string;
   value: string;

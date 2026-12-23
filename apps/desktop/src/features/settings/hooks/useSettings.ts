@@ -14,6 +14,7 @@ import {
   type UpdatePrivacyRoutingInput,
 } from "../../../types";
 import {
+  clearProviderApiKey,
   configureProvider,
   isTauriRuntime,
   listOllamaModels,
@@ -51,6 +52,7 @@ export function useSettings({
   const [catalogSeed, setCatalogSeed] = useState<CatalogModel | null>(null);
   const [focusBudgetOnOpen, setFocusBudgetOnOpen] = useState(false);
   const [savingProvider, setSavingProvider] = useState(false);
+  const [clearingApiKey, setClearingApiKey] = useState(false);
   const [savingBudgetGuard, setSavingBudgetGuard] = useState(false);
   const [providerSaveError, setProviderSaveError] = useState<string | null>(
     null,
@@ -202,6 +204,28 @@ export function useSettings({
     }
   }
 
+  async function handleClearProviderApiKey(providerId: string): Promise<boolean> {
+    if (!inTauri) return false;
+    setClearingApiKey(true);
+    setProviderSaveError(null);
+    try {
+      const saved = await clearProviderApiKey(providerId);
+      setConfiguringProvider(
+        saved.providers.find((provider) => provider.id === providerId) ?? null,
+      );
+      await onRefreshTelemetry(saved);
+      toast.success(`Cleared stored API key for ${providerId}`);
+      return true;
+    } catch (err) {
+      const message = redactSecrets(String(err));
+      setProviderSaveError(message);
+      toast.error(message);
+      return false;
+    } finally {
+      setClearingApiKey(false);
+    }
+  }
+
   async function handleUpdateMemorySearch(
     input: UpdateMemorySearchSettingsInput,
   ) {
@@ -243,6 +267,7 @@ export function useSettings({
     setFocusBudgetOnOpen,
     openProviderConfig,
     savingProvider,
+    clearingApiKey,
     savingBudgetGuard,
     providerSaveError,
     setProviderSaveError,
@@ -254,6 +279,7 @@ export function useSettings({
     handleUpdatePrivacyRouting,
     handleUpdateBudgetGuard,
     handleConfigureProvider,
+    handleClearProviderApiKey,
     handleUpdateMemorySearch,
   };
 }

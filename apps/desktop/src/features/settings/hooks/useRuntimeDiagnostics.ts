@@ -3,6 +3,7 @@ import { useToast } from "../../../app/ToastProvider";
 import type {
   AdapterDetectionResult,
   DoctorReport,
+  EmergencyStopReport,
   ExternalAdapterKind,
   RemoteRuntimeSummary,
   RemoteRuntimeTestResult,
@@ -15,6 +16,7 @@ import type {
 } from "../../../types";
 import {
   deleteRemoteRuntime,
+  emergencyStopAll,
   getRuntimeLogs,
   getRuntimeStatus,
   getSandboxStatus,
@@ -25,6 +27,7 @@ import {
   runAdapterPreflight,
   runSystemDoctor,
   saveRemoteRuntime,
+  subscribe,
   testRemoteRuntime,
   updateExternalAdapterConfig,
   updateRuntimeSettings,
@@ -56,6 +59,9 @@ export function useRuntimeDiagnostics() {
     Record<string, RemoteRuntimeTestResult>
   >({});
   const [testingRemoteId, setTestingRemoteId] = useState<string | null>(null);
+  const [confirmStop, setConfirmStop] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [stopReport, setStopReport] = useState<EmergencyStopReport | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refreshStatusAndLogs = useCallback(
@@ -160,6 +166,29 @@ export function useRuntimeDiagnostics() {
     void runDoctor();
     void refreshSandboxAndRemotes();
   }, [refreshStatusAndLogs, checkAdapters, runDoctor, refreshSandboxAndRemotes]);
+
+  useEffect(() => {
+    if (!inTauri) return;
+    return subscribe("runtime:emergency_stopped", (report) => {
+      setStopReport(report);
+    });
+  }, [inTauri]);
+
+  async function handleEmergencyStop() {
+    if (!inTauri) return;
+    setStopping(true);
+    setError(null);
+    try {
+      const report = await emergencyStopAll();
+      setStopReport(report);
+      setConfirmStop(false);
+      await refreshStatusAndLogs();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setStopping(false);
+    }
+  }
 
   async function saveSandboxConfig(next: SandboxConfig) {
     if (!inTauri) return;
@@ -290,6 +319,10 @@ export function useRuntimeDiagnostics() {
     remoteServers,
     remoteTestResults,
     testingRemoteId,
+    confirmStop,
+    setConfirmStop,
+    stopping,
+    stopReport,
     error,
     refreshStatusAndLogs,
     refreshSandboxAndRemotes,
@@ -305,5 +338,6 @@ export function useRuntimeDiagnostics() {
     handleRestartBridge,
     handleCopyToken,
     handleCopyLogs,
+    handleEmergencyStop,
   };
 }

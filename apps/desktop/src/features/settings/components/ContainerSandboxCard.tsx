@@ -1,11 +1,17 @@
-import { Box, RefreshCw, Shield } from "lucide-react";
-import { Button, Card, Select, StatusPill, Switch } from "../../../components/ui";
+import { RefreshCw } from "lucide-react";
+import { Select, StatusDot, Switch } from "../../../components/ui";
+import { collapseEmbeddedHomePaths } from "../../../lib/format";
 import type {
   ContainerEngine,
   SandboxConfig,
   SandboxNetworkMode,
   SandboxStatusResponse,
 } from "../../../types";
+import {
+  SettingsGroup,
+  SettingsNumberStepper,
+  SettingsRow,
+} from "./SettingsPrimitives";
 
 interface ContainerSandboxCardProps {
   sandboxStatus: SandboxStatusResponse | null;
@@ -38,7 +44,7 @@ export function ContainerSandboxCard({
     ? "mint"
     : probe?.available
       ? "amber"
-      : "neutral";
+      : "muted";
   const label = probe?.daemonResponsive
     ? `Ready · v${probe.version ?? "unknown"}`
     : probe?.available
@@ -46,168 +52,170 @@ export function ContainerSandboxCard({
       : "Not installed";
 
   return (
-    <Card variant="form">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <Box className="h-4 w-4 text-mint" strokeWidth={1.75} />
-          <div>
-            <h2 className="text-sm font-medium text-primary">
-              Container Sandbox (Docker / Podman)
-            </h2>
-            <p className="text-xs text-secondary">
-              Runs external agents inside hardened rootless containers with dropped Linux capabilities.
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <StatusPill tone={tone} label={label} dot />
-          <Button variant="secondary" disabled={checking} onClick={onRefresh}>
-            <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} />
+    <SettingsGroup
+      title="Container sandbox"
+      description="Run external agents inside hardened rootless Docker or Podman containers."
+      className="mt-8"
+      action={
+        <div className="flex items-center gap-3 text-xs">
+          <span
+            className={`inline-flex items-center gap-1.5 ${
+              tone === "mint"
+                ? "text-mint"
+                : tone === "amber"
+                  ? "text-amber"
+                  : "text-muted"
+            }`}
+          >
+            <StatusDot tone={tone} />
+            <span>{label}</span>
+          </span>
+          <button
+            type="button"
+            disabled={checking}
+            onClick={onRefresh}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-muted transition-colors hover:bg-surface-elevated/60 hover:text-primary disabled:opacity-45"
+          >
+            <RefreshCw
+              className={`h-3 w-3 ${checking ? "animate-spin" : ""}`}
+              strokeWidth={1.75}
+            />
             <span>{checking ? "Checking…" : "Detect"}</span>
-          </Button>
+          </button>
         </div>
-      </div>
-
+      }
+    >
       {probe && (
-        <div className="rounded-xl border border-border-subtle bg-canvas px-4 py-2.5 text-xs text-secondary">
-          <div>{probe.message}</div>
+        <div className="py-2.5 text-xs text-muted">
+          <div>{collapseEmbeddedHomePaths(probe.message)}</div>
           {probe.remediationHint && (
-            <div className="mt-1 text-[11px] text-amber">{probe.remediationHint}</div>
+            <div className="mt-1 text-[11px] text-amber">
+              {collapseEmbeddedHomePaths(probe.remediationHint)}
+            </div>
           )}
         </div>
       )}
 
-      <div className="space-y-3 rounded-xl border border-border-subtle bg-canvas p-4">
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <div className="text-xs font-medium text-primary">
-              Enable Container Sandbox Runtime
-            </div>
-            <div className="text-[11px] text-muted">
-              Isolates sandboxed agents with `--cap-drop=ALL` and `--security-opt=no-new-privileges`.
-            </div>
-          </div>
+      <SettingsRow
+        label="Enable container sandbox"
+        description="Isolate agents with --cap-drop=ALL and no-new-privileges."
+        control={
           <Switch
             checked={cfg.enabled}
             disabled={saving}
             label="Enable container sandbox"
+            hideLabel
             onChange={(next) => onUpdate({ ...cfg, enabled: next })}
           />
-        </div>
+        }
+      />
 
-        <div className="grid grid-cols-1 gap-3 border-t border-border-subtle pt-3 sm:grid-cols-3">
-          <div className="space-y-1">
-            <label className="block text-[11px] text-muted">Engine</label>
-            <Select
-              ariaLabel="Container engine"
-              size="sm"
-              value={cfg.engine}
-              disabled={saving}
-              onChange={(val) =>
-                onUpdate({ ...cfg, engine: val as ContainerEngine })
+      <SettingsRow
+        label="Engine"
+        control={
+          <Select
+            ariaLabel="Container engine"
+            size="sm"
+            align="right"
+            value={cfg.engine}
+            disabled={saving}
+            onChange={(val) =>
+              onUpdate({ ...cfg, engine: val as ContainerEngine })
+            }
+            options={[
+              { value: "docker", label: "Docker" },
+              { value: "podman", label: "Podman" },
+            ]}
+            className="w-[140px] border-transparent bg-transparent hover:border-border-subtle hover:bg-surface/60"
+          />
+        }
+      />
+
+      <SettingsRow
+        label="Default image"
+        control={
+          <input
+            type="text"
+            aria-label="Default container image"
+            defaultValue={cfg.defaultImage}
+            key={cfg.defaultImage}
+            disabled={saving}
+            onBlur={(e) => {
+              const v = e.target.value.trim();
+              if (v && v !== cfg.defaultImage) {
+                onUpdate({ ...cfg, defaultImage: v });
               }
-              options={[
-                { value: "docker", label: "Docker" },
-                { value: "podman", label: "Podman" },
-              ]}
-            />
-          </div>
+            }}
+            className="h-8 w-[190px] rounded-lg border border-border-subtle bg-surface-recessed px-2.5 text-right font-mono text-xs text-primary outline-none focus:border-border-strong disabled:opacity-50"
+          />
+        }
+      />
 
-          <label className="block text-[11px] text-muted">
-            Default Image
-            <input
-              type="text"
-              defaultValue={cfg.defaultImage}
-              key={cfg.defaultImage}
-              disabled={saving}
-              onBlur={(e) => {
-                const v = e.target.value.trim();
-                if (v && v !== cfg.defaultImage) {
-                  onUpdate({ ...cfg, defaultImage: v });
-                }
-              }}
-              className="mt-1 w-full rounded-lg border border-border-subtle bg-surface px-3 py-1.5 font-mono text-xs text-primary focus:border-border-strong focus:outline-none"
-            />
-          </label>
+      <SettingsRow
+        label="Network isolation"
+        control={
+          <Select
+            ariaLabel="Network isolation"
+            size="sm"
+            align="right"
+            value={cfg.networkMode}
+            disabled={saving}
+            onChange={(val) =>
+              onUpdate({ ...cfg, networkMode: val as SandboxNetworkMode })
+            }
+            options={[
+              { value: "none", label: "No network", dot: "mint" },
+              { value: "bridge", label: "Bridge", dot: "amber" },
+            ]}
+            className="w-[150px] border-transparent bg-transparent hover:border-border-subtle hover:bg-surface/60"
+          />
+        }
+      />
 
-          <div className="space-y-1">
-            <label className="block text-[11px] text-muted">
-              Network Isolation
-            </label>
-            <Select
-              ariaLabel="Network isolation"
-              size="sm"
-              value={cfg.networkMode}
-              disabled={saving}
-              onChange={(val) =>
-                onUpdate({
-                  ...cfg,
-                  networkMode: val as SandboxNetworkMode,
-                })
-              }
-              options={[
-                { value: "none", label: "No network (zero-egress)", dot: "mint" },
-                { value: "bridge", label: "Bridge (outbound allowed)", dot: "amber" },
-              ]}
-            />
-          </div>
-        </div>
+      <SettingsRow
+        label="Memory limit"
+        control={
+          <SettingsNumberStepper
+            ariaLabel="Memory limit in MiB"
+            min={256}
+            max={65536}
+            step={256}
+            suffix="MiB"
+            disabled={saving}
+            value={cfg.memoryLimitMb}
+            onChange={(next) => onUpdate({ ...cfg, memoryLimitMb: next })}
+          />
+        }
+      />
 
-        <div className="grid grid-cols-1 gap-3 border-t border-border-subtle pt-3 sm:grid-cols-3">
-          <label className="block text-[11px] text-muted">
-            Memory Limit (MiB)
-            <input
-              type="number"
-              min={256}
-              max={65536}
-              step={256}
-              defaultValue={cfg.memoryLimitMb}
-              key={cfg.memoryLimitMb}
-              disabled={saving}
-              onBlur={(e) => {
-                const v = Math.max(256, Number(e.target.value) || 2048);
-                if (v !== cfg.memoryLimitMb) {
-                  onUpdate({ ...cfg, memoryLimitMb: v });
-                }
-              }}
-              className="mt-1 w-full rounded-lg border border-border-subtle bg-surface px-3 py-1.5 font-mono text-xs text-primary focus:border-border-strong focus:outline-none"
-            />
-          </label>
+      <SettingsRow
+        label="CPU cores cap"
+        control={
+          <SettingsNumberStepper
+            ariaLabel="CPU cores cap"
+            min={0.25}
+            max={32}
+            step={0.25}
+            disabled={saving}
+            value={cfg.cpuLimit}
+            onChange={(next) => onUpdate({ ...cfg, cpuLimit: next })}
+          />
+        }
+      />
 
-          <label className="block text-[11px] text-muted">
-            CPU Cores Cap
-            <input
-              type="number"
-              min={0.25}
-              max={32}
-              step={0.25}
-              defaultValue={cfg.cpuLimit}
-              key={cfg.cpuLimit}
-              disabled={saving}
-              onBlur={(e) => {
-                const v = Math.max(0.25, Number(e.target.value) || 2);
-                if (v !== cfg.cpuLimit) {
-                  onUpdate({ ...cfg, cpuLimit: v });
-                }
-              }}
-              className="mt-1 w-full rounded-lg border border-border-subtle bg-surface px-3 py-1.5 font-mono text-xs text-primary focus:border-border-strong focus:outline-none"
-            />
-          </label>
-
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-border-subtle bg-surface px-3 py-2">
-            <div className="flex items-center gap-1.5 text-xs text-primary">
-              <Shield className="h-3.5 w-3.5 text-mint" strokeWidth={1.75} />
-              <span>Read-only rootfs</span>
-            </div>
-            <Switch
-              checked={cfg.readOnlyRootfs}
-              disabled={saving}
-              label="Read-only root filesystem"
-              onChange={(next) => onUpdate({ ...cfg, readOnlyRootfs: next })}
-            />
-          </div>
-        </div>
-      </div>
-    </Card>
+      <SettingsRow
+        label="Read-only rootfs"
+        description="Mount the container root filesystem read-only."
+        control={
+          <Switch
+            checked={cfg.readOnlyRootfs}
+            disabled={saving}
+            label="Read-only rootfs"
+            hideLabel
+            onChange={(next) => onUpdate({ ...cfg, readOnlyRootfs: next })}
+          />
+        }
+      />
+    </SettingsGroup>
   );
 }

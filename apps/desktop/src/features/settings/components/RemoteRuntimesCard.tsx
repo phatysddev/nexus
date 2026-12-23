@@ -1,11 +1,13 @@
 import { useState } from "react";
-import { Plus, Server, Trash2, Wifi } from "lucide-react";
-import { Button, Card, Checkbox, StatusPill } from "../../../components/ui";
+import { Plus, Trash2 } from "lucide-react";
+import { Button, Checkbox, StatusDot } from "../../../components/ui";
+import { collapseEmbeddedHomePaths } from "../../../lib/format";
 import type {
   RemoteRuntimeSummary,
   RemoteRuntimeTestResult,
   SaveRemoteRuntimeInput,
 } from "../../../types";
+import { SettingsGroup } from "./SettingsPrimitives";
 
 interface RemoteRuntimesCardProps {
   servers: RemoteRuntimeSummary[];
@@ -17,17 +19,20 @@ interface RemoteRuntimesCardProps {
   onTest: (id: string) => void;
 }
 
-function pillForResult(res?: RemoteRuntimeTestResult) {
-  if (!res) return { tone: "neutral" as const, label: "Untested" };
+function statusForResult(res?: RemoteRuntimeTestResult): {
+  tone: "mint" | "amber" | "danger" | "muted";
+  label: string;
+} {
+  if (!res) return { tone: "muted", label: "Untested" };
   switch (res.status) {
     case "connected":
-      return { tone: "mint" as const, label: `Connected · ${res.latencyMs}ms` };
+      return { tone: "mint", label: `Connected · ${res.latencyMs}ms` };
     case "auth_failed":
-      return { tone: "danger" as const, label: "Auth failed" };
+      return { tone: "danger", label: "Auth failed" };
     case "blocked_by_policy":
-      return { tone: "amber" as const, label: "Blocked (Local-only)" };
+      return { tone: "amber", label: "Blocked" };
     default:
-      return { tone: "danger" as const, label: "Unreachable" };
+      return { tone: "danger", label: "Unreachable" };
   }
 }
 
@@ -69,72 +74,65 @@ export function RemoteRuntimesCard({
   }
 
   return (
-    <Card variant="form">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <Server className="h-4 w-4 text-mint" strokeWidth={1.75} />
-          <div>
-            <h2 className="text-sm font-medium text-primary">
-              NEXUS Server (Remote Runtime)
-            </h2>
-            <p className="text-xs text-secondary">
-              Dispatch external runs to headless `nexus serve` workers; tokens stay in `auth.json` (0600).
-            </p>
-          </div>
-        </div>
-        <Button variant="secondary" onClick={() => setShowAdd((v) => !v)}>
+    <SettingsGroup
+      title="Remote runtimes"
+      description="Dispatch external runs to headless nexus serve workers."
+      className="mt-8"
+      action={
+        <button
+          type="button"
+          onClick={() => setShowAdd((v) => !v)}
+          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-secondary transition-colors hover:bg-surface-elevated/60 hover:text-primary"
+        >
           <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
           <span>{showAdd ? "Close" : "Add server"}</span>
-        </Button>
-      </div>
-
+        </button>
+      }
+    >
       {showAdd && (
-        <form
-          onSubmit={(e) => void handleSubmit(e)}
-          className="space-y-3 rounded-xl border border-border-strong bg-canvas p-4"
-        >
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 py-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="block text-[11px] text-muted">
-              Server Name
+            <label className="block text-xs text-secondary">
+              Server name
               <input
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Home Lab Worker"
-                className="mt-1 w-full rounded-lg border border-border-subtle bg-surface px-3 py-1.5 text-xs text-primary focus:border-border-strong focus:outline-none"
+                className="mt-1 h-8 w-full rounded-lg border border-border-subtle bg-surface-recessed px-2.5 text-xs text-primary placeholder:text-muted outline-none focus:border-border-strong"
               />
             </label>
-            <label className="block text-[11px] text-muted">
+            <label className="block text-xs text-secondary">
               Worker URL
               <input
                 required
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 placeholder="https://worker.lan:7420"
-                className="mt-1 w-full rounded-lg border border-border-subtle bg-surface px-3 py-1.5 font-mono text-xs text-primary focus:border-border-strong focus:outline-none"
+                className="mt-1 h-8 w-full rounded-lg border border-border-subtle bg-surface-recessed px-2.5 font-mono text-xs text-primary placeholder:text-muted outline-none focus:border-border-strong"
               />
             </label>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="block text-[11px] text-muted">
-              Bearer Token (`nxr_*` → saved to auth.json)
+            <label className="block text-xs text-secondary">
+              Bearer token (saved to auth.json)
               <input
                 type="password"
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
                 placeholder="nxr_..."
-                className="mt-1 w-full rounded-lg border border-border-subtle bg-surface px-3 py-1.5 font-mono text-xs text-primary focus:border-border-strong focus:outline-none"
+                className="mt-1 h-8 w-full rounded-lg border border-border-subtle bg-surface-recessed px-2.5 font-mono text-xs text-primary placeholder:text-muted outline-none focus:border-border-strong"
               />
             </label>
-            <label className="block text-[11px] text-muted">
-              Or Env Reference (optional)
+            <label className="block text-xs text-secondary">
+              Env reference (optional)
               <input
                 type="text"
                 value={tokenRef}
                 onChange={(e) => setTokenRef(e.target.value)}
                 placeholder="{env:NEXUS_REMOTE_TOKEN}"
-                className="mt-1 w-full rounded-lg border border-border-subtle bg-surface px-3 py-1.5 font-mono text-xs text-primary focus:border-border-strong focus:outline-none"
+                className="mt-1 h-8 w-full rounded-lg border border-border-subtle bg-surface-recessed px-2.5 font-mono text-xs text-primary placeholder:text-muted outline-none focus:border-border-strong"
               />
             </label>
           </div>
@@ -149,7 +147,7 @@ export function RemoteRuntimesCard({
               <Checkbox
                 checked={allowLocalLan}
                 onChange={setAllowLocalLan}
-                label="Allow this private LAN IP in Local-only mode (RFC1918 only)"
+                label="Allow private LAN IP in Local-only mode"
               />
             </div>
             <Button type="submit" variant="primarySmall" disabled={saving}>
@@ -159,60 +157,78 @@ export function RemoteRuntimesCard({
         </form>
       )}
 
-      <div className="divide-y divide-border-subtle rounded-xl border border-border-subtle bg-canvas">
-        {servers.length === 0 ? (
-          <div className="px-4 py-3 text-xs text-muted">
-            No remote NEXUS Server workers configured. Run `nexus serve` on another host to add one.
-          </div>
-        ) : (
-          servers.map((srv) => {
-            const res = testResults[srv.id];
-            const pill = pillForResult(res);
-            return (
-              <div key={srv.id} className="space-y-1.5 px-4 py-3 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium text-primary">{srv.name}</span>
-                      <span className="font-mono text-[11px] text-muted">{srv.url}</span>
-                      {srv.allowLocalLan && (
-                        <StatusPill tone="neutral" label="LAN allowlisted" />
-                      )}
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-muted">
-                      Token: {srv.maskedToken ?? srv.authTokenRef ?? "None"} · TLS{" "}
-                      {srv.tlsVerify ? "verified" : "self-signed"}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <StatusPill tone={pill.tone} label={pill.label} dot />
-                    <Button
-                      variant="compact"
-                      disabled={testingId === srv.id}
-                      onClick={() => onTest(srv.id)}
+      {servers.length === 0 ? (
+        <div className="py-3.5 text-xs text-muted">
+          No remote workers configured. Run <code className="font-mono">nexus serve</code> on another host to add one.
+        </div>
+      ) : (
+        servers.map((srv) => {
+          const res = testResults[srv.id];
+          const st = statusForResult(res);
+          return (
+            <div key={srv.id} className="py-3.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[13.5px] font-medium text-primary">
+                      {srv.name}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1.5 text-xs ${
+                        st.tone === "mint"
+                          ? "text-mint"
+                          : st.tone === "amber"
+                            ? "text-amber"
+                            : st.tone === "danger"
+                              ? "text-danger"
+                              : "text-muted"
+                      }`}
                     >
-                      <Wifi className="h-3 w-3" strokeWidth={1.75} />
-                      <span>{testingId === srv.id ? "Testing…" : "Test"}</span>
-                    </Button>
-                    <Button variant="compact" onClick={() => onDelete(srv.id)}>
-                      <Trash2 className="h-3 w-3 text-danger" strokeWidth={1.75} />
-                    </Button>
+                      <StatusDot tone={st.tone} />
+                      <span>{st.label}</span>
+                    </span>
+                    {srv.allowLocalLan && (
+                      <span className="text-[11px] text-muted">LAN allowlisted</span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 truncate font-mono text-[11.5px] text-muted">
+                    {srv.url} · Token: {srv.maskedToken ?? srv.authTokenRef ?? "None"} · TLS{" "}
+                    {srv.tlsVerify ? "verified" : "self-signed"}
                   </div>
                 </div>
-                {res && (
-                  <div
-                    className={`text-[11px] ${
-                      res.ok ? "text-mint" : "text-amber"
-                    }`}
+
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={testingId === srv.id}
+                    onClick={() => onTest(srv.id)}
+                    className="rounded-md px-2 py-1 text-xs text-secondary transition-colors hover:bg-surface-elevated/60 hover:text-primary disabled:opacity-45"
                   >
-                    {res.message}
-                  </div>
-                )}
+                    {testingId === srv.id ? "Testing…" : "Test"}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${srv.name}`}
+                    onClick={() => onDelete(srv.id)}
+                    className="rounded-md p-1.5 text-muted transition-colors hover:bg-danger-bg hover:text-danger"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  </button>
+                </div>
               </div>
-            );
-          })
-        )}
-      </div>
-    </Card>
+              {res && (
+                <p
+                  className={`mt-1 text-[11px] ${
+                    res.ok ? "text-mint" : "text-amber"
+                  }`}
+                >
+                  {collapseEmbeddedHomePaths(res.message)}
+                </p>
+              )}
+            </div>
+          );
+        })
+      )}
+    </SettingsGroup>
   );
 }

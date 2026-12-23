@@ -1,16 +1,21 @@
-import { catalogModels } from "../../../lib/modelCatalog";
 import { useEffect, useState } from "react";
-import { Lock, Sparkles } from "lucide-react";
-import { Card, Select, StatusPill, Switch } from "../../../components/ui";
+import { Select, Switch } from "../../../components/ui";
+import { collapseEmbeddedHomePaths } from "../../../lib/format";
+import { catalogModels } from "../../../lib/modelCatalog";
 import { type EmbeddingProvider } from "../../../types";
 import { type SettingsModel } from "../hooks/useSettings";
+import {
+  SettingsGroup,
+  SettingsNumberStepper,
+  SettingsRow,
+} from "./SettingsPrimitives";
 
 const PROVIDER_OPTIONS: Array<{ value: EmbeddingProvider; label: string }> = [
-  { value: "auto", label: "Auto (Prefer Ollama local)" },
+  { value: "auto", label: "Auto (Prefer Ollama)" },
   { value: "ollama", label: "Ollama (Local)" },
   { value: "openai", label: "OpenAI Embeddings" },
-  { value: "gemini", label: "Google Gemini Embeddings" },
-  { value: "disabled", label: "Disabled (FTS5 Keyword Only)" },
+  { value: "gemini", label: "Google Gemini" },
+  { value: "disabled", label: "Disabled (Keyword only)" },
 ];
 
 export function MemorySearchCard({ model }: { model: SettingsModel }) {
@@ -41,91 +46,66 @@ export function MemorySearchCard({ model }: { model: SettingsModel }) {
     memory.embeddingModel ?? "",
   );
   const [showOverride, setShowOverride] = useState(false);
-  const [topKDraft, setTopKDraft] = useState(String(memory.topK));
 
   useEffect(() => {
     setEmbeddingModelDraft(memory.embeddingModel ?? "");
-    setTopKDraft(String(memory.topK));
-  }, [memory.embeddingModel, memory.topK]);
+  }, [memory.embeddingModel]);
 
   const embeddingModels = catalogModels(
     providersStatus?.providers ?? [],
-    localOnlyEnforced ? "ollama" : memory.embeddingProvider === "auto" ? undefined : memory.embeddingProvider,
-  ).filter((entry) => entry.provider !== "anthropic" && entry.capabilities.includes("embedding"));
+    localOnlyEnforced
+      ? "ollama"
+      : memory.embeddingProvider === "auto"
+        ? undefined
+        : memory.embeddingProvider,
+  ).filter(
+    (entry) =>
+      entry.provider !== "anthropic" && entry.capabilities.includes("embedding"),
+  );
 
   const savedModel = memory.embeddingModel ?? "";
-  const catalogSelection = embeddingModels.find((entry) =>
-    entry.value === savedModel || (entry.provider === memory.embeddingProvider && entry.id === savedModel),
+  const catalogSelection = embeddingModels.find(
+    (entry) =>
+      entry.value === savedModel ||
+      (entry.provider === memory.embeddingProvider && entry.id === savedModel),
   );
   const hasOverride = Boolean(savedModel && !catalogSelection);
 
   return (
-    <Card as="section" variant="form">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
-            <Sparkles className="h-3.5 w-3.5 text-mint" strokeWidth={1.75} />
-            <span>Personal Brain Semantic Search</span>
-          </div>
-          <p className="mt-0.5 text-xs text-secondary">
-            Configure local{" "}
-            <code className="font-mono text-primary">sqlite-vec</code> +{" "}
-            <code className="font-mono text-primary">FTS5</code> hybrid
-            retrieval and embedding provider routing.
-          </p>
-        </div>
-        <StatusPill
-          tone={
-            !memory.semanticSearchEnabled ||
-            memory.embeddingProvider === "disabled"
-              ? "neutral"
-              : "mint"
-          }
-          dot={memory.semanticSearchEnabled}
-          label={
-            !memory.semanticSearchEnabled
-              ? "FTS5 Keyword Only"
-              : `Provider: ${memory.embeddingProvider}`
-          }
-        />
-      </div>
-
+    <SettingsGroup
+      title="Personal Brain semantic search"
+      description="Combine semantic vector search with keyword matching for Personal Brain."
+      className="mt-8"
+    >
       {memorySearchError && (
-        <div className="rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-xs text-danger">
-          {memorySearchError}
-        </div>
+        <p role="alert" className="py-2 text-xs text-danger">
+          {collapseEmbeddedHomePaths(memorySearchError)}
+        </p>
       )}
 
-      <div className="flex items-center justify-between gap-4 rounded-xl border border-border-subtle bg-canvas px-4 py-3">
-        <div className="min-w-0">
-          <div className="text-[13px] font-medium text-primary">
-            Enable semantic vector search
-          </div>
-          <p className="mt-0.5 text-xs text-secondary">
-            Combines <code className="font-mono text-primary">sqlite-vec</code>{" "}
-            similarity with SQLite{" "}
-            <code className="font-mono text-primary">FTS5</code> BM25 via
-            Reciprocal Rank Fusion.
-          </p>
-        </div>
-        <Switch
-          checked={memory.semanticSearchEnabled}
-          disabled={savingMemorySearch}
-          onChange={(next) =>
-            void handleUpdateMemorySearch({ semanticSearchEnabled: next })
-          }
-          label="Enable semantic vector search"
-          className="[&>span:last-child]:sr-only"
-        />
-      </div>
+      <SettingsRow
+        label="Enable semantic vector search"
+        description="Rank Personal Brain results using both meaning and exact keywords."
+        control={
+          <Switch
+            checked={memory.semanticSearchEnabled}
+            disabled={savingMemorySearch}
+            label="Enable semantic vector search"
+            hideLabel
+            onChange={(next) =>
+              void handleUpdateMemorySearch({ semanticSearchEnabled: next })
+            }
+          />
+        }
+      />
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div className="space-y-1.5">
-          <label className="block text-[11px] font-medium text-secondary">
-            Embedding Provider
-          </label>
+      <SettingsRow
+        label="Embedding provider"
+        control={
           <Select
             ariaLabel="Embedding provider"
+            size="sm"
+            align="right"
             value={memory.embeddingProvider}
             disabled={savingMemorySearch}
             onChange={(val) =>
@@ -137,14 +117,23 @@ export function MemorySearchCard({ model }: { model: SettingsModel }) {
               value: opt.value,
               label: opt.label,
             }))}
+            className="w-[220px] border-transparent bg-transparent hover:border-border-subtle hover:bg-surface/60"
           />
-        </div>
+        }
+      />
 
-        <div className="space-y-1.5">
-          <div className="text-[11px] font-medium text-secondary">Embedding Model</div>
+      <SettingsRow
+        label="Embedding model"
+        control={
           <Select
             ariaLabel="Embedding model"
-            value={catalogSelection?.value ?? (hasOverride ? "custom" : embeddingModels.length ? "" : "empty")}
+            size="sm"
+            align="right"
+            mono
+            value={
+              catalogSelection?.value ??
+              (hasOverride ? "custom" : embeddingModels.length ? "" : "empty")
+            }
             placeholder="No models configured"
             disabled={savingMemorySearch}
             onChange={(value) => {
@@ -153,65 +142,72 @@ export function MemorySearchCard({ model }: { model: SettingsModel }) {
                 return;
               }
               setShowOverride(false);
-              void handleUpdateMemorySearch(value ? { embeddingModel: value } : { clearEmbeddingModel: true });
+              void handleUpdateMemorySearch(
+                value
+                  ? { embeddingModel: value }
+                  : { clearEmbeddingModel: true },
+              );
             }}
             options={[
               { value: "", label: "None (unset)" },
-              ...embeddingModels.map((entry) => ({ value: entry.value, label: entry.value, mono: true })),
-              { value: "custom", label: "Custom model ID", badge: hasOverride ? "Override" : undefined },
+              ...embeddingModels.map((entry) => ({
+                value: entry.value,
+                label: entry.value,
+                mono: true,
+              })),
+              {
+                value: "custom",
+                label: "Custom model ID",
+                badge: hasOverride ? "Override" : undefined,
+              },
             ]}
+            className="w-[220px] border-transparent bg-transparent hover:border-border-subtle hover:bg-surface/60"
           />
-          {(showOverride || hasOverride) && (
-            <input
-              aria-label="Custom embedding model ID"
-              value={embeddingModelDraft}
-              placeholder="provider/model-id"
-              disabled={savingMemorySearch}
-              onChange={(event) => setEmbeddingModelDraft(event.target.value)}
-              onBlur={() => {
-                const trimmed = embeddingModelDraft.trim();
-                if (trimmed !== savedModel) {
-                  void handleUpdateMemorySearch(trimmed ? { embeddingModel: trimmed } : { clearEmbeddingModel: true });
-                }
-              }}
-              className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-primary placeholder:text-muted focus:border-border-strong focus:outline-none"
-            />
-          )}
-        </div>
-
-        <label className="block space-y-1.5">
-          <span className="text-[11px] font-medium text-secondary">
-            Top-K Results
-          </span>
+        }
+      >
+        {(showOverride || hasOverride) && (
           <input
-            type="number"
-            min={1}
-            max={50}
-            value={topKDraft}
+            aria-label="Custom embedding model ID"
+            value={embeddingModelDraft}
+            placeholder="provider/model-id"
             disabled={savingMemorySearch}
-            onChange={(e) => setTopKDraft(e.target.value)}
+            onChange={(event) => setEmbeddingModelDraft(event.target.value)}
             onBlur={() => {
-              const parsed = Number.parseInt(topKDraft, 10);
-              if (!Number.isNaN(parsed) && parsed >= 1 && parsed !== memory.topK) {
-                void handleUpdateMemorySearch({ topK: parsed });
-              } else {
-                setTopKDraft(String(memory.topK));
+              const trimmed = embeddingModelDraft.trim();
+              if (trimmed !== savedModel) {
+                void handleUpdateMemorySearch(
+                  trimmed
+                    ? { embeddingModel: trimmed }
+                    : { clearEmbeddingModel: true },
+                );
               }
             }}
-            className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 font-mono text-xs text-primary focus:border-border-strong focus:outline-none"
+            className="mt-2 h-8 w-full rounded-lg border border-border-subtle bg-surface-recessed px-3 font-mono text-xs text-primary placeholder:text-muted outline-none focus:border-border-strong"
           />
-        </label>
-      </div>
+        )}
+      </SettingsRow>
+
+      <SettingsRow
+        label="Top-K results"
+        description="Maximum number of memory chunks retrieved per query (1–50)."
+        control={
+          <SettingsNumberStepper
+            ariaLabel="Top-K results"
+            min={1}
+            max={50}
+            step={1}
+            disabled={savingMemorySearch}
+            value={memory.topK}
+            onChange={(next) => void handleUpdateMemorySearch({ topK: next })}
+          />
+        }
+      />
 
       {localOnlyEnforced && (
-        <div className="flex items-start gap-2 rounded-lg border border-mint/30 bg-mint-bg px-3 py-2 text-xs text-primary">
-          <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-mint" strokeWidth={1.75} />
-          <span>
-            Local-only privacy mode is active: Personal Brain embeddings use
-            local Ollama only and fall back to SQLite FTS5 if unavailable.
-          </span>
-        </div>
+        <p className="py-2.5 text-xs text-muted">
+          Local-only mode is active: embeddings use local Ollama only and fall back to keyword search if unavailable.
+        </p>
       )}
-    </Card>
+    </SettingsGroup>
   );
 }

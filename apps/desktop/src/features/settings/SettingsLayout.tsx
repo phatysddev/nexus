@@ -13,6 +13,14 @@ import { PrivacyPermissionsView } from "./PrivacyPermissionsView";
 import { RuntimeView } from "./RuntimeView";
 import { type SettingsLayoutProps } from "./settings";
 
+const SELF_HEADER_SECTIONS = new Set([
+  "models",
+  "plugins",
+  "runtime",
+  "privacy",
+  "storage",
+]);
+
 export function SettingsLayout(props: SettingsLayoutProps) {
   const model = useSettings(props);
   const {
@@ -73,8 +81,16 @@ export function SettingsLayout(props: SettingsLayoutProps) {
         <div data-tauri-drag-region className="h-4 shrink-0" />
         <div className="flex-1 overflow-y-auto">
           <div className="mx-auto max-w-[680px] px-8 py-8 pb-12">
-            {activeSection === "models" ? (
-              <ModelsProvidersView model={model} />
+            {SELF_HEADER_SECTIONS.has(activeSection) ? (
+              <>
+                {activeSection === "models" && <ModelsProvidersView model={model} />}
+                {activeSection === "plugins" && <PluginsConnectionsView />}
+                {activeSection === "runtime" && <RuntimeView />}
+                {activeSection === "privacy" && (
+                  <PrivacyPermissionsView model={model} />
+                )}
+                {activeSection === "storage" && <StorageView model={model} />}
+              </>
             ) : (
               <>
                 <header className="mb-8">
@@ -88,11 +104,6 @@ export function SettingsLayout(props: SettingsLayoutProps) {
 
                 <div className="space-y-6">
                   {activeSection === "notifications" && <NotificationsView />}
-                  {activeSection === "plugins" && <PluginsConnectionsView />}
-                  {activeSection === "storage" && <StorageView model={model} />}
-                  {activeSection === "privacy" && (
-                    <PrivacyPermissionsView model={model} />
-                  )}
                   {activeSection === "about" && <AboutView model={model} />}
                   {activeSection === "profile" && <ProfileView />}
                   {activeSection === "preferences" && (
@@ -101,7 +112,6 @@ export function SettingsLayout(props: SettingsLayoutProps) {
                       onPreferencesUpdated={props.onPreferencesUpdated}
                     />
                   )}
-                  {activeSection === "runtime" && <RuntimeView />}
                 </div>
               </>
             )}

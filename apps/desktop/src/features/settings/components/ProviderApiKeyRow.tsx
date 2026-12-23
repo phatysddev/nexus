@@ -13,6 +13,8 @@ interface ProviderApiKeyRowProps {
   setShowKey: (value: boolean) => void;
   clearApiKey: boolean;
   setClearApiKey: (value: boolean) => void;
+  clearingKey: boolean;
+  onClearKey: () => void;
 }
 
 export function ProviderApiKeyRow({
@@ -26,18 +28,28 @@ export function ProviderApiKeyRow({
   setShowKey,
   clearApiKey,
   setClearApiKey,
+  clearingKey,
+  onClearKey,
 }: ProviderApiKeyRowProps) {
+  const hasAuthJsonKey =
+    provider.keySource === "auth.json" && Boolean(provider.maskedKey);
+  const keySummary = clearApiKey
+    ? "Will be removed from auth.json on save"
+    : provider.maskedKey
+      ? provider.keySource === "auth.json"
+        ? `${provider.maskedKey} · auth.json · 0600`
+        : provider.keySource
+          ? `${provider.maskedKey} · ${provider.keySource}`
+          : provider.maskedKey
+      : "Not configured";
+
   return (
     <div className="space-y-3 py-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="text-[13.5px] font-medium text-primary">API key</div>
           <div className="mt-0.5 truncate font-mono text-xs text-muted">
-            {clearApiKey
-              ? "Will be removed from auth.json on save"
-              : provider.maskedKey
-                ? `${provider.maskedKey} · ${provider.keySource ?? "auth.json"} · 0600`
-                : "Not configured"}
+            {keySummary}
           </div>
         </div>
 
@@ -45,31 +57,38 @@ export function ProviderApiKeyRow({
           {!clearApiKey && (
             <button
               type="button"
+              disabled={clearingKey}
               onClick={() => {
                 const next = !editingKey;
                 setEditingKey(next);
                 if (next) requestAnimationFrame(() => inputRef.current?.focus());
               }}
-              className="rounded-md px-2 py-1 text-secondary transition-colors hover:bg-surface-elevated/60 hover:text-primary"
+              className="rounded-md px-2 py-1 text-secondary transition-colors hover:bg-surface-elevated/60 hover:text-primary disabled:opacity-45"
             >
               {editingKey ? "Done" : provider.maskedKey ? "Edit" : "Add key"}
             </button>
           )}
-          {(provider.maskedKey || clearApiKey) && (
+          {hasAuthJsonKey && !clearApiKey && (
+            <button
+              type="button"
+              disabled={clearingKey}
+              onClick={onClearKey}
+              className="rounded-md px-2 py-1 text-muted transition-colors hover:bg-surface-elevated/60 hover:text-danger disabled:opacity-45"
+            >
+              {clearingKey ? "Clearing…" : "Clear key"}
+            </button>
+          )}
+          {clearApiKey && (
             <button
               type="button"
               onClick={() => {
-                setClearApiKey(!clearApiKey);
+                setClearApiKey(false);
                 setEditingKey(false);
                 setApiKey("");
               }}
-              className={`rounded-md px-2 py-1 transition-colors hover:bg-surface-elevated/60 ${
-                clearApiKey
-                  ? "text-secondary hover:text-primary"
-                  : "text-muted hover:text-danger"
-              }`}
+              className="rounded-md px-2 py-1 text-secondary transition-colors hover:bg-surface-elevated/60 hover:text-primary"
             >
-              {clearApiKey ? "Undo" : "Remove"}
+              Undo
             </button>
           )}
         </div>

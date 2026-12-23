@@ -9,6 +9,7 @@ import type { ModelPingResult } from "../../../types/settings";
 import { pingProviderModel } from "../api";
 import { type SettingsModel } from "../hooks/useSettings";
 import { useAutoRoutingSettings } from "../hooks/useAutoRoutingSettings";
+import { SettingsNumberStepper } from "./SettingsPrimitives";
 
 const numericFields = [
   { key: "decisionThreshold", label: "Decision threshold", min: 0.1, max: 1, step: 0.01 },
@@ -218,17 +219,15 @@ export function AutoRoutingCard({ model }: { model: SettingsModel }) {
                 <label htmlFor={`routing-${key}`} className="text-[13px] text-secondary">
                   {label}
                 </label>
-                <input
+                <SettingsNumberStepper
                   id={`routing-${key}`}
-                  type="number"
-                  required
+                  ariaLabel={label}
                   min={min}
                   max={max}
                   step={step}
                   disabled={busy}
-                  value={Number.isNaN(settings[key]) ? "" : settings[key]}
-                  onChange={(event) => update({ [key]: event.target.valueAsNumber })}
-                  className="h-8 w-[140px] rounded-lg border border-border-subtle bg-surface-recessed px-3 text-right font-mono text-xs tabular-nums text-primary outline-none focus:border-border-strong disabled:opacity-50"
+                  value={Number.isFinite(settings[key]) ? settings[key] : min}
+                  onChange={(next) => update({ [key]: next })}
                 />
               </div>
             ))}
