@@ -1,6 +1,8 @@
-import { ArrowLeft, ChevronDown } from "lucide-react";
+import { ArrowLeft, Bot, Sparkles } from "lucide-react";
 import {
   ControlRow,
+  Select,
+  type SelectOption,
   StatusDot,
   Switch,
 } from "../../../components/ui";
@@ -47,6 +49,28 @@ export function ChatAdvancedPopoverView({
     : selectedModel || (autoModel && modelChoices.includes(autoModel) ? autoModel : "Auto");
   const archetypeLabel = activeAgent?.archetype ?? "General";
   const routeSummary = `Route · ${resolvedModel} · ${archetypeLabel}`;
+
+  const agentOptions: SelectOption[] = [
+    {
+      value: "",
+      label: "Auto (Smart routing)",
+      description: "Route by prompt intent",
+      icon: (
+        <Sparkles
+          aria-hidden="true"
+          className="h-3.5 w-3.5 text-mint"
+          strokeWidth={1.75}
+        />
+      ),
+    },
+    ...enabledAgents.map((agent) => ({
+      value: agent.name,
+      label: agent.displayName?.trim() || formatAgentDisplayName(agent.name),
+      description: agent.archetype,
+      dot: "mint" as const,
+      icon: <Bot aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.75} />,
+    })),
+  ];
 
   return (
     <div className="flex min-h-0 flex-col">
@@ -108,28 +132,18 @@ export function ChatAdvancedPopoverView({
           >
             Agent
           </label>
-          <div className="relative">
-            <select
-              id="chat-agent-select"
-              aria-label="Agent override"
-              value={activeAgent?.name ?? ""}
-              disabled={sending}
-              onChange={(event) => {
-                const name = event.target.value;
-                setAutoRoute(!name);
-                onSelectAgent(name || null);
-              }}
-              className="h-8 w-full appearance-none rounded-lg border border-border-subtle bg-surface-recessed pl-2.5 pr-8 text-xs text-primary hover:border-border-strong focus-visible:outline-2 focus-visible:outline-mint disabled:opacity-50"
-            >
-              <option value="">Auto (Smart routing)</option>
-              {enabledAgents.map((agent) => (
-                <option key={agent.name} value={agent.name}>
-                  {agent.displayName?.trim() || formatAgentDisplayName(agent.name)}
-                </option>
-              ))}
-            </select>
-            <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-2.5 top-2 size-4 text-muted" strokeWidth={1.75} />
-          </div>
+          <Select
+            id="chat-agent-select"
+            ariaLabel="Agent override"
+            size="sm"
+            value={activeAgent?.name ?? ""}
+            disabled={sending}
+            onChange={(name) => {
+              setAutoRoute(!name);
+              onSelectAgent(name || null);
+            }}
+            options={agentOptions}
+          />
         </div>
       </div>
 
