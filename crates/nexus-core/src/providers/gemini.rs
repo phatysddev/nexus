@@ -6,6 +6,148 @@ pub(crate) fn is_gemini_decision_model(model: &str) -> bool {
     model.trim().to_ascii_lowercase().starts_with("gemini-decision")
 }
 
+/// Converts a JSON Schema object into the strict OpenAPI 3.0 `Schema` subset
+/// accepted by Gemini `functionDeclarations[].parameters`.
+pub(crate) fn sanitize_gemini_schema(schema: &Value) -> Value {
+    let Some(map) = schema.as_object() else {
+        return json!({ "type": "object" });
+    };
+    let mut out = serde_json::Map::new();
+    let mut nullable = map.get("nullable").and_then(Value::as_bool).unwrap_or(false);
+
+    // Preserve supported scalar/metadata fields directly.
+    for key in [
+        "format",
+        "title",
+        "description",
+        "pattern",
+        "minimum",
+        "maximum",
+        "minItems",
+        "maxItems",
+        "minProperties",
+        "maxProperties",
+        "minLength",
+        "maxLength",
+        "default",
+        "example",
+        "propertyOrdering",
+    ] {
+        if let Some(val) = map.get(key) {
+            out.insert(key.to_string(), val.clone());
+        }
+    }
+
+    // Handle `type` (string or JSON Schema type array such as `["string", "null"]`).
+    if let Some(ty) = map.get("type") {
+        if let Some(s) = ty.as_str() {
+            if s == "null" {
+                nullable = true;
+            } else {
+                out.insert("type".into(), json!(s));
+            }
+        } else if let Some(arr) = ty.as_array() {
+            let mut chosen: Option<&str> = None;
+            for item in arr {
+                let Some(s) = item.as_str() else { continue };
+                if s == "null" {
+                    nullable = true;
+                } else if chosen.is_none() {
+                    chosen = Some(s);
+                }
+            }
+            if let Some(s) = chosen {
+                out.insert("type".into(), json!(s));
+            }
+        }
+    }
+
+    // Handle `enum` (coerce non-null items to strings; map `null` to `nullable: true`).
+    if let Some(arr) = map.get("enum").and_then(Value::as_array) {
+        let mut values = Vec::new();
+        for item in arr {
+            if item.is_null() {
+                nullable = true;
+            } else if let Some(s) = item.as_str() {
+                values.push(Value::String(s.to_string()));
+            } else {
+                values.push(Value::String(item.to_string()));
+            }
+        }
+        if !values.is_empty() {
+            out.insert("enum".into(), Value::Array(values));
+        }
+    } else if let Some(c) = map.get("const") {
+        if c.is_null() {
+            nullable = true;
+        } else if let Some(s) = c.as_str() {
+            out.insert("enum".into(), json!([s]));
+        } else if c.is_boolean() || c.is_number() {
+            out.insert("enum".into(), json!([c.to_string()]));
+        }
+    }
+
+    // Recurse into `properties`, omitting empty maps.
+    let mut kept_props = serde_json::Map::new();
+    if let Some(props) = map.get("properties").and_then(Value::as_object) {
+        for (k, v) in props {
+            kept_props.insert(k.clone(), sanitize_gemini_schema(v));
+        }
+        if !kept_props.is_empty() {
+            out.insert("properties".into(), Value::Object(kept_props.clone()));
+        }
+    }
+
+    // Keep `required` string keys (pruning keys missing from `properties` when present).
+    if let Some(req) = map.get("required").and_then(Value::as_array) {
+        let has_props_key = map.contains_key("properties");
+        let kept: Vec<Value> = req
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|k| !has_props_key || kept_props.contains_key(*k))
+            .map(|k| Value::String(k.to_string()))
+            .collect();
+        if !kept.is_empty() {
+            out.insert("required".into(), Value::Array(kept));
+        }
+    }
+
+    // Recurse into `items` when it is a schema object.
+    if let Some(items) = map.get("items").filter(|v| v.is_object()) {
+        out.insert("items".into(), sanitize_gemini_schema(items));
+    }
+
+    // Handle `anyOf` (or fallback `oneOf`), collapsing `{"type": "null"}` into `nullable: true`.
+    let branches = map
+        .get("anyOf")
+        .or_else(|| map.get("oneOf"))
+        .and_then(Value::as_array);
+    if let Some(arr) = branches {
+        let mut sanitized = Vec::new();
+        for branch in arr {
+            let is_null_branch = branch
+                .as_object()
+                .and_then(|b| b.get("type"))
+                .and_then(Value::as_str)
+                == Some("null");
+            if is_null_branch {
+                nullable = true;
+            } else if branch.is_object() {
+                sanitized.push(sanitize_gemini_schema(branch));
+            }
+        }
+        if !sanitized.is_empty() {
+            out.insert("anyOf".into(), Value::Array(sanitized));
+        }
+    }
+
+    if nullable {
+        out.insert("nullable".into(), json!(true));
+    }
+
+    Value::Object(out)
+}
+
 pub(super) struct Gemini<'a>(pub &'a Router);
 impl ChatProvider for Gemini<'_> {
     async fn complete(
@@ -589,5 +731,86 @@ mod tests {
             body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
             0
         );
+    }
+
+    #[test]
+    fn sanitize_gemini_schema_strips_unsupported_fields_and_preserves_valid_subset() {
+        fn contains_key(value: &Value, needle: &str) -> bool {
+            match value {
+                Value::Object(map) => {
+                    map.contains_key(needle) || map.values().any(|v| contains_key(v, needle))
+                }
+                Value::Array(items) => items.iter().any(|v| contains_key(v, needle)),
+                _ => false,
+            }
+        }
+
+        let input = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": { "extra": { "type": "string" } },
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "program": {
+                    "type": "string",
+                    "enum": ["wc", "head", "tail", "git"],
+                    "description": "Command"
+                },
+                "args": {
+                    "type": "array",
+                    "maxItems": 32,
+                    "uniqueItems": true,
+                    "items": {
+                        "type": ["string", "null"],
+                        "additionalProperties": false
+                    }
+                },
+                "timeout_secs": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 60,
+                    "default": 20,
+                    "exclusiveMinimum": 0
+                },
+                "nested": {
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "flag": { "const": true }
+                            },
+                            "required": ["flag", "missing_key"]
+                        },
+                        { "type": "null" }
+                    ]
+                }
+            },
+            "required": ["program", "nonexistent"]
+        });
+
+        let out = sanitize_gemini_schema(&input);
+        for forbidden in [
+            "additionalProperties",
+            "$schema",
+            "$defs",
+            "uniqueItems",
+            "exclusiveMinimum",
+            "const",
+        ] {
+            assert!(!contains_key(&out, forbidden), "leaked `{forbidden}` in {out}");
+        }
+        assert_eq!(out["type"], "object");
+        assert_eq!(out["required"], json!(["program"]));
+        assert_eq!(out["properties"]["program"]["enum"], json!(["wc", "head", "tail", "git"]));
+        assert_eq!(out["properties"]["args"]["maxItems"], 32);
+        assert_eq!(out["properties"]["args"]["items"]["type"], "string");
+        assert_eq!(out["properties"]["args"]["items"]["nullable"], true);
+        assert_eq!(out["properties"]["timeout_secs"]["minimum"], 1);
+        assert_eq!(out["properties"]["timeout_secs"]["maximum"], 60);
+        assert_eq!(out["properties"]["timeout_secs"]["default"], 20);
+        assert_eq!(out["properties"]["nested"]["nullable"], true);
+        assert_eq!(out["properties"]["nested"]["anyOf"][0]["properties"]["flag"]["enum"], json!(["true"]));
+        assert_eq!(out["properties"]["nested"]["anyOf"][0]["required"], json!(["flag"]));
     }
 }

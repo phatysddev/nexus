@@ -9,6 +9,7 @@ impl EventEmitter for DesktopEvents {
             RuntimeEvent::BrainIndexUpdated(report) => self.0.emit("brain:index_updated", report),
             RuntimeEvent::AgentRouted(event) => self.0.emit("chat:agent_routed", event),
             RuntimeEvent::ChatDelta(event) => self.0.emit("chat:delta", event),
+            RuntimeEvent::ChatToolProgress(event) => self.0.emit("chat:tool_progress", event),
             RuntimeEvent::ApprovalCreated(a) => self.0.emit("approval:created", a),
             RuntimeEvent::ApprovalResolved(a) => self.0.emit("approval:resolved", a),
             RuntimeEvent::JobCompleted(j) => self.0.emit("job:completed", j),

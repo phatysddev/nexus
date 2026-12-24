@@ -346,6 +346,7 @@ async fn project_fs_enforces_containment_denylist_redaction_and_untrusted_bounda
         db: &db,
         brain: &brain,
         brain_index_events: None,
+        events: None,
         router: &router,
         mcp: &mcp,
         paths: &paths,
@@ -353,6 +354,8 @@ async fn project_fs_enforces_containment_denylist_redaction_and_untrusted_bounda
         local_only: false,
         temporary: false,
         thread_id: None,
+        user_prompt: None,
+        explicit_source_artifact_id: None,
         recent_artifacts: &[],
         run_id: None,
         stop_generation: 0,
@@ -515,6 +518,7 @@ async fn git_status_diff_redacts_secrets_and_wraps_untrusted_boundary() {
         db: &db,
         brain: &brain,
         brain_index_events: None,
+        events: None,
         router: &router,
         mcp: &mcp,
         paths: &paths,
@@ -522,6 +526,8 @@ async fn git_status_diff_redacts_secrets_and_wraps_untrusted_boundary() {
         local_only: false,
         temporary: false,
         thread_id: None,
+        user_prompt: None,
+        explicit_source_artifact_id: None,
         recent_artifacts: &[],
         run_id: None,
         stop_generation: 0,
@@ -605,6 +611,7 @@ async fn brain_search_works_under_local_only_using_fts5_without_cloud_embeddings
         db: &db,
         brain: &brain,
         brain_index_events: None,
+        events: None,
         router: &router,
         mcp: &mcp,
         paths: &paths,
@@ -612,6 +619,8 @@ async fn brain_search_works_under_local_only_using_fts5_without_cloud_embeddings
         local_only: true,
         temporary: false,
         thread_id: None,
+        user_prompt: None,
+        explicit_source_artifact_id: None,
         recent_artifacts: &[],
         run_id: None,
         stop_generation: 0,
@@ -638,6 +647,7 @@ async fn max_tool_calls_deny_override_temporary_chat_and_graceful_degradation() 
         db: &rt.db,
         brain: &rt.brain,
         brain_index_events: None,
+        events: None,
         router: &router,
         mcp: &mcp,
         paths: rt.paths(),
@@ -645,6 +655,8 @@ async fn max_tool_calls_deny_override_temporary_chat_and_graceful_degradation() 
         local_only: false,
         temporary: false,
         thread_id: None,
+        user_prompt: None,
+        explicit_source_artifact_id: None,
         recent_artifacts: &[],
         run_id: None,
         stop_generation: 0,
@@ -920,6 +932,7 @@ async fn multi_turn_tool_loop_works_across_gemini_anthropic_and_ollama() {
         db: &db,
         brain: &brain,
         brain_index_events: None,
+        events: None,
         router: &router,
         mcp: &mcp,
         paths: &paths,
@@ -927,6 +940,8 @@ async fn multi_turn_tool_loop_works_across_gemini_anthropic_and_ollama() {
         local_only: false,
         temporary: false,
         thread_id: None,
+        user_prompt: None,
+        explicit_source_artifact_id: None,
         recent_artifacts: &[],
         run_id: None,
         stop_generation: 0,
@@ -1106,6 +1121,7 @@ async fn runtime_status_separates_connector_modes_and_reports_private_storage_la
         db: &db,
         brain: &brain,
         brain_index_events: None,
+        events: None,
         router: &router,
         mcp: &mcp,
         paths: &paths,
@@ -1113,6 +1129,8 @@ async fn runtime_status_separates_connector_modes_and_reports_private_storage_la
         local_only: true,
         temporary: true,
         thread_id: None,
+        user_prompt: None,
+        explicit_source_artifact_id: None,
         recent_artifacts: &[],
         run_id: None,
         stop_generation: 0,
@@ -1187,4 +1205,167 @@ async fn runtime_status_separates_connector_modes_and_reports_private_storage_la
             .to_string()
             .contains("opaque-fixture-value")
     );
+}
+
+#[tokio::test]
+async fn gemini_tool_declarations_strip_additional_properties_with_coding_tools_enabled() {
+    fn contains_key(value: &Value, needle: &str) -> bool {
+        match value {
+            Value::Object(map) => {
+                map.contains_key(needle) || map.values().any(|v| contains_key(v, needle))
+            }
+            Value::Array(items) => items.iter().any(|v| contains_key(v, needle)),
+            _ => false,
+        }
+    }
+
+    let server = MockServer::start().await;
+    let dir = TempDir::new().unwrap();
+    let paths = NexusPaths::from_root(dir.path());
+    std::fs::create_dir_all(paths.root()).unwrap();
+
+    let mut cfg = NexusConfig::default();
+    cfg.providers.insert(
+        "gemini".into(),
+        ProviderConfig {
+            base_url: Some(server.uri()),
+            api_key: Some("AIzaTestGeminiSchemaKey123".into()),
+            monthly_budget_usd: Some(20.0),
+            ..Default::default()
+        },
+    );
+    cfg.providers.insert(
+        "openai".into(),
+        ProviderConfig {
+            base_url: Some(server.uri()),
+            api_key: Some("sk-test-openai-schema-key-123".into()),
+            monthly_budget_usd: Some(20.0),
+            ..Default::default()
+        },
+    );
+    cfg.models.primary = Some("gemini/gemini-helium".into());
+    cfg.chat.auto_routing.enabled = false;
+    cfg.chat.enable_builtin_tools = true;
+    cfg.chat.enable_coding_tools = true;
+    std::fs::write(paths.config_file(), serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+
+    let loaded = crate::config::Config::load(paths.clone()).unwrap();
+    let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+    let brain = Brain::new(paths.brain_dir());
+    let router = Arc::new(Router::with_http_client(
+        test_http(),
+        loaded.config.clone(),
+        BTreeMap::from([
+            ("gemini".into(), "AIzaTestGeminiSchemaKey123".into()),
+            ("openai".into(), "sk-test-openai-schema-key-123".into()),
+        ]),
+        db.clone(),
+    ));
+    let mcp = Arc::new(McpManager::from_config(&loaded.config));
+    let ctx = BuiltinToolContext {
+        db: &db,
+        brain: &brain,
+        brain_index_events: None,
+        events: None,
+        router: &router,
+        mcp: &mcp,
+        paths: &paths,
+        config: &loaded,
+        local_only: false,
+        temporary: false,
+        thread_id: Some("schema-gemini"),
+        user_prompt: Some("สวัสดี"),
+        explicit_source_artifact_id: None,
+        recent_artifacts: &[],
+        run_id: None,
+        stop_generation: 0,
+        scoped_project: None,
+        stop_controller: None,
+    };
+
+    Mock::given(method("POST"))
+        .and(path("/models/gemini-helium:generateContent"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "candidates": [{ "content": { "parts": [{ "text": "สวัสดีครับ" }] } }],
+            "usageMetadata": { "promptTokenCount": 10, "candidatesTokenCount": 4 }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{ "message": { "role": "assistant", "content": "Hello" } }],
+            "usage": { "prompt_tokens": 10, "completion_tokens": 4 }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let make_req = |model: &str| AgenticChatRequest {
+        agent_id: Some("general-chat".into()),
+        run_id: None,
+        project_name: None,
+        project_id: None,
+        tier: Tier::Primary,
+        model: Some(model.into()),
+        temperature: None,
+        messages: vec![ChatMessage::user("สวัสดี")],
+        mcp_servers: Vec::new(),
+        tool_permissions: BTreeMap::new(),
+        enable_builtin_tools: true,
+        builtin_tool_policies: BTreeMap::new(),
+        temporary: false,
+        max_tool_calls: 4,
+        execution_budget_usd: None,
+        background: false,
+        local_only: false,
+    };
+
+    router
+        .chat_with_builtins_in_generation(
+            make_req("gemini/gemini-helium"),
+            &mcp,
+            Some(&ctx),
+            None,
+            &StopSignal::default(),
+            0,
+        )
+        .await
+        .unwrap();
+    router
+        .chat_with_builtins_in_generation(
+            make_req("openai/gpt-4o-mini"),
+            &mcp,
+            Some(&ctx),
+            None,
+            &StopSignal::default(),
+            0,
+        )
+        .await
+        .unwrap();
+
+    let reqs = server.received_requests().await.unwrap();
+    let gem_body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+    let gem_decls = gem_body["tools"][0]["functionDeclarations"]
+        .as_array()
+        .unwrap();
+    assert!(
+        gem_decls.iter().any(|d| d["name"] == "builtin__project_write_file")
+            && gem_decls.iter().any(|d| d["name"] == "builtin__shell_run")
+    );
+    assert!(
+        !contains_key(&gem_body["tools"], "additionalProperties"),
+        "Gemini declarations must not contain additionalProperties: {}",
+        gem_body["tools"]
+    );
+
+    let oai_body: Value = serde_json::from_slice(&reqs[1].body).unwrap();
+    let oai_write = oai_body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "builtin__project_write_file")
+        .unwrap();
+    assert_eq!(oai_write["function"]["parameters"]["additionalProperties"], false);
 }

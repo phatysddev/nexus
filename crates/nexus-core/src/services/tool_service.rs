@@ -747,6 +747,7 @@ impl NexusRuntime {
                 self.brain_watcher_running
                     .load(std::sync::atomic::Ordering::Relaxed),
             )),
+            events: Some(self.events.as_ref()),
             router: &router,
             mcp: &mcp,
             paths: self.paths(),
@@ -754,6 +755,8 @@ impl NexusRuntime {
             local_only: live_local_only,
             temporary: false,
             thread_id: None,
+            user_prompt: None,
+            explicit_source_artifact_id: None,
             recent_artifacts: &[],
             run_id: Some(&claimed.record.run_id),
             stop_generation: claimed.stop_generation,

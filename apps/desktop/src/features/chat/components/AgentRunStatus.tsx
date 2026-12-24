@@ -20,11 +20,26 @@ function ElapsedTime({ startedAt }: { startedAt: number }) {
   return <span className="font-mono tabular-nums">{Math.max(0, (now - startedAt) / 1000).toFixed(1)}s</span>;
 }
 
-export function AgentRunProgress({ label, startedAt }: { label: string; startedAt: number }) {
+export function AgentRunProgress({
+  label,
+  detail,
+  startedAt,
+}: {
+  label: string;
+  detail?: string;
+  startedAt: number;
+}) {
   return (
-    <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px] text-muted">
+    <div
+      className={`mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-muted ${
+        detail ? "font-mono text-[12px]" : "text-[12.5px]"
+      }`}
+    >
       <span aria-hidden="true" className="agent-routing-pulse size-1.5 shrink-0 rounded-full bg-mint" />
-      <span role="status">{label}</span>
+      <span role="status">
+        {label}
+        {detail ? ` · ${redactSecrets(detail)}…` : null}
+      </span>
       <span aria-hidden="true" className="flex items-center gap-2">
         <span>·</span>
         <ElapsedTime startedAt={startedAt} />

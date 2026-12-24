@@ -37,6 +37,13 @@ function failureNotice(failure: string): AgentRunNotice {
 }
 
 function runProgress(activity: ChatRunActivity, agentName?: string, kind?: AgentSummary["archetype"]) {
+  if (activity.toolProgress?.phase === "generating_image") {
+    return {
+      label: agentName ? `${agentName} · Generating image` : "Generating image",
+      detail: activity.toolProgress.model,
+      startedAt: activity.startedAt,
+    };
+  }
   const phase = activity.routingDecision?.useRecentArtifact ? "Editing previous image…"
     : activity.kind === "variants" ? "Generating variants…"
     : kind === "generative" ? "Generating image…"
@@ -168,19 +175,21 @@ export function MessageStream({
           const prompt = message?.sourcePrompt;
           const failure = currentActivity?.failure;
           const agentKind = agent?.archetype ?? route?.selectedAgentKind ?? undefined;
+          const toolImageGen = currentActivity?.toolProgress?.phase === "generating_image"
+            ? currentActivity.toolProgress : undefined;
           const showImageSkeleton = Boolean(
             currentActivity && !failure && !currentActivity.streamingContent &&
-            (currentActivity.kind === "variants" || agentKind === "generative"),
+            (currentActivity.kind === "variants" || agentKind === "generative" || toolImageGen),
           );
-          const expectedCount = route?.useRecentArtifact ? (route.variantCount ?? 1)
+          const expectedCount = toolImageGen?.count ?? (route?.useRecentArtifact ? (route.variantCount ?? 1)
             : currentActivity?.kind === "variants"
             ? (agent?.variantDefaults?.count ?? agent?.imagesPerRun ?? 4)
             : agent?.outputType === "asset_variants"
               ? (agent?.variantDefaults?.count ?? agent?.imagesPerRun ?? 4)
-              : (agent?.imagesPerRun ?? 1);
-          const expectedAspectRatio = currentActivity?.kind === "variants"
+              : (agent?.imagesPerRun ?? 1));
+          const expectedAspectRatio = toolImageGen?.aspectRatio ?? (currentActivity?.kind === "variants"
             ? (agent?.variantDefaults?.aspect_ratio ?? agent?.aspectRatio)
-            : (agent?.aspectRatio ?? agent?.variantDefaults?.aspect_ratio);
+            : (agent?.aspectRatio ?? agent?.variantDefaults?.aspect_ratio));
 
           return (
             <div key={turn.id}>

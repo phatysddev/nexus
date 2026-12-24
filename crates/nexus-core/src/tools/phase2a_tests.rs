@@ -22,13 +22,37 @@ use crate::tools::{
     effective_builtin_permission_with_config, execute_builtin_tool, find_builtin_tool,
 };
 
+#[derive(Clone, Debug)]
+struct RecordedToolProgress {
+    thread_id: String,
+    phase: String,
+    tool_name: String,
+    model: String,
+    count: u32,
+}
+
 #[derive(Default)]
-struct IndexEvents(Mutex<Vec<crate::domain::brain::BrainIndexSyncReport>>);
+struct IndexEvents {
+    brain_reports: Mutex<Vec<crate::domain::brain::BrainIndexSyncReport>>,
+    tool_progress: Mutex<Vec<RecordedToolProgress>>,
+}
 
 impl EventEmitter for IndexEvents {
     fn emit(&self, event: RuntimeEvent<'_>) {
-        if let RuntimeEvent::BrainIndexUpdated(report) = event {
-            self.0.lock().unwrap().push(report.clone());
+        match event {
+            RuntimeEvent::BrainIndexUpdated(report) => {
+                self.brain_reports.lock().unwrap().push(report.clone());
+            }
+            RuntimeEvent::ChatToolProgress(evt) => {
+                self.tool_progress.lock().unwrap().push(RecordedToolProgress {
+                    thread_id: evt.thread_id.to_string(),
+                    phase: evt.phase.to_string(),
+                    tool_name: evt.tool_name.to_string(),
+                    model: evt.model.to_string(),
+                    count: evt.count,
+                });
+            }
+            _ => {}
         }
     }
     fn notify(&self, _: &str, _: &str) -> Result<(), String> {
@@ -293,6 +317,7 @@ async fn brain_write_validates_redacts_indexes_approves_and_blocks_temporary_cha
         db: &rt.db,
         brain: &rt.brain,
         brain_index_events: None,
+        events: None,
         router: &router,
         mcp: &mcp,
         paths: rt.paths(),
@@ -300,6 +325,8 @@ async fn brain_write_validates_redacts_indexes_approves_and_blocks_temporary_cha
         local_only: true,
         temporary: false,
         thread_id: Some("conv-brain"),
+        user_prompt: None,
+        explicit_source_artifact_id: None,
         recent_artifacts: &[],
         run_id: Some("run-brain"),
         stop_generation: 0,
@@ -497,7 +524,7 @@ async fn brain_write_validates_redacts_indexes_approves_and_blocks_temporary_cha
     let patch = resolved.delivery.unwrap().message_patch.unwrap();
     assert_eq!(patch["content"], assistant.content);
     assert_eq!(patch["toolCalls"], assistant.metadata["toolCalls"]);
-    let emitted = events.0.lock().unwrap();
+    let emitted = events.brain_reports.lock().unwrap();
     assert_eq!(emitted.len(), 1);
     assert!(emitted[0].status.indexed_files > 0);
     assert!(emitted[0].status.indexed_chunks > 0);
@@ -545,6 +572,7 @@ async fn tasks_update_validates_redacts_and_blocks_temporary_chat() {
         db: &rt.db,
         brain: &rt.brain,
         brain_index_events: None,
+        events: None,
         router: &router,
         mcp: &mcp,
         paths: rt.paths(),
@@ -552,6 +580,8 @@ async fn tasks_update_validates_redacts_and_blocks_temporary_chat() {
         local_only: true,
         temporary: false,
         thread_id: Some("conv-tasks"),
+        user_prompt: None,
+        explicit_source_artifact_id: None,
         recent_artifacts: &[],
         run_id: Some("run-tasks"),
         stop_generation: 0,
@@ -647,6 +677,7 @@ async fn image_generate_checks_config_local_only_saves_metadata_and_caps_per_tur
         db: &rt_unset.db,
         brain: &rt_unset.brain,
         brain_index_events: None,
+        events: None,
         router: &r_unset,
         mcp: &m_unset,
         paths: rt_unset.paths(),
@@ -654,6 +685,8 @@ async fn image_generate_checks_config_local_only_saves_metadata_and_caps_per_tur
         local_only: false,
         temporary: false,
         thread_id: Some("conv-img-unset"),
+        user_prompt: None,
+        explicit_source_artifact_id: None,
         recent_artifacts: &[],
         run_id: Some("run-img-unset"),
         stop_generation: 0,
@@ -678,6 +711,7 @@ async fn image_generate_checks_config_local_only_saves_metadata_and_caps_per_tur
         db: &rt_local.db,
         brain: &rt_local.brain,
         brain_index_events: None,
+        events: None,
         router: &r_local,
         mcp: &m_local,
         paths: rt_local.paths(),
@@ -685,6 +719,8 @@ async fn image_generate_checks_config_local_only_saves_metadata_and_caps_per_tur
         local_only: true,
         temporary: false,
         thread_id: Some("conv-img-local"),
+        user_prompt: None,
+        explicit_source_artifact_id: None,
         recent_artifacts: &[],
         run_id: Some("run-img-local"),
         stop_generation: 0,
@@ -874,6 +910,7 @@ async fn image_edit_rejects_cross_thread_strips_exif_pauses_and_preserves_lineag
         db: &rt.db,
         brain: &rt.brain,
         brain_index_events: None,
+        events: None,
         router: &router,
         mcp: &mcp,
         paths: rt.paths(),
@@ -881,6 +918,8 @@ async fn image_edit_rejects_cross_thread_strips_exif_pauses_and_preserves_lineag
         local_only: false,
         temporary: false,
         thread_id: Some("thread-a"),
+        user_prompt: None,
+        explicit_source_artifact_id: None,
         recent_artifacts: &[],
         run_id: Some("run-edit-check"),
         stop_generation: 0,
@@ -989,4 +1028,573 @@ async fn image_edit_rejects_cross_thread_strips_exif_pauses_and_preserves_lineag
 
     // Verify no extraneous unused import warnings in test builds.
     let _ = BTreeMap::<String, String>::new();
+}
+
+#[tokio::test]
+async fn image_generate_emits_generating_image_progress_before_completion() {
+    let server = MockServer::start().await;
+    let events = Arc::new(IndexEvents::default());
+    let (_dir, rt) = setup_runtime_with_events(
+        &server,
+        Some("openai/gpt-image-2.5-sunburst"),
+        false,
+        events.clone(),
+    );
+    let png_b64 = base64::engine::general_purpose::STANDARD.encode(minimal_png(16, 16, false));
+
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "gen_prog_1",
+                        "type": "function",
+                        "function": {
+                            "name": "builtin__image_generate",
+                            "arguments": "{\"prompt\":\"minimal compass icon\",\"aspect_ratio\":\"1:1\"}"
+                        }
+                    }]
+                }
+            }],
+            "usage": { "prompt_tokens": 30, "completion_tokens": 12 }
+        })))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{ "message": { "role": "assistant", "content": "Minimal compass icon" } }],
+            "usage": { "prompt_tokens": 20, "completion_tokens": 6 }
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/images/generations"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{ "b64_json": png_b64 }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let out = rt
+        .chat(ChatInput {
+            conversation_id: "conv-progress".into(),
+            messages: vec![ChatMessage::user("สร้างไอคอนเข็มทิศมินิมอล")],
+            auto_route: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(out.artifact_id.is_some());
+
+    let progress = events.tool_progress.lock().unwrap();
+    assert_eq!(progress.len(), 1);
+    assert_eq!(progress[0].thread_id, "conv-progress");
+    assert_eq!(progress[0].phase, "generating_image");
+    assert_eq!(progress[0].tool_name, "image_generate");
+    assert_eq!(progress[0].model, "openai/gpt-image-2.5-sunburst");
+    assert_eq!(progress[0].count, 1);
+}
+
+#[tokio::test]
+async fn image_edit_emits_generating_image_progress_only_when_executing() {
+    let server = MockServer::start().await;
+    let events = Arc::new(IndexEvents::default());
+    let (_dir, rt) = setup_runtime_with_events(
+        &server,
+        Some("openai/gpt-image-2.5-sunburst"),
+        false,
+        events.clone(),
+    );
+    let mut cfg: NexusConfig =
+        serde_json::from_str(&std::fs::read_to_string(rt.paths().config_file()).unwrap()).unwrap();
+    cfg.chat
+        .builtin_tool_policies
+        .insert("image_edit".into(), ToolPermission::Allow);
+    std::fs::write(
+        rt.paths().config_file(),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
+
+    let general_dir = rt.paths().artifacts_dir().join("general");
+    std::fs::create_dir_all(&general_dir).unwrap();
+    let img_path = general_dir.join("seed-exec.png");
+    std::fs::write(&img_path, minimal_png(16, 16, false)).unwrap();
+    {
+        let db = rt.db.lock().unwrap();
+        db.insert_artifact(NewArtifact {
+            id: "art-exec-1".into(),
+            run_id: "art-exec-1".into(),
+            agent_id: "general-chat".into(),
+            kind: "image".into(),
+            parent_artifact_id: None,
+            edited_from: None,
+            variant_index: 0,
+            file_path: img_path.display().to_string(),
+            prompt_used: "Minimal compass icon".into(),
+            provider: "openai".into(),
+            model: "openai/gpt-image-2.5-sunburst".into(),
+            reference_ids_json: "[]".into(),
+            cost_usd: 0.04,
+        })
+        .unwrap();
+        db.append_chat_message(&crate::storage::chat_repo::NewChatMessage {
+            thread_id: "thread-exec-prog",
+            role: "assistant",
+            content: "",
+            metadata: &json!({
+                "artifactId": "art-exec-1",
+                "sourcePrompt": "Minimal compass icon",
+            }),
+            agent_id: Some("general-chat"),
+            model_id: Some("openai/gpt-image-2.5-sunburst"),
+            title_hint: Some("compass"),
+            project_id: None,
+            now: now_unix(),
+        })
+        .unwrap();
+    }
+
+    let edited_b64 = base64::engine::general_purpose::STANDARD.encode(minimal_png(16, 16, false));
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "edit_exec_1",
+                        "type": "function",
+                        "function": {
+                            "name": "builtin__image_edit",
+                            "arguments": "{\"prompt\":\"make compass mint\",\"target_artifact_id\":\"art-exec-1\"}"
+                        }
+                    }]
+                }
+            }],
+            "usage": { "prompt_tokens": 30, "completion_tokens": 12 }
+        })))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{ "message": { "role": "assistant", "content": "Recolor compass to mint" } }],
+            "usage": { "prompt_tokens": 16, "completion_tokens": 6 }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/images/edits"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{ "b64_json": edited_b64 }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let out = rt
+        .chat(ChatInput {
+            conversation_id: "thread-exec-prog".into(),
+            messages: vec![ChatMessage::user("เปลี่ยนสีเข็มทิศเป็นสีเขียวมิ้นต์")],
+            auto_route: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(out.artifact_id.is_some());
+
+    let progress = events.tool_progress.lock().unwrap();
+    assert_eq!(progress.len(), 1);
+    assert_eq!(progress[0].thread_id, "thread-exec-prog");
+    assert_eq!(progress[0].phase, "generating_image");
+    assert_eq!(progress[0].tool_name, "image_edit");
+    assert_eq!(progress[0].model, "openai/gpt-image-2.5-sunburst");
+}
+
+#[tokio::test]
+async fn general_chat_multi_image_ambiguity_blocks_router_and_direct_llm_tool_guesses() {
+    let server = MockServer::start().await;
+    let events = Arc::new(IndexEvents::default());
+    let (_dir, rt) = setup_runtime_with_events(
+        &server,
+        Some("openai/gpt-image-2.5-sunburst"),
+        false,
+        events.clone(),
+    );
+    // Enable decision model so the router EditExistingVisualAsset path runs too.
+    let mut cfg: NexusConfig =
+        serde_json::from_str(&std::fs::read_to_string(rt.paths().config_file()).unwrap()).unwrap();
+    cfg.models.triage = Some("openai/mock-decision".into());
+    cfg.chat.auto_routing.enabled = true;
+    cfg.memory.semantic_search_enabled = false;
+    cfg.governance
+        .action_matrix
+        .insert("transferPrivateReferenceImages".into(), ToolPermission::Ask);
+    std::fs::write(
+        rt.paths().config_file(),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
+
+    let general_dir = rt.paths().artifacts_dir().join("general");
+    std::fs::create_dir_all(&general_dir).unwrap();
+    let seed = |db: &crate::storage::sqlite::Database,
+                id: &str,
+                parent: Option<&str>,
+                prompt_used: &str,
+                thread_id: &str,
+                source_prompt: &str| {
+        let file = general_dir.join(format!("{id}.png"));
+        std::fs::write(&file, minimal_png(16, 16, false)).unwrap();
+        db.insert_artifact(NewArtifact {
+            id: id.into(),
+            run_id: id.into(),
+            agent_id: "general-chat".into(),
+            kind: if parent.is_some() { "variant" } else { "image" }.into(),
+            parent_artifact_id: parent.map(str::to_owned),
+            edited_from: parent.map(|p| format!("{p}.png")),
+            variant_index: 0,
+            file_path: file.display().to_string(),
+            prompt_used: prompt_used.into(),
+            provider: "openai".into(),
+            model: "openai/gpt-image-2.5-sunburst".into(),
+            reference_ids_json: "[]".into(),
+            cost_usd: 0.04,
+        })
+        .unwrap();
+        db.append_chat_message(&crate::storage::chat_repo::NewChatMessage {
+            thread_id,
+            role: "assistant",
+            content: "",
+            metadata: &json!({
+                "artifactId": id,
+                "parentArtifactId": parent,
+                "sourcePrompt": source_prompt,
+                "imageModel": "openai/gpt-image-2.5-sunburst",
+            }),
+            agent_id: Some("general-chat"),
+            model_id: Some("openai/gpt-image-2.5-sunburst"),
+            title_hint: Some(source_prompt),
+            project_id: None,
+            now: now_unix(),
+        })
+        .unwrap();
+    };
+
+    {
+        let db = rt.db.lock().unwrap();
+        seed(
+            &db,
+            "art-compass",
+            None,
+            "Minimal compass icon",
+            "thread-single",
+            "วาดไอคอนเข็มทิศมินิมอล",
+        );
+        seed(
+            &db,
+            "art-foreign",
+            None,
+            "Foreign icon",
+            "thread-other",
+            "วาดไอคอนต่างประเทศ",
+        );
+    }
+
+    // 1. Thread with 1 image + edit prompt -> auto-selects without picker.
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(wiremock::matchers::body_partial_json(json!({ "model": "mock-decision" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "message": {
+                    "content": json!({
+                        "user_intent": "edit_existing_visual_asset",
+                        "general_chat_score": 0.9,
+                        "scores": [],
+                        "selected_agent_id": null,
+                        "use_recent_artifact": true,
+                        "target_artifact_id": null
+                    }).to_string()
+                }
+            }],
+            "usage": { "prompt_tokens": 12, "completion_tokens": 8 }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let single = rt
+        .chat(ChatInput {
+            conversation_id: "thread-single".into(),
+            messages: vec![ChatMessage::user("เปลี่ยนเข็มทิศในภาพนี้เป็นสีเขียวมิ้นต์")],
+            auto_route: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(single.edit_source_choices.is_empty());
+    assert_eq!(single.pending_approvals.len(), 1);
+    assert_eq!(
+        single.routing_decision.unwrap().target_artifact_id.as_deref(),
+        Some("art-compass")
+    );
+    server.reset().await;
+
+    // Build the 2-subject thread: compass -> compass-mint (edit chain) + hourglass (new root).
+    {
+        let db = rt.db.lock().unwrap();
+        seed(
+            &db,
+            "art-compass-2",
+            None,
+            "Minimal compass icon",
+            "thread-two",
+            "วาดไอคอนเข็มทิศมินิมอล",
+        );
+        seed(
+            &db,
+            "art-compass-mint",
+            Some("art-compass-2"),
+            "เปลี่ยนเข็มทิศในภาพนี้เป็นสีเขียวมิ้นต์",
+            "thread-two",
+            "เปลี่ยนเข็มทิศในภาพนี้เป็นสีเขียวมิ้นต์",
+        );
+        seed(
+            &db,
+            "art-hourglass",
+            None,
+            "Minimal hourglass icon",
+            "thread-two",
+            "วาดไอคอนนาฬิกาทรายมินิมอล",
+        );
+    }
+
+    // 2a. Router path: ambiguous prompt + decision model guessing art-hourglass -> MUST return picker.
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(wiremock::matchers::body_partial_json(json!({ "model": "mock-decision" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "message": {
+                    "content": json!({
+                        "user_intent": "edit_existing_visual_asset",
+                        "general_chat_score": 0.9,
+                        "scores": [],
+                        "selected_agent_id": null,
+                        "use_recent_artifact": true,
+                        "target_artifact_id": "art-hourglass"
+                    }).to_string()
+                }
+            }],
+            "usage": { "prompt_tokens": 12, "completion_tokens": 8 }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let router_picker = rt
+        .chat(ChatInput {
+            conversation_id: "thread-two".into(),
+            messages: vec![ChatMessage::user("เปลี่ยนสีไอคอนเป็นสีทอง")],
+            auto_route: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(router_picker.content, "เลือกรูปที่ต้องการแก้ไข");
+    assert_eq!(
+        router_picker.edit_source_choices,
+        vec!["art-hourglass", "art-compass-mint"]
+    );
+    assert!(router_picker.pending_approvals.is_empty());
+    server.reset().await;
+
+    // 2b. Direct LLM tool call path: LLM guesses target_artifact_id=art-hourglass -> MUST return picker.
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(wiremock::matchers::body_partial_json(json!({ "model": "mock-decision" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "message": {
+                    "content": json!({
+                        "user_intent": "general_conversation",
+                        "general_chat_score": 0.95,
+                        "scores": [],
+                        "selected_agent_id": null,
+                        "use_recent_artifact": false,
+                        "target_artifact_id": null
+                    }).to_string()
+                }
+            }],
+            "usage": { "prompt_tokens": 12, "completion_tokens": 8 }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(wiremock::matchers::body_partial_json(json!({ "model": "gpt-4o-mini" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "llm_edit_guess",
+                        "type": "function",
+                        "function": {
+                            "name": "builtin__image_edit",
+                            "arguments": "{\"prompt\":\"make icon gold\",\"target_artifact_id\":\"art-hourglass\"}"
+                        }
+                    }]
+                }
+            }],
+            "usage": { "prompt_tokens": 30, "completion_tokens": 12 }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let direct_picker = rt
+        .chat(ChatInput {
+            conversation_id: "thread-two".into(),
+            messages: vec![ChatMessage::user("เปลี่ยนสีไอคอนเป็นสีทอง")],
+            auto_route: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(direct_picker.content, "เลือกรูปที่ต้องการแก้ไข");
+    assert_eq!(
+        direct_picker.edit_source_choices,
+        vec!["art-hourglass", "art-compass-mint"]
+    );
+    assert!(direct_picker.pending_approvals.is_empty());
+    assert!(events.tool_progress.lock().unwrap().is_empty());
+    server.reset().await;
+
+    // 3a. Explicit subject match ("เข็มทิศ") auto-selects compass-mint without picker.
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(wiremock::matchers::body_partial_json(json!({ "model": "mock-decision" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "message": {
+                    "content": json!({
+                        "user_intent": "edit_existing_visual_asset",
+                        "general_chat_score": 0.9,
+                        "scores": [],
+                        "selected_agent_id": null,
+                        "use_recent_artifact": true,
+                        "target_artifact_id": null
+                    }).to_string()
+                }
+            }],
+            "usage": { "prompt_tokens": 12, "completion_tokens": 8 }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let by_subject = rt
+        .chat(ChatInput {
+            conversation_id: "thread-two".into(),
+            messages: vec![ChatMessage::user("เปลี่ยนเข็มทิศเป็นสีทอง")],
+            auto_route: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(by_subject.edit_source_choices.is_empty());
+    assert_eq!(by_subject.pending_approvals.len(), 1);
+    assert_eq!(
+        by_subject.routing_decision.unwrap().target_artifact_id.as_deref(),
+        Some("art-compass-mint")
+    );
+    server.reset().await;
+
+    // 3b. Explicit recency ("รูปล่าสุด") auto-selects hourglass without picker.
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(wiremock::matchers::body_partial_json(json!({ "model": "mock-decision" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "message": {
+                    "content": json!({
+                        "user_intent": "edit_existing_visual_asset",
+                        "general_chat_score": 0.9,
+                        "scores": [],
+                        "selected_agent_id": null,
+                        "use_recent_artifact": true,
+                        "target_artifact_id": null
+                    }).to_string()
+                }
+            }],
+            "usage": { "prompt_tokens": 12, "completion_tokens": 8 }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let by_recency = rt
+        .chat(ChatInput {
+            conversation_id: "thread-two".into(),
+            messages: vec![ChatMessage::user("เปลี่ยนรูปล่าสุดเป็นสีทอง")],
+            auto_route: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(by_recency.edit_source_choices.is_empty());
+    assert_eq!(by_recency.pending_approvals.len(), 1);
+    assert_eq!(
+        by_recency.routing_decision.unwrap().target_artifact_id.as_deref(),
+        Some("art-hourglass")
+    );
+    server.reset().await;
+
+    // 4. Explicit clicked sourceArtifactId bypasses picker straight to Cloud Image Transfer approval.
+    let explicit = rt
+        .chat(ChatInput {
+            conversation_id: "thread-two".into(),
+            source_artifact_id: Some("art-compass-mint".into()),
+            messages: vec![ChatMessage::user("เปลี่ยนสีไอคอนเป็นสีทอง")],
+            auto_route: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(explicit.edit_source_choices.is_empty());
+    assert_eq!(explicit.pending_approvals.len(), 1);
+    assert_eq!(explicit.pending_approvals[0].server_id, "cloud_image_transfer");
+    assert_eq!(
+        explicit.routing_decision.unwrap().target_artifact_id.as_deref(),
+        Some("art-compass-mint")
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    // 5. Forged and cross-thread IDs are rejected cleanly.
+    for bad in ["art-forged", "art-foreign"] {
+        let err = rt
+            .chat(ChatInput {
+                conversation_id: "thread-two".into(),
+                source_artifact_id: Some(bad.into()),
+                messages: vec![ChatMessage::user("เปลี่ยนสีไอคอนเป็นสีทอง")],
+                auto_route: Some(false),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("unavailable"), "expected unavailable for {bad}, got {err}");
+    }
 }

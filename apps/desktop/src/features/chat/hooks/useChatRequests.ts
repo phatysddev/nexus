@@ -110,22 +110,26 @@ export function useChatRequests({
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    const stopRouted = subscribe("chat:agent_routed", (event) => {
-      if (event.conversationId !== activeStreamConvRef.current) return;
-      setActivity((current) => current && !current.failure && current.kind !== "variants"
-        ? { ...current, routingDecision: event.routingDecision }
-        : current);
-    });
-    const stopDelta = subscribe("chat:delta", (event) => {
-      if (event.conversationId !== activeStreamConvRef.current || !event.delta) return;
-      setActivity((current) => current && !current.failure && current.kind !== "variants"
-        ? { ...current, streamingContent: (current.streamingContent ?? "") + event.delta }
-        : current);
-    });
-    return () => {
-      stopRouted();
-      stopDelta();
-    };
+    const isActive = (id: string) => id === activeStreamConvRef.current;
+    const patch = (fn: (cur: ChatRunActivity) => ChatRunActivity) =>
+      setActivity((cur) => cur && !cur.failure && cur.kind !== "variants" ? fn(cur) : cur);
+    const unsubs = [
+      subscribe("chat:agent_routed", (e) => {
+        if (isActive(e.conversationId)) patch((cur) => ({ ...cur, routingDecision: e.routingDecision }));
+      }),
+      subscribe("chat:delta", (e) => {
+        if (isActive(e.conversationId) && e.delta) {
+          patch((cur) => ({ ...cur, streamingContent: (cur.streamingContent ?? "") + e.delta }));
+        }
+      }),
+      subscribe("chat:tool_progress", (e) => {
+        if (isActive(e.threadId)) patch((cur) => ({ ...cur, toolProgress: e }));
+      }),
+      subscribe("runtime:emergency_stopped", () => {
+        setActivity((cur) => cur?.toolProgress ? { ...cur, toolProgress: undefined } : cur);
+      }),
+    ];
+    return () => unsubs.forEach((fn) => fn());
   }, [setMessages]);
 
   async function runTurn(

@@ -120,6 +120,7 @@ pub struct BuiltinToolContext<'a> {
     pub db: &'a Arc<Mutex<Database>>,
     pub brain: &'a Brain,
     pub brain_index_events: Option<(&'a dyn crate::scheduler::EventEmitter, bool)>,
+    pub events: Option<&'a dyn crate::scheduler::EventEmitter>,
     pub router: &'a Arc<Router>,
     pub mcp: &'a Arc<McpManager>,
     pub paths: &'a NexusPaths,
@@ -127,6 +128,8 @@ pub struct BuiltinToolContext<'a> {
     pub local_only: bool,
     pub temporary: bool,
     pub thread_id: Option<&'a str>,
+    pub user_prompt: Option<&'a str>,
+    pub explicit_source_artifact_id: Option<&'a str>,
     pub(crate) recent_artifacts: &'a [RecentArtifactSummary],
     pub run_id: Option<&'a str>,
     pub stop_generation: u64,
@@ -145,6 +148,7 @@ pub struct BuiltinToolOutput {
     pub created_task: Option<TaskRecord>,
     pub generated_image: Option<BuiltinImageArtifact>,
     pub pending_approval: Option<ApprovalRecord>,
+    pub edit_source_choices: Vec<String>,
 }
 
 fn empty_schema() -> Value {

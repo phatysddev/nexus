@@ -9,6 +9,15 @@ export interface ChatMessage {
   content: string;
 }
 
+export interface ChatToolProgressEvent {
+  threadId: string;
+  phase: "generating_image";
+  toolName: string;
+  model: string;
+  count: number;
+  aspectRatio?: string | null;
+}
+
 export interface ChatOutput {
   content: string;
   model: string;

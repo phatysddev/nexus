@@ -11,6 +11,7 @@ pub use agent_router::*;
 pub mod brain_service;
 pub use brain_service::*;
 pub mod image_sanitizer;
+pub(crate) mod image_target;
 pub(crate) mod raster_prompt;
 pub mod runtime;
 pub use runtime::*;

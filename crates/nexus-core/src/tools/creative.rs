@@ -13,12 +13,15 @@ use crate::domain::chat::{
 use crate::governance::approvals::{ApprovalExecution, queue_execution_in_generation};
 use crate::providers::router::{Router, RouterError, save_image_artifact};
 use crate::redact::redact;
-use crate::scheduler::record_activity;
+use crate::scheduler::{RuntimeEvent, record_activity};
 use crate::services::artifact_service::{
     ConversationalEdit, GenerateVariantsInput, IMAGE_TRANSFER_ACTION, IMAGE_TRANSFER_PROJECT,
     IMAGE_TRANSFER_SERVER, IMAGE_TRANSFER_TOOL, ImageTransferArgs, image_scope_target,
 };
-use crate::services::chat_service::{GENERAL_CHAT_AGENT_ID, short_prompt};
+use crate::services::chat_service::{
+    ChatToolProgressEvent, GENERAL_CHAT_AGENT_ID, short_prompt,
+};
+use crate::services::image_target::{ImageTargetResolution, resolve_edit_image_target};
 use crate::services::image_sanitizer::{sha256_hex, validate_and_sanitize_image};
 use crate::services::raster_prompt::{
     IMAGE_PROMPT_FORMAT, enhancement_request, select_raster_prompt,
@@ -110,6 +113,29 @@ async fn enhance_prompt_safely(
     }
 }
 
+fn emit_image_progress(
+    ctx: &BuiltinToolContext<'_>,
+    tool_name: &str,
+    model: &str,
+    count: u32,
+    aspect_ratio: Option<&str>,
+) {
+    if let (Some(events), Some(thread_id)) = (
+        ctx.events,
+        ctx.thread_id.map(str::trim).filter(|id| !id.is_empty()),
+    ) {
+        let safe_model = redact(model);
+        events.emit(RuntimeEvent::ChatToolProgress(ChatToolProgressEvent {
+            thread_id,
+            phase: "generating_image",
+            tool_name,
+            model: safe_model.as_ref(),
+            count,
+            aspect_ratio,
+        }));
+    }
+}
+
 pub(super) async fn exec_image_generate(
     ctx: &BuiltinToolContext<'_>,
     args: &Value,
@@ -119,7 +145,8 @@ pub(super) async fn exec_image_generate(
 
     let raw_prompt = arg_str(args, "prompt")
         .ok_or_else(|| BuiltinToolError::Message("missing required argument `prompt`".into()))?;
-    let size = size_for_builtin_aspect(arg_str(args, "aspect_ratio"))?;
+    let aspect_ratio = arg_str(args, "aspect_ratio");
+    let size = size_for_builtin_aspect(aspect_ratio)?;
     let _requested_format = validate_format(arg_str(args, "format"))?;
 
     let image_model = ctx
@@ -129,6 +156,8 @@ pub(super) async fn exec_image_generate(
         .map(str::to_owned)
         .ok_or_else(missing_image_model_err)?;
     let resolved_model = resolve_model_id(&ctx.config.config, &image_model).to_string();
+
+    emit_image_progress(ctx, "image_generate", &resolved_model, 1, aspect_ratio);
 
     let (final_prompt, enhancer_cost, in_tok, cached_tok, out_tok) = enhance_prompt_safely(
         ctx,
@@ -229,62 +258,75 @@ fn metadata_references_artifact(meta: &Value, target_id: &str) -> bool {
     false
 }
 
-fn resolve_thread_target_artifact(
+enum ResolvedEditTarget {
+    Selected { id: String, file_path: String },
+    Ambiguous(Vec<String>),
+}
+
+fn validate_target_belongs_to_thread(
     ctx: &BuiltinToolContext<'_>,
-    explicit_id: Option<&str>,
-) -> Result<(String, String), BuiltinToolError> {
-    let target_id = if let Some(id) = explicit_id {
-        let in_recent = ctx.recent_artifacts.iter().any(|a| a.artifact_id == id);
-        let in_thread_db = if !in_recent && !ctx.temporary {
-            if let Some(thread_id) = ctx.thread_id {
-                let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-                db.recent_assistant_visual_metadata(thread_id)
-                    .map(|rows| {
-                        rows.iter()
-                            .any(|(_, meta)| metadata_references_artifact(meta, id))
-                    })
-                    .unwrap_or(false)
-            } else {
-                false
-            }
+    id: &str,
+) -> Result<(), BuiltinToolError> {
+    let in_recent = ctx.recent_artifacts.iter().any(|a| a.artifact_id == id);
+    let in_thread_db = if !in_recent && !ctx.temporary {
+        if let Some(thread_id) = ctx.thread_id {
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.recent_assistant_visual_metadata(thread_id)
+                .map(|rows| {
+                    rows.iter()
+                        .any(|(_, meta)| metadata_references_artifact(meta, id))
+                })
+                .unwrap_or(false)
         } else {
             false
-        };
-        if !in_recent && !in_thread_db {
-            return Err(BuiltinToolError::Message(format!(
-                "target_artifact_id `{id}` does not belong to the active chat thread."
-            )));
         }
-        id.to_string()
-    } else if let Some(selected) = ctx
-        .recent_artifacts
-        .iter()
-        .find(|a| a.is_active_selection)
-    {
-        selected.artifact_id.clone()
     } else {
-        let Some(min_turns) = ctx.recent_artifacts.iter().map(|a| a.turns_ago).min() else {
-            return Err(BuiltinToolError::Message(
-                "No image artifact found in this chat thread to edit. Generate or attach an image first."
-                    .into(),
-            ));
-        };
-        let latest: Vec<_> = ctx
-            .recent_artifacts
-            .iter()
-            .filter(|a| a.turns_ago == min_turns)
-            .collect();
-        if latest.len() > 1 {
-            let ids = latest
-                .iter()
-                .map(|a| a.artifact_id.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(BuiltinToolError::Message(format!(
-                "Multiple images exist in the latest turn ({ids}); specify `target_artifact_id`."
-            )));
+        false
+    };
+    if !in_recent && !in_thread_db {
+        return Err(BuiltinToolError::Message(format!(
+            "target_artifact_id `{id}` does not belong to the active chat thread."
+        )));
+    }
+    Ok(())
+}
+
+fn resolve_thread_target_artifact(
+    ctx: &BuiltinToolContext<'_>,
+    llm_target: Option<&str>,
+    user_prompt: &str,
+) -> Result<ResolvedEditTarget, BuiltinToolError> {
+    if let Some(id) = llm_target {
+        validate_target_belongs_to_thread(ctx, id)?;
+    }
+
+    let target_id = if !ctx.recent_artifacts.is_empty() {
+        // Never pass LLM-guessed `llm_target` as `explicit_user_target`:
+        // only user-clicked / active selections bypass ambiguity detection.
+        match resolve_edit_image_target(
+            user_prompt,
+            ctx.recent_artifacts,
+            ctx.explicit_source_artifact_id,
+        ) {
+            ImageTargetResolution::NoImages => {
+                return Err(BuiltinToolError::Message(
+                    "No image artifact found in this chat thread to edit. Generate or attach an image first."
+                        .into(),
+                ));
+            }
+            ImageTargetResolution::Ambiguous(choices) => {
+                return Ok(ResolvedEditTarget::Ambiguous(choices));
+            }
+            ImageTargetResolution::Resolved(id) => id,
         }
-        latest[0].artifact_id.clone()
+    } else if let Some(id) = ctx.explicit_source_artifact_id.or(llm_target) {
+        validate_target_belongs_to_thread(ctx, id)?;
+        id.to_string()
+    } else {
+        return Err(BuiltinToolError::Message(
+            "No image artifact found in this chat thread to edit. Generate or attach an image first."
+                .into(),
+        ));
     };
 
     let artifact = {
@@ -314,7 +356,10 @@ fn resolve_thread_target_artifact(
             BuiltinToolError::Message("The target image file is unavailable on disk.".into())
         })?;
 
-    Ok((artifact.id, artifact.file_path))
+    Ok(ResolvedEditTarget::Selected {
+        id: artifact.id,
+        file_path: artifact.file_path,
+    })
 }
 
 struct ImageEditApprovalRequest<'a> {
@@ -473,7 +518,22 @@ pub(super) async fn exec_image_edit(
         .map_err(|e| BuiltinToolError::Message(redact(&e.to_string()).into_owned()))?;
     let destination = model.to_string();
 
-    let (source_id, source_file_path) = resolve_thread_target_artifact(ctx, explicit_target)?;
+    let user_prompt = ctx.user_prompt.unwrap_or(raw_prompt);
+    let (source_id, source_file_path) =
+        match resolve_thread_target_artifact(ctx, explicit_target, user_prompt)? {
+            ResolvedEditTarget::Selected { id, file_path } => (id, file_path),
+            ResolvedEditTarget::Ambiguous(choices) => {
+                return Ok(BuiltinToolOutput {
+                    payload: json!({
+                        "error": "ambiguous_target",
+                        "message": "Multiple images exist in this thread; user must select which image to edit.",
+                    }),
+                    summary: "Needs image selection".into(),
+                    edit_source_choices: choices,
+                    ..Default::default()
+                });
+            }
+        };
     let source_path = Path::new(&source_file_path);
     let source_name = source_path
         .file_name()
@@ -566,6 +626,8 @@ pub(super) async fn exec_image_edit(
             });
         }
     }
+
+    emit_image_progress(ctx, "image_edit", &destination, 1, None);
 
     let (change, enhancer_cost, in_tok, cached_tok, out_tok) = enhance_prompt_safely(
         ctx,

@@ -13,7 +13,7 @@ import {
   type VariantArtifactOutput,
 } from "../../types";
 import type { ApprovalDelivery } from "../../types/approval";
-import type { RoutingDecision } from "../../types/chat";
+import type { ChatToolProgressEvent, RoutingDecision } from "../../types/chat";
 
 export interface AttachedImage {
   id: string;
@@ -92,6 +92,7 @@ export interface ChatRunActivity {
   requestedAgent?: string;
   kind: "route" | "reply" | "variants";
   routingDecision?: RoutingDecision;
+  toolProgress?: ChatToolProgressEvent;
   streamingContent?: string;
   failure?: string;
 }

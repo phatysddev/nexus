@@ -167,6 +167,7 @@ impl RoutingDecision {
 
     fn rank(
         &mut self,
+        prompt: &str,
         agents: &[&Agent],
         settings: &AutoRoutingConfig,
         output: DecisionModelOutput,
@@ -191,23 +192,13 @@ impl RoutingDecision {
             });
             return;
         }
-        if output.user_intent == UserIntent::EditExistingVisualAsset {
-            let target = output
-                .target_artifact_id
-                .as_deref()
-                .and_then(|id| recent.iter().find(|item| item.artifact_id == id))
-                .or_else(|| recent.iter().find(|item| item.is_active_selection))
-                .or_else(|| {
-                    let first = recent.first()?;
-                    (recent.len() == 1
-                        || output.use_recent_artifact && recent[1].turns_ago != first.turns_ago)
-                        .then_some(first)
-                });
-            if let Some(target) = target {
-                self.use_recent_artifact = true;
-                self.target_artifact_id = Some(target.artifact_id.clone());
-                self.variant_count = output.variant_count.filter(|count| (2..=6).contains(count));
-            }
+        if output.user_intent == UserIntent::EditExistingVisualAsset
+            && let super::image_target::ImageTargetResolution::Resolved(target_id) =
+                super::image_target::resolve_edit_image_target(prompt, recent, None)
+        {
+            self.use_recent_artifact = true;
+            self.target_artifact_id = Some(target_id);
+            self.variant_count = output.variant_count.filter(|count| (2..=6).contains(count));
         }
         let Some(best) = self.scores.first() else {
             return;
@@ -405,8 +396,9 @@ fn decision_request(
              even when no source is available. If the source is clear, return use_recent_artifact=true \
              and its exact target_artifact_id. Choose the generative agent that best fits the requested result; \
              it can edit images created by any agent. Prefer the active selection unless the request \
-             identifies another image. For an implicit reference, choose the newest image if it is \
-             clear; if competing images make the source unclear, return null and use_recent_artifact=false. \
+             identifies another image. Choose the newest image only when there is one eligible image \
+             or the request explicitly refers to the latest/most recent image; if competing images \
+             make the source unclear, return null and use_recent_artifact=false. \
              Score the matching generative candidate at least 0.80 and general chat \
              low. Set variant_count only when the user explicitly requests multiple outputs. Use \
              their requested count from 2 to 6, or 2 if no number is given. \
@@ -586,7 +578,7 @@ fn build_decision_api_payload(
                     "use_recent_artifact".into(),
                     json!({
                         "type": "noul",
-                        "instructions": "Does this edit request clearly refer to a recent image, including an implicit reference to the newest image?"
+                        "instructions": "Does this edit request clearly refer to one specific recent image (only one eligible image, explicit recency/ordinal, or unique subject)? Return false if competing images make it ambiguous."
                     }),
                 );
                 if recent.len() > 1 {
@@ -656,7 +648,7 @@ fn build_decision_api_payload(
                 q.push(json!({
                     "type": "predicate",
                     "name": "use_recent_artifact",
-                    "instructions": "Does this edit request clearly refer to a recent image, including an implicit reference to the newest image?"
+                    "instructions": "Does this edit request clearly refer to one specific recent image (only one eligible image, explicit recency/ordinal, or unique subject)? Return false if competing images make it ambiguous."
                 }));
                 if recent.len() > 1 {
                     let choices: Vec<&str> = recent
@@ -975,7 +967,7 @@ impl NexusRuntime {
         };
         decision.candidate_count = 1;
         decision.decision_model_used = Some(bounded(&model, 160));
-        decision.rank(&agents, settings, output, &[]);
+        decision.rank(prompt, &agents, settings, output, &[]);
         decision.latency_ms = now.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
         Ok(decision)
     }
@@ -1098,7 +1090,7 @@ impl NexusRuntime {
                 };
                 if let Some((output, model)) = parsed {
                     let mut classified = RoutingDecision::fallback(reason);
-                    classified.rank(&[agent], settings, output, recent);
+                    classified.rank(prompt, &[agent], settings, output, recent);
                     if classified.user_intent == Some(UserIntent::InspectVisualAssets)
                         || (classified.user_intent == Some(UserIntent::EditExistingVisualAsset)
                             && !classified.use_recent_artifact)
@@ -1213,7 +1205,7 @@ impl NexusRuntime {
                         decision.decision_model_used = Some(bounded(&model, 160));
                         if let Some(output) = parse_decision_api_output(kind, &resp, &sent, recent)
                         {
-                            decision.rank(&sent, settings, output, recent);
+                            decision.rank(prompt, &sent, settings, output, recent);
                         } else {
                             tracing::warn!("Decision model returned invalid routing scores");
                             decision.reason =
@@ -1243,7 +1235,7 @@ impl NexusRuntime {
                     Ok(Ok((raw, model))) => {
                         decision.decision_model_used = Some(bounded(&model, 160));
                         if let Some(output) = validate(&raw, &sent) {
-                            decision.rank(&sent, settings, output, recent);
+                            decision.rank(prompt, &sent, settings, output, recent);
                         } else {
                             tracing::warn!("Decision model returned invalid routing scores");
                             decision.reason =
@@ -2076,10 +2068,24 @@ mod tests {
 
         save_turn("general-images", json!({"artifactId": "second"}));
         mock_route(&server, general_edit()).await;
-        let latest = runtime
+        let ambiguous_two = runtime
             .chat(ChatInput {
                 auto_route: Some(false),
                 ..chat_turn("general-images", prompt)
+            })
+            .await
+            .unwrap();
+        assert_eq!(ambiguous_two.content, "เลือกรูปที่ต้องการแก้ไข");
+        assert_eq!(ambiguous_two.edit_source_choices, ["second", "compass"]);
+        assert!(ambiguous_two.pending_approvals.is_empty());
+        server.verify().await;
+        server.reset().await;
+
+        mock_route(&server, general_edit()).await;
+        let latest = runtime
+            .chat(ChatInput {
+                auto_route: Some(false),
+                ..chat_turn("general-images", "เปลี่ยนรูปล่าสุดเป็นสีทอง")
             })
             .await
             .unwrap();

@@ -111,6 +111,7 @@ pub struct AgenticChatResponse {
     pub brain_citations: Vec<BrainCitation>,
     pub status_message: Option<String>,
     pub pending_approvals: Vec<ApprovalRecord>,
+    pub edit_source_choices: Vec<String>,
     #[serde(skip)]
     pub generated_image: Option<crate::tools::BuiltinImageArtifact>,
 }
@@ -376,8 +377,8 @@ impl Router {
         let gemini_decls: Vec<Value> = ordered_tools
             .iter()
             .map(|(fn_name, b)| {
-                let has_props = b
-                    .input_schema
+                let sanitized = crate::providers::sanitize_gemini_schema(&b.input_schema);
+                let has_props = sanitized
                     .get("properties")
                     .and_then(Value::as_object)
                     .is_some_and(|m| !m.is_empty());
@@ -385,7 +386,7 @@ impl Router {
                     json!({
                         "name": fn_name,
                         "description": format_desc(b),
-                        "parameters": b.input_schema,
+                        "parameters": sanitized,
                     })
                 } else {
                     json!({
@@ -460,6 +461,7 @@ impl Router {
         let mut brain_citations: Vec<BrainCitation> = Vec::new();
         let mut diagnostic_note: Option<String> = None;
         let mut tools_disabled_for_model = false;
+        let mut edit_source_choices_requested: Vec<String> = Vec::new();
         let run_id = req
             .run_id
             .clone()
@@ -711,6 +713,7 @@ impl Router {
                     brain_citations,
                     status_message,
                     pending_approvals: Vec::new(),
+                    edit_source_choices: Vec::new(),
                     generated_image: last_generated_image,
                 });
             }
@@ -994,6 +997,16 @@ impl Router {
                                                         summary: out.summary,
                                                     });
                                                     pending_approvals_created.push(approval);
+                                                    out.payload
+                                                } else if !out.edit_source_choices.is_empty() {
+                                                    traces.push(ToolCallTrace {
+                                                        server_id: binding.server_id.clone(),
+                                                        tool_name: binding.tool_name.clone(),
+                                                        status: "selection_required".into(),
+                                                        source_count: Some(out.edit_source_choices.len()),
+                                                        summary: out.summary,
+                                                    });
+                                                    edit_source_choices_requested = out.edit_source_choices;
                                                     out.payload
                                                 } else {
                                                     if let Some(img) = out.generated_image {
@@ -1296,6 +1309,40 @@ impl Router {
                     brain_citations,
                     status_message: Some(format!("Awaiting approval · {count} action(s) paused")),
                     pending_approvals: pending_approvals_created,
+                    edit_source_choices: Vec::new(),
+                    generated_image: last_generated_image,
+                });
+            }
+
+            if !edit_source_choices_requested.is_empty() {
+                let citations: Vec<SourceCitation> = citations_by_server.into_values().collect();
+                let user_prompt = builtin_ctx
+                    .and_then(|ctx| ctx.user_prompt)
+                    .or_else(|| {
+                        req.messages
+                            .iter()
+                            .rev()
+                            .find(|m| m.role == Role::User)
+                            .map(|m| m.content.as_str())
+                    })
+                    .unwrap_or_default();
+                let (brain_sources, brain_citations) =
+                    merge_brain_references(brain_source_set, brain_citations);
+                return Ok(AgenticChatResponse {
+                    content: super::image_target::edit_picker_prompt(user_prompt, true).into(),
+                    model: active_model.to_string(),
+                    requested_tier: req.tier,
+                    tier: active_tier,
+                    usage: total_usage,
+                    cost_usd: total_cost_usd,
+                    fell_back,
+                    tool_calls: traces,
+                    citations,
+                    brain_sources,
+                    brain_citations,
+                    status_message: Some("Waiting for image selection".into()),
+                    pending_approvals: Vec::new(),
+                    edit_source_choices: edit_source_choices_requested,
                     generated_image: last_generated_image,
                 });
             }
@@ -1531,11 +1578,27 @@ pub(crate) struct RecentArtifactSummary {
     pub artifact_id: String,
     #[serde(skip)]
     pub file_path: String,
+    #[serde(skip)]
+    pub parent_artifact_id: Option<String>,
+    #[serde(skip)]
+    pub lineage_prompts: Vec<String>,
     pub agent_id: String,
     pub agent_name: String,
     pub prompt_summary: String,
     pub turns_ago: usize,
     pub is_active_selection: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatToolProgressEvent<'a> {
+    pub thread_id: &'a str,
+    pub phase: &'a str,
+    pub tool_name: &'a str,
+    pub model: &'a str,
+    pub count: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aspect_ratio: Option<&'a str>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1980,18 +2043,66 @@ impl NexusRuntime {
                     continue;
                 }
                 let agent_id = artifact.agent_id;
-                let prompt = meta["sourcePrompt"]
+                let source_prompt = meta["sourcePrompt"]
                     .as_str()
-                    .unwrap_or(&artifact.prompt_used);
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let prompt = source_prompt.unwrap_or(&artifact.prompt_used);
+                let mut lineage_prompts = Vec::new();
+                if let Some(sp) = source_prompt {
+                    lineage_prompts.push(sp.to_string());
+                }
+                let used = artifact.prompt_used.trim();
+                if !used.is_empty() && !lineage_prompts.iter().any(|p| p == used) {
+                    lineage_prompts.push(used.to_string());
+                }
                 recent.push(RecentArtifactSummary {
                     artifact_id: id,
                     file_path: artifact.file_path,
+                    parent_artifact_id: artifact.parent_artifact_id,
+                    lineage_prompts,
                     agent_name: agent_id.clone(),
                     agent_id,
                     prompt_summary: short_prompt(prompt),
                     turns_ago,
                     is_active_selection,
                 });
+            }
+        }
+        // Propagate ancestor prompts along parent chains so edited variants retain subject keywords.
+        let recent_prompts_by_id: BTreeMap<String, (Option<String>, Vec<String>)> = recent
+            .iter()
+            .map(|item| {
+                (
+                    item.artifact_id.clone(),
+                    (item.parent_artifact_id.clone(), item.lineage_prompts.clone()),
+                )
+            })
+            .collect();
+        for item in &mut recent {
+            let mut visited = BTreeSet::new();
+            visited.insert(item.artifact_id.clone());
+            let mut next_parent = item.parent_artifact_id.clone();
+            let mut depth = 0usize;
+            while let Some(parent_id) = next_parent.take() {
+                if depth >= 8 || !visited.insert(parent_id.clone()) {
+                    break;
+                }
+                depth += 1;
+                if let Some((grandparent, prompts)) = recent_prompts_by_id.get(&parent_id) {
+                    for p in prompts {
+                        if !p.is_empty() && !item.lineage_prompts.iter().any(|e| e == p) {
+                            item.lineage_prompts.push(p.clone());
+                        }
+                    }
+                    next_parent = grandparent.clone();
+                } else if let Ok(Some(parent)) = db.get_artifact(&parent_id) {
+                    let used = parent.prompt_used.trim();
+                    if !used.is_empty() && !item.lineage_prompts.iter().any(|e| e == used) {
+                        item.lineage_prompts.push(used.to_string());
+                    }
+                    next_parent = parent.parent_artifact_id;
+                }
             }
         }
         if selected_id.is_some() && !recent.iter().any(|item| item.is_active_selection) {
@@ -2257,21 +2368,14 @@ impl NexusRuntime {
                 Box::pin(self.edit_general_chat_image(&input, &prompt, &recent, target, fence))
                     .await
             } else {
-                let thai = prompt
-                    .chars()
-                    .any(|ch| ('\u{0e01}'..='\u{0e5b}').contains(&ch));
-                let content = match (thai, recent.is_empty()) {
-                    (true, true) => "แนบรูปที่ต้องการแก้ไข",
-                    (true, false) => "เลือกรูปที่ต้องการแก้ไข",
-                    (false, true) => "Attach the image you want to edit.",
-                    (false, false) => "Select the image you want to edit.",
-                };
+                let choices: Vec<String> = super::image_target::eligible_edit_candidates(&recent)
+                    .into_iter()
+                    .map(|item| item.artifact_id.clone())
+                    .collect();
+                let content = super::image_target::edit_picker_prompt(&prompt, !choices.is_empty());
                 Ok(ChatOutput {
                     content: content.into(),
-                    edit_source_choices: recent
-                        .iter()
-                        .map(|item| item.artifact_id.clone())
-                        .collect(),
+                    edit_source_choices: choices,
                     ..Default::default()
                 })
             }
@@ -2347,6 +2451,7 @@ impl NexusRuntime {
             db: &self.db,
             brain: &self.brain,
             brain_index_events: None,
+            events: Some(self.events.as_ref()),
             router: &router,
             mcp: &mcp,
             paths: self.paths(),
@@ -2354,6 +2459,8 @@ impl NexusRuntime {
             local_only: input.local_only,
             temporary: input.temporary,
             thread_id: Some(&input.conversation_id),
+            user_prompt: Some(prompt),
+            explicit_source_artifact_id: Some(target),
             recent_artifacts: recent,
             run_id: None,
             stop_generation: fence.generation,
@@ -2760,6 +2867,7 @@ impl NexusRuntime {
                     self.brain_watcher_running
                         .load(std::sync::atomic::Ordering::Relaxed),
                 )),
+                events: Some(self.events.as_ref()),
                 router: &router,
                 mcp: &mcp,
                 paths: self.paths(),
@@ -2767,6 +2875,11 @@ impl NexusRuntime {
                 local_only,
                 temporary: input.temporary,
                 thread_id: Some(&input.conversation_id),
+                user_prompt: Some(&latest_user_query),
+                explicit_source_artifact_id: input
+                    .source_artifact_id
+                    .as_deref()
+                    .or(input.active_artifact_id.as_deref()),
                 recent_artifacts: recent,
                 run_id: Some(&run_id),
                 stop_generation: fence.generation,
@@ -2847,6 +2960,7 @@ impl NexusRuntime {
                 tool_calls: resp.tool_calls,
                 citations: resp.citations,
                 pending_approvals: resp.pending_approvals,
+                edit_source_choices: resp.edit_source_choices,
                 status_message: resp.status_message,
                 run_id: img.as_ref().map(|i| i.run_id.clone()),
                 image_model: img.as_ref().map(|i| i.image_model.clone()),
@@ -3272,6 +3386,7 @@ impl NexusRuntime {
                     self.brain_watcher_running
                         .load(std::sync::atomic::Ordering::Relaxed),
                 )),
+                events: Some(self.events.as_ref()),
                 router: &router,
                 mcp: &mcp,
                 paths: self.paths(),
@@ -3279,6 +3394,8 @@ impl NexusRuntime {
                 local_only,
                 temporary: input.temporary,
                 thread_id: Some(&input.conversation_id),
+                user_prompt: Some(&input.prompt),
+                explicit_source_artifact_id: None,
                 recent_artifacts: &[],
                 run_id: Some(&run_id),
                 stop_generation: fence.generation,

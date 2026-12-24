@@ -19,7 +19,7 @@ export function AgentOutputFrame({
   message?: UiMessage;
   agentName?: string;
   agents: AgentSummary[];
-  progress?: { label: string; startedAt: number };
+  progress?: { label: string; detail?: string; startedAt: number };
   notice?: AgentRunNotice;
   onGeneral?: () => void;
   noticeAction?: ReactNode;

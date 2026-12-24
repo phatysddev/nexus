@@ -41,6 +41,7 @@ import type {
   ChatOutput,
   ChatThreadDetail,
   ChatThreadSummary,
+  ChatToolProgressEvent,
   GenerateVariantsInput,
   GenerateVariantsOutput,
   RunGenerativeAgentInput,
@@ -121,6 +122,7 @@ interface RuntimeEvents {
   "brain:index_updated": BrainIndexSyncReport;
   "chat:agent_routed": { conversationId: string; routingDecision: RoutingDecision };
   "chat:delta": { conversationId: string; delta: string };
+  "chat:tool_progress": ChatToolProgressEvent;
   "job:completed": JobRunRecord;
   "task:updated": TaskRecord;
   "task:log": TaskLogEvent;
