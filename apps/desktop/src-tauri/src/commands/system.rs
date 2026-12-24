@@ -1,6 +1,8 @@
 use super::*;
 use crate::state::PendingUpdate;
-use nexus_core::config::{BackupConfig, PreferencesConfig, UpdateChannel, UpdateConfig};
+use nexus_core::config::{
+    BackupConfig, PreferencesConfig, ProfileConfig, UpdateChannel, UpdateConfig,
+};
 use nexus_core::services::doctor::{DiagnosticCheck, DiagnosticStatus, DoctorReport};
 use nexus_core::storage::backup::{
     BackupInfo, BackupInspection, ExportPersonalDataResult, RestoreResult,
@@ -289,6 +291,19 @@ pub fn update_backup_settings(
 #[tauri::command]
 pub fn get_preferences(state: State<'_, AppState>) -> PreferencesConfig {
     state.0.get_preferences()
+}
+
+#[tauri::command]
+pub fn get_profile(state: State<'_, AppState>) -> Result<ProfileConfig, String> {
+    Ok(state.0.get_profile())
+}
+
+#[tauri::command]
+pub fn update_profile(
+    state: State<'_, AppState>,
+    input: ProfileConfig,
+) -> Result<ProfileConfig, String> {
+    state.0.update_profile(input).map_err(ipc_error)
 }
 
 #[tauri::command]

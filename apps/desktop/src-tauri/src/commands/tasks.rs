@@ -62,14 +62,20 @@ pub async fn plan_and_dispatch_goal(
     state: State<'_, AppState>,
     input: PlanAndDispatchInput,
 ) -> Result<GoalDispatchResult, String> {
-    state.0.plan_and_dispatch_goal(input).await.map_err(ipc_error)
+    state
+        .0
+        .plan_and_dispatch_goal(input)
+        .await
+        .map_err(ipc_error)
 }
 
 #[tauri::command]
-pub fn cancel_task_run(
-    state: State<'_, AppState>,
-    task_id: String,
-) -> Result<TaskRecord, String> {
+pub fn delete_task(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.0.delete_task(id).map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn cancel_task_run(state: State<'_, AppState>, task_id: String) -> Result<TaskRecord, String> {
     state.0.cancel_task_run(task_id).map_err(ipc_error)
 }
 

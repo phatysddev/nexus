@@ -15,6 +15,7 @@ import {
   getCoreVersion,
   getPendingAutonomousCount,
   getPreferences,
+  getProfile,
   getProvidersStatus,
   getRuntimeStatus,
   isTauriRuntime,
@@ -28,6 +29,7 @@ import type {
   BudgetStatus,
   MemoryEntry,
   PreferencesConfig,
+  ProfileConfig,
   Project,
   ProvidersStatus,
   RuntimeStatus,
@@ -41,6 +43,12 @@ import { Sidebar } from "./Sidebar";
 
 const BOOT_TIMEOUT_MS = 12_000;
 const BOOT_MIN_VISIBLE_MS = 140;
+const DEFAULT_PROFILE: ProfileConfig = {
+  displayName: "Local User",
+  workspaceSubtitle: "Personal Workspace",
+  timezone: "system",
+  displayCurrency: "USD",
+};
 
 interface ShellInnerProps {
   activeRoute: RouteId;
@@ -49,6 +57,8 @@ interface ShellInnerProps {
   setSettingsSection: (section: SettingsSection) => void;
   preferences: PreferencesConfig;
   setPreferences: (next: PreferencesConfig) => void;
+  profile: ProfileConfig;
+  setProfile: (next: ProfileConfig) => void;
   coreVersion: string | null;
   agents: AgentSummary[];
   memories: MemoryEntry[];
@@ -72,6 +82,8 @@ function AppShellContent({
   setSettingsSection,
   preferences,
   setPreferences,
+  profile,
+  setProfile,
   coreVersion,
   agents,
   memories,
@@ -262,6 +274,8 @@ function AppShellContent({
           className={`flex shrink-0 overflow-hidden transition-[width] duration-200 ${sidebarOpen ? "w-[220px]" : "w-0"}`}
         >
           <Sidebar
+            displayName={profile.displayName}
+            workspaceName={profile.workspaceSubtitle}
             activeRoute={activeRoute}
             projects={projects}
             activeProjectId={activeProjectId}
@@ -280,6 +294,8 @@ function AppShellContent({
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <MainRouter
+          profile={profile}
+          onProfileUpdated={setProfile}
           route={activeRoute}
           activeProjectId={activeProjectId}
           settingsSection={settingsSection}
@@ -356,6 +372,7 @@ function AppShell() {
   );
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("models");
   const [preferences, setPreferences] = useState<PreferencesConfig>(DEFAULT_PREFERENCES);
+  const [profile, setProfile] = useState<ProfileConfig>(DEFAULT_PROFILE);
   const [preferencesReady, setPreferencesReady] = useState(!inTauri);
   const [coreVersion, setCoreVersion] = useState<string | null>(null);
   const [agents, setAgents] = useState<AgentSummary[]>([]);
@@ -485,6 +502,7 @@ function AppShell() {
     const versionPromise = getCoreVersion();
     const telemetryPromise = refreshTelemetry(undefined, { skipRuntime: true });
     const workspacePromise = Promise.allSettled([
+      getProfile().then((saved) => { if (!disposed) setProfile(saved); }),
       refreshAgents(),
       refreshMemories(),
       refreshProjects(),
@@ -627,6 +645,8 @@ function AppShell() {
         onApprovalSync={refreshApprovals}
       >
         <AppShellContent
+          profile={profile}
+          setProfile={setProfile}
           activeRoute={activeRoute}
           setActiveRoute={setActiveRoute}
           settingsSection={settingsSection}

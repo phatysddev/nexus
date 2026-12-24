@@ -3,6 +3,7 @@ import { useMemo, useRef } from "react";
 import { SETTINGS_GROUPS, type SettingsSection } from "../../../app/routes";
 
 interface SettingsSidebarProps {
+  displayName: string;
   activeSection: SettingsSection;
   searchQuery: string;
   onSearchChange: (query: string) => void;
@@ -11,6 +12,7 @@ interface SettingsSidebarProps {
 }
 
 export function SettingsSidebar({
+  displayName,
   activeSection,
   searchQuery,
   onSearchChange,
@@ -98,10 +100,10 @@ export function SettingsSidebar({
         >
           <span className="flex min-w-0 items-center gap-2.5">
             <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border-subtle bg-surface-elevated text-[11px] font-medium text-primary">
-              N
+              {Array.from(displayName)[0]?.toUpperCase()}
             </span>
             <span className="truncate text-[13px] font-medium text-primary">
-              Local User
+              {displayName}
             </span>
           </span>
           <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted" strokeWidth={1.75} />

@@ -1069,6 +1069,15 @@ pub fn update_backup_settings_in_file(path: &Path, backup: &BackupConfig) -> Res
     update_config_sections_with_env(path, &[("backup", val)], &|k| std::env::var(k).ok())
 }
 
+/// Updates `profile` in `config.jsonc` while preserving `{env:...}` placeholders.
+pub fn update_profile_in_file(path: &Path, profile: &ProfileConfig) -> Result<NexusConfig> {
+    let value = serde_json::to_value(profile).map_err(|e| ConfigError::Serialize {
+        what: CONFIG_FILE,
+        message: e.to_string(),
+    })?;
+    update_config_sections_with_env(path, &[("profile", value)], &|k| std::env::var(k).ok())
+}
+
 /// Updates `preferences` in `config.jsonc` while preserving `{env:...}` placeholders.
 pub fn update_preferences_in_file(
     path: &Path,

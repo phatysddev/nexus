@@ -2,6 +2,8 @@ import type { SettingsSection } from "../../app/routes";
 import type { AgentSummary, BudgetStatus } from "../../types";
 
 export interface OverviewViewProps {
+  displayName: string;
+  timezone: string;
   agents: AgentSummary[];
   budget: BudgetStatus[];
   pendingApprovals: number;

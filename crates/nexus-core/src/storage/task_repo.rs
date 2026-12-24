@@ -145,6 +145,16 @@ impl Database {
             .map_err(Into::into)
     }
 
+    pub(crate) fn delete_task(&self, id: &str) -> Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        let deleted = tx.execute("DELETE FROM tasks WHERE id = ?1", [id])? != 0;
+        if deleted {
+            tx.execute("DELETE FROM task_runs WHERE task_id = ?1", [id])?;
+        }
+        tx.commit()?;
+        Ok(deleted)
+    }
+
     pub fn upsert_task(&self, task: &TaskRecord) -> Result<TaskRecord> {
         let now = now_unix();
         let existing_created: Option<i64> = self
@@ -648,6 +658,13 @@ mod tests {
             .unwrap();
         assert_eq!(updated.status, TaskStatus::AwaitingApproval);
         assert_eq!(db.active_tasks_count().unwrap(), 0);
+
+        let other = db.upsert_task(&TaskRecord { id: "task-002".into(), ..task }).unwrap();
+        assert!(db.delete_task("task-001").unwrap());
+        assert!(db.get_task("task-001").unwrap().is_none());
+        assert!(db.list_task_runs("task-001").unwrap().is_empty());
+        assert_eq!(db.get_task("task-002").unwrap().unwrap().id, other.id);
+        assert!(!db.delete_task("task-001").unwrap());
     }
 
     #[test]

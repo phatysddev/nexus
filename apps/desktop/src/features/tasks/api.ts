@@ -2,6 +2,7 @@ export {
   acceptTask,
   cancelTaskRun,
   createTask,
+  deleteTask,
   getTaskLogs,
   isTauriRuntime,
   listSprints,

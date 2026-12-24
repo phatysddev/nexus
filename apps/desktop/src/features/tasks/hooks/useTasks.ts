@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   SprintRecord,
   TaskLogEvent,
@@ -12,6 +12,7 @@ import {
   acceptTask,
   cancelTaskRun,
   createTask,
+  deleteTask,
   getTaskLogs,
   isTauriRuntime,
   listSprints,
@@ -41,6 +42,7 @@ export function useTasks(props: TasksViewProps) {
   const { projects, onRefreshApprovals } = props;
   const inTauri = isTauriRuntime();
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
+  const deletedTaskIds = useRef(new Set<string>());
   const [sprints, setSprints] = useState<SprintRecord[]>([]);
   const [branches, setBranches] = useState<Record<string, string>>({});
   const filters = useTasksFilters(tasks, sprints);
@@ -140,7 +142,7 @@ export function useTasks(props: TasksViewProps) {
           filters.activeProjectFilter === "all" ? null : filters.activeProjectFilter,
         ),
       ]);
-      setTasks(taskList);
+      setTasks(taskList.filter((task) => !deletedTaskIds.current.has(task.id)));
       setSprints(sprintList);
     } catch (e) {
       setError(String(e));
@@ -165,23 +167,33 @@ export function useTasks(props: TasksViewProps) {
     void refreshTasks();
   }, [refreshTasks]);
 
+  const removeTask = useCallback((id: string) => {
+    deletedTaskIds.current.add(id);
+    setTasks((previous) => previous.filter((task) => task.id !== id));
+    setSelectedId((previous) => previous === id ? null : previous);
+    setLiveLogs((previous) => previous.filter((log) => log.taskId !== id));
+  }, []);
+
   useEffect(() => {
     if (!inTauri) return;
     const offTask = subscribe("task:updated", (updated) => {
+      if (deletedTaskIds.current.has(updated.id)) return;
       setTasks((prev) =>
         prev.some((t) => t.id === updated.id)
           ? prev.map((t) => (t.id === updated.id ? updated : t))
           : [updated, ...prev],
       );
     });
+    const offDeleted = subscribe("task:deleted", removeTask);
     const offLog = subscribe("task:log", (ev) => {
       setLiveLogs((prev) => [...prev.slice(-199), ev]);
     });
     return () => {
       offTask();
+      offDeleted();
       offLog();
     };
-  }, [inTauri]);
+  }, [inTauri, removeTask]);
 
   const activeTask = tasks.find((t) => t.id === selectedId) ?? null;
 
@@ -194,12 +206,14 @@ export function useTasks(props: TasksViewProps) {
   }, [activeTask?.id, activeTask?.updatedAt, loadRuns]);
 
   async function runAction(fn: () => Promise<void>) {
-    if (!inTauri) return;
+    if (!inTauri) return false;
     setError(null);
     try {
       await fn();
+      return true;
     } catch (e) {
       setError(String(e));
+      return false;
     }
   }
 
@@ -270,6 +284,11 @@ export function useTasks(props: TasksViewProps) {
       await updateTask(id, input);
       await refreshTasks();
     });
+  const handleDeleteTask = (id: string) =>
+    runAction(async () => {
+      await deleteTask(id);
+      removeTask(id);
+    });
   const handleAssignSprint = (id: string, sprintId: string | null) =>
     handleUpdateTask(id, { sprintId });
   const handleCreateSprint = (pid: string, name: string, goal: string) =>
@@ -310,7 +329,7 @@ export function useTasks(props: TasksViewProps) {
     createSprintId, setCreateSprintId, runWithAgent, setRunWithAgent,
     projectId, setProjectId, priority, setPriority, synthetic, setSynthetic,
     openCreateModal, refreshTasks, handleQuickAdd, handleCreateFromModal,
-    handleMoveStatus, handleAcceptTask, handleUpdateTask, handleAssignSprint,
+    handleMoveStatus, handleAcceptTask, handleUpdateTask, handleDeleteTask, handleAssignSprint,
     handleCreateSprint, handleCompleteSprint, handleCancelRun,
     handleRevealArtifact: (path: string) => runAction(() => revealArtifact(path)),
     handleOpenRunLog: (runId: string) => runAction(async () => { await openRunLog(runId); }),

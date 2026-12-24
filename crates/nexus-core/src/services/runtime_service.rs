@@ -8,10 +8,10 @@ use crate::bridge::{
     start_bridge_server_with_stop, write_bridge_info,
 };
 use crate::config::{
-    AuthStore, BackupConfig, BudgetConfig, GovernanceConfig, PreferencesConfig,
+    AuthStore, BackupConfig, BudgetConfig, GovernanceConfig, PreferencesConfig, ProfileConfig,
     RemoteRuntimeConfig, RuntimeConfig, SandboxConfig, normalize_ui_scale,
     update_backup_settings_in_file, update_preferences_in_file, update_privacy_settings_in_file,
-    update_remote_servers_in_file, update_runtime_settings_in_file,
+    update_profile_in_file, update_remote_servers_in_file, update_runtime_settings_in_file,
     update_sandbox_settings_in_file, validate_remote_token_ref,
 };
 use crate::domain::approval::ApprovalRecord;
@@ -430,6 +430,45 @@ impl NexusRuntime {
             ),
         );
         Ok(cfg.backup)
+    }
+
+    pub fn get_profile(&self) -> ProfileConfig {
+        self.reload().config.profile
+    }
+
+    pub fn update_profile(&self, input: ProfileConfig) -> Result<ProfileConfig, crate::NexusError> {
+        let profile = ProfileConfig {
+            display_name: input.display_name.trim().to_owned(),
+            workspace_subtitle: input.workspace_subtitle.trim().to_owned(),
+            timezone: input.timezone.trim().to_owned(),
+            display_currency: input.display_currency.trim().to_ascii_uppercase(),
+        };
+        if profile.display_name.is_empty() || profile.display_name.chars().count() > 80 {
+            return Err("Display name must contain between 1 and 80 characters.".into());
+        }
+        if profile.workspace_subtitle.chars().count() > 120 {
+            return Err("Workspace subtitle must contain at most 120 characters.".into());
+        }
+        if profile.timezone.is_empty()
+            || profile.timezone.len() > 80
+            || !profile
+                .timezone
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"/_+-".contains(&c))
+        {
+            return Err("Enter a timezone such as system, UTC, or Asia/Bangkok.".into());
+        }
+        if profile.display_currency.len() != 3
+            || !profile
+                .display_currency
+                .bytes()
+                .all(|c| c.is_ascii_uppercase())
+        {
+            return Err("Enter a three-letter currency code.".into());
+        }
+        let cfg = update_profile_in_file(&self.config.paths.config_file(), &profile)?;
+        let _ = self.refresh();
+        Ok(cfg.profile)
     }
 
     pub fn get_preferences(&self) -> PreferencesConfig {
@@ -890,6 +929,25 @@ mod tests {
         fn notify(&self, _title: &str, _body: &str) -> Result<(), String> {
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn profile_defaults_and_saved_values_survive_runtime_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        let runtime = NexusRuntime::at(paths.clone(), Arc::new(CaptureStop::default())).unwrap();
+        assert_eq!(runtime.get_profile(), ProfileConfig::default());
+        let saved = runtime.update_profile(ProfileConfig {
+            display_name: "  NEXUS Tester  ".into(),
+            workspace_subtitle: "Verification Workspace".into(),
+            timezone: "Asia/Bangkok".into(),
+            display_currency: " thb ".into(),
+        }).unwrap();
+        assert_eq!(saved.display_name, "NEXUS Tester");
+        assert_eq!(saved.display_currency, "THB");
+        drop(runtime);
+        let reopened = NexusRuntime::at(paths, Arc::new(CaptureStop::default())).unwrap();
+        assert_eq!(reopened.get_profile(), saved);
     }
 
     #[tokio::test]

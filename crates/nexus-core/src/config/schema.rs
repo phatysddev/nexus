@@ -235,6 +235,8 @@ pub struct NexusConfig {
     /// Model privacy & local-only inference policy flags.
     #[serde(default)]
     pub privacy: PrivacyConfig,
+    #[serde(default)]
+    pub profile: ProfileConfig,
     /// Desktop UI & Global Quick Bar preferences.
     #[serde(default)]
     pub preferences: PreferencesConfig,
@@ -308,6 +310,7 @@ impl Default for NexusConfig {
             external_adapters: BTreeMap::new(),
             governance: GovernanceConfig::default(),
             privacy: PrivacyConfig::default(),
+            profile: ProfileConfig::default(),
             preferences: PreferencesConfig::default(),
             orchestrator: Default::default(),
             chat: ChatConfig::default(),
@@ -979,6 +982,27 @@ impl Default for BackupConfig {
             frequency: BackupFrequency::Weekly,
             retention_count: default_backup_retention_count(),
             directory: None,
+        }
+    }
+}
+
+/// Local workspace identity and display preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct ProfileConfig {
+    pub display_name: String,
+    pub workspace_subtitle: String,
+    pub timezone: String,
+    pub display_currency: String,
+}
+
+impl Default for ProfileConfig {
+    fn default() -> Self {
+        Self {
+            display_name: "Local User".into(),
+            workspace_subtitle: "Personal Workspace".into(),
+            timezone: "system".into(),
+            display_currency: "USD".into(),
         }
     }
 }

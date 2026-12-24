@@ -81,6 +81,7 @@ import type {
   OllamaModelsResult,
   PingProviderModelInput,
   PreferencesConfig,
+  ProfileConfig,
   PrivacySettings,
   ProvidersStatus,
   ProviderTestResult,
@@ -125,6 +126,7 @@ interface RuntimeEvents {
   "chat:tool_progress": ChatToolProgressEvent;
   "job:completed": JobRunRecord;
   "task:updated": TaskRecord;
+  "task:deleted": string;
   "task:log": TaskLogEvent;
   "runtime:emergency_stopped": EmergencyStopReport;
   "quickbar:handoff": QuickBarHandoff;
@@ -280,6 +282,7 @@ interface Commands {
     { input: PlanAndDispatchInput }
   >;
   cancel_task_run: Command<TaskRecord, { taskId: string }>;
+  delete_task: Command<void, { id: string }>;
   get_task_logs: Command<TaskRunRecord[], { taskId: string }>;
   get_runtime_status: Command<RuntimeStatus>;
   get_runtime_logs: Command<RuntimeLogEntry[], { filter: string | null }>;
@@ -332,6 +335,8 @@ interface Commands {
   get_backup_settings: Command<BackupConfig>;
   update_backup_settings: Command<BackupConfig, { input: BackupConfig }>;
   get_preferences: Command<PreferencesConfig>;
+  get_profile: Command<ProfileConfig>;
+  update_profile: Command<ProfileConfig, { input: ProfileConfig }>;
   update_preferences: Command<PreferencesConfig, { input: PreferencesConfig }>;
   update_quickbar_shortcut: Command<PreferencesConfig, { shortcut: string }>;
   delete_all_local_data: Command<DeleteLocalDataResult, { confirmPhrase: string }>;
@@ -802,6 +807,10 @@ export async function planAndDispatchGoal(
   return invoke("plan_and_dispatch_goal", { input });
 }
 
+export function deleteTask(id: string): Promise<void> {
+  return invoke("delete_task", { id });
+}
+
 export async function cancelTaskRun(taskId: string): Promise<TaskRecord> {
   return invoke("cancel_task_run", { taskId });
 }
@@ -998,6 +1007,14 @@ export async function updateBackupSettings(
   input: BackupConfig,
 ): Promise<BackupConfig> {
   return invoke("update_backup_settings", { input });
+}
+
+export function getProfile(): Promise<ProfileConfig> {
+  return invoke("get_profile");
+}
+
+export function updateProfile(input: ProfileConfig): Promise<ProfileConfig> {
+  return invoke("update_profile", { input });
 }
 
 export async function getPreferences(): Promise<PreferencesConfig> {

@@ -23,6 +23,7 @@ pub enum RuntimeEvent<'a> {
     ChatToolProgress(crate::services::ChatToolProgressEvent<'a>),
     JobCompleted(&'a JobRunRecord),
     TaskUpdated(&'a TaskRecord),
+    TaskDeleted(&'a str),
     TaskLog(&'a TaskLogEvent),
     EmergencyStopped(&'a EmergencyStopReport),
     McpOAuthCompleted(&'a crate::mcp::GoogleOAuthCompletedEvent),

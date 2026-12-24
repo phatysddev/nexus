@@ -393,6 +393,13 @@ export interface DeleteLocalDataResult {
 export type ThemePreference = "dark" | "light" | "system";
 export type DensityPreference = "comfortable" | "compact";
 
+export interface ProfileConfig {
+  displayName: string;
+  workspaceSubtitle: string;
+  timezone: string;
+  displayCurrency: string;
+}
+
 export interface PreferencesConfig {
   theme: ThemePreference;
   density: DensityPreference;

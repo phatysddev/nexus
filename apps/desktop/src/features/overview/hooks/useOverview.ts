@@ -51,6 +51,7 @@ export function useOverview(props: OverviewViewProps) {
         void refresh();
       }),
       subscribe("task:updated", refresh),
+      subscribe("task:deleted", refresh),
     ];
     return () => disposers.forEach((dispose) => dispose());
   }, [inTauri, refresh]);
@@ -72,7 +73,18 @@ export function useOverview(props: OverviewViewProps) {
   }
 
   const now = new Date();
-  const formattedDate = formatWorkspaceDate(now, "long");
+  let formattedDate = formatWorkspaceDate(now, "long");
+  let greetingHour = now.getHours();
+  if (props.timezone !== "system") {
+    try {
+      formattedDate = formatWorkspaceDate(now, "long", props.timezone);
+      greetingHour = Number(new Intl.DateTimeFormat("en-US", {
+        hour: "numeric", hourCycle: "h23", timeZone: props.timezone,
+      }).format(now));
+    } catch {
+      // Fall back to system time for an unrecognized timezone in config.jsonc.
+    }
+  }
 
   const upcomingEvents = useMemo(() => summary?.upcomingEvents ?? [], [summary?.upcomingEvents]);
   const hasMockCalendar = useMemo(
@@ -110,7 +122,7 @@ export function useOverview(props: OverviewViewProps) {
     error,
     refresh,
     handleRunJobNow,
-    now,
+    greetingHour,
     formattedDate,
     effectivePending,
     effectiveAgentsWorking,

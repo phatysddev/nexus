@@ -6,6 +6,7 @@ import type {
   BudgetStatus,
   MemoryEntry,
   PreferencesConfig,
+  ProfileConfig,
   Project,
   ProvidersStatus,
 } from "../types";
@@ -26,6 +27,8 @@ interface MainRouterProps {
   onToggleSidebar: () => void;
   onBackToApp: () => void;
   preferences?: PreferencesConfig;
+  profile: ProfileConfig;
+  onProfileUpdated: (profile: ProfileConfig) => void;
   onPreferencesUpdated?: (next: PreferencesConfig) => void;
   coreVersion?: string | null;
   agents: AgentSummary[];
@@ -57,6 +60,8 @@ export function MainRouter({
   onToggleSidebar,
   onBackToApp,
   preferences,
+  profile,
+  onProfileUpdated,
   onPreferencesUpdated,
   coreVersion,
   agents,
@@ -94,6 +99,8 @@ export function MainRouter({
       >
       {route === "overview" && (
         <OverviewView
+          displayName={profile.displayName}
+          timezone={profile.timezone}
           agents={agents}
           budget={budget}
           pendingApprovals={pendingApprovals}
@@ -226,6 +233,8 @@ export function MainRouter({
       )}
       {route === "settings" && (
         <SettingsLayout
+          profile={profile}
+          onProfileUpdated={onProfileUpdated}
           activeSection={settingsSection}
           onSelectSection={onSelectSettingsSection}
           onBackToApp={onBackToApp}

@@ -1,5 +1,5 @@
 import { type SettingsSection } from "../../app/routes";
-import { type BudgetStatus, type PreferencesConfig, type ProvidersStatus } from "../../types";
+import { type BudgetStatus, type PreferencesConfig, type ProfileConfig, type ProvidersStatus } from "../../types";
 
 export interface SettingsLayoutProps {
   activeSection: SettingsSection;
@@ -10,5 +10,7 @@ export interface SettingsLayoutProps {
   providersStatus: ProvidersStatus | null;
   onRefreshTelemetry: (savedProviders?: ProvidersStatus) => Promise<void>;
   preferences?: PreferencesConfig;
+  profile: ProfileConfig;
+  onProfileUpdated: (profile: ProfileConfig) => void;
   onPreferencesUpdated?: (next: PreferencesConfig) => void;
 }

@@ -5,7 +5,8 @@ import { type OverviewModel } from "../hooks/useOverview";
 
 export function QuickAskBar({ model }: { model: OverviewModel }) {
   const {
-    now,
+    greetingHour,
+    displayName,
     formattedDate,
     quickPrompt,
     setQuickPrompt,
@@ -28,7 +29,7 @@ export function QuickAskBar({ model }: { model: OverviewModel }) {
       <div className="space-y-1">
         <p className="text-[12.5px] text-muted">{formattedDate}</p>
         <h1 className="text-[24px] font-semibold tracking-tight text-primary">
-          {greetingForHour(now.getHours())}, Local User
+          {greetingForHour(greetingHour)}, {displayName}
         </h1>
       </div>
 

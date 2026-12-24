@@ -70,6 +70,7 @@ export function SettingsLayout(props: SettingsLayoutProps) {
   return (
     <MasterDetailLayout>
       <SettingsSidebar
+        displayName={props.profile.displayName}
         activeSection={activeSection}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
@@ -105,7 +106,9 @@ export function SettingsLayout(props: SettingsLayoutProps) {
                 <div className="space-y-6">
                   {activeSection === "notifications" && <NotificationsView />}
                   {activeSection === "about" && <AboutView model={model} />}
-                  {activeSection === "profile" && <ProfileView />}
+                  {activeSection === "profile" && (
+                    <ProfileView profile={props.profile} onProfileUpdated={props.onProfileUpdated} />
+                  )}
                   {activeSection === "preferences" && (
                     <PreferencesView
                       preferences={props.preferences}

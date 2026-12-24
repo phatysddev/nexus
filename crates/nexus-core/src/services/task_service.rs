@@ -24,6 +24,21 @@ fn new_task_id(prefix: &str) -> String {
     format!("{prefix}-{nanos}")
 }
 
+struct ActiveTask<'a> {
+    runtime: &'a NexusRuntime,
+    id: &'a str,
+}
+
+impl Drop for ActiveTask<'_> {
+    fn drop(&mut self) {
+        self.runtime
+            .active_task_cancels
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(self.id);
+    }
+}
+
 impl NexusRuntime {
     pub fn list_tasks(&self) -> Result<Vec<TaskRecord>, crate::NexusError> {
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -57,6 +72,38 @@ impl NexusRuntime {
         };
         self.events.emit(RuntimeEvent::TaskUpdated(&updated));
         Ok(updated)
+    }
+
+    pub fn delete_task(&self, id: String) -> Result<(), crate::NexusError> {
+        use crate::domain::approval::ApprovalStatus;
+
+        let id = id.trim();
+        {
+            let active = self
+                .active_task_cancels
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if active.contains_key(id) {
+                return Err("Wait for the task run to finish or stop it before deleting.".into());
+            }
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let task = db.get_task(id)?.ok_or("Task no longer exists.")?;
+            if let Some(approval_id) = task.approval_id
+                && let Some(approval) =
+                    crate::storage::approval_repo::get_approval(&db, approval_id)?
+                && matches!(
+                    approval.status,
+                    ApprovalStatus::Pending | ApprovalStatus::Executing
+                )
+            {
+                return Err("Resolve the task's approval before deleting the task.".into());
+            }
+            if !db.delete_task(id)? {
+                return Err("Task no longer exists.".into());
+            }
+        }
+        self.events.emit(RuntimeEvent::TaskDeleted(id));
+        Ok(())
     }
 
     pub fn move_task_status(
@@ -418,6 +465,10 @@ impl NexusRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(task_id.clone(), (cancel_flag.clone(), child_token.clone()));
+        let _active_task = ActiveTask {
+            runtime: self,
+            id: &task_id,
+        };
 
         let initial_task = TaskRecord {
             id: task_id.clone(),
@@ -492,11 +543,6 @@ impl NexusRuntime {
             synthetic,
         )
         .await;
-
-        self.active_task_cancels
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&task_id);
 
         let mut runs = Vec::with_capacity(dispatched.len());
         let mut all_findings = Vec::new();
@@ -727,6 +773,30 @@ mod tests {
         fn notify(&self, _title: &str, _body: &str) -> Result<(), String> {
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn delete_task_rejects_an_active_execution_but_removes_a_local_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime =
+            NexusRuntime::at(NexusPaths::from_root(dir.path()), Arc::new(TestEvents)).unwrap();
+        let task = runtime
+            .create_task(serde_json::from_value(serde_json::json!({
+                "title": "Deletion fixture",
+                "goalPrompt": "Local checklist"
+            })).unwrap())
+            .unwrap();
+        runtime.active_task_cancels.lock().unwrap().insert(
+            task.id.clone(),
+            (Arc::new(AtomicBool::new(false)), runtime.stop_controller.child_token()),
+        );
+        assert!(runtime.delete_task(task.id.clone()).is_err());
+        assert_eq!(runtime.list_tasks().unwrap().len(), 1);
+
+        runtime.active_task_cancels.lock().unwrap().remove(&task.id);
+        runtime.move_task_status(task.id.clone(), "in_progress".into(), None).unwrap();
+        runtime.delete_task(task.id).unwrap();
+        assert!(runtime.list_tasks().unwrap().is_empty());
     }
 
     #[tokio::test]

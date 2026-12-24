@@ -63,10 +63,11 @@ export function formatPingTitle(result: ModelPingResult): string {
   return parts.join(" · ");
 }
 
-export function formatWorkspaceDate(date: Date, monthWidth: "short" | "long" = "short"): string {
+export function formatWorkspaceDate(date: Date, monthWidth: "short" | "long" = "short", timeZone?: string): string {
   return new Intl.DateTimeFormat("en-US", {
     weekday: "long",
     month: monthWidth,
     day: "numeric",
+    timeZone,
   }).format(date);
 }

@@ -63,6 +63,7 @@ export {
   updateMemorySearchSettings,
   updateNotificationsConfig,
   updatePreferences,
+  updateProfile,
   updatePrivacyRoutingFlags,
   updatePrivacySettings,
   updateQuickbarShortcut,

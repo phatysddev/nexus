@@ -255,6 +255,15 @@
         "localOnlyRequests": false
       }
     },
+    "profile": {
+      "$ref": "#/$defs/ProfileConfig",
+      "default": {
+        "displayCurrency": "USD",
+        "displayName": "Local User",
+        "timezone": "system",
+        "workspaceSubtitle": "Personal Workspace"
+      }
+    },
     "providers": {
       "description": "Provider settings keyed by provider id (`openai`, `gemini`, ...).",
       "type": "object",
@@ -1107,6 +1116,29 @@
           "description": "Strictly block all outbound cloud model calls and route exclusively to local Ollama.",
           "type": "boolean",
           "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProfileConfig": {
+      "description": "Local workspace identity and display preferences.",
+      "type": "object",
+      "properties": {
+        "displayCurrency": {
+          "type": "string",
+          "default": "USD"
+        },
+        "displayName": {
+          "type": "string",
+          "default": "Local User"
+        },
+        "timezone": {
+          "type": "string",
+          "default": "system"
+        },
+        "workspaceSubtitle": {
+          "type": "string",
+          "default": "Personal Workspace"
         }
       },
       "additionalProperties": false
