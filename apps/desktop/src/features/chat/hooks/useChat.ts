@@ -159,8 +159,8 @@ export function useChat({
   const localOnlyActive = Boolean(
     privacy?.localOnlyRequests || privacy?.cloudModelUsage === false,
   );
-  const activeAgent = agents.find((a) => a.name === selectedAgent) ?? null;
   const enabledAgents = agents.filter((a) => a.enabled);
+  const activeAgent = enabledAgents.find((a) => a.name === selectedAgent) ?? null;
 
   const latestActiveRunImageModel = activeAgent
     ? [...messages]

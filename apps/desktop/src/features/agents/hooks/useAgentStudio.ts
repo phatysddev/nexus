@@ -149,8 +149,8 @@ export function useAgentStudio(props: AgentStudioProps) {
     setBusy("save");
     try {
       await saveAgent(input(enabled));
+      await onRefreshAgents().catch(() => {});
       onClose();
-      void onRefreshAgents().catch(() => {});
     } catch (reason) {
       setError(redactSecrets(String(reason)));
     } finally {

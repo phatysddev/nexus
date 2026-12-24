@@ -15,10 +15,11 @@ export function ChatHeader({
   onToggleSidebar,
   runtimeOnline,
   onOpenSettings,
+  onRefreshAgents,
 }: Pick<
   ChatViewProps,
   "sidebarOpen" | "onToggleSidebar" | "runtimeOnline" | "onOpenSettings"
-> & { model: ChatModel }) {
+> & { model: ChatModel; onRefreshAgents: () => Promise<void> }) {
   const [open, setOpen] = useState(false);
   const [popoverView, setPopoverView] = useState<PopoverView>("main");
   const containerRef = useRef<HTMLDivElement>(null);
@@ -130,7 +131,10 @@ export function ChatHeader({
                     void refreshThreads();
                     setPopoverView("history");
                   }}
-                  onOpenAdvanced={() => setPopoverView("advanced")}
+                  onOpenAdvanced={() => {
+                    setPopoverView("advanced");
+                    void onRefreshAgents().catch(() => {});
+                  }}
                   onClose={closePopover}
                 />
               )}

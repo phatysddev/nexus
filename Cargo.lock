@@ -2700,7 +2700,10 @@ dependencies = [
 name = "nexus-desktop"
 version = "0.5.0"
 dependencies = [
+ "block2",
  "nexus-core",
+ "objc2",
+ "objc2-app-kit",
  "serde",
  "serde_json",
  "tauri",
@@ -2711,6 +2714,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-process",
  "tauri-plugin-updater",
+ "tokio",
  "tracing",
 ]
 

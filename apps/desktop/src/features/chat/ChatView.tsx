@@ -6,7 +6,7 @@ import { Composer } from "./components/Composer";
 import { MessageStream } from "./components/MessageStream";
 import { useChat } from "./hooks/useChat";
 
-export function ChatView(props: ChatViewProps) {
+export function ChatView(props: ChatViewProps & { onRefreshAgents: () => Promise<void> }) {
   const model = useChat(props);
   const { setError, error } = model;
 

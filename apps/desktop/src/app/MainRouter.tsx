@@ -123,6 +123,7 @@ export function MainRouter({
       {route === "chat" && (
         <ChatView
           agents={agents}
+          onRefreshAgents={onRefreshAgents}
           providers={providersStatus?.providers ?? []}
           models={providersStatus?.models ?? null}
           routing={providersStatus?.routing ?? null}

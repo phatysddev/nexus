@@ -53,6 +53,7 @@ pub fn run() {
             }
             app.manage(state::AppState(runtime.clone()));
             app.manage(state::PendingUpdate(std::sync::Mutex::new(None)));
+            app.manage(commands::DirectoryPicker::default());
             app.manage(fs_auth::AuthorizedPaths::default());
             tray::install(app, runtime.paths().root().to_path_buf())?;
             let agent_runtime = runtime.clone();
@@ -148,6 +149,7 @@ commands::list_worktrees,commands::get_worktree_diff,commands::cleanup_worktree,
             commands::update_project_permission,
             commands::delete_project,
             commands::pick_directory,
+            commands::cancel_directory_picker,
             commands::pick_open_file,
             commands::pick_save_path,
             commands::list_tasks,

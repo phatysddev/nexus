@@ -37,5 +37,7 @@ mod overview;
 pub use overview::*;
 mod projects;
 pub use projects::*;
+mod directory_picker;
+pub use directory_picker::*;
 mod runtime;
 pub use runtime::*;

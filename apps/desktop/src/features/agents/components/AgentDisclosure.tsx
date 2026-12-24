@@ -29,7 +29,15 @@ export function AgentDisclosure({ label, trigger, className, children }: {
         className="flex min-h-8 cursor-pointer list-none items-center justify-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-2 text-xs font-medium text-secondary transition-colors hover:border-border-strong hover:text-primary [&::-webkit-details-marker]:hidden">
         {trigger}
       </summary>
-      <div className={`absolute right-0 z-30 mt-1.5 rounded-xl border border-border-subtle bg-surface-elevated shadow-[var(--shadow-popover)] ${className}`}>
+      <div
+        // WebKit can blur the summary before dispatching an action button's click.
+        onMouseDown={(event) => {
+          if (event.button === 0 && event.target instanceof Element && event.target.closest("button")) {
+            event.preventDefault();
+          }
+        }}
+        className={`absolute right-0 z-30 mt-1.5 rounded-xl border border-border-subtle bg-surface-elevated shadow-[var(--shadow-popover)] ${className}`}
+      >
         {children(close)}
       </div>
     </details>

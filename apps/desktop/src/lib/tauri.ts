@@ -1,6 +1,6 @@
 import type { AgentDraftSuggestion, DraftAgentRequest, NativePromptTest } from "../types/agent";
 import type { Worktree, WorktreeDiff, WorktreeStrategy } from "../types/worktree";
-import { invoke as invokeCommand } from "@tauri-apps/api/core";
+import { Channel, invoke as invokeCommand } from "@tauri-apps/api/core";
 import { listen as listenEvent } from "@tauri-apps/api/event";
 import type {
   AdapterDetectionResult,
@@ -266,7 +266,8 @@ interface Commands {
     { projectId: string; permissionMode: ProjectPermissionMode }
   >;
   delete_project: Command<void, { id: string }>;
-  pick_directory: Command<string | null>;
+  pick_directory: Command<string | null, { onStarted: Channel<number> }>;
+  cancel_directory_picker: Command<void, { id: number }>;
   list_tasks: Command<TaskRecord[]>;
   create_task: Command<TaskRecord, { input: CreateTaskInput }>;
   update_task: Command<TaskRecord, { id: string; input: UpdateTaskInput }>;
@@ -736,8 +737,26 @@ export async function deleteProject(id: string): Promise<void> {
   return invoke("delete_project", { id });
 }
 
-export async function pickDirectory(): Promise<string | null> {
-  return invoke("pick_directory");
+export async function pickDirectory(signal: AbortSignal): Promise<string | null> {
+  if (signal.aborted) return null;
+  const onStarted = new Channel<number>();
+  let pickerId: number | undefined;
+  const cancel = () => {
+    if (pickerId !== undefined) {
+      void invoke("cancel_directory_picker", { id: pickerId }).catch(() => {});
+    }
+  };
+  onStarted.onmessage = (id) => {
+    pickerId = id;
+    if (signal.aborted) cancel();
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    const path = await invoke("pick_directory", { onStarted });
+    return signal.aborted ? null : path;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
 }
 
 export async function listTasks(): Promise<TaskRecord[]> {

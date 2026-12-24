@@ -23,6 +23,60 @@ fn valid_project_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+fn resolve_project_directory(
+    raw_path: &str,
+    home: Option<&Path>,
+) -> Result<String, crate::NexusError> {
+    let raw_path = raw_path.trim();
+    if raw_path.is_empty() {
+        return Err("Project directory is required.".into());
+    }
+
+    let relative_home_path = raw_path
+        .strip_prefix("~/")
+        .or_else(|| {
+            cfg!(windows)
+                .then(|| raw_path.strip_prefix("~\\"))
+                .flatten()
+        })
+        .or_else(|| (raw_path == "~").then_some(""));
+    let path = match relative_home_path {
+        Some(relative) => {
+            let home = home.ok_or("Could not resolve the home directory.")?;
+            let relative = relative.trim_start_matches(std::path::is_separator);
+            if relative.is_empty() {
+                home.to_path_buf()
+            } else {
+                let relative = Path::new(relative);
+                if relative.has_root()
+                    || matches!(
+                        relative.components().next(),
+                        Some(std::path::Component::Prefix(_))
+                    )
+                {
+                    return Err("Enter a path relative to the home directory after ~/.".into());
+                }
+                home.join(relative)
+            }
+        }
+        None => Path::new(raw_path).to_path_buf(),
+    };
+    let missing = |error: std::io::Error| -> crate::NexusError {
+        match error.kind() {
+            std::io::ErrorKind::NotFound => "Project directory does not exist.".into(),
+            std::io::ErrorKind::NotADirectory => "Project path is not a directory.".into(),
+            _ => error.into(),
+        }
+    };
+    let root = path.canonicalize().map_err(missing)?;
+    if !root.metadata().map_err(missing)?.is_dir() {
+        return Err("Project path is not a directory.".into());
+    }
+    root.into_os_string()
+        .into_string()
+        .map_err(|_| "Project path must be UTF-8.".into())
+}
+
 fn sync_project_brain_note(
     brain: &Brain,
     rel: &str,
@@ -92,17 +146,22 @@ impl NexusRuntime {
     }
 
     pub fn save_project(&self, input: SaveProjectInput) -> Result<Project, crate::NexusError> {
-        let name = input.name.trim().to_string();
+        let dirs = directories::BaseDirs::new();
+        let root_path = resolve_project_directory(
+            &input.root_path,
+            dirs.as_ref().map(directories::BaseDirs::home_dir),
+        )?;
+        let name = if input.name.trim().is_empty() {
+            Path::new(&root_path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or("Project name is required.")?
+                .to_owned()
+        } else {
+            input.name.trim().to_owned()
+        };
         if name.is_empty() {
             return Err("project name is required".into());
-        }
-        let root_path = input.root_path.trim().to_string();
-        if root_path.is_empty() {
-            return Err("project root path is required".into());
-        }
-        let root = Path::new(&root_path);
-        if !root.is_dir() {
-            return Err(format!("project directory does not exist: {root_path}").into());
         }
 
         let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -116,11 +175,6 @@ impl NexusRuntime {
             .into());
         }
 
-        let root_path = root
-            .canonicalize()?
-            .to_str()
-            .ok_or("Project path must be UTF-8")?
-            .to_owned();
         let (git_connected, git_branch) = detect_git_status(Path::new(&root_path));
         let permission_mode = input.permission_mode.unwrap_or(ProjectPermissionMode::Ask);
         let default_access = input.default_access.unwrap_or_else(|| {
@@ -354,6 +408,34 @@ impl NexusRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_directory_expands_home_and_canonicalizes() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("Project space");
+        std::fs::create_dir(&project).unwrap();
+
+        let resolved = resolve_project_directory("~/Project space/.", Some(home.path())).unwrap();
+        assert_eq!(Path::new(&resolved), project.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn project_directory_errors_do_not_include_the_input_path() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("file.txt"), "").unwrap();
+
+        for (path, message) in [
+            ("~/missing", "Project directory does not exist."),
+            ("~/file.txt", "Project path is not a directory."),
+        ] {
+            assert_eq!(
+                resolve_project_directory(path, Some(home.path()))
+                    .unwrap_err()
+                    .to_string(),
+                message,
+            );
+        }
+    }
 
     #[test]
     fn project_note_shortens_new_and_legacy_root_fields() {

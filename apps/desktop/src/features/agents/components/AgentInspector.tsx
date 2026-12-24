@@ -1,7 +1,7 @@
 import { collapseHomePath } from "../../../lib/format";
 import { SlideOverDrawer } from "../../../components/ui/SlideOverDrawer";
 import { Copy, FolderOpen, MessageSquare, MoreHorizontal, Pencil, Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { AgentSummary } from "../../../types";
 import { useToast } from "../../../app/ToastProvider";
 import { Button, Switch } from "../../../components/ui";
@@ -21,7 +21,18 @@ export function AgentInspector({ model, agent, onClose }: {
 }) {
   const { copy } = model;
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const confirmDeleteRef = useRef<HTMLDivElement>(null);
   const toast = useToast();
+
+  useLayoutEffect(() => {
+    if (confirmDelete) confirmDeleteRef.current?.querySelector("button")?.focus({ preventScroll: true });
+  }, [confirmDelete]);
+
+  function dismissInspector() {
+    if (model.deleting) return;
+    if (confirmDelete) setConfirmDelete(false);
+    else onClose();
+  }
 
   async function openFolder() {
     try {
@@ -34,7 +45,7 @@ export function AgentInspector({ model, agent, onClose }: {
   const title = redactSecrets(agent.displayName || formatAgentDisplayName(agent.name));
   return (
     <SlideOverDrawer label={`Agent inspector for ${title}`} panelId="agents-inspector"
-      panelLabel="Agent inspector" width={380} animated highlighted onRequestClose={onClose}>
+      panelLabel="Agent inspector" width={380} animated highlighted onRequestClose={dismissInspector}>
       <header className="relative z-20 shrink-0 space-y-3 border-b border-border-subtle p-4">
         <div className="flex items-start gap-3">
           <AgentIcon archetype={agent.archetype} icon={agent.icon} />
@@ -69,12 +80,12 @@ export function AgentInspector({ model, agent, onClose }: {
                 </button>
                 <button type="button" disabled={model.toggling || model.deleting || !isTauriRuntime()}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-danger hover:bg-danger-bg disabled:opacity-50"
-                  onClick={() => { close(); setConfirmDelete(true); }}>
+                  onClick={() => { setConfirmDelete(true); close(); }}>
                   <Trash2 className="size-3.5" strokeWidth={1.75} /> Delete
                 </button>
               </>}
             </AgentDisclosure>
-            <Button variant="secondary" aria-label="Close agent inspector" onClick={onClose}>
+            <Button variant="secondary" aria-label="Close agent inspector" onClick={dismissInspector}>
               <X className="size-4" strokeWidth={1.75} />
             </Button>
           </div>
@@ -98,8 +109,8 @@ export function AgentInspector({ model, agent, onClose }: {
       <footer className="relative z-10 shrink-0 border-t border-border-subtle p-4">
         {model.error && <p role="alert" className="mb-2 text-xs wrap-anywhere text-danger">{model.error}</p>}
         {confirmDelete ? (
-          <div className="space-y-2">
-            <p className="text-xs text-secondary">Delete @{agent.name} and its local configuration?</p>
+          <div ref={confirmDeleteRef} className="space-y-2">
+            <p role="status" className="text-xs text-secondary">Delete @{agent.name} and its local configuration?</p>
             <div className="flex justify-end gap-2">
               <Button variant="secondary" disabled={model.deleting} onClick={() => setConfirmDelete(false)}>Cancel</Button>
               <button type="button" disabled={model.deleting || model.toggling}

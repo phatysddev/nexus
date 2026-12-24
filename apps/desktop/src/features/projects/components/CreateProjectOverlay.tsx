@@ -4,34 +4,36 @@ import { collapseHomePath } from "../../../lib/format";
 import { redactSecrets } from "../../../lib/redact";
 import type { Project, ProjectPermissionMode } from "../../../types";
 import { isTauriRuntime, pickDirectory, saveProject } from "../api";
-import { basenameFromPath, PERMISSION_MODES } from "../permissionMeta";
+import { basenameFromPath } from "../permissionMeta";
+import { ProjectPermissionField } from "./ProjectPermissionField";
 
 interface CreateProjectOverlayProps {
-  open: boolean;
   onClose: () => void;
   onCreated: (project: Project) => void;
 }
 
 export function CreateProjectOverlay({
-  open,
   onClose,
   onCreated,
 }: CreateProjectOverlayProps) {
   const [name, setName] = useState("");
   const [rootPath, setRootPath] = useState("");
+  const [pathInput, setPathInput] = useState("");
   const [permissionMode, setPermissionMode] = useState<ProjectPermissionMode>("ask");
   const [picking, setPicking] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const hasCustomName = useRef(false);
+
+  const picker = useRef<AbortController>(null);
 
   useEffect(() => {
-    if (!open) return;
-    setName("");
-    setRootPath("");
-    setPermissionMode("ask");
-    setError(null);
-    const frame = requestAnimationFrame(() => nameInputRef.current?.focus());
+    nameInputRef.current?.focus();
+    return () => picker.current?.abort();
+  }, []);
+
+  useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape" && !saving) {
         event.preventDefault();
@@ -39,42 +41,55 @@ export function CreateProjectOverlay({
       }
     }
     window.addEventListener("keydown", onKeyDown);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open, onClose, saving]);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose, saving]);
 
-  if (!open) return null;
+  function suggestName(path: string) {
+    const basename = basenameFromPath(path);
+    if (!hasCustomName.current) setName(["~", ".", ".."].includes(basename) ? "" : basename);
+  }
 
   async function handlePickFolder() {
-    if (!isTauriRuntime() || picking) return setError("Folder picker requires the desktop runtime.");
+    if (picker.current) return;
+    if (!isTauriRuntime()) return setError("Folder picker requires the desktop runtime.");
+    const controller = new AbortController();
+    picker.current = controller;
     setPicking(true);
     setError(null);
     try {
-      const selected = await pickDirectory();
-      if (selected) {
+      const selected = await pickDirectory(controller.signal);
+      if (selected && !controller.signal.aborted) {
         setRootPath(selected);
-        setName((current) => (current.trim() ? current : basenameFromPath(selected)));
+        setPathInput(collapseHomePath(selected));
+        suggestName(selected);
       }
     } catch (err) {
-      setError(redactSecrets(String(err)));
+      if (!controller.signal.aborted) setError(redactSecrets(String(err)));
     } finally {
-      setPicking(false);
+      if (picker.current === controller) {
+        picker.current = null;
+        if (!controller.signal.aborted) setPicking(false);
+      }
     }
   }
 
+  function stopPicking() {
+    const controller = picker.current;
+    picker.current = null;
+    controller?.abort();
+    setPicking(false);
+  }
+
   async function handleCreate() {
-    const trimmedName = name.trim();
-    const trimmedRoot = rootPath.trim();
-    if (!trimmedName || !trimmedRoot || saving) return;
+    if (!rootPath.trim() || saving) return;
+    stopPicking();
     setSaving(true);
     setError(null);
     try {
       onCreated(
         await saveProject({
-          name: trimmedName,
-          rootPath: trimmedRoot,
+          name: name.trim(),
+          rootPath,
           permissionMode,
           defaultAccess: "direct",
           createBrainDoc: true,
@@ -87,7 +102,7 @@ export function CreateProjectOverlay({
     }
   }
 
-  const canCreate = name.trim().length > 0 && rootPath.trim().length > 0 && !saving;
+  const canCreate = rootPath.trim().length > 0 && !saving;
 
   return (
     <div
@@ -124,7 +139,7 @@ export function CreateProjectOverlay({
           className="space-y-4 px-5 py-4"
         >
           {error && (
-            <div className="rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-xs text-danger">
+            <div role="alert" className="rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-xs text-danger">
               {error}
             </div>
           )}
@@ -138,7 +153,10 @@ export function CreateProjectOverlay({
               id="create-project-name"
               type="text"
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                hasCustomName.current = Boolean(event.target.value.trim());
+                setName(event.target.value);
+              }}
               placeholder="my-project"
               disabled={saving}
               className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-surface-recessed px-3 text-[13px] text-primary placeholder:text-muted focus:border-mint/50 focus:outline-none disabled:opacity-50"
@@ -146,75 +164,47 @@ export function CreateProjectOverlay({
           </div>
 
           <div>
-            <div className="mb-1.5 block text-xs font-medium text-secondary">Working directory</div>
-            <button
-              type="button"
-              disabled={picking || saving}
-              onClick={() => void handlePickFolder()}
-              className="flex h-10 w-full items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-surface-recessed px-3 text-left transition-colors hover:border-border-strong disabled:opacity-50"
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <FolderOpen className="h-4 w-4 shrink-0 text-muted" strokeWidth={1.75} />
-                {rootPath ? (
-                  <span className="truncate font-mono text-xs text-primary" title={collapseHomePath(rootPath)}>
-                    {collapseHomePath(rootPath)}
-                  </span>
-                ) : (
-                  <span className="text-xs text-muted">{picking ? "Opening picker..." : "Choose folder..."}</span>
-                )}
-              </span>
-              {rootPath && <span className="shrink-0 text-[11px] font-medium text-mint">Change</span>}
-            </button>
-          </div>
-
-          <div>
-            <div className="mb-1.5 block text-xs font-medium text-secondary">Permission level</div>
-            <div role="radiogroup" aria-label="Permission level" className="space-y-2">
-              {PERMISSION_MODES.map((mode) => {
-                const Icon = mode.icon;
-                const active = permissionMode === mode.value;
-                return (
-                  <button
-                    key={mode.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    disabled={saving}
-                    onClick={() => setPermissionMode(mode.value)}
-                    className={`flex w-full items-start gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors disabled:opacity-50 ${
-                      active
-                        ? "border-mint/50 bg-mint-bg"
-                        : "border-[var(--border-subtle)] bg-surface-recessed hover:border-border-strong"
-                    }`}
-                  >
-                    <Icon
-                      className={`mt-0.5 h-4 w-4 shrink-0 ${
-                        active
-                          ? "text-mint"
-                          : mode.tone === "amber"
-                            ? "text-amber"
-                            : "text-muted"
-                      }`}
-                      strokeWidth={1.75}
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-xs font-medium text-primary">
-                        {mode.label}
-                      </span>
-                      <span className="mt-0.5 block text-[11px] leading-relaxed text-secondary">
-                        {mode.description}
-                      </span>
-                      {mode.caution && (
-                        <span className="mt-1 block text-[11px] text-amber">
-                          {mode.caution}
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                );
-              })}
+            <label htmlFor="create-project-path" className="mb-1.5 block text-xs font-medium text-secondary">
+              Working directory
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                id="create-project-path"
+                type="text"
+                value={pathInput}
+                placeholder="~/workspace/project"
+                disabled={saving}
+                spellCheck={false}
+                onChange={(event) => {
+                  const path = event.target.value;
+                  if (picker.current) stopPicking();
+                  setPathInput(path);
+                  setRootPath(path);
+                  setError(null);
+                }}
+                onBlur={() => {
+                  setPathInput(collapseHomePath(rootPath));
+                  suggestName(rootPath);
+                }}
+                className="h-9 min-w-0 flex-1 rounded-lg border border-border-subtle bg-surface-recessed px-3 font-mono text-xs text-primary placeholder:text-muted focus:border-mint/50 focus:outline-none disabled:opacity-50"
+              />
+              <button
+                type="button"
+                disabled={picking || saving}
+                onClick={() => void handlePickFolder()}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-recessed px-2.5 text-xs text-secondary transition-colors hover:border-border-strong hover:text-primary disabled:opacity-50"
+              >
+                <FolderOpen className="size-4" strokeWidth={1.75} />
+                {picking ? "Opening picker…" : "Choose folder…"}
+              </button>
             </div>
           </div>
+
+          <ProjectPermissionField
+            value={permissionMode}
+            disabled={saving}
+            onChange={setPermissionMode}
+          />
 
           <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] pt-3.5">
             <button

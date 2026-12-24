@@ -88,11 +88,26 @@ function AppShellContent({
   refreshApprovals,
 }: ShellInnerProps) {
   const {
+    selectedAgent,
     setSelectedAgent,
+    setAutoRoute,
     setDraftInput,
     startNewConversation,
     submitPrompt,
   } = useChatSession();
+  const previousAgents = useRef(agents);
+  useEffect(() => {
+    const previous = previousAgents.current;
+    previousAgents.current = agents;
+    if (
+      selectedAgent &&
+      previous.some((agent) => agent.enabled && agent.name === selectedAgent) &&
+      !agents.some((agent) => agent.enabled && agent.name === selectedAgent)
+    ) {
+      setSelectedAgent(null);
+      setAutoRoute(true);
+    }
+  }, [agents, selectedAgent, setAutoRoute, setSelectedAgent]);
   const { openNotifications } = useNotifications();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -305,11 +320,10 @@ function AppShellContent({
         />
       </div>
 
-      <CreateProjectOverlay
-        open={createProjectOpen}
+      {createProjectOpen && <CreateProjectOverlay
         onClose={() => setCreateProjectOpen(false)}
         onCreated={(project) => void handleProjectCreated(project)}
-      />
+      />}
 
       <CommandPalette
         open={paletteOpen}
@@ -369,9 +383,12 @@ function AppShell() {
     }
   }, [inTauri]);
 
+  const agentRefreshId = useRef(0);
   const refreshAgents = useCallback(async () => {
     if (!inTauri) return;
-    setAgents(await listAgents());
+    const requestId = ++agentRefreshId.current;
+    const latest = await listAgents();
+    if (requestId === agentRefreshId.current) setAgents(latest);
   }, [inTauri]);
 
   const refreshMemories = useCallback(async () => {
