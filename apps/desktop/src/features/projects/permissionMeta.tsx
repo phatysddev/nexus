@@ -1,6 +1,5 @@
 import type { LucideIcon } from "lucide-react";
 import { ShieldCheck, Sparkles, Zap } from "lucide-react";
-import type { SelectOption } from "../../components/ui";
 import type { ProjectPermissionMode } from "../../types";
 
 export interface PermissionMeta {
@@ -46,24 +45,6 @@ export const PERMISSION_META: Record<ProjectPermissionMode, PermissionMeta> = {
   auto_workspace: PERMISSION_MODES[1],
   full_access: PERMISSION_MODES[2],
 };
-
-export function permissionSelectOptions(): SelectOption[] {
-  return PERMISSION_MODES.map((mode) => {
-    const Icon = mode.icon;
-    return {
-      value: mode.value,
-      label: mode.label,
-      description: mode.caution ?? mode.description,
-      badge: mode.shortLabel,
-      icon: (
-        <Icon
-          className={`h-3.5 w-3.5 ${mode.tone === "amber" ? "text-amber" : "text-mint"}`}
-          strokeWidth={1.75}
-        />
-      ),
-    };
-  });
-}
 
 export function basenameFromPath(rawPath: string): string {
   const cleaned = rawPath.trim().replace(/[\\/]+$/, "");

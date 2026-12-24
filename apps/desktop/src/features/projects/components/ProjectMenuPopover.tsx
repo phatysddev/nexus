@@ -15,7 +15,7 @@ import { Select, type SelectOption, StatusDot } from "../../../components/ui";
 import { collapseHomePath } from "../../../lib/format";
 import type { Project, ProjectPermissionMode } from "../../../types";
 import type { ChatModel } from "../../chat/hooks/useChat";
-import { permissionSelectOptions } from "../permissionMeta";
+import { ProjectPermissionSelect } from "./ProjectPermissionSelect";
 
 interface ProjectMenuPopoverProps {
   view: "main" | "advanced";
@@ -212,26 +212,11 @@ export function ProjectMenuPopover({
         </button>
       </div>
 
-      <div className="border-t border-border-subtle p-1.5">
-        <div className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5">
-          <span className="shrink-0 text-xs font-medium text-muted">
-            Permission
-          </span>
-          <Select
-            id="project-permission-select"
-            ariaLabel="Permission level"
-            size="sm"
-            align="right"
-            value={project.permissionMode ?? "ask"}
-            disabled={updatingPermission}
-            onChange={(value) =>
-              void onChangePermission(value as ProjectPermissionMode)
-            }
-            options={permissionSelectOptions()}
-            className="w-[144px] border-transparent bg-transparent hover:border-border-subtle hover:bg-surface-elevated/60"
-          />
-        </div>
-      </div>
+      <ProjectPermissionSelect
+        value={project.permissionMode ?? "ask"}
+        disabled={updatingPermission}
+        onChange={onChangePermission}
+      />
 
       <div className="border-t border-border-subtle p-1.5">
         <button
