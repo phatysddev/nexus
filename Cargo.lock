@@ -2645,7 +2645,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nexus-cli"
-version = "0.5.0"
+version = "0.1.0"
 dependencies = [
  "clap",
  "nexus-core",
@@ -2657,7 +2657,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-core"
-version = "0.5.0"
+version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -2698,7 +2698,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-desktop"
-version = "0.5.0"
+version = "0.1.0"
 dependencies = [
  "block2",
  "nexus-core",

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { Card, NexusLogo, StatusPill } from "../../../components/ui";
+import { APP_VERSION } from "../../../lib/version";
 import type { SystemInfo } from "../../../types";
 import { getSystemInfo, isTauriRuntime, openExternalUrl } from "../api";
 import { type SettingsModel } from "../hooks/useSettings";
@@ -35,7 +36,7 @@ export function AboutView({ model }: { model: SettingsModel }) {
     void getSystemInfo().then(setInfo).catch(() => {});
   }, []);
 
-  const version = info?.appVersion ?? coreVersion ?? "0.5.0";
+  const version = info?.appVersion ?? coreVersion ?? APP_VERSION;
 
   async function handleOpenResource(url: string) {
     if (!isTauriRuntime()) return;

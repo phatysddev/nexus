@@ -94,7 +94,7 @@ Read `docs/DESIGN.md` before changing desktop UI. Under `apps/desktop/src/`, kee
 
 Verify frontend changes with `pnpm --dir apps/desktop exec tsc --noEmit`, `pnpm --dir apps/desktop build` and `cargo check --workspace`. Check affected IPC flows and compare the rendered states when extracting shared controls.
 
-## 7. v0.5.0 Capabilities & Module Map
+## 7. v0.1.0 Capabilities & Module Map
 
 - **Container Sandbox (`crates/nexus-core/src/orchestrator/sandbox.rs`):** Hardened Docker/Podman runner (`--cap-drop=ALL`, `--network=none`, `--read-only`, `:ro`/`:rw` worktree mounts) integrated with `ContainerRegistry`, `emergency_stop_all`, and `services/doctor.rs`.
 - **Remote Runtime (`crates/nexus-core/src/bridge/remote.rs`):** Authenticated HTTP/SSE client and `nexus serve` Axum worker enforcing `localOnlyRequests` and `nxr_*` token redaction.

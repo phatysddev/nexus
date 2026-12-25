@@ -42,15 +42,15 @@ This creates:
    ```
 3. Create and push the release tag:
    ```bash
-   git tag v0.5.0
-   git push origin v0.5.0
+   git tag v0.1.0
+   git push origin v0.1.0
    ```
 4. The Release workflow builds signed desktop bundles (`.dmg`, `.deb`, `.AppImage`, `.msi`/`.exe`), `.sig` signature files, the `latest.json` updater manifest, and `nexus-cli` archives into a **draft** GitHub Release.
 5. Review the draft release notes and assets on GitHub, then click **Publish release**.
 
 ---
 
-## v0.5.0 Release Highlights
+## v0.1.0 Release Highlights
 
 - **Docker / Podman Container Sandbox & Remote Runtime (`nexus serve`):** Hardened container isolation (`--cap-drop=ALL`, `--network=none`, `--read-only`, `:ro`/`:rw` worktree mounts), authenticated HTTP/SSE remote worker protocol (`nxr_*` token redaction, `localOnlyRequests` enforcement), and `nexus sandbox check`.
 - **Generative `Asset Variants` & Cloud Image Transfer Privacy Gate:** Multi-variant image generation with reference image management, pure-Rust PNG/JPEG/WebP validation and EXIF stripping, SQLite `artifacts` lineage tracking, and Approval Gate previews for private reference transfers.

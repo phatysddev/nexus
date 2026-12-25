@@ -1,5 +1,6 @@
 import { Folder, FolderGit2, Plus } from "lucide-react";
 import { NexusLogo } from "../components/ui";
+import { APP_VERSION } from "../lib/version";
 import type { Project } from "../types";
 import { AccountMenu } from "./AccountMenu";
 import {
@@ -87,7 +88,7 @@ export function Sidebar({
   workspaceName,
   avatarUrl,
 }: SidebarProps) {
-  const displayVersion = version ? `v${version}` : "v0.5.0";
+  const displayVersion = version ? `v${version}` : `v${APP_VERSION}`;
 
   return (
     <aside className="flex w-[220px] shrink-0 select-none flex-col border-r border-border-subtle bg-sidebar">

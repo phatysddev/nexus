@@ -1052,7 +1052,7 @@ mod tests {
             &json!({
                 "name": "release-notes.md",
                 "folder": "NEXUS/Releases",
-                "content": "# v0.4.0"
+                "content": "# v0.1.0"
             }),
         );
         assert_eq!(drv_label, "Upload file to Google Drive");
@@ -1065,7 +1065,7 @@ mod tests {
             &json!({
                 "name": "release-notes.md",
                 "folder": "NEXUS/Releases",
-                "content": "# v0.4.0",
+                "content": "# v0.1.0",
                 "token": "AIzaSySecret12345678"
             }),
         );

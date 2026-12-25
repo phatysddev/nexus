@@ -601,7 +601,7 @@ const SYNTHETIC_DRIVE_FILES: &[SyntheticDriveFile] = &[
         folder: "Engineering/Sprints",
         modified_time: "2026-12-18T08:15:00Z",
         size_bytes: 9240,
-        text_content: "Sprint Goals (v0.4.0):\n- Google Drive & Calendar MCP connectors\n- Headless nexus-cli binary\n- Release packaging across macOS, Ubuntu, Windows.",
+        text_content: "Sprint Goals (v0.1.0):\n- Google Drive & Calendar MCP connectors\n- Headless nexus-cli binary\n- Release packaging across macOS, Ubuntu, Windows.",
     },
 ];
 

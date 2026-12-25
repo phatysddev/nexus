@@ -174,24 +174,26 @@ Automatic failover on OpenAI 429 / 5xx
 
 Prompt Caching: Static system prompts, tool schemas, and Personal Brain summaries must be placed at the top of message payloads to maximize cache hit rates.
 
-5. Phased Delivery Plan
+5. v0.1.0 Baseline Capabilities
 
-Milestone 1 (v0.1 — Core + Story 3: Pixel Gen Style):
+NEXUS v0.1.0 delivers the complete desktop + headless CLI baseline across all three agent archetypes and control-plane subsystems:
 
-Cargo workspace (nexus-core + apps/desktop), XDG plaintext config (config.jsonc, auth.json, schema.json), SQLite usage & $40/$10 budget guard.
+Core & Generative Agents (Story 3 — Pixel Gen Style):
 
-Markdown Personal Brain (Knowledge view), File-based Agent Registry (Agents list + 4-step Create Generative Agent wizard).
+Cargo workspace (nexus-core + apps/desktop + apps/cli), XDG plaintext config (config.jsonc, auth.json, schema.json), SQLite usage & $40/$10 budget guard.
 
-OpenAI & Gemini Router + Image Generation, Dark Calm Obsidian App Shell, Chat view, and Core Settings (Profile, Preferences, Models & Providers, Storage & Backup, About NEXUS).
+Markdown Personal Brain (Knowledge view) with sqlite-vec + FTS5 hybrid search, File-based Agent Registry (Agents list + 4-step Create Generative Agent wizard with Asset Variants, EXIF stripping, and Cloud Image Transfer Privacy Gate).
 
-Milestone 2 (v0.2 — Story 1: My Subscription):
+OpenAI & Gemini Router + Image Generation, Dark Calm Obsidian / Light / System themes, Chat view, and Core Settings (Profile, Preferences, Models & Providers, Storage & Backup, About NEXUS).
 
-rmcp MCP Client (Plugins & Connections for Gmail & Google Sheets), 4-step Create Native Agent wizard with synthetic test runner.
+Native Agents, MCP & Proactive Scheduler (Story 1 — My Subscription):
 
-Overview dashboard, Approvals inbox with Data Preview, Cron Scheduler, and Notifications (with Quiet Hours).
+rmcp MCP Client (Plugins & Connections for Gmail, Google Sheets, Google Drive & Google Calendar), 4-step Create Native Agent wizard with synthetic test runner.
 
-Milestone 3 (v0.3 — Story 2: Security Audit):
+Overview dashboard, Approvals inbox with Data Preview & Scoped Approvals engine, filterable redacted Audit Log, Cron Scheduler, and Notifications (with Quiet Hours).
 
-External Agent Adapters (Codex, Claude Code, Antigravity) via tokio::process + Local Axum/MCP Bridge, 4-step Create External Agent wizard with isolation validation.
+External Agents, Tasks & Projects (Story 2 — Security Audit):
 
-Tasks Kanban board, Projects workspace manager, Privacy & Permissions (Emergency Stop), and Runtime diagnostics.
+External Agent Adapters (Codex, Claude Code, Antigravity) via tokio::process, Docker/Podman Container Sandbox, Local Axum/MCP Bridge & Remote Runtime (`nexus serve`), and 4-step Create External Agent wizard with isolation validation.
+
+5-column Kanban Tasks board with Sprint/Backlog management, Projects workspace manager, Privacy & Permissions (Emergency Stop), Runtime diagnostics, and scheduled SHA-256 verified Backups / Safe Restore / Export.
