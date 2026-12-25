@@ -58,13 +58,13 @@ fn endpoint_for_channel(cfg: &UpdateConfig) -> Result<tauri::Url, String> {
     }
     let url = match cfg.channel {
         UpdateChannel::Stable => {
-            "https://github.com/nexus-ai-os/nexus/releases/latest/download/latest.json"
+            "https://github.com/phatysddev/nexus/releases/latest/download/latest.json"
         }
         UpdateChannel::Beta => {
-            "https://github.com/nexus-ai-os/nexus/releases/download/beta/latest.json"
+            "https://github.com/phatysddev/nexus/releases/download/beta/latest.json"
         }
         UpdateChannel::Development => {
-            "https://github.com/nexus-ai-os/nexus/releases/download/nightly/latest.json"
+            "https://github.com/phatysddev/nexus/releases/download/nightly/latest.json"
         }
     };
     tauri::Url::parse(url).map_err(err_str)

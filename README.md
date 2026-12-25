@@ -6,6 +6,23 @@ Designed for local data sovereignty and governed autonomy, NEXUS stores your mem
 
 ---
 
+## Install from GitHub Releases
+
+Download signed installers for **macOS (Universal)**, **Ubuntu / Linux (`.deb` / `.AppImage` / `.rpm`)**, **Windows (`.msi` / `.exe`)**, and **`nexus-cli`** archives from the [GitHub Releases page](https://github.com/phatysddev/nexus/releases).
+
+> **Upgrading from earlier milestone builds (`v0.1.0-m1`–`v0.5.0`)?**
+> This public launch resets versioning to **`v0.1.0`**. Because earlier builds have higher prerelease/milestone version numbers, please download and install **`v0.1.0` manually once** to receive future automatic updates cleanly. Your `~/.config/nexus/` data and SQLite database remain compatible.
+
+Verify CLI archives against `SHA256SUMS.txt` on the release page:
+
+```bash
+sha256sum -c SHA256SUMS.txt --ignore-missing
+# or on macOS:
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+```
+
+---
+
 ## Core Pillars
 
 1. **Personal Brain (`Library / Knowledge`):** Markdown-first long-term memory under `~/.config/nexus/brain/` (`Personal`, `Agents`, `Projects`), indexed with `sqlite-vec` + `FTS5` hybrid semantic & keyword search, decoupled from LLM providers, with Temporary Chat isolation.
@@ -143,4 +160,14 @@ pnpm --dir apps/desktop exec tsc --noEmit
 pnpm --dir apps/desktop build
 ```
 
-Licensed under the [MIT License](LICENSE).
+## Security & Local-First Privacy
+
+- **Local-only inference:** Enable Local-only mode in `Settings / Privacy & Runtime` (or `--local-only` in `nexus-cli`) to restrict requests to local Ollama and pause cloud calls and update checks.
+- **Plaintext key isolation:** API keys are stored locally in `auth.json` (`0600` on Unix) or loaded from `{env:VAR_NAME}`—never uploaded to NEXUS servers or included in backups/exports.
+- **Vulnerability reporting:** Please follow [SECURITY.md](SECURITY.md) to report security issues privately.
+
+## Contributing & License
+
+- Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for setup instructions and pull request checks.
+- Maintainer release & auto-updater setup: [docs/RELEASE.md](docs/RELEASE.md).
+- Licensed under the [MIT License](LICENSE).

@@ -10,19 +10,19 @@ import { UpdatesCard } from "./UpdatesCard";
 const RESOURCES = [
   {
     label: "Documentation",
-    url: "https://github.com/nexus-ai-os/nexus#readme",
+    url: "https://github.com/phatysddev/nexus#readme",
   },
   {
     label: "Release notes",
-    url: "https://github.com/nexus-ai-os/nexus/releases",
+    url: "https://github.com/phatysddev/nexus/releases",
   },
   {
     label: "Report an issue",
-    url: "https://github.com/nexus-ai-os/nexus/issues",
+    url: "https://github.com/phatysddev/nexus/issues",
   },
   {
     label: "Open-source licenses",
-    url: "https://github.com/nexus-ai-os/nexus/blob/main/LICENSE",
+    url: "https://github.com/phatysddev/nexus/blob/main/LICENSE",
   },
 ];
 

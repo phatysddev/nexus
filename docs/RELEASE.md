@@ -28,7 +28,7 @@ This creates:
    - `TAURI_SIGNING_PRIVATE_KEY`: full contents of `~/.tauri/nexus.key`
    - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: the password you chose when generating the key
 
-> **Note:** If `TAURI_SIGNING_PRIVATE_KEY` is omitted, [`.github/workflows/release.yml`](../.github/workflows/release.yml) emits a CI warning and still produces unsigned draft installers without failing the workflow.
+> **Note:** On `vX.Y.Z` tag pushes, [`.github/workflows/release.yml`](../.github/workflows/release.yml) **fails closed** if `TAURI_SIGNING_PRIVATE_KEY` is missing. Unsigned draft builds are only allowed via manual `workflow_dispatch` with `allow_unsigned_draft: true`.
 
 ### Step 3: Tag & Publish `vX.Y.Z`
 

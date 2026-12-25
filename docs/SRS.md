@@ -102,11 +102,11 @@ Optionally updates Google Sheets (gated by Ask approval) and schedules proactive
 
 User Story 2: Security Audit — External Multi-Agent Coding (Milestone 3)
 
-Prompt: "ช่วยทำ Security Audit ของ Proovexa แล้วส่งออกเป็น Google Sheets" ("Run a Security Audit on Proovexa and export to Google Sheets.")
+Prompt: "ช่วยทำ Security Audit ของ Acme App แล้วส่งออกเป็น Google Sheets" ("Run a Security Audit on Acme App and export to Google Sheets.")
 
 Flow:
 
-NEXUS reads the Proovexa project context from Library / Projects and Personal Brain, then creates a read-only audit plan.
+NEXUS reads the Acme App project context from Library / Projects and Personal Brain, then creates a read-only audit plan.
 
 Dispatches parallel sub-tasks to connected External Agents (Codex, Claude Code, Antigravity) with a strict structured output contract.
 
