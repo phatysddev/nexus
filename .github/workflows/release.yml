@@ -206,6 +206,7 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
           ARCHIVE_NAME: ${{ matrix.archive }}
         run: |
@@ -213,7 +214,7 @@ jobs:
             echo "::error::Invalid semver release tag: $RELEASE_TAG"
             exit 1
           fi
-          gh release upload "$RELEASE_TAG" "$ARCHIVE_NAME" "${ARCHIVE_NAME}.sha256" --clobber
+          gh release upload "$RELEASE_TAG" "$ARCHIVE_NAME" "${ARCHIVE_NAME}.sha256" --repo "$GITHUB_REPOSITORY" --clobber
 
   publish-cli-checksums:
     needs: publish-cli
@@ -234,6 +235,7 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
@@ -241,4 +243,4 @@ jobs:
             exit 1
           fi
           LC_ALL=C find checksums -name '*.sha256' -type f | sort | xargs cat | tr -d '\r' > SHA256SUMS.txt
-          gh release upload "$RELEASE_TAG" SHA256SUMS.txt --clobber
+          gh release upload "$RELEASE_TAG" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
