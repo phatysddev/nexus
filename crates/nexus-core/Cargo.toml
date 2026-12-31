@@ -40,6 +40,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 tempfile = "3.27.0"
 
 [dev-dependencies]
+minisign-verify = "0.3"
 wiremock = "0.6.5"
 
 [target.'cfg(unix)'.dependencies]
@@ -48,3 +49,4 @@ rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 same-file = "1"
+dunce = "1"

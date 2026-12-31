@@ -49,7 +49,7 @@ function Limit({ label, value, min, step, onChange }: {
 export function StudioGovernance({ model }: { model: StudioModel }) {
   const form = model.form;
   const scheduled = form.schedule != null;
-  const autonomy = form.autonomy ?? "adaptive";
+  const autonomy = form.autonomy ?? "inherit";
   return <section className="rounded-xl border border-border-subtle bg-surface px-3 py-2">
     <Disclosure title="Governance, limits & schedule" summary={
       <span className="flex flex-wrap justify-end gap-1">
@@ -58,9 +58,9 @@ export function StudioGovernance({ model }: { model: StudioModel }) {
         <StatusPill label={form.schedule?.trim() ? "Cron" : "Manual"} tone="neutral" />
       </span>
     }>
-      <SegmentedControl ariaLabel="Autonomy" value={form.autonomy ?? "adaptive"}
-        options={[{ value: "manual", label: "Manual" }, { value: "adaptive", label: "Adaptive" }, { value: "autonomous", label: "Autonomous" }]}
-        onChange={(autonomy) => model.patch({ autonomy })} />
+      <SegmentedControl ariaLabel="Autonomy" value={form.autonomy ?? "inherit"}
+        options={[{ value: "inherit", label: "Global" }, { value: "manual", label: "Manual" }, { value: "adaptive", label: "Adaptive" }, { value: "autonomous", label: "Autonomous" }]}
+        onChange={(autonomy) => model.patch({ autonomy: autonomy === "inherit" ? null : autonomy })} />
       <Section variant="bare" eyebrow="Execution limits">
         <div className="studio-fields studio-fields--three">
           <Limit label="Max cost (USD)" min={0} step={0.01} value={form.executionBudgetUsd} onChange={(executionBudgetUsd) => model.patch({ executionBudgetUsd })} />

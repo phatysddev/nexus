@@ -108,8 +108,8 @@ fn cli_status_budget_brain_agents_and_stop_work_headlessly() {
         .iter()
         .find(|b| b["provider"] == "anthropic")
         .unwrap();
-    assert!(openai["capUsd"].is_null());
-    assert!(gemini["capUsd"].is_null());
+    assert_eq!(openai["capUsd"], 40.0);
+    assert_eq!(gemini["capUsd"], 10.0);
     assert!(anthropic["capUsd"].is_null());
 
     // 3. brain reindex & search (clean fresh install starts with 0 brain docs)

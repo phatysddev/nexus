@@ -76,6 +76,10 @@ impl NexusRuntime {
         self.stop_controller.check_generation(generation)?;
         // Fail closed on config load errors. A queued action never carries forward permission.
         let config = Config::load(self.paths().clone())?;
+        use crate::config::ToolPermission;
+        if config.config.governance.builtin_policy(tool, ToolPermission::Allow) == ToolPermission::Deny {
+            return Err("Current governance policy denies this coding action.".into());
+        }
         if scoped_project {
             coding::check_scoped_not_denied(&config.config.chat, tool)?;
         } else {

@@ -388,7 +388,7 @@ impl NexusRuntime {
             if agent.archetype() != AgentArchetype::Native {
                 return Err("Choose a native configuration for the prompt test.".into());
             }
-            let mcp = self.mcp();
+            let mcp = self.mcp().for_agent(agent.meta.autonomy);
             let servers = mcp.list_servers();
             let mcp_servers = agent
                 .meta

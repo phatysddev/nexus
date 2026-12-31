@@ -442,6 +442,14 @@ impl NexusRuntime {
             }
         }
 
+        // There is no pre-dispatch approval payload for an external executable.
+        // Fail closed instead of launching an unattended process under Manual.
+        if !synthetic && plan.sub_tasks.iter().any(|task| {
+            let level = reg.get(&task.agent_id).ok().and_then(|agent| agent.meta.autonomy);
+            cfg.config.governance.autonomy_level.for_agent(level) == crate::config::AutonomyLevel::Manual
+        }) {
+            return Err("Manual autonomy blocks external process dispatch without a launch approval.".into());
+        }
         let task_id = new_task_id("goal");
         let run_id = format!("{task_id}-run-1");
         self.stop_controller.check_generation(fence.generation)?;

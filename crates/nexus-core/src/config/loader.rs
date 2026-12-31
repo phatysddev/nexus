@@ -512,8 +512,17 @@ pub fn parse_config(
             server.remove("allowInLocalOnly");
         }
     }
+    let explicit_caps = value.pointer("/budget/monthlyUsd").is_some();
     let mut cfg: NexusConfig =
         serde_json::from_value(value).map_err(|e| ConfigError::parse(source, e))?;
+    // Legacy provider-specific limits take precedence over newly introduced defaults.
+    if !explicit_caps {
+        for (id, provider) in &cfg.providers {
+            if provider.monthly_budget_usd.is_some() {
+                cfg.budget.monthly_usd.remove(id);
+            }
+        }
+    }
     for server in &cfg.runtime.remote_servers {
         if let Some(ref token_ref) = server.auth_token_ref {
             validate_remote_token_ref(token_ref).map_err(|e| ConfigError::parse(source, e))?;
@@ -582,7 +591,7 @@ fn default_config_jsonc() -> String {
     "downgradeAtPercent": 75,
     "pauseBackgroundAtPercent": 90,
     "onLimitReached": "downgrade_triage",
-    "monthlyUsd": {{}},
+    "monthlyUsd": {{"openai": 40, "gemini": 10}},
     "downgradeThreshold": 0.75,
     "pauseThreshold": 0.9
   }},
@@ -1791,7 +1800,7 @@ mod tests {
         let (_d, paths) = setup(Some("  \n"), None);
         let cfg = Config::load_with_env(paths, &env_from(&[])).unwrap();
         assert_eq!(cfg.config, NexusConfig::default());
-        assert!(cfg.config.budget.monthly_usd.is_empty());
+        assert_eq!(cfg.config.budget.monthly_usd["openai"], 40.0);
         assert_eq!(cfg.config.models.image_gen, None);
     }
 
@@ -1947,7 +1956,7 @@ mod tests {
     #[test]
     fn default_config_jsonc_parses_with_srs_routing_and_budget_defaults() {
         let raw = default_config_jsonc();
-        assert!(raw.contains("\"monthlyUsd\": {}"), "{raw}");
+        assert!(raw.contains("\"monthlyUsd\":"), "{raw}");
         assert!(raw.contains("\"billingCycleDay\": 1"), "{raw}");
         assert!(
             raw.contains("\"onLimitReached\": \"downgrade_triage\""),
@@ -1970,8 +1979,8 @@ mod tests {
             parsed.providers["gemini"].base_url.as_deref(),
             Some(DEFAULT_GEMINI_BASE_URL)
         );
-        assert_eq!(parsed.budget.monthly_usd.get("openai"), None);
-        assert_eq!(parsed.budget.monthly_usd.get("gemini"), None);
+        assert_eq!(parsed.budget.monthly_usd.get("openai"), Some(&40.0));
+        assert_eq!(parsed.budget.monthly_usd.get("gemini"), Some(&10.0));
         assert_eq!(parsed.budget.monthly_usd.get("anthropic"), None);
     }
 
@@ -2106,9 +2115,9 @@ mod tests {
         assert_eq!(cfg.config.budget, BudgetConfig::default());
 
         let config_raw = fs::read_to_string(paths.config_file()).unwrap();
-        assert!(config_raw.contains("\"monthlyUsd\": {}"));
-        assert!(!config_raw.contains("\"openai\": 40"));
-        assert!(!config_raw.contains("\"gemini\": 10"));
+        assert!(config_raw.contains("\"monthlyUsd\":"));
+        assert!(config_raw.contains("\"openai\": 40"));
+        assert!(config_raw.contains("\"gemini\": 10"));
 
         #[cfg(unix)]
         {
@@ -2141,7 +2150,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", root_schema_path.display()));
         let expected = config_schema_json().unwrap();
         assert_eq!(
-            on_disk, expected,
+            on_disk.replace("\r\n", "\n"), expected,
             "repo-root schema.json is out of sync with NexusConfig"
         );
 
@@ -2713,9 +2722,13 @@ mod tests {
     }
 
     #[test]
-    fn default_budgets_are_unset_and_legacy_numeric_caps_load_cleanly() {
+    fn default_budgets_are_capped_and_legacy_numeric_caps_load_cleanly() {
         let def = NexusConfig::default();
-        assert!(def.budget.monthly_usd.is_empty());
+        assert_eq!(def.budget.monthly_usd["gemini"], 10.0);
+        let custom = parse_config(r#"{"providers":{"openai":{"monthlyBudgetUsd":7}}}"#, Path::new("config.jsonc"), &env_from(&[])).unwrap();
+        assert_eq!(custom.budget.monthly_usd["openai"], 7.0);
+        let unlimited = parse_config(r#"{"budget":{"monthlyUsd":{}}}"#, Path::new("config.jsonc"), &env_from(&[])).unwrap();
+        assert!(unlimited.budget.monthly_usd.is_empty());
         assert_eq!(def.providers["openai"].monthly_budget_usd, None);
         assert_eq!(def.providers["gemini"].monthly_budget_usd, None);
         assert_eq!(def.providers["anthropic"].monthly_budget_usd, None);

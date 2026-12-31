@@ -15,8 +15,54 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+
+  prepare:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.draft.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require a matching tag, signing configuration and an unpublished release
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATER_READY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          APPLE_READY: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' && secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+          ALLOW_UNSIGNED: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_unsigned_draft }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF_TYPE" = tag
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$GITHUB_REF_NAME" = "v$(node -p "require('./apps/desktop/package.json').version")"
+          test "$GITHUB_REF_NAME" = "v$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+          test "$GITHUB_REF_NAME" = "v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].version' | sort -u)"
+          if [[ "$ALLOW_UNSIGNED" != true && "$UPDATER_READY" != true ]]; then
+            echo "::error::Missing Tauri signing key"
+            exit 1
+          fi
+          if [[ "$ALLOW_UNSIGNED" != true && "$APPLE_READY" != true ]]; then
+            echo "::error::Developer ID and notarization credentials are required"
+            exit 1
+          fi
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "NEXUS $GITHUB_REF_NAME" --notes-file "docs/RELEASE_NOTES_$GITHUB_REF_NAME.md"
+          fi
+          release=$(gh release view "$GITHUB_REF_NAME" --json isDraft,databaseId)
+          jq -e '.isDraft == true' <<<"$release"
+          echo "id=$(jq -er .databaseId <<<"$release")" >> "$GITHUB_OUTPUT"
+
   publish-tauri:
+    needs: prepare
     permissions:
       contents: write
     strategy:
@@ -33,21 +79,6 @@ jobs:
     steps:
       # TODO(S-30): Pin all third-party actions to verified 40-char commit SHAs.
       - uses: actions/checkout@v4
-
-      - name: Validate release tag
-        id: validate_tag
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          if [ "$EVENT_NAME" = "push" ]; then
-            if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-              echo "::error::Invalid semver release tag: $RELEASE_TAG"
-              exit 1
-            fi
-          fi
-          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
       - name: Install Rust toolchain
         # TODO(S-30): Pin to verified 40-char commit SHA.
@@ -88,40 +119,42 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm --dir apps/desktop install --frozen-lockfile
 
-      - name: Enforce Tauri updater signing key configuration
-        shell: bash
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          EVENT_NAME: ${{ github.event_name }}
-          ALLOW_UNSIGNED_DRAFT: ${{ inputs.allow_unsigned_draft }}
-        run: |
-          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$ALLOW_UNSIGNED_DRAFT" = "true" ]; then
-              echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set; proceeding with manual unsigned draft build."
-            else
-              echo "::error::TAURI_SIGNING_PRIVATE_KEY is required for release builds (fail closed)."
-              exit 1
-            fi
-          else
-            echo "Tauri updater signing key detected; signed bundles, .sig files, and latest.json will be generated."
-          fi
-
       - name: Build & bundle Tauri desktop installers
         # TODO(S-30): Pin to verified 40-char commit SHA.
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_CERTIFICATE: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_TEAM_ID || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: apps/desktop
-          tagName: ${{ steps.validate_tag.outputs.tag }}
-          releaseName: "NEXUS ${{ steps.validate_tag.outputs.tag }}"
-          releaseBody: "Cross-platform desktop installers for NEXUS (${{ steps.validate_tag.outputs.tag }})."
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          tagName: ${{ github.ref_name }}
           releaseDraft: true
           prerelease: false
-          includeUpdaterJson: true
+          includeUpdaterJson: false
           args: ${{ matrix.args }}
+
+      - name: Check Developer ID, notarization and both macOS architectures
+        if: runner.os == 'macOS' && inputs.allow_unsigned_draft != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$GITHUB_REF_NAME" -p NEXUS_universal.app.tar.gz -p '*.dmg' -D "$RUNNER_TEMP/check"
+          cd "$RUNNER_TEMP/check"
+          tar -xzf NEXUS_universal.app.tar.gz
+          codesign --verify --deep --strict NEXUS.app
+          spctl --assess --type execute NEXUS.app
+          lipo -verify_arch x86_64 arm64 NEXUS.app/Contents/MacOS/nexus-desktop
+          test "v$(plutil -extract CFBundleShortVersionString raw NEXUS.app/Contents/Info.plist)" = "$GITHUB_REF_NAME"
+          hdiutil verify ./*.dmg
 
   publish-cli:
     needs: publish-tauri
@@ -202,7 +235,7 @@ jobs:
           path: "${{ matrix.archive }}.sha256"
 
       - name: Upload nexus-cli archive and checksum to draft release
-        if: github.event_name == 'push'
+        if: inputs.allow_unsigned_draft != true
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -218,11 +251,13 @@ jobs:
 
   publish-cli-checksums:
     needs: publish-cli
-    if: github.event_name == 'push'
+    if: inputs.allow_unsigned_draft != true
     permissions:
       contents: write
     runs-on: ubuntu-22.04
     steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - name: Download per-platform checksums
         # TODO(S-30): Pin to verified 40-char commit SHA.
         uses: actions/download-artifact@v4
@@ -244,3 +279,16 @@ jobs:
           fi
           LC_ALL=C find checksums -name '*.sha256' -type f | sort | xargs cat | tr -d '\r' > SHA256SUMS.txt
           gh release upload "$RELEASE_TAG" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Rebuild updater manifest from this draft and verify all signatures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
+          gh release download "$GITHUB_REF_NAME" -D "$RUNNER_TEMP/packages"
+          (cd "$RUNNER_TEMP/packages" && sha256sum --check SHA256SUMS.txt)
+          cargo run --locked -p nexus-core --example release_manifest -- "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$RUNNER_TEMP/packages" > latest.json
+          jq -e '.platforms | length == 11' latest.json
+          gh release upload "$GITHUB_REF_NAME" latest.json --clobber
+          gh release download "$GITHUB_REF_NAME" -p latest.json -O - | cmp - latest.json

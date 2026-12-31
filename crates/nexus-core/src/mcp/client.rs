@@ -1435,6 +1435,8 @@ enum ToolAuthorization<'a> {
 /// High-level manager over configured MCP servers (`mock`, `live_native`, and `stdio`).
 #[derive(Debug, Clone)]
 pub struct McpManager {
+    pub(crate) autonomy: crate::config::AutonomyLevel,
+    governance: crate::config::GovernanceConfig,
     servers: BTreeMap<String, McpServerConfig>,
     raw_servers: Option<BTreeMap<String, McpServerConfig>>,
     local_only: bool,
@@ -1444,8 +1446,16 @@ pub struct McpManager {
 }
 
 impl McpManager {
+    pub(crate) fn for_agent(&self, level: Option<crate::config::AutonomyLevel>) -> Self {
+        let mut manager = self.clone();
+        manager.autonomy = self.autonomy.for_agent(level);
+        manager
+    }
+
     pub fn from_config(config: &NexusConfig) -> Self {
         Self {
+            autonomy: config.governance.autonomy_level,
+            governance: config.governance.clone(),
             servers: config.mcp_servers.clone(),
             local_only: config.privacy.is_local_only_enforced(),
             raw_servers: None,
@@ -1460,6 +1470,8 @@ impl McpManager {
         raw_servers: BTreeMap<String, McpServerConfig>,
     ) -> Self {
         Self {
+            autonomy: config.governance.autonomy_level,
+            governance: config.governance.clone(),
             servers: config.mcp_servers.clone(),
             local_only: config.privacy.is_local_only_enforced(),
             raw_servers: Some(raw_servers),
@@ -1752,6 +1764,17 @@ impl McpManager {
                 .as_ref()
                 .is_some_and(|a| a.check_cloud().is_err())
     }
+    pub(crate) fn is_read(&self, server_id: &str, tool: &str) -> bool {
+        self.server(server_id).is_ok_and(|cfg| cfg.effective_mode() != McpServerMode::Stdio)
+            && crate::mcp::policy::is_read(server_id, tool)
+    }
+
+    pub(crate) fn tool_policy(&self, server: &str, tool: &str, permission: ToolPermission) -> ToolPermission {
+        let read = self.is_read(server, tool);
+        let category = if read { "external_cloud_read" } else { "external_cloud_write" };
+        self.autonomy.permission(self.governance.restrict(category, permission), !read)
+    }
+
     pub(crate) fn is_cloud_action(&self, server_id: &str) -> bool {
         // A stdio executable may make network requests.
         self.server(server_id)
@@ -1875,7 +1898,7 @@ impl McpManager {
             server: server_id.to_string(),
             tool: tool_name.to_string(),
         };
-        match cfg.permission_for(tool_name) {
+        match self.tool_policy(server_id, tool_name, cfg.permission_for(tool_name)) {
             ToolPermission::Deny => {
                 return Err(McpError::PermissionDenied {
                     server: server_id.to_string(),
@@ -2394,6 +2417,26 @@ mod tests {
             .unwrap_err(),
             crate::NexusError::Mcp(McpError::PermissionDenied { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn autonomy_gates_real_dispatch_before_synthetic_execution() {
+        use crate::config::AutonomyLevel::*;
+        let mut cfg = NexusConfig::default();
+        cfg.mcp_servers.get_mut("google-sheets").unwrap().permissions.insert("append_rows".into(), ToolPermission::Allow);
+        cfg.governance.action_matrix.insert("external_cloud_write".into(), ToolPermission::Allow);
+        let mgr = McpManager::from_config(&cfg);
+        let args = json!({"spreadsheetId":"s1","range":"A1","values":[["example"]]});
+        for level in [Manual, Adaptive, Autonomous] {
+            let agent = mgr.for_agent(Some(level));
+            let read = agent.call_tool("gmail", "search_messages", json!({"query":"receipt"})).await;
+            assert_eq!(read.is_ok(), level != Manual);
+            let write = agent.call_tool("google-sheets", "append_rows", args.clone()).await;
+            assert_eq!(write.is_ok(), level == Autonomous);
+            assert!(agent.call_tool("gmail", "send_email", json!({})).await.is_err());
+        }
+        cfg.governance.autonomy_level = Manual;
+        assert_eq!(McpManager::from_config(&cfg).for_agent(Some(Autonomous)).autonomy, Manual);
     }
 
     #[tokio::test]

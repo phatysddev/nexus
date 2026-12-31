@@ -50,7 +50,12 @@ fn command(dir: &Path) -> Command {
             c.env_remove(k);
         }
     }
-    c.env("GIT_TERMINAL_PROMPT", "0")
+    // Use the same isolated Git configuration for preflight and execution.
+    // Never run ambient filters (e.g. Git LFS installed on a hosted runner).
+    // Repository-specific filters are still rejected by check_coding_filters.
+    c.env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .env("GIT_TERMINAL_PROMPT", "0")
         .kill_on_drop(true)
         .current_dir(dir)
         .args([
@@ -83,6 +88,9 @@ async fn value(dir: &Path, args: &[&str]) -> Result<String> {
         .into())
 }
 fn string(p: &Path) -> Result<&str> {
+    // Git for Windows expects a DOS/UNC path, not a verbatim Win32 prefix.
+    #[cfg(windows)]
+    let p = dunce::simplified(p);
     p.to_str().ok_or("Invalid workspace path".into())
 }
 impl WorktreeManager {

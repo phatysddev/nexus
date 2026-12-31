@@ -525,3 +525,14 @@ async fn emergency_stop_revokes_pending_create_and_command() {
     }
     assert!(!root.join("new.txt").exists());
 }
+
+#[tokio::test]
+async fn repository_filters_still_block_governed_writes() {
+    let (_dir, _rt, root) = fixture(None);
+    init_git(&root);
+    assert!(std::process::Command::new("git")
+        .current_dir(&root)
+        .args(["config", "--local", "filter.fixture.clean", "cat"])
+        .status().unwrap().success());
+    assert!(crate::orchestrator::worktree::WorktreeManager::check_coding_filters(&root).await.is_err());
+}

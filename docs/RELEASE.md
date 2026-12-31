@@ -6,9 +6,9 @@ NEXUS uses **Tauri v2 Updater** (`tauri-plugin-updater`) with cryptographic sign
 
 ## 3-Step Maintainer Release Flow
 
-### Step 1: Generate a Signing Keypair
+### Step 1. Keep the existing updater key for upgrades
 
-Run the Tauri CLI signer once on a trusted maintainer machine (never commit the private key):
+Only generate a key for a new installation channel. Existing NEXUS releases require the key matching the public key in tauri.conf.json.
 
 ```bash
 pnpm --dir apps/desktop tauri signer generate -w ~/.tauri/nexus.key
@@ -28,7 +28,9 @@ This creates:
    - `TAURI_SIGNING_PRIVATE_KEY`: full contents of `~/.tauri/nexus.key`
    - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: the password you chose when generating the key
 
-> **Note:** On `vX.Y.Z` tag pushes, [`.github/workflows/release.yml`](../.github/workflows/release.yml) **fails closed** if `TAURI_SIGNING_PRIVATE_KEY` is missing. Unsigned draft builds are only allowed via manual `workflow_dispatch` with `allow_unsigned_draft: true`.
+For macOS, configure `APPLE_CERTIFICATE` (base64 Developer ID Application .p12), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (app-specific) and `APPLE_TEAM_ID` as GitHub Actions secrets. Keep signing material outside the repository. The updater key and the Apple signing identity have separate purposes.
+
+On each release tag, the workflow runs the three-platform CI matrix at the tagged revision. It checks the versions and Apple settings before creating a draft. An explicit manual run on a matching tag with `allow_unsigned_draft` is for testing only. It skips updater publication. Never publish that draft.
 
 ### Step 3: Tag & Publish `vX.Y.Z`
 
@@ -42,11 +44,12 @@ This creates:
    ```
 3. Create and push the release tag:
    ```bash
-   git tag v0.1.0
-   git push origin v0.1.0
+   git tag v0.1.1
+   git push origin v0.1.1
    ```
 4. The Release workflow builds signed desktop bundles (`.dmg`, `.deb`, `.AppImage`, `.msi`/`.exe`), `.sig` signature files, the `latest.json` updater manifest, and `nexus-cli` archives into a **draft** GitHub Release.
-5. Review the draft release notes and assets on GitHub, then click **Publish release**.
+5. Verify the Release workflow completed on the tag SHA. The manifest generator verifies the six signatures using the embedded public key and writes eleven platform entries. Inspect all draft assets, install each target on a clean machine and test the previous version against a staged update endpoint. Confirm About, tray restore and a launch after upgrade. Publish manually only after these checks pass.
+6. Download the public latest.json through the configured endpoint. Compare it with the draft manifest and check every URL after publication. Record any rollback separately. Never replace a published package through a workflow rerun.
 
 ---
 

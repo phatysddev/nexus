@@ -61,7 +61,7 @@ export function initialStudioForm(agent?: AgentSummary, template?: AgentTemplate
     adapter: template?.archetype === "external" ? "codex" : null,
     icon: template?.icon,
     autoRouteEnabled: true,
-    autonomy: "adaptive",
+    autonomy: null,
     temperature: template?.archetype && template.archetype !== "native" ? undefined : 0.3,
     referenceTransferPolicy: "ask",
     ...preset,

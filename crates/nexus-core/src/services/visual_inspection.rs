@@ -112,7 +112,7 @@ impl NexusRuntime {
         let run_id = format!("inspect-{:032x}", rand::random::<u128>());
         let req = inspection.scope_request(policy, &run_id);
         let target = image_scope_target(&inspection.destination, &inspection.base_url);
-        let scope = if policy == ToolPermission::Ask {
+        let scope = if policy == ToolPermission::Ask && cfg.config.governance.autonomy_level.allows_scopes() {
             let db = self.db.lock().unwrap_or_else(|error| error.into_inner());
             evaluate_scoped_approval(&db, req, &target)?
         } else {

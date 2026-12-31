@@ -29,7 +29,10 @@
         "downgradeAtPercent": 75,
         "downgradeThreshold": 0.75,
         "enabled": true,
-        "monthlyUsd": {},
+        "monthlyUsd": {
+          "gemini": 10.0,
+          "openai": 40.0
+        },
         "onLimitReached": "downgrade_triage",
         "pauseBackgroundAtPercent": 90,
         "pauseThreshold": 0.9
@@ -486,7 +489,10 @@
             "type": "number",
             "format": "double"
           },
-          "default": {}
+          "default": {
+            "gemini": 10.0,
+            "openai": 40.0
+          }
         },
         "onLimitReached": {
           "description": "Action taken when a capped provider reaches 100% of its monthly cap.",

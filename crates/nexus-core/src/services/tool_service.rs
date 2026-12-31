@@ -715,7 +715,8 @@ impl NexusRuntime {
 
         let cfg = crate::config::Config::load(self.paths().clone())?;
         let tool_name = claimed.record.tool_name.clone();
-        if cfg
+        if cfg.config.governance.builtin_policy(&tool_name, ToolPermission::Allow) == ToolPermission::Deny
+            || cfg
             .config
             .chat
             .builtin_tool_policies

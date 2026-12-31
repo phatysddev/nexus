@@ -3089,7 +3089,8 @@ mod tests {
             .mount(&f.server)
             .await;
 
-        let mcp = McpManager::from_config(&NexusConfig::default());
+        let mcp = McpManager::from_config(&NexusConfig::default())
+            .for_agent(Some(crate::config::AutonomyLevel::Autonomous));
         let req = AgenticChatRequest {
             agent_id: Some("my-subscription".into()),
             run_id: Some("Run #0421".into()),

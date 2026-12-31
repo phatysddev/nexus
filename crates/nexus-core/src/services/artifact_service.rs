@@ -209,11 +209,12 @@ fn private_transfer_policy(config: &Config, agent: Option<&Agent>) -> ToolPermis
         .action_matrix
         .get("transferPrivateReferenceImages")
         .copied();
+    let level = config.config.governance.autonomy_level.for_agent(agent.and_then(|a| a.meta.autonomy));
     let agent = agent.and_then(|agent| agent.meta.reference_transfer_policy);
     if global == Some(ToolPermission::Deny) || agent == Some(ToolPermission::Deny) {
         ToolPermission::Deny
     } else {
-        agent.or(global).unwrap_or(ToolPermission::Ask)
+        level.permission(agent.or(global).unwrap_or(ToolPermission::Ask), false)
     }
 }
 
@@ -725,7 +726,8 @@ impl NexusRuntime {
             }
             if policy == ToolPermission::Ask && authorization.is_none() {
                 let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-                scoped_use = crate::governance::scoped::evaluate_scoped_approval(
+                let level = cfg.config.governance.autonomy_level.for_agent(agent.as_ref().and_then(|a| a.meta.autonomy));
+                scoped_use = if level.allows_scopes() { crate::governance::scoped::evaluate_scoped_approval(
                     &db,
                     crate::governance::scoped::ScopedEvalRequest {
                         agent_id: &agent_name,
@@ -741,7 +743,7 @@ impl NexusRuntime {
                         run_id: Some(&run_id),
                     },
                     &image_scope_target(&destination, &base_url),
-                )?;
+                )? } else { None };
                 drop(db);
                 if scoped_use.is_none() {
                     let rec = self.create_image_transfer_approval(
@@ -928,6 +930,9 @@ impl NexusRuntime {
                             ));
                         }
                     } else if let Some(scope) = scoped_use.take() {
+                        if !latest.config.governance.autonomy_level.for_agent(current_agent.as_ref().and_then(|a| a.meta.autonomy)).allows_scopes() {
+                            return Err(blocked("Current autonomy level requires approval"));
+                        }
                         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
                         if !scope.consume(&db)? {
                             return Err(blocked("The scoped approval is no longer available"));
@@ -1841,6 +1846,9 @@ mod tests {
         let rt = setup_runtime(&dir, &server.uri(), false);
         let path = rt.config.paths.config_file();
         let agent_path = rt.config.paths.agents_dir().join("pixel-gen-style.md");
+        let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        config["governance"] = json!({"autonomyLevel":"autonomous"});
+        std::fs::write(&path, config.to_string()).unwrap();
         let config_before = std::fs::read(&path).unwrap();
         let agent_before = std::fs::read(&agent_path).unwrap();
 

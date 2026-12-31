@@ -2478,6 +2478,10 @@ mod tests {
         let (_dir, runtime) = visual_runtime(&server);
         let source = generate_source(&server, &runtime, false).await;
         visual_config(&runtime, "ask");
+        let path = runtime.paths().config_file();
+        let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        config["governance"]["autonomyLevel"] = json!("autonomous");
+        std::fs::write(&path, config.to_string()).unwrap();
         let paused = route_visual_approval(&server, &runtime, "Make it red", false)
             .await
             .variants_run

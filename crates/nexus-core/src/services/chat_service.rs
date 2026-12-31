@@ -249,6 +249,8 @@ impl Router {
                     }
                     _ => ToolPermission::Allow,
                 };
+                let permission = ctx.config.config.governance.builtin_policy(spec.name, permission);
+                let permission = mcp.autonomy.permission(permission, spec.mutating || is_coding);
                 if permission == ToolPermission::Deny {
                     continue;
                 }
@@ -310,6 +312,8 @@ impl Router {
                     (ToolPermission::Ask, _) | (_, ToolPermission::Ask) => ToolPermission::Ask,
                     _ => ToolPermission::Allow,
                 };
+                let mutating = !mcp.is_read(server_id, &tool.name);
+                let permission = mcp.tool_policy(server_id, &tool.name, permission);
                 let fn_name = format!(
                     "{}__{}",
                     server_id.replace('-', "_"),
@@ -324,7 +328,7 @@ impl Router {
                         description: tool.description,
                         input_schema: tool.input_schema,
                         permission,
-                        mutating: permission != ToolPermission::Allow,
+                        mutating,
                     },
                 );
             }
@@ -751,9 +755,17 @@ impl Router {
                             "error": "temporary_chat_blocked",
                             "message": msg,
                         }))
-                    } else if binding_index.contains_key(&fn_name) && let Some(ctx) = builtin_ctx {
+                    } else if let Some(binding) = binding_index.get(&fn_name).and_then(|idx| ordered_tools.get(*idx))
+                        && let Some(ctx) = builtin_ctx
+                    {
                         if let Some(project) = ctx.scoped_project.as_ref() {
-                            match project.permission_mode {
+                            let policy = binding.1.permission;
+                            let mode = if policy == ToolPermission::Ask {
+                                crate::domain::project::ProjectPermissionMode::Ask
+                            } else {
+                                project.permission_mode
+                            };
+                            match mode {
                                 crate::domain::project::ProjectPermissionMode::Ask => {
                                     match crate::tools::coding::queue_scoped(
                                         &self.db(),
@@ -911,7 +923,8 @@ impl Router {
                                 image_tool_calls_executed += 1;
                             }
                             let dispatch_directly_for_image_edit =
-                                binding.tool_name == "image_edit" && binding.permission == ToolPermission::Ask;
+                                binding.tool_name == "image_edit" && binding.permission == ToolPermission::Ask
+                                    && mcp.autonomy != crate::config::AutonomyLevel::Manual;
                             match (binding.permission, dispatch_directly_for_image_edit) {
                                 (ToolPermission::Deny, _) => {
                                     traces.push(ToolCallTrace {
@@ -1086,7 +1099,7 @@ impl Router {
                                 &binding.tool_name,
                                 &args,
                             );
-                            let scoped_call = mcp.authorize_scoped(
+                            let scoped_call = if mcp.autonomy.allows_scopes() { mcp.authorize_scoped(
                                 &self.db(),
                                 crate::governance::scoped::ScopedEvalRequest {
                                     agent_id: &agent_id,
@@ -1102,7 +1115,7 @@ impl Router {
                                     run_id: Some(&run_id),
                                 },
                                 &args,
-                            )?;
+                            )? } else { None };
                             if let Some(call) = scoped_call {
                                 let rule_id = call.rule_id().to_string();
                                 match mcp.call_scoped_tool(call, &self.db).await {
@@ -3375,7 +3388,7 @@ impl NexusRuntime {
 
         if agent.archetype() == AgentArchetype::Native && !agent.meta.mcp_servers.is_empty() {
             let loaded_cfg = crate::config::Config::load(self.paths().clone())?;
-            let mcp = self.mcp();
+            let mcp = std::sync::Arc::new(self.mcp().for_agent(agent.meta.autonomy));
             let router = self.router();
             let run_id = format!("Run #{:04}", now_unix() % 10000);
             let builtin_ctx = crate::tools::BuiltinToolContext {

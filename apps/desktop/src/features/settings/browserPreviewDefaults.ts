@@ -20,7 +20,7 @@ export const BROWSER_PREVIEW_PRIVACY: PrivacySettings = {
     downgradeAtPercent: 75,
     pauseBackgroundAtPercent: 90,
     onLimitReached: "downgrade_triage",
-    monthlyUsd: {},
+    monthlyUsd: { openai: 40, gemini: 10 },
     downgradeThreshold: 0.75,
     pauseThreshold: 0.9,
   },

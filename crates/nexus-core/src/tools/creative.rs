@@ -578,7 +578,7 @@ pub(super) async fn exec_image_edit(
     let mut scoped_use = None;
     if effective_policy == ToolPermission::Ask {
         let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-        scoped_use = crate::governance::scoped::evaluate_scoped_approval(
+        scoped_use = if ctx.mcp.autonomy.allows_scopes() { crate::governance::scoped::evaluate_scoped_approval(
             &db,
             crate::governance::scoped::ScopedEvalRequest {
                 agent_id: GENERAL_CHAT_AGENT_ID,
@@ -595,7 +595,7 @@ pub(super) async fn exec_image_edit(
             },
             &image_scope_target(&destination, &base_url),
         )
-        .map_err(|e| BuiltinToolError::Message(redact(&e.to_string()).into_owned()))?;
+        .map_err(|e| BuiltinToolError::Message(redact(&e.to_string()).into_owned()))? } else { None };
         drop(db);
 
         if scoped_use.is_none() {
@@ -692,6 +692,9 @@ pub(super) async fn exec_image_edit(
                 return Err(blocked("The sanitized reference bytes changed"));
             }
             if let Some(scope) = scoped_use.take() {
+                if latest.config.governance.autonomy_level == crate::config::AutonomyLevel::Manual {
+                    return Err(blocked("Current autonomy level requires approval"));
+                }
                 let db = db_arc.lock().unwrap_or_else(|e| e.into_inner());
                 if !scope.consume(&db)? {
                     return Err(blocked("The scoped approval is no longer available"));

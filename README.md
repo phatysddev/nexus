@@ -1,4 +1,4 @@
-# NEXUS (v0.1.0)
+# NEXUS
 
 **NEXUS** is an open-source, local-first **Personal AI Operating System & Universal Agent Control Plane** built with **Tauri 2 (100% Rust Backend + Tokio + Local Axum Bridge + React/TypeScript UI)** and a headless terminal client (`nexus-cli`) for macOS, Ubuntu (Linux), and Windows.
 
@@ -8,10 +8,12 @@ Designed for local data sovereignty and governed autonomy, NEXUS stores your mem
 
 ## Install from GitHub Releases
 
-Download signed installers for **macOS (Universal)**, **Ubuntu / Linux (`.deb` / `.AppImage` / `.rpm`)**, **Windows (`.msi` / `.exe`)**, and **`nexus-cli`** archives from the [GitHub Releases page](https://github.com/phatysddev/nexus/releases).
+Download installers for **macOS (Universal)**, **Ubuntu / Linux (`.deb` / `.AppImage` / `.rpm`)**, **Windows (`.msi` / `.exe`)**, and **`nexus-cli`** archives (macOS CLI requires Apple Silicon) from the [GitHub Releases page](https://github.com/phatysddev/nexus/releases).
 
 > **Upgrading from earlier milestone builds (`v0.1.0-m1`–`v0.5.0`)?**
-> This public launch resets versioning to **`v0.1.0`**. Because earlier builds have higher prerelease/milestone version numbers, please download and install **`v0.1.0` manually once** to receive future automatic updates cleanly. Your `~/.config/nexus/` data and SQLite database remain compatible.
+> The first public release reset versioning to **`v0.1.0`**. If a milestone build has a higher version number, download and install **the current release manually once** to receive future automatic updates cleanly. Your `~/.config/nexus/` data and SQLite database remain compatible.
+
+Starting with v0.1.1, new profiles get OpenAI and Gemini caps of $40 and $10 per month. Existing profiles with an empty `monthlyUsd` map stay uncapped. Review `nexus budget` before sending paid requests.
 
 Verify CLI archives against `SHA256SUMS.txt` on the release page:
 
@@ -43,7 +45,7 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 
 ```text
 nexus/
-├── Cargo.toml                  # Rust Workspace Root (v0.1.0)
+├── Cargo.toml                  # Rust Workspace Root
 ├── schema.json                 # Auto-generated JSON Schema for config.jsonc
 ├── .github/workflows/          # Cross-platform CI & Draft Release workflows
 ├── docs/

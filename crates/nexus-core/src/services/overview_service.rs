@@ -69,7 +69,7 @@ impl NexusRuntime {
             let has_key = cfg.resolve_api_key(provider).is_some();
 
             if has_key && !ag.meta.mcp_servers.is_empty() {
-                let mcp = snapshot.mcp.clone();
+                let mcp = snapshot.mcp.for_agent(ag.meta.autonomy);
                 let tier = ag
                     .meta
                     .tier
@@ -104,7 +104,7 @@ impl NexusRuntime {
                             local_only: false,
                         },
                         &mcp,
-                        None,
+                        ag.meta.max_duration_mins,
                         &crate::governance::limits::StopSignal::default(),
                         self.stop_controller.current_generation(),
                     ),

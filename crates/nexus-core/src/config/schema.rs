@@ -1184,7 +1184,7 @@ impl Default for BudgetConfig {
             downgrade_at_percent: 75,
             pause_background_at_percent: 90,
             on_limit_reached: BudgetLimitAction::DowngradeTriage,
-            monthly_usd: BTreeMap::new(),
+            monthly_usd: BTreeMap::from([("openai".into(), 40.0), ("gemini".into(), 10.0)]),
             downgrade_threshold: 0.75,
             pause_threshold: 0.90,
         }

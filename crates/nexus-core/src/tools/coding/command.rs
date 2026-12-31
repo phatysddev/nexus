@@ -253,6 +253,9 @@ fn system_program(program: &str) -> Result<PathBuf, NexusError> {
         .map(|dir| Path::new(dir).join(program));
     #[cfg(windows)]
     let candidates = [
+        Path::new(r"C:\Program Files\Git\cmd"),
+        Path::new(r"C:\Program Files\Git\bin"),
+        Path::new(r"C:\Program Files (x86)\Git\cmd"),
         Path::new(r"C:\Program Files\Git\mingw64\bin"),
         Path::new(r"C:\Program Files\Git\usr\bin"),
         Path::new(r"C:\Program Files (x86)\Git\mingw32\bin"),

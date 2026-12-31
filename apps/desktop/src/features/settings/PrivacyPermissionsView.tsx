@@ -51,9 +51,9 @@ const ACTION_CATEGORIES: Array<{
 ];
 
 const AUTONOMY_MODES = [
-  ["manual", "Manual", "Require approval for every tool & external write."],
-  ["adaptive", "Adaptive", "Allowed reads run; writes pause for approval."],
-  ["autonomous", "Autonomous", "Auto-run scoped policies up to run caps."],
+  ["manual", "Manual", "Ask before tool calls and block unattended external runs."],
+  ["adaptive", "Adaptive", "Run approved reads and ask before writes."],
+  ["autonomous", "Autonomous", "Reuse matching approvals within scope and run limits."],
 ] as const;
 
 const POLICY_OPTIONS = [
