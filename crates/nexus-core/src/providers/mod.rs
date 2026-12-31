@@ -1,7 +1,7 @@
 mod anthropic;
 pub mod embeddings;
 mod gemini;
-pub(crate) use gemini::sanitize_gemini_schema;
+pub(crate) use gemini::build_gemini_function_declaration;
 pub mod ollama;
 mod openai;
 pub mod ping;

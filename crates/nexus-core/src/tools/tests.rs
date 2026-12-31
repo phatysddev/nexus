@@ -1369,3 +1369,328 @@ async fn gemini_tool_declarations_strip_additional_properties_with_coding_tools_
         .unwrap();
     assert_eq!(oai_write["function"]["parameters"]["additionalProperties"], false);
 }
+
+#[tokio::test]
+async fn full_general_chat_and_google_workspace_registry_produces_valid_gemini_tool_schemas() {
+    fn contains_key(value: &Value, needle: &str) -> bool {
+        match value {
+            Value::Object(map) => {
+                map.contains_key(needle) || map.values().any(|v| contains_key(v, needle))
+            }
+            Value::Array(items) => items.iter().any(|v| contains_key(v, needle)),
+            _ => false,
+        }
+    }
+
+    fn assert_valid_gemini_node(node: &Value, path: &str) {
+        let obj = node
+            .as_object()
+            .unwrap_or_else(|| panic!("{path}: schema node must be an object: {node}"));
+        if let Some(ty) = obj.get("type").and_then(Value::as_str) {
+            if ty == "array" {
+                let items = obj
+                    .get("items")
+                    .and_then(Value::as_object)
+                    .unwrap_or_else(|| panic!("{path}: array schema missing `items`: {node}"));
+                let has_type = items.get("type").and_then(Value::as_str).is_some();
+                let has_any_of = items
+                    .get("anyOf")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty());
+                assert!(
+                    has_type || has_any_of,
+                    "{path}: array `items` missing `type`/`anyOf`: {node}"
+                );
+                assert_valid_gemini_node(obj.get("items").unwrap(), &format!("{path}.items"));
+            } else if ty == "object" && !obj.contains_key("anyOf") {
+                assert!(
+                    obj.get("properties")
+                        .and_then(Value::as_object)
+                        .is_some_and(|m| !m.is_empty()),
+                    "{path}: object schema must have non-empty `properties`: {node}"
+                );
+            }
+        }
+        if let Some(props) = obj.get("properties").and_then(Value::as_object) {
+            for (k, v) in props {
+                assert_valid_gemini_node(v, &format!("{path}.properties.{k}"));
+            }
+        }
+        if let Some(branches) = obj.get("anyOf").and_then(Value::as_array) {
+            for (i, b) in branches.iter().enumerate() {
+                assert_valid_gemini_node(b, &format!("{path}.anyOf[{i}]"));
+            }
+        }
+    }
+
+    let server = MockServer::start().await;
+    let dir = TempDir::new().unwrap();
+    let paths = NexusPaths::from_root(dir.path());
+    std::fs::create_dir_all(paths.root()).unwrap();
+
+    let mut cfg = NexusConfig::default();
+    cfg.providers.insert(
+        "gemini".into(),
+        ProviderConfig {
+            base_url: Some(server.uri()),
+            api_key: Some("AIzaTestGeminiRegistryKey123".into()),
+            monthly_budget_usd: Some(10.0),
+            ..Default::default()
+        },
+    );
+    cfg.chat.enable_builtin_tools = true;
+    cfg.chat.enable_coding_tools = true;
+    for id in ["gmail", "google-sheets", "google-drive", "google-calendar"] {
+        cfg.mcp_servers.insert(
+            id.into(),
+            McpServerConfig {
+                enabled: true,
+                mode: Some(McpServerMode::Mock),
+                synthetic: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+    let brain = Brain::new(paths.brain_dir());
+    brain.ensure_defaults().unwrap();
+    let mcp = Arc::new(McpManager::from_config(&cfg));
+    let keys = BTreeMap::from([("gemini".into(), "AIzaTestGeminiRegistryKey123".into())]);
+    let router = Arc::new(Router::with_http_client(
+        test_http(),
+        cfg.clone(),
+        keys,
+        db.clone(),
+    ));
+    let config = crate::config::Config {
+        paths: paths.clone(),
+        config: cfg,
+        auth: AuthStore::default(),
+    };
+
+    Mock::given(method("POST"))
+        .and(path("/models/gemini-2.5-flash:generateContent"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "candidates": [{ "content": { "role": "model", "parts": [{ "text": "Registry OK" }] } }],
+            "usageMetadata": { "promptTokenCount": 12, "candidatesTokenCount": 4 }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let ctx = BuiltinToolContext {
+        db: &db,
+        brain: &brain,
+        brain_index_events: None,
+        events: None,
+        router: &router,
+        mcp: &mcp,
+        paths: &paths,
+        config: &config,
+        local_only: false,
+        temporary: false,
+        thread_id: None,
+        user_prompt: None,
+        explicit_source_artifact_id: None,
+        recent_artifacts: &[],
+        run_id: Some("run-gemini-schema-audit"),
+        stop_generation: 0,
+        scoped_project: None,
+        stop_controller: None,
+    };
+
+    let req = AgenticChatRequest {
+        agent_id: Some("general-chat".into()),
+        run_id: None,
+        project_name: None,
+        project_id: None,
+        tier: Tier::Primary,
+        model: Some("gemini/gemini-2.5-flash".into()),
+        temperature: None,
+        messages: vec![ChatMessage::user("List my tools")],
+        mcp_servers: vec![
+            "gmail".into(),
+            "google-sheets".into(),
+            "google-drive".into(),
+            "google-calendar".into(),
+        ],
+        tool_permissions: BTreeMap::new(),
+        enable_builtin_tools: true,
+        builtin_tool_policies: BTreeMap::new(),
+        temporary: false,
+        max_tool_calls: 4,
+        execution_budget_usd: None,
+        background: false,
+        local_only: false,
+    };
+
+    router
+        .chat_with_builtins_in_generation(req, &mcp, Some(&ctx), None, &StopSignal::default(), 0)
+        .await
+        .unwrap();
+
+    let reqs = server.received_requests().await.unwrap();
+    let body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+    let decls = body["tools"][0]["functionDeclarations"]
+        .as_array()
+        .expect("expected functionDeclarations array");
+    assert!(
+        decls.len() >= 30,
+        "expected full General Chat + Workspace tool registry, got {}",
+        decls.len()
+    );
+
+    for forbidden in [
+        "$schema",
+        "additionalProperties",
+        "$defs",
+        "default",
+        "examples",
+        "const",
+        "uniqueItems",
+    ] {
+        assert!(
+            !contains_key(&body["tools"], forbidden),
+            "forbidden Gemini schema keyword `{forbidden}` leaked into request"
+        );
+    }
+
+    for decl in decls {
+        let name = decl["name"].as_str().unwrap_or("<unnamed>");
+        if let Some(params) = decl.get("parameters") {
+            assert_valid_gemini_node(params, &format!("{name}.parameters"));
+        }
+    }
+
+    for sheet_tool in ["google_sheets__append_rows", "google_sheets__update_sheet"] {
+        let decl = decls
+            .iter()
+            .find(|d| d["name"] == sheet_tool)
+            .unwrap_or_else(|| panic!("missing `{sheet_tool}` in Gemini declarations"));
+        assert_eq!(
+            decl["parameters"]["properties"]["values"]["items"]["items"]["type"],
+            "string",
+            "2D `values` schema must define nested items type for `{sheet_tool}`"
+        );
+    }
+}
+
+#[tokio::test]
+async fn brain_write_and_brain_search_report_honest_vector_status_and_match_thai_hybrid() {
+    use crate::domain::brain::BrainMatchMode;
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/embeddings"))
+        .respond_with(|req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            let input = body["input"].as_str().unwrap_or("");
+            let vec = if input.contains("กาแฟ") || input.contains("NEXUS-BRAIN-2026") {
+                vec![1.0, 0.0, 0.0]
+            } else if input.contains("เครื่องดื่มที่ชอบ") {
+                vec![0.35, 0.936_749_7, 0.0]
+            } else {
+                vec![0.0, 0.0, 1.0]
+            };
+            ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{ "embedding": vec }],
+                "usage": { "prompt_tokens": 5 }
+            }))
+        })
+        .mount(&server)
+        .await;
+
+    let dir = TempDir::new().unwrap();
+    let paths = NexusPaths::from_root(dir.path());
+    std::fs::create_dir_all(paths.root()).unwrap();
+    let mut cfg = NexusConfig::default();
+    cfg.memory.semantic_search_enabled = true;
+    cfg.memory.embedding_provider = crate::config::EmbeddingProvider::Openai;
+    cfg.memory.embedding_model = Some("openai/text-embedding-3-small".into());
+    cfg.memory.min_score = 0.25;
+    cfg.providers.insert(
+        "openai".into(),
+        ProviderConfig {
+            base_url: Some(server.uri()),
+            enabled: Some(true),
+            monthly_budget_usd: Some(20.0),
+            ..Default::default()
+        },
+    );
+    let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+    let brain = Brain::new(paths.brain_dir());
+    let mcp = Arc::new(McpManager::from_config(&cfg));
+    let keys = BTreeMap::from([("openai".into(), "sk-test-thai-tools-123".into())]);
+    let router = Arc::new(Router::with_http_client(
+        test_http(),
+        cfg.clone(),
+        keys,
+        db.clone(),
+    ));
+    let config = crate::config::Config {
+        paths: paths.clone(),
+        config: cfg,
+        auth: AuthStore::default(),
+    };
+    let ctx = BuiltinToolContext {
+        db: &db,
+        brain: &brain,
+        brain_index_events: None,
+        events: None,
+        router: &router,
+        mcp: &mcp,
+        paths: &paths,
+        config: &config,
+        local_only: false,
+        temporary: false,
+        thread_id: None,
+        user_prompt: None,
+        explicit_source_artifact_id: None,
+        recent_artifacts: &[],
+        run_id: None,
+        stop_generation: 0,
+        scoped_project: None,
+        stop_controller: None,
+    };
+
+    let write_out = execute_builtin_tool(
+        &ctx,
+        "brain_write",
+        &json!({
+            "path": "coffee.md",
+            "scope": "personal",
+            "mode": "create",
+            "content": "# Preferences\n\nNEXUS-BRAIN-2026: ชอบกาแฟคั่วกลางไม่ใส่น้ำตาล\n"
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(write_out.payload["vectorIndexed"], true, "{write_out:?}");
+    assert_eq!(write_out.payload["vectorChunks"], 1, "{write_out:?}");
+    assert_eq!(write_out.payload["indexedChunks"], 1, "{write_out:?}");
+    assert!(write_out.payload.get("embeddingWarning").is_none());
+
+    let sem = execute_builtin_tool(
+        &ctx,
+        "brain_search",
+        &json!({ "query": "เครื่องดื่มที่ชอบ", "scope": "personal" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sem.brain_citations.len(), 1, "{sem:?}");
+    assert_eq!(sem.brain_citations[0].file_path, "personal/coffee.md");
+    assert_eq!(sem.brain_citations[0].match_mode, BrainMatchMode::Vector);
+
+    for args in [
+        json!({ "query": "ฉันชอบกาแฟแบบไหน" }),
+        json!({ "query": "ฉันชอบกาแฟแบบไหน", "scope": "personal" }),
+    ] {
+        let out = execute_builtin_tool(&ctx, "brain_search", &args)
+            .await
+            .unwrap();
+        assert_eq!(out.brain_citations.len(), 1, "{out:?}");
+        assert_eq!(out.brain_citations[0].file_path, "personal/coffee.md");
+        assert_eq!(out.brain_citations[0].match_mode, BrainMatchMode::Hybrid);
+    }
+}

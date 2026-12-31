@@ -23,7 +23,8 @@ use crate::storage::brain_store::Brain;
 use crate::storage::sqlite::{Database, DbError, now_unix};
 
 const RRF_K: f32 = 60.0;
-const MIN_VECTOR_COSINE_SIM: f32 = 0.42;
+const MIN_VECTOR_COSINE_SIM: f32 = 0.28;
+const MAX_UNSEGMENTED_TRIGRAMS: usize = 32;
 
 static SEARCH_TOKEN: LazyLock<Option<regex::Regex>> = LazyLock::new(|| {
     regex::Regex::new(r"[\p{L}\p{N}_][\p{L}\p{M}\p{N}_]*(?:-+[\p{L}\p{N}_][\p{L}\p{M}\p{N}_]*)*")
@@ -46,6 +47,147 @@ fn search_tokens(text: &str) -> impl Iterator<Item = &str> {
 
 fn is_identifier(token: &str) -> bool {
     token.contains(['-', '_']) || token.chars().any(|c| c.is_ascii_digit())
+}
+
+fn is_unsegmented_script_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0E00..=0x0E7F // Thai
+        | 0x0E80..=0x0EFF // Lao
+        | 0x1000..=0x109F // Myanmar
+        | 0x1780..=0x17FF // Khmer
+        | 0x3040..=0x30FF // Hiragana / Katakana
+        | 0x3400..=0x4DBF // CJK Extension A
+        | 0x4E00..=0x9FFF // CJK Unified Ideographs
+        | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+        | 0xAC00..=0xD7AF // Hangul Syllables
+    )
+}
+
+fn has_unsegmented_script(text: &str) -> bool {
+    text.chars().any(is_unsegmented_script_char)
+}
+
+fn extract_unsegmented_trigrams(token: &str) -> Vec<String> {
+    let chars: Vec<char> = token.chars().collect();
+    if chars.len() < 3 {
+        return Vec::new();
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for window in chars.windows(3) {
+        let tri: String = window.iter().collect();
+        if seen.insert(tri.clone()) {
+            out.push(tri);
+        }
+    }
+    out
+}
+
+fn longest_common_substring_chars(a: &str, b: &str) -> usize {
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    if ac.is_empty() || bc.is_empty() {
+        return 0;
+    }
+    let mut prev = vec![0usize; bc.len() + 1];
+    let mut curr = vec![0usize; bc.len() + 1];
+    let mut best = 0usize;
+    for &ca in &ac {
+        for (j, &cb) in bc.iter().enumerate() {
+            if ca == cb {
+                let val = prev[j] + 1;
+                curr[j + 1] = val;
+                if val > best {
+                    best = val;
+                }
+            } else {
+                curr[j + 1] = 0;
+            }
+        }
+        std::mem::swap(&mut prev, &mut curr);
+        curr.fill(0);
+    }
+    best
+}
+
+fn build_trigram_fts5_query(tokens: &BTreeMap<String, bool>) -> (Option<String>, Vec<String>) {
+    let mut seen = HashSet::new();
+    let mut trigrams = Vec::new();
+    let mut short_terms = Vec::new();
+    for (token, exact) in tokens {
+        if *exact || !has_unsegmented_script(token) {
+            continue;
+        }
+        let token_trigrams = extract_unsegmented_trigrams(token);
+        if token_trigrams.is_empty() {
+            if token.chars().count() >= 2 && seen.insert(token.clone()) {
+                short_terms.push(token.clone());
+            }
+            continue;
+        }
+        for tri in token_trigrams {
+            if trigrams.len() >= MAX_UNSEGMENTED_TRIGRAMS {
+                break;
+            }
+            if seen.insert(tri.clone()) {
+                trigrams.push(format!("\"{}\"", tri.replace('"', "\"\"")));
+            }
+        }
+    }
+    let fts = (!trigrams.is_empty()).then(|| trigrams.join(" OR "));
+    (fts, short_terms)
+}
+
+fn unsegmented_keyword_quality(query: &BTreeMap<String, bool>, row: &ChunkRow) -> Option<f32> {
+    let heading = row.heading.to_lowercase();
+    let body = row.content.to_lowercase();
+    let exact_tokens: HashSet<_> = search_tokens(&heading)
+        .chain(search_tokens(&body))
+        .collect();
+    if query
+        .iter()
+        .any(|(token, exact)| *exact && !exact_tokens.contains(token.as_str()))
+    {
+        return None;
+    }
+
+    let haystack = format!("{heading}\n{body}");
+    let mut total = 0.0_f32;
+    let mut count = 0usize;
+    let mut any_unsegmented_match = false;
+    for (token, exact) in query {
+        if *exact {
+            continue;
+        }
+        count += 1;
+        if has_unsegmented_script(token) {
+            if haystack.contains(token.as_str()) {
+                total += 1.0;
+                any_unsegmented_match = true;
+            } else {
+                let lcs_chars = longest_common_substring_chars(token, &haystack);
+                let token_trigrams = extract_unsegmented_trigrams(token);
+                let matched_trigrams = token_trigrams
+                    .iter()
+                    .filter(|tri| haystack.contains(tri.as_str()))
+                    .count();
+                if lcs_chars >= 4 && matched_trigrams >= 2 {
+                    let token_chars = token.chars().count().max(1) as f32;
+                    total += (0.45 + 0.45 * (lcs_chars as f32 / token_chars)).min(0.90);
+                    any_unsegmented_match = true;
+                }
+            }
+        } else if exact_tokens.contains(token.as_str()) {
+            total += 1.0;
+        }
+    }
+
+    if !any_unsegmented_match || count == 0 {
+        return None;
+    }
+    let score = total / count as f32;
+    (score >= 0.35).then_some(score)
 }
 
 fn keyword_quality(query: &BTreeMap<String, bool>, row: &ChunkRow, bm25: f32) -> Option<f32> {
@@ -371,7 +513,19 @@ fn make_snippet(content: &str, query: &str, max_chars: usize) -> String {
     let lower = compact.to_lowercase();
     let first_match_byte = search_tokens(query)
         .filter(|tok| tok.chars().count() >= 2)
-        .filter_map(|tok| lower.find(&tok.to_lowercase()))
+        .filter_map(|tok| {
+            let tok_lower = tok.to_lowercase();
+            lower.find(&tok_lower).or_else(|| {
+                if has_unsegmented_script(&tok_lower) {
+                    extract_unsegmented_trigrams(&tok_lower)
+                        .into_iter()
+                        .filter_map(|tri| lower.find(&tri))
+                        .min()
+                } else {
+                    None
+                }
+            })
+        })
         .min();
 
     let char_indices: Vec<(usize, char)> = compact.char_indices().collect();
@@ -478,14 +632,9 @@ pub fn get_brain_index_status(
     let embedding_dim = read_meta(conn, "embedding_dim")?.and_then(|v| v.parse::<usize>().ok());
     let last_synced_at = read_meta(conn, "last_synced_at")?.and_then(|v| v.parse::<i64>().ok());
     let stored_source = read_meta(conn, "active_source")?.filter(|s| !s.is_empty());
+    let stored_reason = read_meta(conn, "fallback_reason")?.filter(|s| !s.is_empty());
 
-    let active_source = if !config.memory.semantic_search_enabled
-        || config.memory.embedding_provider == EmbeddingProvider::Disabled
-    {
-        "Disabled (FTS5)".to_string()
-    } else if let Some(src) = stored_source {
-        src
-    } else if vector_chunks > 0 {
+    let provider_label = || {
         embedding_model
             .as_deref()
             .and_then(|m| m.split_once('/').map(|(p, _)| p))
@@ -497,8 +646,42 @@ pub fn get_brain_index_status(
             })
             .unwrap_or("Vector + FTS5")
             .to_string()
+    };
+
+    let (active_source, fallback_reason) = if !config.memory.semantic_search_enabled
+        || config.memory.embedding_provider == EmbeddingProvider::Disabled
+    {
+        ("Disabled (FTS5)".to_string(), None)
+    } else if indexed_chunks > 0 && vector_chunks == 0 {
+        (
+            "FTS5 fallback".to_string(),
+            stored_reason.or_else(|| Some("No embedding vectors generated".to_string())),
+        )
+    } else if indexed_chunks > 0 && vector_chunks < indexed_chunks {
+        let suffix = stored_reason
+            .as_deref()
+            .map(|r| format!(" ({r})"))
+            .unwrap_or_default();
+        (
+            stored_source
+                .filter(|s| s != "FTS5 fallback" && s != "Disabled (FTS5)")
+                .unwrap_or_else(|| "Partial vector + FTS5".to_string()),
+            Some(format!(
+                "{vector_chunks}/{indexed_chunks} chunks embedded{suffix}"
+            )),
+        )
+    } else if vector_chunks > 0 {
+        (
+            stored_source
+                .filter(|s| s != "FTS5 fallback" && s != "Disabled (FTS5)")
+                .unwrap_or_else(provider_label),
+            None,
+        )
     } else {
-        "FTS5 fallback".to_string()
+        (
+            stored_source.unwrap_or_else(|| "FTS5 fallback".to_string()),
+            None,
+        )
     };
 
     Ok(BrainIndexStatus {
@@ -512,6 +695,7 @@ pub fn get_brain_index_status(
         embedding_dim,
         last_synced_at,
         watcher_running,
+        fallback_reason,
     })
 }
 
@@ -566,6 +750,7 @@ struct SyncDbSnapshot {
     existing: HashMap<String, ExistingBrainFile>,
     meta_model: Option<String>,
     meta_dim: Option<usize>,
+    meta_source: Option<String>,
     vec_exists: bool,
     vec_count: usize,
 }
@@ -582,6 +767,7 @@ fn load_sync_snapshot(db: &Arc<Mutex<Database>>) -> Result<SyncDbSnapshot, DbErr
     }
     let meta_model = read_meta(conn, "embedding_model")?.filter(|s| !s.is_empty());
     let meta_dim = read_meta(conn, "embedding_dim")?.and_then(|v| v.parse::<usize>().ok());
+    let meta_source = read_meta(conn, "active_source")?.filter(|s| !s.is_empty());
     let vec_exists = table_exists(conn, "brain_chunks_vec")?;
     let vec_count = if vec_exists {
         conn.query_row("SELECT COUNT(*) FROM brain_chunks_vec", [], |r| {
@@ -596,6 +782,7 @@ fn load_sync_snapshot(db: &Arc<Mutex<Database>>) -> Result<SyncDbSnapshot, DbErr
         existing,
         meta_model,
         meta_dim,
+        meta_source,
         vec_exists,
         vec_count,
     })
@@ -761,8 +948,14 @@ async fn sync_brain_index_inner(
     } else {
         "Disabled (FTS5)".to_string()
     };
+    let preferred_model = (!force_rebuild && !explicit_model_changed)
+        .then_some(snapshot.meta_model.as_deref())
+        .flatten();
     let mut observed_model: Option<String> = None;
     let mut observed_dim: Option<usize> = None;
+    let mut last_embed_reason: Option<String> = None;
+    let mut total_chunks_prepared = 0usize;
+    let mut total_chunks_embedded = 0usize;
 
     let mut prepared_updates: Vec<PreparedFileUpdate> = Vec::with_capacity(files_to_update.len());
     for file in files_to_update {
@@ -772,26 +965,29 @@ async fn sync_brain_index_inner(
         let mut file_dim = None;
 
         for chunk in raw_chunks {
+            total_chunks_prepared += 1;
             let embedding = if embeddings_enabled {
-                match router
-                    .embed_text(&chunk.content, observed_model.as_deref(), local_only)
-                    .await
-                {
-                    Ok(Some(out)) => {
+                let (out_opt, reason_opt) = router
+                    .embed_text_with_reason(
+                        &chunk.content,
+                        observed_model.as_deref().or(preferred_model),
+                        local_only,
+                    )
+                    .await;
+                match out_opt {
+                    Some(out) => {
                         active_provider_label = active_source_label(&out.provider).to_string();
                         observed_model = Some(out.model.clone());
                         observed_dim = Some(out.vector.len());
                         file_model = Some(out.model);
                         file_dim = Some(out.vector.len());
+                        total_chunks_embedded += 1;
                         Some(out.vector)
                     }
-                    Ok(None) => None,
-                    Err(err) => {
-                        tracing::warn!(
-                            path = %redact(&file.file_path),
-                            error = %redact(&err.to_string()),
-                            "failed to embed chunk; continuing with FTS5"
-                        );
+                    None => {
+                        if let Some(reason) = reason_opt {
+                            last_embed_reason = Some(reason);
+                        }
                         None
                     }
                 }
@@ -813,6 +1009,18 @@ async fn sync_brain_index_inner(
             embedding_model: file_model,
             embedding_dim: file_dim,
         });
+    }
+
+    // Preserve previous active_source on deletion-only syncs when vectors remain.
+    if prepared_updates.is_empty()
+        && embeddings_enabled
+        && snapshot.vec_count > 0
+        && let Some(prev_src) = snapshot
+            .meta_source
+            .as_deref()
+            .filter(|s| *s != "FTS5 fallback" && *s != "Disabled (FTS5)")
+    {
+        active_provider_label = prev_src.to_string();
     }
 
     // Detect vector dimension or embedding model changes across existing files.
@@ -847,20 +1055,26 @@ async fn sync_brain_index_inner(
             let mut file_model = None;
             let mut file_dim = None;
             for chunk in raw_chunks {
-                let embedding = match router
-                    .embed_text(&chunk.content, observed_model.as_deref(), local_only)
-                    .await
-                {
-                    Ok(Some(out)) => {
+                total_chunks_prepared += 1;
+                let (out_opt, reason_opt) = router
+                    .embed_text_with_reason(&chunk.content, observed_model.as_deref(), local_only)
+                    .await;
+                let embedding = match out_opt {
+                    Some(out) => {
                         active_provider_label = active_source_label(&out.provider).to_string();
                         observed_model = Some(out.model.clone());
                         observed_dim = Some(out.vector.len());
                         file_model = Some(out.model);
                         file_dim = Some(out.vector.len());
+                        total_chunks_embedded += 1;
                         Some(out.vector)
                     }
-                    Ok(None) => None,
-                    Err(_) => None,
+                    None => {
+                        if let Some(reason) = reason_opt {
+                            last_embed_reason = Some(reason);
+                        }
+                        None
+                    }
                 };
                 prepared_chunks.push(PreparedChunk {
                     heading: chunk.heading,
@@ -986,6 +1200,13 @@ async fn sync_brain_index_inner(
             delete_meta(&tx, "embedding_model")?;
         }
         write_meta(&tx, "active_source", &active_provider_label)?;
+        if !embeddings_enabled
+            || (total_chunks_prepared > 0 && total_chunks_embedded == total_chunks_prepared)
+        {
+            delete_meta(&tx, "fallback_reason")?;
+        } else if let Some(ref reason) = last_embed_reason {
+            write_meta(&tx, "fallback_reason", reason)?;
+        }
 
         tx.commit()?;
         get_brain_index_status(&guard, config, watcher_running)
@@ -1135,15 +1356,78 @@ pub async fn search_brain_with_contents(
             .collect::<Result<Vec<_>, _>>()
             .map_err(DbError::from)?;
         let ids: Vec<_> = candidates.iter().map(|(id, _)| *id).collect();
-        let rows = fetch_chunk_rows(conn, &ids)?;
-        let hits: Vec<_> = candidates
-            .into_iter()
-            .filter_map(|(id, bm25)| {
-                let row = rows.get(&id).filter(|row| in_scope(row))?;
-                let score = keyword_quality(&query_tokens, row, bm25)?;
-                (score >= config.memory.min_score).then_some((id, score))
-            })
-            .collect();
+        let mut rows = fetch_chunk_rows(conn, &ids)?;
+        let mut hit_scores: BTreeMap<i64, f32> = BTreeMap::new();
+        for (id, bm25) in candidates {
+            if let Some(row) = rows.get(&id).filter(|row| in_scope(row))
+                && let Some(score) = keyword_quality(&query_tokens, row, bm25)
+                && score >= config.memory.min_score
+            {
+                hit_scores
+                    .entry(id)
+                    .and_modify(|s| *s = s.max(score))
+                    .or_insert(score);
+            }
+        }
+
+        if has_unsegmented_script(trimmed) {
+            let (trigram_query, short_terms) = build_trigram_fts5_query(&query_tokens);
+            let mut trigram_ids = Vec::new();
+            if let Some(tq) = trigram_query
+                && table_exists(conn, "brain_chunks_fts_trigram")?
+            {
+                let mut tstmt = conn.prepare(
+                    "SELECT rowid, bm25(brain_chunks_fts_trigram) AS rank
+                     FROM brain_chunks_fts_trigram
+                     WHERE brain_chunks_fts_trigram MATCH ?1
+                     ORDER BY rank ASC, rowid ASC
+                     LIMIT ?2",
+                )?;
+                let found = tstmt
+                    .query_map(params![tq, candidate_limit as i64], |r| r.get::<_, i64>(0))?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(DbError::from)?;
+                trigram_ids.extend(found);
+            }
+            if !short_terms.is_empty() {
+                let mut lstmt = conn.prepare(
+                    "SELECT id FROM brain_chunks
+                     WHERE lower(content) LIKE ?1 OR lower(heading) LIKE ?1
+                     LIMIT ?2",
+                )?;
+                for term in short_terms {
+                    let pattern = format!("%{term}%");
+                    let found = lstmt
+                        .query_map(params![pattern, candidate_limit as i64], |r| {
+                            r.get::<_, i64>(0)
+                        })?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(DbError::from)?;
+                    trigram_ids.extend(found);
+                }
+            }
+            let missing_ids: Vec<_> = trigram_ids
+                .iter()
+                .copied()
+                .filter(|id| !rows.contains_key(id))
+                .collect();
+            if !missing_ids.is_empty() {
+                rows.extend(fetch_chunk_rows(conn, &missing_ids)?);
+            }
+            for id in trigram_ids {
+                if let Some(row) = rows.get(&id).filter(|row| in_scope(row))
+                    && let Some(score) = unsegmented_keyword_quality(&query_tokens, row)
+                    && score >= config.memory.min_score
+                {
+                    hit_scores
+                        .entry(id)
+                        .and_modify(|s| *s = s.max(score))
+                        .or_insert(score);
+                }
+            }
+        }
+
+        let hits: Vec<_> = hit_scores.into_iter().collect();
         Ok((hits, rows))
     })()?;
     if exact_query && fts_hits.is_empty() {

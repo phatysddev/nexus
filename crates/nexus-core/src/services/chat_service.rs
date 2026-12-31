@@ -381,23 +381,11 @@ impl Router {
         let gemini_decls: Vec<Value> = ordered_tools
             .iter()
             .map(|(fn_name, b)| {
-                let sanitized = crate::providers::sanitize_gemini_schema(&b.input_schema);
-                let has_props = sanitized
-                    .get("properties")
-                    .and_then(Value::as_object)
-                    .is_some_and(|m| !m.is_empty());
-                if has_props {
-                    json!({
-                        "name": fn_name,
-                        "description": format_desc(b),
-                        "parameters": sanitized,
-                    })
-                } else {
-                    json!({
-                        "name": fn_name,
-                        "description": format_desc(b),
-                    })
-                }
+                crate::providers::build_gemini_function_declaration(
+                    fn_name,
+                    &format_desc(b),
+                    &b.input_schema,
+                )
             })
             .collect();
 

@@ -156,6 +156,22 @@ impl Router {
             })
             .collect();
 
+        const MULTILINGUAL_OLLAMA_PREFIXES: &[&str] = &[
+            "bge-m3",
+            "nomic-embed-text-v2-moe",
+            "multilingual-e5",
+            "snowflake-arctic-embed2",
+            "qwen3-embedding",
+            "paraphrase-multilingual",
+        ];
+        if let Some(multi) = names.iter().find(|n| {
+            let l = n.to_ascii_lowercase();
+            MULTILINGUAL_OLLAMA_PREFIXES
+                .iter()
+                .any(|p| l == *p || l.starts_with(&format!("{p}:")))
+        }) {
+            return Some(multi.clone());
+        }
         if let Some(nomic) = names.iter().find(|n| {
             let l = n.to_ascii_lowercase();
             l == DEFAULT_OLLAMA_EMBEDDING_MODEL
@@ -636,6 +652,20 @@ impl Router {
         preferred_model: Option<&str>,
         local_only_override: bool,
     ) -> Result<Option<EmbeddingOutput>, RouterError> {
+        let (out, _reason) = self
+            .embed_text_inner(text, preferred_model, local_only_override, false)
+            .await;
+        Ok(out)
+    }
+
+    /// Generates an embedding vector and returns a concise redacted diagnostic reason
+    /// when embeddings are disabled, unavailable, or rejected by every candidate provider.
+    pub(crate) async fn embed_text_with_reason(
+        &self,
+        text: &str,
+        preferred_model: Option<&str>,
+        local_only_override: bool,
+    ) -> (Option<EmbeddingOutput>, Option<String>) {
         self.embed_text_inner(text, preferred_model, local_only_override, false)
             .await
     }
@@ -648,8 +678,10 @@ impl Router {
         preferred_model: Option<&str>,
         local_only_override: bool,
     ) -> Result<Option<EmbeddingOutput>, RouterError> {
-        self.embed_text_inner(text, preferred_model, local_only_override, true)
-            .await
+        let (out, _reason) = self
+            .embed_text_inner(text, preferred_model, local_only_override, true)
+            .await;
+        Ok(out)
     }
 
     async fn embed_text_inner(
@@ -658,33 +690,54 @@ impl Router {
         preferred_model: Option<&str>,
         local_only_override: bool,
         use_cache: bool,
-    ) -> Result<Option<EmbeddingOutput>, RouterError> {
+    ) -> (Option<EmbeddingOutput>, Option<String>) {
         if text.trim().is_empty() {
-            return Ok(None);
+            return (None, None);
         }
         let local_only = self.is_local_only(local_only_override);
         let candidates = self
             .resolve_async_candidates(preferred_model, local_only)
             .await;
+        if candidates.is_empty() {
+            let reason = if !self.config.memory.semantic_search_enabled
+                || self.config.memory.embedding_provider == EmbeddingProvider::Disabled
+            {
+                None
+            } else if local_only {
+                Some("Local-only mode: Ollama embedding model unavailable".to_string())
+            } else {
+                Some("No embedding provider configured".to_string())
+            };
+            return (None, reason);
+        }
 
+        let mut last_error: Option<String> = None;
         for target in candidates {
             match self
                 .embed_once(&target, text, local_only, true, use_cache)
                 .await
             {
-                Ok(out) => return Ok(Some(out)),
+                Ok(out) => return (Some(out), None),
                 Err(err) => {
+                    let safe_err = redact(&err.to_string()).into_owned();
+                    let safe_model = redact(&target.model.to_string()).into_owned();
                     tracing::warn!(
                         provider = %target.provider,
-                        model = %redact(&target.model.to_string()),
-                        error = %redact(&err.to_string()),
+                        model = %safe_model,
+                        error = %safe_err,
                         "embedding request unavailable; trying fallback or FTS5"
                     );
+                    last_error = Some(if local_only && target.provider == "ollama" {
+                        format!("Local-only mode: Ollama embedding unavailable ({safe_err})")
+                    } else {
+                        format!("{safe_model}: {safe_err}")
+                    });
                 }
             }
         }
 
-        Ok(None)
+        let reason = last_error.map(|s| s.chars().take(180).collect());
+        (None, reason)
     }
 
     pub(crate) async fn embed_routing_text(

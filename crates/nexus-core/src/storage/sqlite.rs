@@ -290,6 +290,35 @@ CREATE TABLE IF NOT EXISTS brain_index_meta (
 );
 "#;
 
+const BRAIN_TRIGRAM_FTS_SCHEMA: &str = r#"
+CREATE VIRTUAL TABLE IF NOT EXISTS brain_chunks_fts_trigram USING fts5(
+    content,
+    heading,
+    file_path UNINDEXED,
+    scope UNINDEXED,
+    content='brain_chunks',
+    content_rowid='id',
+    tokenize='trigram'
+);
+
+CREATE TRIGGER IF NOT EXISTS brain_chunks_trigram_ai AFTER INSERT ON brain_chunks BEGIN
+    INSERT INTO brain_chunks_fts_trigram(rowid, content, heading, file_path, scope)
+    VALUES (new.id, new.content, new.heading, new.file_path, new.scope);
+END;
+
+CREATE TRIGGER IF NOT EXISTS brain_chunks_trigram_ad AFTER DELETE ON brain_chunks BEGIN
+    INSERT INTO brain_chunks_fts_trigram(brain_chunks_fts_trigram, rowid, content, heading, file_path, scope)
+    VALUES ('delete', old.id, old.content, old.heading, old.file_path, old.scope);
+END;
+
+CREATE TRIGGER IF NOT EXISTS brain_chunks_trigram_au AFTER UPDATE ON brain_chunks BEGIN
+    INSERT INTO brain_chunks_fts_trigram(brain_chunks_fts_trigram, rowid, content, heading, file_path, scope)
+    VALUES ('delete', old.id, old.content, old.heading, old.file_path, old.scope);
+    INSERT INTO brain_chunks_fts_trigram(rowid, content, heading, file_path, scope)
+    VALUES (new.id, new.content, new.heading, new.file_path, new.scope);
+END;
+"#;
+
 const ARTIFACTS_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS artifacts (
     id                 TEXT    PRIMARY KEY,
@@ -478,6 +507,20 @@ impl Database {
         if version < 18 {
             ensure_project_permission_and_chat_project_columns(&tx)?;
             tx.pragma_update(None, "user_version", 18)?;
+        }
+        if version < 19 {
+            let has_brain_chunks: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='brain_chunks')",
+                [],
+                |r| r.get(0),
+            )?;
+            if has_brain_chunks {
+                tx.execute_batch(BRAIN_TRIGRAM_FTS_SCHEMA)?;
+                tx.execute_batch(
+                    "INSERT INTO brain_chunks_fts_trigram(brain_chunks_fts_trigram) VALUES ('rebuild');",
+                )?;
+            }
+            tx.pragma_update(None, "user_version", 19)?;
         }
         tx.commit()?;
         Ok(Self {
@@ -1178,7 +1221,7 @@ mod tests {
             .conn()
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 18);
+        assert_eq!(version, 19);
 
         let project = db.get_project("alpha").unwrap().unwrap();
         assert_eq!(project.permission_mode, ProjectPermissionMode::Ask);
@@ -1197,5 +1240,53 @@ mod tests {
             )
             .unwrap();
         assert!(idx_exists);
+    }
+
+    #[test]
+    fn upgrades_v18_adds_brain_trigram_fts_and_backfills_thai_chunks() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("v18.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(BRAIN_INDEX_SCHEMA).unwrap();
+            conn.execute(
+                "INSERT INTO brain_files (file_path, scope, sha256, mtime, indexed_at)
+                 VALUES ('personal/coffee.md', 'personal', 'abc', 1, 1)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO brain_chunks (file_path, scope, heading, content, token_estimate)
+                 VALUES ('personal/coffee.md', 'personal', 'Preferences', 'NEXUS-BRAIN-2026: ชอบกาแฟคั่วกลางไม่ใส่น้ำตาล', 12)",
+                [],
+            )
+            .unwrap();
+            conn.execute_batch("PRAGMA user_version = 18;").unwrap();
+        }
+
+        let db = Database::open(&path).unwrap();
+        let version: i64 = db
+            .conn()
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 19);
+
+        let chunk_count: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM brain_chunks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(chunk_count, 1);
+
+        for trigram in ["กาแ", "าแฟ"] {
+            let hits: i64 = db
+                .conn()
+                .query_row(
+                    "SELECT COUNT(*) FROM brain_chunks_fts_trigram WHERE brain_chunks_fts_trigram MATCH ?1",
+                    [format!("\"{trigram}\"")],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(hits, 1, "expected trigram `{trigram}` to match backfilled Thai chunk");
+        }
     }
 }

@@ -23,8 +23,7 @@ use crate::services::chat_service::RecentArtifactSummary;
 use crate::storage::agent_store::AgentRegistry;
 use crate::storage::approval_repo::{list_approvals, pending_approval_count};
 use crate::storage::brain_index::{
-    brain_root_has_markdown, has_brain_index_entries, search_brain_with_contents,
-    sync_brain_index_with_privacy,
+    brain_root_has_markdown, search_brain_with_contents, sync_brain_index_with_privacy,
 };
 use crate::storage::brain_store::Brain;
 use crate::storage::sqlite::{Database, now_unix};
@@ -162,7 +161,7 @@ fn brain_search_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "query": { "type": "string", "description": "Search query" },
+            "query": { "type": "string", "description": "Search query (keywords or natural language question)" },
             "scope": { "type": "string", "enum": ["personal", "agents", "projects"] },
             "top_k": { "type": "integer", "description": "1-8 (default 5)" }
         },
@@ -631,21 +630,23 @@ async fn exec_brain_search(
     let scopes = parse_scope(arg_str(args, "scope"));
     let top_k = arg_usize(args, "top_k").unwrap_or(5).clamp(1, 8);
 
-    // Ensure brain index exists before querying; strictly honor `local_only`.
-    let needs_index = {
-        let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-        !has_brain_index_entries(&db).unwrap_or(false)
-    };
-    if needs_index && brain_root_has_markdown(ctx.brain.root()) {
-        let _ = sync_brain_index_with_privacy(
+    // Ensure brain index is up to date before querying; strictly honor `local_only`.
+    if brain_root_has_markdown(ctx.brain.root()) {
+        let watcher_running = ctx.brain_index_events.is_some_and(|(_, running)| running);
+        if let Ok(report) = sync_brain_index_with_privacy(
             ctx.brain,
             ctx.db,
             ctx.router,
             &ctx.config.config,
-            false,
+            watcher_running,
             ctx.local_only,
         )
-        .await;
+        .await
+            && (report.files_updated > 0 || report.files_removed > 0 || report.vector_rebuilt)
+            && let Some((events, _)) = ctx.brain_index_events
+        {
+            events.emit(crate::scheduler::RuntimeEvent::BrainIndexUpdated(&report));
+        }
     }
 
     let hits = search_brain_with_contents(
@@ -1475,15 +1476,25 @@ async fn exec_brain_write(
         score: 1.0,
     };
 
+    let vector_indexed =
+        report.status.indexed_chunks > 0 && report.status.vector_chunks >= report.status.indexed_chunks;
+    let mut payload = json!({
+        "path": rel_path,
+        "mode": mode,
+        "scope": scope.dir_name(),
+        "bytesWritten": clean_content.len(),
+        "secretsRedacted": secrets_redacted,
+        "indexed": true,
+        "vectorIndexed": vector_indexed,
+        "vectorChunks": report.status.vector_chunks,
+        "indexedChunks": report.status.indexed_chunks,
+        "activeSource": report.status.active_source,
+    });
+    if let Some(ref reason) = report.status.fallback_reason {
+        payload["embeddingWarning"] = json!(reason);
+    }
     Ok(BuiltinToolOutput {
-        payload: json!({
-            "path": rel_path,
-            "mode": mode,
-            "scope": scope.dir_name(),
-            "bytesWritten": clean_content.len(),
-            "secretsRedacted": secrets_redacted,
-            "indexed": true,
-        }),
+        payload,
         source_count: Some(1),
         summary: format!(
             "{} {rel_path}{}",

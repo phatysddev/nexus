@@ -108,9 +108,18 @@ export function KnowledgeNavHeader({ model }: { model: KnowledgeModel }) {
                     {model.indexStatus?.watcherRunning ? "Watcher active" : "Watcher idle"}
                   </span>
                 </div>
-                <div className="font-mono text-[11px] tabular-nums text-muted">
-                  Synced {syncedLabel}
+                <div className="flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums text-muted">
+                  <span>
+                    {model.indexStatus?.vectorChunks ?? 0}/
+                    {model.indexStatus?.indexedChunks ?? 0} vectors
+                  </span>
+                  <span>Synced {syncedLabel}</span>
                 </div>
+                {model.indexStatus?.fallbackReason && (
+                  <p className="text-[11px] leading-snug text-amber">
+                    {model.indexStatus.fallbackReason}
+                  </p>
+                )}
               </div>
 
               {/* Actions */}

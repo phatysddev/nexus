@@ -747,7 +747,14 @@ pub(crate) fn synthetic_tools(server_id: &str, cfg: &McpServerConfig) -> Vec<Mcp
                     "properties": {
                         "spreadsheetId": { "type": "string" },
                         "range": { "type": "string" },
-                        "values": { "type": "array", "items": { "type": "array" } }
+                        "values": {
+                            "type": "array",
+                            "description": "2D array of rows; each row is an array of cell values.",
+                            "items": {
+                                "type": "array",
+                                "items": { "type": "string" }
+                            }
+                        }
                     },
                     "required": ["spreadsheetId", "range", "values"]
                 }),
@@ -760,7 +767,14 @@ pub(crate) fn synthetic_tools(server_id: &str, cfg: &McpServerConfig) -> Vec<Mcp
                     "properties": {
                         "spreadsheetId": { "type": "string" },
                         "range": { "type": "string" },
-                        "values": { "type": "array", "items": { "type": "array" } }
+                        "values": {
+                            "type": "array",
+                            "description": "2D array of rows; each row is an array of cell values.",
+                            "items": {
+                                "type": "array",
+                                "items": { "type": "string" }
+                            }
+                        }
                     },
                     "required": ["spreadsheetId", "range", "values"]
                 }),

@@ -63,6 +63,7 @@ export interface BrainIndexStatus {
   embeddingDim: number | null;
   lastSyncedAt: number | null;
   watcherRunning: boolean;
+  fallbackReason?: string | null;
 }
 
 export interface BrainIndexSyncReport {

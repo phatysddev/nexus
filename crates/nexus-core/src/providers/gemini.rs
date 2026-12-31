@@ -9,13 +9,21 @@ pub(crate) fn is_gemini_decision_model(model: &str) -> bool {
 /// Converts a JSON Schema object into the strict OpenAPI 3.0 `Schema` subset
 /// accepted by Gemini `functionDeclarations[].parameters`.
 pub(crate) fn sanitize_gemini_schema(schema: &Value) -> Value {
+    sanitize_gemini_schema_node(schema, true)
+}
+
+fn sanitize_gemini_schema_node(schema: &Value, is_root: bool) -> Value {
     let Some(map) = schema.as_object() else {
-        return json!({ "type": "object" });
+        return if is_root {
+            json!({ "type": "object" })
+        } else {
+            json!({ "type": "string" })
+        };
     };
     let mut out = serde_json::Map::new();
     let mut nullable = map.get("nullable").and_then(Value::as_bool).unwrap_or(false);
 
-    // Preserve supported scalar/metadata fields directly.
+    // Preserve supported scalar/metadata fields directly (stripping `default`, `example`, `examples`, etc.).
     for key in [
         "format",
         "title",
@@ -29,8 +37,6 @@ pub(crate) fn sanitize_gemini_schema(schema: &Value) -> Value {
         "maxProperties",
         "minLength",
         "maxLength",
-        "default",
-        "example",
         "propertyOrdering",
     ] {
         if let Some(val) = map.get(key) {
@@ -91,7 +97,7 @@ pub(crate) fn sanitize_gemini_schema(schema: &Value) -> Value {
     let mut kept_props = serde_json::Map::new();
     if let Some(props) = map.get("properties").and_then(Value::as_object) {
         for (k, v) in props {
-            kept_props.insert(k.clone(), sanitize_gemini_schema(v));
+            kept_props.insert(k.clone(), sanitize_gemini_schema_node(v, false));
         }
         if !kept_props.is_empty() {
             out.insert("properties".into(), Value::Object(kept_props.clone()));
@@ -112,9 +118,17 @@ pub(crate) fn sanitize_gemini_schema(schema: &Value) -> Value {
         }
     }
 
-    // Recurse into `items` when it is a schema object.
+    // Recurse into `items` (object schema, tuple `items: [...]`, or `prefixItems: [...]`).
     if let Some(items) = map.get("items").filter(|v| v.is_object()) {
-        out.insert("items".into(), sanitize_gemini_schema(items));
+        out.insert("items".into(), sanitize_gemini_schema_node(items, false));
+    } else if let Some(first_item) = map
+        .get("items")
+        .or_else(|| map.get("prefixItems"))
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .filter(|v| v.is_object())
+    {
+        out.insert("items".into(), sanitize_gemini_schema_node(first_item, false));
     }
 
     // Handle `anyOf` (or fallback `oneOf`), collapsing `{"type": "null"}` into `nullable: true`.
@@ -133,7 +147,7 @@ pub(crate) fn sanitize_gemini_schema(schema: &Value) -> Value {
             if is_null_branch {
                 nullable = true;
             } else if branch.is_object() {
-                sanitized.push(sanitize_gemini_schema(branch));
+                sanitized.push(sanitize_gemini_schema_node(branch, false));
             }
         }
         if !sanitized.is_empty() {
@@ -141,10 +155,95 @@ pub(crate) fn sanitize_gemini_schema(schema: &Value) -> Value {
         }
     }
 
+    // Infer missing `type` when absent and no `anyOf` union is present.
+    if !out.contains_key("type") && !out.contains_key("anyOf") {
+        let inferred = if out.contains_key("properties") {
+            "object"
+        } else if out.contains_key("items") {
+            "array"
+        } else {
+            "string"
+        };
+        out.insert("type".into(), json!(inferred));
+    }
+
+    // Guarantee every `array` schema has a valid `items` object with `type` or non-empty `anyOf`.
+    if out.get("type").and_then(Value::as_str) == Some("array") {
+        let has_valid_items = out.get("items").and_then(Value::as_object).is_some_and(|m| {
+            m.get("type").and_then(Value::as_str).is_some()
+                || m.get("anyOf")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty())
+        });
+        if !has_valid_items {
+            if let Some(items_obj) = out.get_mut("items").and_then(Value::as_object_mut) {
+                items_obj.insert("type".into(), json!("string"));
+            } else {
+                out.insert("items".into(), json!({ "type": "string" }));
+            }
+        }
+    }
+
+    // Gemini rejects nested `OBJECT` schemas without `properties`.
+    if !is_root
+        && out.get("type").and_then(Value::as_str) == Some("object")
+        && !out.contains_key("properties")
+        && !out.contains_key("anyOf")
+    {
+        out.insert("type".into(), json!("string"));
+    }
+
     if nullable {
         out.insert("nullable".into(), json!(true));
     }
 
+    Value::Object(out)
+}
+
+/// Builds a Gemini `functionDeclaration` with sanitized `parameters`, omitting
+/// `parameters` when the sanitized schema has no `properties`.
+pub(crate) fn build_gemini_function_declaration(
+    name: &str,
+    description: &str,
+    input_schema: &Value,
+) -> Value {
+    let sanitized = sanitize_gemini_schema(input_schema);
+    let has_props = sanitized
+        .get("properties")
+        .and_then(Value::as_object)
+        .is_some_and(|m| !m.is_empty());
+    if has_props {
+        json!({
+            "name": name,
+            "description": description,
+            "parameters": sanitized,
+        })
+    } else {
+        json!({
+            "name": name,
+            "description": description,
+        })
+    }
+}
+
+/// Defensively sanitizes an already-constructed Gemini `functionDeclaration`.
+pub(crate) fn sanitize_gemini_function_declaration(decl: &Value) -> Value {
+    let Some(map) = decl.as_object() else {
+        return decl.clone();
+    };
+    let mut out = map.clone();
+    if let Some(params) = out.get("parameters").cloned() {
+        let sanitized = sanitize_gemini_schema(&params);
+        let has_props = sanitized
+            .get("properties")
+            .and_then(Value::as_object)
+            .is_some_and(|m| !m.is_empty());
+        if has_props {
+            out.insert("parameters".into(), sanitized);
+        } else {
+            out.remove("parameters");
+        }
+    }
     Value::Object(out)
 }
 
@@ -398,7 +497,11 @@ impl Router {
             body["systemInstruction"] = json!({ "parts": [{ "text": system.join("\n\n") }] });
         }
         if !decls.is_empty() {
-            body["tools"] = json!([{ "functionDeclarations": decls }]);
+            let sanitized_decls: Vec<Value> = decls
+                .iter()
+                .map(sanitize_gemini_function_declaration)
+                .collect();
+            body["tools"] = json!([{ "functionDeclarations": sanitized_decls }]);
         }
         if let Some(temp) = temperature {
             body["generationConfig"] = json!({ "temperature": temp });
@@ -770,6 +873,8 @@ mod tests {
                     "minimum": 1,
                     "maximum": 60,
                     "default": 20,
+                    "examples": [10, 20],
+                    "example": 15,
                     "exclusiveMinimum": 0
                 },
                 "nested": {
@@ -797,6 +902,9 @@ mod tests {
             "uniqueItems",
             "exclusiveMinimum",
             "const",
+            "default",
+            "example",
+            "examples",
         ] {
             assert!(!contains_key(&out, forbidden), "leaked `{forbidden}` in {out}");
         }
@@ -808,9 +916,114 @@ mod tests {
         assert_eq!(out["properties"]["args"]["items"]["nullable"], true);
         assert_eq!(out["properties"]["timeout_secs"]["minimum"], 1);
         assert_eq!(out["properties"]["timeout_secs"]["maximum"], 60);
-        assert_eq!(out["properties"]["timeout_secs"]["default"], 20);
         assert_eq!(out["properties"]["nested"]["nullable"], true);
         assert_eq!(out["properties"]["nested"]["anyOf"][0]["properties"]["flag"]["enum"], json!(["true"]));
         assert_eq!(out["properties"]["nested"]["anyOf"][0]["required"], json!(["flag"]));
+    }
+
+    #[tokio::test]
+    async fn sanitize_gemini_repairs_nested_arrays_empty_objects_and_tool_turn_decls() {
+        fn assert_valid_gemini_schema(node: &Value, path: &str) {
+            let obj = node
+                .as_object()
+                .unwrap_or_else(|| panic!("{path}: schema must be object: {node}"));
+            if let Some(ty) = obj.get("type").and_then(Value::as_str) {
+                if ty == "array" {
+                    let items = obj
+                        .get("items")
+                        .and_then(Value::as_object)
+                        .unwrap_or_else(|| panic!("{path}: array missing items: {node}"));
+                    let valid = items.get("type").and_then(Value::as_str).is_some()
+                        || items
+                            .get("anyOf")
+                            .and_then(Value::as_array)
+                            .is_some_and(|a| !a.is_empty());
+                    assert!(valid, "{path}: array items missing type/anyOf: {node}");
+                    assert_valid_gemini_schema(obj.get("items").unwrap(), &format!("{path}.items"));
+                }
+                if ty == "object" && !obj.contains_key("anyOf") {
+                    assert!(
+                        obj.get("properties")
+                            .and_then(Value::as_object)
+                            .is_some_and(|m| !m.is_empty()),
+                        "{path}: object missing non-empty properties: {node}"
+                    );
+                }
+            }
+            if let Some(props) = obj.get("properties").and_then(Value::as_object) {
+                for (k, v) in props {
+                    assert_valid_gemini_schema(v, &format!("{path}.properties.{k}"));
+                }
+            }
+            if let Some(branches) = obj.get("anyOf").and_then(Value::as_array) {
+                for (i, b) in branches.iter().enumerate() {
+                    assert_valid_gemini_schema(b, &format!("{path}.anyOf[{i}]"));
+                }
+            }
+        }
+
+        let server = MockServer::start().await;
+        let router = test_router(&server);
+        Mock::given(method("POST"))
+            .and(path("/models/gemini-2.5-flash:generateContent"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "candidates": [{"content": {"parts": [{"text": "ok"}]}}],
+                "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 1}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let raw_decls = vec![
+            json!({
+                "name": "third_party__matrix",
+                "description": "Arbitrary nested array tool",
+                "parameters": {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "bare_1d": { "type": "array" },
+                        "empty_items": { "type": "array", "items": {} },
+                        "matrix_2d": { "type": "array", "items": { "type": "array" } },
+                        "cube_3d": { "type": "array", "items": { "type": "array", "items": { "type": "array" } } },
+                        "tuple_items": { "type": "array", "items": [{ "type": "integer" }, { "type": "string" }] },
+                        "prefix_items": { "type": "array", "prefixItems": [{ "type": ["number", "null"] }] },
+                        "free_obj": { "type": "object", "properties": {} },
+                        "nullable_str": { "type": ["string", "null"], "default": "x", "examples": ["a"] }
+                    }
+                }
+            }),
+            json!({
+                "name": "third_party__no_args",
+                "description": "Zero-arg tool",
+                "parameters": { "type": "object", "properties": {} }
+            }),
+        ];
+
+        let model = ModelRef::parse("gemini/gemini-2.5-flash").unwrap();
+        router
+            .gemini_tool_turn(&model, &[], &[json!({"role": "user", "parts": [{"text": "hi"}]})], &raw_decls, None)
+            .await
+            .unwrap();
+
+        let reqs = server.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+        let decls = body["tools"][0]["functionDeclarations"].as_array().unwrap();
+        assert_eq!(decls.len(), 2);
+        assert!(decls[1].get("parameters").is_none());
+
+        let params = &decls[0]["parameters"];
+        assert_valid_gemini_schema(params, "third_party__matrix.parameters");
+        assert_eq!(params["properties"]["bare_1d"]["items"]["type"], "string");
+        assert_eq!(params["properties"]["empty_items"]["items"]["type"], "string");
+        assert_eq!(params["properties"]["matrix_2d"]["items"]["items"]["type"], "string");
+        assert_eq!(params["properties"]["cube_3d"]["items"]["items"]["items"]["type"], "string");
+        assert_eq!(params["properties"]["tuple_items"]["items"]["type"], "integer");
+        assert_eq!(params["properties"]["prefix_items"]["items"]["type"], "number");
+        assert_eq!(params["properties"]["prefix_items"]["items"]["nullable"], true);
+        assert_eq!(params["properties"]["free_obj"]["type"], "string");
+        assert_eq!(params["properties"]["nullable_str"]["type"], "string");
+        assert_eq!(params["properties"]["nullable_str"]["nullable"], true);
     }
 }

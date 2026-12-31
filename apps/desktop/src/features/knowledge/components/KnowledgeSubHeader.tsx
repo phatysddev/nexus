@@ -79,6 +79,17 @@ export function KnowledgeSubHeader({ model }: { model: KnowledgeModel }) {
             <span>
               {indexStatus?.watcherRunning ? "Watcher active" : "Watcher idle"}
             </span>
+            {mode.tone === "amber" && indexStatus?.fallbackReason && (
+              <>
+                <span>·</span>
+                <span
+                  title={indexStatus.fallbackReason}
+                  className="max-w-[260px] truncate text-amber/90"
+                >
+                  {indexStatus.fallbackReason}
+                </span>
+              </>
+            )}
           </div>
 
           <div className="flex items-center gap-3">

@@ -751,3 +751,184 @@ async fn chat_and_planner_retrieve_targeted_memories_and_respect_temporary_mode(
         .unwrap();
     assert!(!plan_res.plan.brain_sources.is_empty());
 }
+
+#[tokio::test]
+async fn thai_brain_keyword_trigram_and_zero_overlap_semantic_hybrid_search() {
+    let note_body = "# Preferences\n\nNEXUS-BRAIN-2026: ชอบกาแฟคั่วกลางไม่ใส่น้ำตาล\n";
+    let unrelated_body = "# Hardware\n\nMechanical keyboard with tactile brown switches.\n";
+
+    // --- 1. Pure FTS / Local-only mode (no embeddings) ---
+    let fts_dir = TempDir::new().unwrap();
+    let fts_brain = Brain::new(fts_dir.path().join("brain"));
+    fts_brain.write("personal/coffee.md", note_body).unwrap();
+    fts_brain.write("personal/hardware.md", unrelated_body).unwrap();
+
+    let mut fts_cfg = NexusConfig::default();
+    fts_cfg.privacy.local_only_requests = true;
+    fts_cfg.memory.semantic_search_enabled = true;
+    fts_cfg.memory.embedding_provider = EmbeddingProvider::Ollama;
+    fts_cfg.providers.insert(
+        "ollama".into(),
+        ProviderConfig {
+            base_url: Some("http://127.0.0.1:9".into()),
+            enabled: Some(true),
+            ..Default::default()
+        },
+    );
+    let fts_db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+    let fts_router = Arc::new(Router::with_http_client(
+        test_http(),
+        fts_cfg.clone(),
+        BTreeMap::new(),
+        fts_db.clone(),
+    ));
+
+    let fts_report = sync_brain_index(&fts_brain, &fts_db, &fts_router, &fts_cfg, false)
+        .await
+        .unwrap();
+    assert_eq!(fts_report.status.vector_chunks, 0);
+    assert_eq!(fts_report.status.active_source, "FTS5 fallback");
+    assert!(
+        fts_report.status.fallback_reason.is_some(),
+        "expected honest fallback_reason when embeddings fail: {:?}",
+        fts_report.status
+    );
+
+    for q in ["กาแฟ", "ฉันชอบกาแฟแบบไหน", "NEXUS-BRAIN-2026 กาแฟ"] {
+        let hits = search_brain(&fts_db, &fts_router, &fts_cfg, q, None, Some(5), true)
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1, "expected Thai FTS hit for `{q}`, got {hits:?}");
+        assert_eq!(hits[0].file_path, "personal/coffee.md");
+        assert_eq!(hits[0].match_mode, BrainMatchMode::Keyword);
+    }
+
+    // Wrong exact identifier must return 0 hits.
+    let bad_id = search_brain(
+        &fts_db,
+        &fts_router,
+        &fts_cfg,
+        "NEXUS-BRAIN-9999 กาแฟ",
+        None,
+        Some(5),
+        true,
+    )
+    .await
+    .unwrap();
+    assert!(bad_id.is_empty(), "{bad_id:?}");
+
+    // Zero FTS overlap query in pure FTS mode returns 0 hits.
+    let zero_fts = search_brain(
+        &fts_db,
+        &fts_router,
+        &fts_cfg,
+        "เครื่องดื่มที่ชอบ",
+        None,
+        Some(5),
+        true,
+    )
+    .await
+    .unwrap();
+    assert!(
+        zero_fts.is_empty(),
+        "expected 0 FTS hits for zero-overlap Thai query, got {zero_fts:?}"
+    );
+
+    // --- 2. Hybrid / Semantic mode ---
+    let vec_dir = TempDir::new().unwrap();
+    let vec_brain = Brain::new(vec_dir.path().join("brain"));
+    vec_brain.write("personal/coffee.md", note_body).unwrap();
+    vec_brain.write("personal/hardware.md", unrelated_body).unwrap();
+
+    // Mock embeddings returning ~0.35 cosine for "เครื่องดื่มที่ชอบ" vs the coffee note
+    // (above calibrated MIN_VECTOR_COSINE_SIM=0.28, below old 0.42), and ~0.0 cosine for hardware.
+    let embed_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/embeddings"))
+        .respond_with(|req: &wiremock::Request| {
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            let input = body["input"].as_str().unwrap_or("");
+            let vec = if input.contains("กาแฟ") || input.contains("NEXUS-BRAIN-2026") {
+                vec![1.0, 0.0, 0.0]
+            } else if input.contains("เครื่องดื่มที่ชอบ") {
+                // cosine = 0.35 with [1, 0, 0]
+                vec![0.35, 0.936_749_7, 0.0]
+            } else {
+                vec![0.0, 0.0, 1.0]
+            };
+            ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{ "embedding": vec }],
+                "usage": { "prompt_tokens": 5 }
+            }))
+        })
+        .mount(&embed_server)
+        .await;
+
+    let mut vec_cfg = NexusConfig::default();
+    vec_cfg.memory.semantic_search_enabled = true;
+    vec_cfg.memory.embedding_provider = EmbeddingProvider::Openai;
+    vec_cfg.memory.embedding_model = Some("openai/text-embedding-3-small".into());
+    vec_cfg.memory.min_score = 0.25;
+    vec_cfg.providers.insert(
+        "openai".into(),
+        ProviderConfig {
+            base_url: Some(embed_server.uri()),
+            enabled: Some(true),
+            monthly_budget_usd: Some(20.0),
+            ..Default::default()
+        },
+    );
+    let vec_db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+    let keys = BTreeMap::from([("openai".into(), "sk-test-thai-embed-123".into())]);
+    let vec_router = Arc::new(Router::with_http_client(
+        test_http(),
+        vec_cfg.clone(),
+        keys,
+        vec_db.clone(),
+    ));
+
+    let report = reindex_all_brain(&vec_brain, &vec_db, &vec_router, &vec_cfg, false)
+        .await
+        .unwrap();
+    assert_eq!(report.status.vector_chunks, report.status.indexed_chunks);
+    assert!(report.status.fallback_reason.is_none());
+
+    // Zero-FTS-overlap semantic query must return Vector hit at ~0.35 cosine.
+    let semantic_hits = search_brain(
+        &vec_db,
+        &vec_router,
+        &vec_cfg,
+        "เครื่องดื่มที่ชอบ",
+        Some(&[BrainScope::Personal]),
+        Some(5),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(semantic_hits.len(), 1, "{semantic_hits:?}");
+    assert_eq!(semantic_hits[0].file_path, "personal/coffee.md");
+    assert_eq!(semantic_hits[0].match_mode, BrainMatchMode::Vector);
+    assert!(
+        (semantic_hits[0].score - 0.35).abs() < 0.02,
+        "expected ~0.35 cosine score, got {:?}",
+        semantic_hits[0]
+    );
+
+    // Hybrid query returns Hybrid hit across both default and personal scope.
+    for scope in [None, Some([BrainScope::Personal].as_slice())] {
+        let hits = search_brain(
+            &vec_db,
+            &vec_router,
+            &vec_cfg,
+            "ฉันชอบกาแฟแบบไหน",
+            scope,
+            Some(5),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].file_path, "personal/coffee.md");
+        assert_eq!(hits[0].match_mode, BrainMatchMode::Hybrid);
+    }
+}

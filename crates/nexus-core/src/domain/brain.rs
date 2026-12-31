@@ -78,6 +78,8 @@ pub struct BrainIndexStatus {
     pub embedding_dim: Option<usize>,
     pub last_synced_at: Option<i64>,
     pub watcher_running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
 }
 
 /// Summary returned after an incremental sync or full re-index.

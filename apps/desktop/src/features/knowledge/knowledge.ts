@@ -80,11 +80,18 @@ export function formatIndexMode(status: BrainIndexStatus | null): {
   tone: "mint" | "amber" | "neutral";
 } {
   if (!status) return { label: "Indexing…", shortLabel: "Indexing…", tone: "neutral" };
-  if (!status.semanticSearchEnabled) {
-    return { label: "FTS5 keyword", shortLabel: "FTS5", tone: "neutral" };
+  if (!status.semanticSearchEnabled || status.embeddingProvider === "disabled") {
+    return { label: "Keyword (FTS)", shortLabel: "Keyword (FTS)", tone: "neutral" };
   }
-  if (status.vectorChunks > 0) {
+  if (status.indexedChunks > 0 && status.vectorChunks >= status.indexedChunks) {
     return { label: "Hybrid (sqlite-vec + FTS5)", shortLabel: "Hybrid", tone: "mint" };
   }
-  return { label: "FTS5 fallback", shortLabel: "FTS5 fallback", tone: "amber" };
+  if (status.vectorChunks > 0 && status.vectorChunks < status.indexedChunks) {
+    return {
+      label: "Partial Hybrid (some chunks keyword-only)",
+      shortLabel: "Partial Hybrid",
+      tone: "amber",
+    };
+  }
+  return { label: "Keyword (FTS)", shortLabel: "Keyword (FTS)", tone: "amber" };
 }
