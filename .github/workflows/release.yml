@@ -5,12 +5,6 @@ on:
     tags:
       - "v[0-9]*.[0-9]*.[0-9]*"
   workflow_dispatch:
-    inputs:
-      allow_unsigned_draft:
-        description: "Allow unsigned draft build when TAURI_SIGNING_PRIVATE_KEY is unset (manual runs only)"
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -30,6 +24,7 @@ jobs:
       contents: write
     outputs:
       release_id: ${{ steps.draft.outputs.id }}
+      apple_ready: ${{ steps.draft.outputs.apple_ready }}
     steps:
       - uses: actions/checkout@v4
       - name: Require a matching tag, signing configuration and an unpublished release
@@ -38,7 +33,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           UPDATER_READY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
           APPLE_READY: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' && secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
-          ALLOW_UNSIGNED: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_unsigned_draft }}
         run: |
           set -euo pipefail
           test "$GITHUB_REF_TYPE" = tag
@@ -46,13 +40,13 @@ jobs:
           test "$GITHUB_REF_NAME" = "v$(node -p "require('./apps/desktop/package.json').version")"
           test "$GITHUB_REF_NAME" = "v$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
           test "$GITHUB_REF_NAME" = "v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].version' | sort -u)"
-          if [[ "$ALLOW_UNSIGNED" != true && "$UPDATER_READY" != true ]]; then
+          if [[ "$UPDATER_READY" != true ]]; then
             echo "::error::TAURI_SIGNING_PRIVATE_KEY is required for release builds"
             exit 1
           fi
-          if [[ "$ALLOW_UNSIGNED" != true && "$APPLE_READY" != true ]]; then
-            echo "::error::Developer ID and notarization credentials are required"
-            exit 1
+          echo "apple_ready=$APPLE_READY" >> "$GITHUB_OUTPUT"
+          if [[ "$APPLE_READY" != true ]]; then
+            echo "::warning::Skipping Apple Developer ID and notarization. Tauri updater signing remains mandatory."
           fi
           if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "NEXUS $GITHUB_REF_NAME" --notes-file "docs/RELEASE_NOTES_$GITHUB_REF_NAME.md"
@@ -120,16 +114,11 @@ jobs:
         run: pnpm --dir apps/desktop install --frozen-lockfile
 
       - name: Build & bundle Tauri desktop installers
+        if: runner.os != 'macOS' || needs.prepare.outputs.apple_ready != 'true'
         # TODO(S-30): Pin to verified 40-char commit SHA.
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPLE_CERTIFICATE: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_CERTIFICATE || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
-          APPLE_SIGNING_IDENTITY: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_SIGNING_IDENTITY || '' }}
-          APPLE_ID: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_ID || '' }}
-          APPLE_PASSWORD: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_TEAM_ID || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
@@ -141,23 +130,50 @@ jobs:
           includeUpdaterJson: false
           args: ${{ matrix.args }}
 
-      - name: Check Developer ID, notarization and both macOS architectures
-        if: runner.os == 'macOS' && inputs.allow_unsigned_draft != true
+      - name: Build and notarize with Apple Developer ID
+        if: runner.os == 'macOS' && needs.prepare.outputs.apple_ready == 'true'
+        # TODO(S-30): Pin to verified 40-char commit SHA.
+        uses: tauri-apps/tauri-action@v0
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: apps/desktop
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          tagName: ${{ github.ref_name }}
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: false
+          args: ${{ matrix.args }}
+
+      - name: Verify macOS bundle, version and optional Apple signature
+        if: runner.os == 'macOS'
+        env:
+          APPLE_READY: ${{ needs.prepare.outputs.apple_ready }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           gh release download "$GITHUB_REF_NAME" -p NEXUS_universal.app.tar.gz -p '*.dmg' -D "$RUNNER_TEMP/check"
           cd "$RUNNER_TEMP/check"
           tar -xzf NEXUS_universal.app.tar.gz
-          codesign --verify --deep --strict NEXUS.app
-          spctl --assess --type execute NEXUS.app
-          lipo -verify_arch x86_64 arm64 NEXUS.app/Contents/MacOS/nexus-desktop
+          if [[ "$APPLE_READY" == true ]]; then
+            codesign --verify --deep --strict NEXUS.app
+            spctl --assess --type execute NEXUS.app
+          fi
+          archs=$(lipo -archs NEXUS.app/Contents/MacOS/nexus-desktop)
+          [[ " $archs " == *" x86_64 "* && " $archs " == *" arm64 "* ]]
           test "v$(plutil -extract CFBundleShortVersionString raw NEXUS.app/Contents/Info.plist)" = "$GITHUB_REF_NAME"
           hdiutil verify ./*.dmg
 
   publish-cli:
-    needs: publish-tauri
+    needs: prepare
     permissions:
       contents: write
     strategy:
@@ -235,7 +251,6 @@ jobs:
           path: "${{ matrix.archive }}.sha256"
 
       - name: Upload nexus-cli archive and checksum to draft release
-        if: inputs.allow_unsigned_draft != true
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -250,8 +265,7 @@ jobs:
           gh release upload "$RELEASE_TAG" "$ARCHIVE_NAME" "${ARCHIVE_NAME}.sha256" --repo "$GITHUB_REPOSITORY" --clobber
 
   publish-cli-checksums:
-    needs: publish-cli
-    if: inputs.allow_unsigned_draft != true
+    needs: [publish-tauri, publish-cli]
     permissions:
       contents: write
     runs-on: ubuntu-22.04

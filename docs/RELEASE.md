@@ -28,9 +28,9 @@ This creates:
    - `TAURI_SIGNING_PRIVATE_KEY`: full contents of `~/.tauri/nexus.key`
    - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: the password you chose when generating the key
 
-For macOS, configure `APPLE_CERTIFICATE` (base64 Developer ID Application .p12), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (app-specific) and `APPLE_TEAM_ID` as GitHub Actions secrets. Keep signing material outside the repository. The updater key and the Apple signing identity have separate purposes.
+For optional macOS Developer ID signing and notarization, configure `APPLE_CERTIFICATE` (base64 Developer ID Application .p12), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (app-specific) and `APPLE_TEAM_ID` as GitHub Actions secrets. Keep signing material outside the repository. The updater key and the Apple signing identity have separate purposes.
 
-On each release tag, the workflow runs the three-platform CI matrix at the tagged revision. It checks the versions and Apple settings before creating a draft. An explicit manual run on a matching tag with `allow_unsigned_draft` is for testing only. It skips updater publication. Never publish that draft.
+Every release run requires a matching tag, passing CI on all three platforms and the existing Tauri updater key. When all six Apple secrets are configured, the macOS build must pass Developer ID and Gatekeeper checks. Otherwise the workflow warns and omits Apple credentials. Both paths check the universal binary, version and DMG, then verify all six Tauri signatures before uploading `latest.json`. Manual runs must select a tag and follow the same checks.
 
 ### Step 3: Tag & Publish `vX.Y.Z`
 
@@ -47,7 +47,7 @@ On each release tag, the workflow runs the three-platform CI matrix at the tagge
    git tag v0.1.1
    git push origin v0.1.1
    ```
-4. The Release workflow builds signed desktop bundles (`.dmg`, `.deb`, `.AppImage`, `.msi`/`.exe`), `.sig` signature files, the `latest.json` updater manifest, and `nexus-cli` archives into a **draft** GitHub Release.
+4. The Release workflow builds desktop bundles (`.dmg`, `.deb`, `.AppImage`, `.msi`/`.exe`), `.sig` signature files, the `latest.json` updater manifest, and `nexus-cli` archives into a **draft** GitHub Release.
 5. Verify the Release workflow completed on the tag SHA. The manifest generator verifies the six signatures using the embedded public key and writes eleven platform entries. Inspect all draft assets, install each target on a clean machine and test the previous version against a staged update endpoint. Confirm About, tray restore and a launch after upgrade. Publish manually only after these checks pass.
 6. Download the public latest.json through the configured endpoint. Compare it with the draft manifest and check every URL after publication. Record any rollback separately. Never replace a published package through a workflow rerun.
 
