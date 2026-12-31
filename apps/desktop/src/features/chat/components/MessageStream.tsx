@@ -1,8 +1,9 @@
+import { ChatActivityTimeline } from "./ChatActivityTimeline";
+import { ArrowDown } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button, Select } from "../../../components/ui";
 import { redactSecrets } from "../../../lib/redact";
-import type { AgentSummary } from "../../../types";
-import { formatAgentDisplayName, type ChatRunActivity, type UiMessage } from "../chat";
+import { formatAgentDisplayName, type UiMessage } from "../chat";
 import type { ChatModel } from "../hooks/useChat";
 import { AgentOutputFrame } from "./AgentOutputFrame";
 import type { AgentRunNotice } from "./AgentRunStatus";
@@ -34,22 +35,6 @@ function failureNotice(failure: string): AgentRunNotice {
   if (/local.?only/i.test(failure)) return { label: "Local-only policy", detail: failure, tone: "warning" };
   if (/budget|execution limit/i.test(failure)) return { label: "Budget or execution limit", detail: failure, tone: "warning" };
   return { label: "Execution failed", detail: failure, tone: "danger" };
-}
-
-function runProgress(activity: ChatRunActivity, agentName?: string, kind?: AgentSummary["archetype"]) {
-  if (activity.toolProgress?.phase === "generating_image") {
-    return {
-      label: agentName ? `${agentName} · Generating image` : "Generating image",
-      detail: activity.toolProgress.model,
-      startedAt: activity.startedAt,
-    };
-  }
-  const phase = activity.routingDecision?.useRecentArtifact ? "Editing previous image…"
-    : activity.kind === "variants" ? "Generating variants…"
-    : kind === "generative" ? "Generating image…"
-    : agentName ? "Working…"
-    : activity.kind === "route" && !activity.routingDecision ? "Routing…" : "Thinking…";
-  return { label: agentName ? `${agentName} · ${phase}` : phase, startedAt: activity.startedAt };
 }
 
 const imageReceipt = /^[ \t]*(?:(?:Generated|Edited) image via\b[^\n]*|Edited image\.?|Generated images?\.?|Generated \d+ (?:image )?variants via\b[^\n]*|Generated \d+ asset variant\(s\)\.)[ \t]*$/gim;
@@ -158,7 +143,9 @@ export function MessageStream({
   }
 
   return (
-    <div ref={messageScrollRef} className="relative min-h-0 flex-1 overflow-y-auto overscroll-y-none px-6 py-6">
+    <div className="relative flex min-h-0 flex-1">
+    <div onWheel={e => { if (e.deltaY < 0 && e.currentTarget.scrollTop > 0) model.pauseFollow(); }}
+      onScroll={model.onMessageScroll} ref={messageScrollRef} className="relative min-h-0 flex-1 overflow-y-auto overscroll-y-none px-6 py-6">
       <div className="mx-auto max-w-3xl space-y-6">
         {turns.map((turn, index) => {
           const message = "role" in turn ? turn : undefined;
@@ -174,13 +161,9 @@ export function MessageStream({
           const autoRouted = route?.selectedAgentId && (route.source === "decision_model" || route.source === "local_vector");
           const prompt = message?.sourcePrompt;
           const failure = currentActivity?.failure;
-          const agentKind = agent?.archetype ?? route?.selectedAgentKind ?? undefined;
-          const toolImageGen = currentActivity?.toolProgress?.phase === "generating_image"
-            ? currentActivity.toolProgress : undefined;
-          const showImageSkeleton = Boolean(
-            currentActivity && !failure && !currentActivity.streamingContent &&
-            (currentActivity.kind === "variants" || agentKind === "generative" || toolImageGen),
-          );
+          const toolImageGen = currentActivity?.toolProgress;
+          const latest = currentActivity?.steps?.slice(-1)[0];
+          const showImageSkeleton = latest?.kind === "generating_image" && latest.status === "running";
           const expectedCount = toolImageGen?.count ?? (route?.useRecentArtifact ? (route.variantCount ?? 1)
             : currentActivity?.kind === "variants"
             ? (agent?.variantDefaults?.count ?? agent?.imagesPerRun ?? 4)
@@ -206,8 +189,6 @@ export function MessageStream({
                   message={message}
                   agents={agents}
                   agentName={agentName}
-                  progress={currentActivity && !failure && !currentActivity.streamingContent
-                    ? runProgress(currentActivity, agentName, agentKind) : undefined}
                   notice={failure ? failureNotice(failure) : message && completedNotice(message)}
                   onGeneral={!sending && prompt && autoRouted
                     ? () => void submitPrompt(prompt, { general: true }) : undefined}
@@ -220,12 +201,15 @@ export function MessageStream({
                   showSourceReferences={model.showSourceReferences !== false && agent?.includeSourceReferences !== false}
                   onOpenKnowledge={model.onOpenKnowledge}
                 >
+                  <ChatActivityTimeline steps={turn.steps} live={!!currentActivity} pending={!!message?.pendingApprovals?.length} totalMs={message?.totalMs} />
+                  {message?.statusMessage === "Stopped" && <span className="text-xs text-muted">Stopped</span>}
+                  {showImageSkeleton && <ChatImageSkeleton count={expectedCount} aspectRatio={expectedAspectRatio} />}
                   {message ? (
                     <AssistantBody model={model} message={message} />
                   ) : currentActivity?.streamingContent ? (
-                    <ChatMarkdown content={currentActivity.streamingContent} />
-                  ) : showImageSkeleton ? (
-                    <ChatImageSkeleton count={expectedCount} aspectRatio={expectedAspectRatio} />
+                    <div className={latest?.kind === "responding" && latest.status === "running" ? "chat-writing" : ""}>
+                      <ChatMarkdown content={currentActivity.streamingContent} />
+                    </div>
                   ) : undefined}
                 </AgentOutputFrame>
               )}
@@ -233,6 +217,11 @@ export function MessageStream({
           );
         })}
       </div>
+    </div>
+    {model.detached && <button type="button" aria-label="Scroll to bottom" onClick={model.followBottom}
+      className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-border-subtle bg-surface-elevated px-3 py-1.5 text-secondary">
+      <ArrowDown size={15} strokeWidth={1.75} />
+    </button>}
     </div>
   );
 }

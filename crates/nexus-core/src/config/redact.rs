@@ -73,8 +73,10 @@ pub(crate) fn redact_preserving_lines(raw: &str) -> String {
 }
 
 static CONNECTION_STRING_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r#"([A-Za-z][A-Za-z0-9+.\-]{1,20}://[^/\s:@"'<>\\]{1,128}:)([^/\s@"'<>\\]{1,256})(@)"#)
-        .ok()
+    Regex::new(
+        r#"([A-Za-z][A-Za-z0-9+.\-]{1,20}://[^/\s:@"'<>\\]{1,128}:)([^/\s@"'<>\\]{1,256})(@)"#,
+    )
+    .ok()
 });
 
 static SECRET_PATTERNS: LazyLock<Option<Regex>> = LazyLock::new(|| {
@@ -454,9 +456,7 @@ fn safe_split_index(buf: &str, overlap_bytes: usize) -> usize {
         if ch.is_ascii_whitespace() || matches!(ch, ',' | ';' | '\n') {
             // Avoid splitting immediately after `Bearer `.
             let before = buf[..abs].trim_end();
-            if before.len() >= 6
-                && before[before.len() - 6..].eq_ignore_ascii_case("bearer")
-            {
+            if before.len() >= 6 && before[before.len() - 6..].eq_ignore_ascii_case("bearer") {
                 continue;
             }
             best = Some(abs + ch.len_utf8());
@@ -625,7 +625,10 @@ mod tests {
         assert!(!out_json.contains("escaped"), "{out_json}");
         assert!(!out_json.contains("hunter2"), "{out_json}");
         assert!(!out_json.contains("tok\\/val"), "{out_json}");
-        assert!(out_json.contains(r#"\"api_key\":\"[REDACTED]\""#), "{out_json}");
+        assert!(
+            out_json.contains(r#"\"api_key\":\"[REDACTED]\""#),
+            "{out_json}"
+        );
 
         // General dotenv assignments (quoted & unquoted, upper & lower)
         let dotenv = "MY_API_SECRET=super_secret_val\ndb_password=\"p@ss word 123\"\nCUSTOM_TOKEN='single_tok'\nSAFE_ENV={env:MY_SECRET}\n";
@@ -660,7 +663,9 @@ mod tests {
         combined.push_str(&redactor.push_chunk("status ok\nleaked key=sk-proj-AbCd"));
         combined.push_str(&redactor.push_chunk("Ef1234567890 done\n"));
         combined.push_str(&redactor.push_chunk("-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEI"));
-        combined.push_str(&redactor.push_chunk("SecretBodyBytes==\n-----END EC PRIVATE KEY-----\nafter"));
+        combined.push_str(
+            &redactor.push_chunk("SecretBodyBytes==\n-----END EC PRIVATE KEY-----\nafter"),
+        );
         combined.push_str(&redactor.finish());
 
         assert!(combined.contains("status ok\n"), "{combined}");
@@ -680,5 +685,145 @@ mod tests {
         assert!(!long_out.contains("sk-proj-split"), "{long_out}");
         assert!(!long_out.contains("AcrossBoundary12345"), "{long_out}");
         assert!(long_out.contains("[REDACTED] tail"), "{long_out}");
+    }
+}
+
+/// Hold only ambiguous suffixes in prose. Keep structured assignments together
+/// so the full redactor sees both the field name and its value.
+#[derive(Default)]
+pub(crate) struct ChatRedactor(String);
+impl ChatRedactor {
+    pub fn push(&mut self, text: &str) -> String {
+        self.0.push_str(text);
+        let mut cut = self.0.len();
+        const PREFIXES: &[&str] = &[
+            "sk-",
+            "sk%2D",
+            "sk%2d",
+            "AIza",
+            "nxb_",
+            "nxr_",
+            "nxr%5F",
+            "nxr%5f",
+            "ya29.",
+            "GOCSPX-",
+            "1//",
+            "1%2F",
+            "ghp_",
+            "gho_",
+            "ghu_",
+            "ghs_",
+            "ghr_",
+            "github_pat_",
+            "AKIA",
+            "-----BEGIN ",
+        ];
+        let line = self.0.rfind('\n').map_or(0, |i| i + 1);
+        let tail = &self.0[line..];
+        let lower = tail.to_ascii_lowercase();
+        let structured = tail.split_inclusive([':', '=']).any(|part| {
+            let key = part
+                .trim_end_matches([':', '='])
+                .trim_end()
+                .rsplit([' ', '\t', '{', ','])
+                .next()
+                .unwrap_or_default();
+            (part.ends_with([':', '=']) && sensitive_key(key))
+                || key.to_ascii_lowercase().ends_with("_credentials")
+        });
+        if structured
+            || tail.contains("://")
+            || lower.contains("bearer")
+            || find_unclosed_pem_start(&self.0).is_some()
+        {
+            cut = find_unclosed_pem_start(&self.0).unwrap_or(line).min(line);
+        } else {
+            let word = tail.rsplit(char::is_whitespace).next().unwrap_or_default();
+            for prefix in PREFIXES {
+                if let Some(i) = word.find(prefix) {
+                    cut = cut.min(self.0.len() - word.len() + i);
+                }
+                for n in 1..prefix.len() {
+                    if word.ends_with(&prefix[..n]) {
+                        cut = cut.min(self.0.len() - n);
+                    }
+                }
+            }
+            if lower.ends_with("bear")
+                || lower.ends_with("beare")
+                || lower.ends_with("bea")
+                || lower.ends_with("be")
+                || lower.ends_with('b')
+            {
+                cut = cut.min(self.0.len() - word.len());
+            }
+            if let Some(i) = tail.rfind([' ', '\t']) {
+                let key = tail[..i]
+                    .trim_end()
+                    .rsplit(char::is_whitespace)
+                    .next()
+                    .unwrap_or_default();
+                if sensitive_key(key) {
+                    cut = cut.min(line + tail[..i].trim_end().len() - key.len());
+                }
+            }
+            if sensitive_key(word) {
+                cut = cut.min(self.0.len() - word.len());
+            }
+        }
+        redact(&self.0.drain(..cut).collect::<String>()).into_owned()
+    }
+    pub fn finish(&mut self) -> String {
+        redact(&std::mem::take(&mut self.0)).into_owned()
+    }
+}
+fn sensitive_key(word: &str) -> bool {
+    let lower = word.trim_matches(['"', '\'']).to_ascii_lowercase();
+    !lower.is_empty()
+        && [
+            "password",
+            "passwd",
+            "token",
+            "secret",
+            "authorization",
+            "apikey",
+            "api_key",
+            "privatekey",
+            "private_key",
+            "x-api-key",
+            "x_api_key",
+            "access_token",
+            "accesstoken",
+            "refresh_token",
+            "refreshtoken",
+            "client_secret",
+            "clientsecret",
+            "auth_token",
+            "id_token",
+            "session_token",
+            "bearer_token",
+            "bearer",
+        ]
+        .iter()
+        .any(|k| k.starts_with(&lower) || lower.ends_with(k))
+}
+
+#[cfg(test)]
+#[test]
+fn chat_redaction_at_every_boundary() {
+    for key in [
+        "sk-testSecret987",
+        "AIza1234567890abc",
+        "nxb_abcdefghij",
+        "nxr_abcdefghij",
+    ] {
+        for i in 0..=key.len() {
+            let mut filter = ChatRedactor::default();
+            let mut out = filter.push(&format!("Hello {}", &key[..i]));
+            assert_eq!(out, "Hello ");
+            out += &filter.push(&format!("{} done", &key[i..]));
+            out += &filter.finish();
+            assert_eq!(out, "Hello [REDACTED] done");
+        }
     }
 }

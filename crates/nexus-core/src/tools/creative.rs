@@ -125,7 +125,9 @@ fn emit_image_progress(
         ctx.thread_id.map(str::trim).filter(|id| !id.is_empty()),
     ) {
         let safe_model = redact(model);
+        crate::services::activity::image(tool_name == "image_edit");
         events.emit(RuntimeEvent::ChatToolProgress(ChatToolProgressEvent {
+            request_id: crate::services::activity::id(),
             thread_id,
             phase: "generating_image",
             tool_name,

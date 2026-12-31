@@ -144,3 +144,20 @@
     box-shadow: var(--highlight-top), 0 0 21px var(--accent-mint-glow);
   }
 }
+
+@keyframes chat-pulse {
+  50% { opacity: 0.35; }
+}
+:root:not([data-reduce-motion="true"]) .chat-pulse,
+:root:not([data-reduce-motion="true"]) .chat-writing .chat-markdown > :last-child::after {
+  animation: chat-pulse 1.2s ease-in-out infinite;
+}
+:root:not([data-reduce-motion="true"]) .chat-writing .chat-markdown > :last-child::after {
+  content: "";
+  display: inline-block;
+  margin-inline-start: 0.18em;
+  width: 0.13em;
+  height: 1em;
+  vertical-align: -0.1em;
+  background: var(--accent-mint);
+}

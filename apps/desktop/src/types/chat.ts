@@ -9,7 +9,22 @@ export interface ChatMessage {
   content: string;
 }
 
+export interface ChatActivityStepEvent {
+  requestId: string;
+  threadId: string;
+  stepId: string;
+  index: number;
+  kind: "thinking" | "routing" | "tool_call" | "generating_image" | "awaiting_approval" | "responding";
+  status: "running" | "done" | "waiting_approval" | "error";
+  label: string;
+  detail?: string;
+  toolName?: string;
+  model?: string;
+  durationMs?: number;
+}
+
 export interface ChatToolProgressEvent {
+  requestId: string;
   threadId: string;
   phase: "generating_image";
   toolName: string;
@@ -19,6 +34,7 @@ export interface ChatToolProgressEvent {
 }
 
 export interface ChatOutput {
+  steps?: ChatActivityStepEvent[];
   content: string;
   model: string;
   requestedTier: string;
@@ -239,6 +255,7 @@ export interface VariantArtifactOutput {
 }
 
 export interface GenerateVariantsOutput {
+  steps?: ChatActivityStepEvent[];
   runId: string;
   agent: string;
   model: string;

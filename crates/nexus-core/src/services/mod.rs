@@ -17,6 +17,8 @@ pub mod runtime;
 pub use runtime::*;
 pub mod runtime_service;
 pub use runtime_service::*;
+pub(crate) mod activity;
+pub use activity::ChatActivityStepEvent;
 pub mod chat_service;
 pub use chat_service::*;
 pub mod doctor;

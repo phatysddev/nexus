@@ -102,6 +102,8 @@ pub struct VariantArtifactOutput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GenerateVariantsOutput {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<super::ChatActivityStepEvent>,
     pub run_id: String,
     pub agent: String,
     pub model: String,
@@ -164,6 +166,7 @@ fn variant_chat_content(result: &GenerateVariantsOutput) -> String {
 fn variant_turn_metadata(prompt: &str, result: &GenerateVariantsOutput) -> Value {
     json!({
         "sourcePrompt": prompt,
+        "steps":result.steps,
         "agent": result.agent,
         "runId": result.run_id,
         "imageModel": result.model,
@@ -764,6 +767,7 @@ impl NexusRuntime {
                         "Paused at Cloud Image Transfer Privacy Gate for user approval.".into(),
                     );
                     let mut out = GenerateVariantsOutput {
+                        steps: super::activity::variant_steps(true),
                         run_id,
                         agent: agent_name,
                         model: destination,
@@ -836,7 +840,9 @@ impl NexusRuntime {
             background: false,
             local_only,
         };
-        self.stop_controller.check_generation(stop_fence.generation)?;
+        self.stop_controller
+            .check_generation(stop_fence.generation)?;
+        super::activity::image(private_transfer);
         let variant_res = if private_transfer {
             let mut scope_dispatched = false;
             router
@@ -1044,6 +1050,7 @@ impl NexusRuntime {
         self.events.emit(RuntimeEvent::ActivityUpdated);
 
         let mut out = GenerateVariantsOutput {
+            steps: super::activity::variant_steps(false),
             run_id,
             agent: agent_name,
             model: variant_res.model,

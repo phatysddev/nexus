@@ -150,9 +150,7 @@ impl Router {
         });
         let url = format!("{}/chat/completions", self.base_url("openai")?);
         let auth = self.openai_auth()?;
-        let mut resp = self
-            .post_stream_headers(model, url, &[auth], &body)
-            .await?;
+        let resp = self.post_stream_headers(model, url, &[auth], &body).await?;
 
         let content_type = resp
             .headers()
@@ -189,47 +187,19 @@ impl Router {
             return Ok((content, usage));
         }
 
-        let mut buffer = String::new();
-        let mut full_text = String::new();
-        let mut usage = Usage::default();
-
-        while let Some(chunk) = resp.chunk().await.map_err(|e| RouterError::Network {
-            model: model.to_string(),
-            message: redact(&e.to_string()).chars().take(limit).collect(),
-        })? {
-            buffer.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(pos) = buffer.find('\n') {
-                let line = buffer[..pos].trim().to_string();
-                buffer.drain(..=pos);
-                let Some(data) = line.strip_prefix("data:") else {
-                    continue;
-                };
-                let data = data.trim();
-                if data.is_empty() || data == "[DONE]" {
-                    continue;
-                }
-                let Ok(val) = serde_json::from_str::<Value>(data) else {
-                    continue;
-                };
-                if let Some(delta) = val["choices"][0]["delta"]["content"].as_str()
-                    && !delta.is_empty()
-                {
-                    full_text.push_str(delta);
-                    on_delta(delta);
-                }
-                if let Some(u) = val.get("usage").filter(|u| !u.is_null()) {
-                    usage.input_tokens = u["prompt_tokens"].as_u64().unwrap_or(usage.input_tokens);
-                    usage.cached_tokens = u["prompt_tokens_details"]["cached_tokens"]
-                        .as_u64()
-                        .unwrap_or(usage.cached_tokens);
-                    usage.output_tokens = u["completion_tokens"]
-                        .as_u64()
-                        .unwrap_or(usage.output_tokens);
-                }
-            }
-        }
-
-        Ok((full_text, usage))
+        let v = super::stream::read(model, resp, &mut on_delta).await?;
+        let usage = Usage {
+            input_tokens: v["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
+            cached_tokens: v["usage"]["prompt_tokens_details"]["cached_tokens"]
+                .as_u64()
+                .unwrap_or(0),
+            output_tokens: v["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+        };
+        let content = v["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        Ok((content, usage))
     }
 
     pub(crate) async fn openai_tool_turn(
@@ -254,7 +224,7 @@ impl Router {
         }
         let url = format!("{}/chat/completions", self.base_url("openai")?);
         let v = match self
-            .post_json(model, url.clone(), self.openai_auth()?, &body)
+            .tool_response(model, url.clone(), &[self.openai_auth()?], &body)
             .await
         {
             Ok(val) => val,
@@ -269,7 +239,7 @@ impl Router {
                 } =>
             {
                 body["reasoning_effort"] = json!("none");
-                self.post_json(model, url, self.openai_auth()?, &body)
+                self.tool_response(model, url, &[self.openai_auth()?], &body)
                     .await?
             }
             Err(err) => return Err(err),
@@ -293,7 +263,8 @@ impl Router {
                     .ok_or_else(|| Self::invalid(model, "missing tool_calls[].function.name"))?
                     .to_string();
                 let raw_args = tc["function"]["arguments"].as_str().unwrap_or("{}");
-                let args: Value = serde_json::from_str(raw_args).unwrap_or_else(|_| json!({}));
+                let args: Value = serde_json::from_str(raw_args)
+                    .map_err(|_| Self::invalid(model, "invalid tool arguments"))?;
                 parsed.push(ToolCall {
                     id,
                     name: fn_name,

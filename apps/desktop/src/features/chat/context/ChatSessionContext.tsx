@@ -40,6 +40,7 @@ export interface ChatSessionContextValue {
   setPendingAttachments: Dispatch<SetStateAction<AttachedImage[]>>;
   attachmentGeneration: React.MutableRefObject<number>;
   isStreaming: boolean;
+  stop: () => void;
   activity: ChatRunActivity | null;
   clearActivity: () => void;
   error: string | null;
@@ -179,7 +180,7 @@ export function ChatSessionProvider({
 
   const applyApproval = useChatApprovals(activeThreadId, messages, setMessages, handleTurnCompleted, onApprovalSync);
 
-  const { sending: isStreaming, activity, clearActivity, submitPrompt, handleGenerateMoreVariants } =
+  const { sending: isStreaming, stop, activity, clearActivity, submitPrompt, handleGenerateMoreVariants } =
     useChatRequests({
       conversationId: activeThreadId,
       projectId: scopedProjectId,
@@ -319,7 +320,7 @@ export function ChatSessionProvider({
         activeThreadId, activeThreadTitle, sessionIdleResetHours,
         messages, applyApproval, activeArtifactId, selectActiveArtifact, draftInput, setDraftInput,
         pendingAttachments, setPendingAttachments, attachmentGeneration,
-        isStreaming, activity, clearActivity, error, setError,
+        isStreaming, stop, activity, clearActivity, error, setError,
         selectedAgent, setSelectedAgent, selectedModel, setSelectedModel,
         autoRoute, setAutoRoute, temporaryMode, toggleTemporaryMode,
         expiredPreviousThread, threads, threadsLoading,

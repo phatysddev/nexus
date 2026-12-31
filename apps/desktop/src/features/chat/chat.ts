@@ -13,7 +13,7 @@ import {
   type VariantArtifactOutput,
 } from "../../types";
 import type { ApprovalDelivery } from "../../types/approval";
-import type { ChatToolProgressEvent, RoutingDecision } from "../../types/chat";
+import type { ChatActivityStepEvent, ChatToolProgressEvent, RoutingDecision } from "../../types/chat";
 
 export interface AttachedImage {
   id: string;
@@ -82,6 +82,7 @@ export interface UiMessage {
   routingDecision?: RoutingDecision;
   editSourceChoices?: string[];
   needsProject?: boolean;
+  steps?: ChatActivityStepEvent[];
   ttftMs?: number;
   totalMs?: number;
 }
@@ -93,6 +94,7 @@ export interface ChatRunActivity {
   kind: "route" | "reply" | "variants";
   routingDecision?: RoutingDecision;
   toolProgress?: ChatToolProgressEvent;
+  steps?: (ChatActivityStepEvent & { startedAt?: number })[];
   streamingContent?: string;
   failure?: string;
 }

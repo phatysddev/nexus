@@ -372,7 +372,11 @@ impl Router {
         let parts = v["candidates"][0]["content"]["parts"]
             .as_array()
             .ok_or_else(|| Self::invalid(model, "missing candidates[0].content.parts"))?;
-        let content: String = parts.iter().filter_map(|p| p["text"].as_str()).collect();
+        let content: String = parts
+            .iter()
+            .filter(|p| p["thought"] != true)
+            .filter_map(|p| p["text"].as_str())
+            .collect();
         let usage = Usage {
             input_tokens: v["usageMetadata"]["promptTokenCount"].as_u64().unwrap_or(0),
             cached_tokens: v["usageMetadata"]["cachedContentTokenCount"]
@@ -396,7 +400,7 @@ impl Router {
     ) -> Result<(String, Usage), RouterError> {
         let body = Self::build_gemini_body(messages);
         let auth = self.gemini_auth()?;
-        let mut resp = self
+        let resp = self
             .post_stream_headers(model, self.gemini_stream_url(model)?, &[auth], &body)
             .await?;
 
@@ -421,7 +425,11 @@ impl Router {
             let parts = v["candidates"][0]["content"]["parts"]
                 .as_array()
                 .ok_or_else(|| Self::invalid(model, "missing candidates[0].content.parts"))?;
-            let content: String = parts.iter().filter_map(|p| p["text"].as_str()).collect();
+            let content: String = parts
+                .iter()
+                .filter(|p| p["thought"] != true)
+                .filter_map(|p| p["text"].as_str())
+                .collect();
             if !content.is_empty() {
                 on_delta(&content);
             }
@@ -437,51 +445,24 @@ impl Router {
             return Ok((content, usage));
         }
 
-        let mut buffer = String::new();
-        let mut full_text = String::new();
-        let mut usage = Usage::default();
-
-        while let Some(chunk) = resp.chunk().await.map_err(|e| RouterError::Network {
-            model: model.to_string(),
-            message: redact(&e.to_string()).chars().take(limit).collect(),
-        })? {
-            buffer.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(pos) = buffer.find('\n') {
-                let line = buffer[..pos].trim().to_string();
-                buffer.drain(..=pos);
-                let Some(data) = line.strip_prefix("data:") else {
-                    continue;
-                };
-                let data = data.trim();
-                if data.is_empty() || data == "[DONE]" {
-                    continue;
-                }
-                let Ok(val) = serde_json::from_str::<Value>(data) else {
-                    continue;
-                };
-                if let Some(parts) = val["candidates"][0]["content"]["parts"].as_array() {
-                    for part in parts {
-                        if let Some(delta) = part["text"].as_str()
-                            && !delta.is_empty()
-                        {
-                            full_text.push_str(delta);
-                            on_delta(delta);
-                        }
-                    }
-                }
-                if let Some(u) = val.get("usageMetadata").filter(|u| !u.is_null()) {
-                    usage.input_tokens = u["promptTokenCount"].as_u64().unwrap_or(usage.input_tokens);
-                    usage.cached_tokens = u["cachedContentTokenCount"]
-                        .as_u64()
-                        .unwrap_or(usage.cached_tokens);
-                    usage.output_tokens = u["candidatesTokenCount"]
-                        .as_u64()
-                        .unwrap_or(usage.output_tokens);
-                }
-            }
-        }
-
-        Ok((full_text, usage))
+        let v = super::stream::read(model, resp, &mut on_delta).await?;
+        let usage = Usage {
+            input_tokens: v["usageMetadata"]["promptTokenCount"].as_u64().unwrap_or(0),
+            cached_tokens: v["usageMetadata"]["cachedContentTokenCount"]
+                .as_u64()
+                .unwrap_or(0),
+            output_tokens: v["usageMetadata"]["candidatesTokenCount"]
+                .as_u64()
+                .unwrap_or(0),
+        };
+        let content = v["candidates"][0]["content"]["parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| p["thought"] != true)
+            .filter_map(|p| p["text"].as_str())
+            .collect();
+        Ok((content, usage))
     }
 
     pub(crate) async fn gemini_tool_turn(
@@ -507,7 +488,16 @@ impl Router {
             body["generationConfig"] = json!({ "temperature": temp });
         }
         let v = self
-            .post_json(model, self.gemini_url(model)?, self.gemini_auth()?, &body)
+            .tool_response(
+                model,
+                if super::stream::streaming() {
+                    self.gemini_stream_url(model)?
+                } else {
+                    self.gemini_url(model)?
+                },
+                &[self.gemini_auth()?],
+                &body,
+            )
             .await?;
         let usage = Usage {
             input_tokens: v["usageMetadata"]["promptTokenCount"].as_u64().unwrap_or(0),
@@ -543,7 +533,11 @@ impl Router {
                 usage,
             });
         }
-        let text: String = parts.iter().filter_map(|p| p["text"].as_str()).collect();
+        let text: String = parts
+            .iter()
+            .filter(|p| p["thought"] != true)
+            .filter_map(|p| p["text"].as_str())
+            .collect();
         Ok(ToolTurnOutcome::Text(text, usage))
     }
 
@@ -570,7 +564,11 @@ impl Router {
         let data = inline["data"]
             .as_str()
             .ok_or_else(|| Self::invalid(model, "inlineData.data missing"))?;
-        let text: String = parts.iter().filter_map(|p| p["text"].as_str()).collect();
+        let text: String = parts
+            .iter()
+            .filter(|p| p["thought"] != true)
+            .filter_map(|p| p["text"].as_str())
+            .collect();
         Ok(ImageResponse {
             bytes: decode_b64(model, data)?,
             mime_type: inline["mimeType"]
@@ -627,7 +625,11 @@ impl Router {
                 .as_array()
                 .cloned()
                 .unwrap_or_default();
-            let text: String = resp_parts.iter().filter_map(|p| p["text"].as_str()).collect();
+            let text: String = resp_parts
+                .iter()
+                .filter(|p| p["thought"] != true)
+                .filter_map(|p| p["text"].as_str())
+                .collect();
             let revised_prompt = (!text.is_empty()).then_some(text);
 
             let mut added_this_turn = 0usize;

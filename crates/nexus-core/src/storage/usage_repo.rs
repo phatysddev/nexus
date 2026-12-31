@@ -1,3 +1,4 @@
+tokio::task_local! {pub(crate) static EPHEMERAL:bool;}
 use super::sqlite::*;
 use crate::config::BudgetConfig;
 use chrono::{Datelike, NaiveDate, TimeZone, Utc};
@@ -89,7 +90,9 @@ impl Database {
                 images,
             ),
         };
-        self.insert_usage(&rec)?;
+        if !EPHEMERAL.try_with(|flag| *flag).unwrap_or(false) {
+            self.insert_usage(&rec)?;
+        }
         Ok(rec)
     }
 

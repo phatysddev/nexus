@@ -740,10 +740,11 @@ impl Router {
                         )),
                     });
                 }
-                if !emitted
+                if !super::stream::visible(emitted)
                     && let Some(fb) = self.fallback_for_policy(&err, &model, fallback, local_only)
                 {
                     tracing::warn!(error = %crate::redact::redact(&err.to_string()), from = %crate::redact::redact(&model.to_string()), to = %crate::redact::redact(&fb.to_string()), "streaming chat failed before first delta; falling back");
+                    super::stream::fallback();
                     fell_back = true;
                     let mut forward = |delta: &str| {
                         if !delta.is_empty() {

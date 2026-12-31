@@ -101,6 +101,8 @@ pub struct RoutingDecision {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentRoutedEvent<'a> {
+    pub request_id: String,
+    pub thread_id: &'a str,
     pub conversation_id: &'a str,
     pub routing_decision: &'a RoutingDecision,
 }
@@ -1185,6 +1187,9 @@ impl NexusRuntime {
             && settings.local_fallback_mode == LocalRoutingFallback::GeneralOnly
         {
             return decision;
+        }
+        if route_agents && !sent.is_empty() {
+            super::activity::routing();
         }
         if has_decision_model(settings, &cfg.config) {
             if let Some(kind) = router.decision_api_kind(settings, local_only) {
@@ -3103,7 +3108,7 @@ mod tests {
             .unwrap();
         Mock::given(method("POST"))
             .and(path("/api/chat"))
-            .and(body_partial_json(json!({"stream": false})))
+            .and(body_partial_json(json!({"stream": true})))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "message": { "content": "Local reply" }
             })))

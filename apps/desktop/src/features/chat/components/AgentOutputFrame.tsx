@@ -42,7 +42,7 @@ export function AgentOutputFrame({
   const details = message && getExecutionDetails(message);
   const { duration, toolLabel } = details ?? {};
   const traceLabel = agentName || (toolLabel ? (duration ? "Worked for" : toolLabel) : undefined);
-  const showTopTrace = Boolean(message && traceLabel);
+  const showTopTrace = Boolean(message && !message.steps?.length && traceLabel);
   const content = message?.content.trim() ? redactSecrets(message.content) : undefined;
   const metrics = summaryMetrics ?? extractSummaryMetrics(message);
   const uncertainty = uncertaintyNotes ?? extractUncertaintyNotes(message);

@@ -113,6 +113,7 @@ pub fn run() {
             commands::configure_provider,
             commands::update_budget_guard_config,
             commands::chat,
+            commands::stop_chat,
             commands::resolve_active_chat_session,
             commands::list_chat_threads,
             commands::create_chat_thread,

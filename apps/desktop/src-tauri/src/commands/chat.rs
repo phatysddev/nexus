@@ -56,8 +56,16 @@ pub fn delete_chat_thread(
 
 // The core validates artifact IDs and applies the reference transfer policy.
 #[tauri::command]
-pub async fn chat(state: State<'_, AppState>, input: ChatInput) -> Result<ChatOutput, String> {
-    state.0.chat(input).await.map_err(ipc_error)
+pub async fn chat(
+    state: State<'_, AppState>,
+    input: ChatInput,
+    request_id: Option<String>,
+) -> Result<ChatOutput, String> {
+    state
+        .0
+        .chat_request(input, request_id)
+        .await
+        .map_err(ipc_error)
 }
 #[tauri::command]
 pub async fn run_generative_agent(
@@ -71,6 +79,7 @@ pub async fn generate_asset_variants(
     state: State<'_, AppState>,
     auth: State<'_, crate::fs_auth::AuthorizedPaths>,
     mut input: GenerateVariantsInput,
+    request_id: Option<String>,
     selection_tokens: Option<Vec<String>>,
 ) -> Result<GenerateVariantsOutput, String> {
     let allowed = [state.0.assets_dir(), state.0.artifacts_dir()];
@@ -97,7 +106,7 @@ pub async fn generate_asset_variants(
     input.reference_paths = verified_paths;
     state
         .0
-        .generate_asset_variants(input)
+        .chat_variants(input, request_id)
         .await
         .map_err(ipc_error)
 }
@@ -122,4 +131,9 @@ pub fn save_artifact_as(
         .0
         .save_artifact_as(artifact_path, verified_dest.display().to_string())
         .map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn stop_chat(state: State<'_, AppState>, request_id: String, thread_id: String) {
+    state.0.stop_chat(request_id, thread_id);
 }

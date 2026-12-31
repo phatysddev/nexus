@@ -297,55 +297,15 @@ impl Router {
             "stream": true,
         });
         let url = format!("{}/api/chat", self.base_url("ollama")?);
-        let mut resp = self.post_stream_headers(model, url, &[], &body).await?;
+        let resp = self.post_stream_headers(model, url, &[], &body).await?;
 
-        let mut buffer = String::new();
-        let mut full_content = String::new();
-        let mut usage = Usage::default();
-        let limit = self.config.runtime.error_body_limit;
-
-        while let Some(chunk) = resp.chunk().await.map_err(|e| RouterError::Network {
-            model: model.to_string(),
-            message: redact(&e.to_string()).chars().take(limit).collect(),
-        })? {
-            buffer.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(pos) = buffer.find('\n') {
-                let line = buffer[..pos].trim().to_string();
-                buffer.drain(..=pos);
-                if line.is_empty() {
-                    continue;
-                }
-                let val: Value = serde_json::from_str(&line).map_err(|e| {
-                    Self::invalid(model, &format!("invalid streaming JSON chunk: {e}"))
-                })?;
-                if let Some(delta) = val["message"]["content"].as_str()
-                    && !delta.is_empty()
-                {
-                    full_content.push_str(delta);
-                    on_delta(delta);
-                }
-                if val["done"].as_bool().unwrap_or(false) {
-                    usage = ollama_usage(&val);
-                }
-            }
-        }
-
-        let tail = buffer.trim();
-        if !tail.is_empty()
-            && let Ok(val) = serde_json::from_str::<Value>(tail)
-        {
-            if let Some(delta) = val["message"]["content"].as_str()
-                && !delta.is_empty()
-            {
-                full_content.push_str(delta);
-                on_delta(delta);
-            }
-            if val["done"].as_bool().unwrap_or(false) {
-                usage = ollama_usage(&val);
-            }
-        }
-
-        Ok((full_content, usage))
+        let v = super::stream::read(model, resp, &mut on_delta).await?;
+        let usage = ollama_usage(&v);
+        let content = v["message"]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        Ok((content, usage))
     }
 
     pub(crate) async fn ollama_tool_turn(
@@ -368,7 +328,7 @@ impl Router {
             body["options"] = json!({ "temperature": temp });
         }
         let url = format!("{}/api/chat", self.base_url("ollama")?);
-        let v = self.post_json_headers(model, url, &[], &body).await?;
+        let v = self.tool_response(model, url, &[], &body).await?;
         let usage = ollama_usage(&v);
         let msg = &v["message"];
         if let Some(tool_calls) = msg.get("tool_calls").and_then(Value::as_array)

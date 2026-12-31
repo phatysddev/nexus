@@ -41,7 +41,7 @@ import type {
   ChatOutput,
   ChatThreadDetail,
   ChatThreadSummary,
-  ChatToolProgressEvent,
+  ChatToolProgressEvent, ChatActivityStepEvent,
   GenerateVariantsInput,
   GenerateVariantsOutput,
   RunGenerativeAgentInput,
@@ -121,8 +121,9 @@ interface RuntimeEvents {
   "approval:resolved": ApprovalDelivery;
   "activity:updated": null;
   "brain:index_updated": BrainIndexSyncReport;
-  "chat:agent_routed": { conversationId: string; routingDecision: RoutingDecision };
-  "chat:delta": { conversationId: string; delta: string };
+  "chat:agent_routed": { requestId: string; threadId: string; conversationId: string; routingDecision: RoutingDecision };
+  "chat:activity_step": ChatActivityStepEvent;
+  "chat:stream_delta": { requestId: string; threadId: string; delta: string };
   "chat:tool_progress": ChatToolProgressEvent;
   "job:completed": JobRunRecord;
   "task:updated": TaskRecord;
@@ -198,7 +199,8 @@ interface Commands {
   update_privacy_routing_flags: Command<ProvidersStatus, { input: UpdatePrivacyRoutingInput }>;
   configure_provider: Command<ProvidersStatus, { input: ConfigureProviderInput }>;
   update_budget_guard_config: Command<ProvidersStatus, { input: UpdateBudgetGuardInput }>;
-  chat: Command<ChatOutput, { input: ChatInput }>;
+  stop_chat: Command<void, { requestId: string; threadId: string }>;
+  chat: Command<ChatOutput, { input: ChatInput; requestId?: string }>;
   resolve_active_chat_session: Command<
     ActiveSessionResolution,
     { projectId?: string | null }
@@ -216,7 +218,7 @@ interface Commands {
   run_generative_agent: Command<AgentRunOutput, { input: RunGenerativeAgentInput }>;
   generate_asset_variants: Command<
     GenerateVariantsOutput,
-    { input: GenerateVariantsInput; selectionTokens?: string[] | null }
+    { input: GenerateVariantsInput; requestId?: string; selectionTokens?: string[] | null }
   >;
   save_artifact_as: Command<
     string,
@@ -539,8 +541,12 @@ export async function updateBudgetGuardConfig(
   return invoke("update_budget_guard_config", { input });
 }
 
-export async function sendChat(params: ChatInput): Promise<ChatOutput> {
-  return invoke("chat", { input: params });
+export async function sendChat(params: ChatInput, requestId?: string): Promise<ChatOutput> {
+  return invoke("chat", { input: params, requestId });
+}
+
+export function stopChat(requestId: string, threadId: string) {
+  return invoke("stop_chat", { requestId, threadId });
 }
 
 export async function resolveActiveChatSession(
@@ -588,9 +594,9 @@ export async function runGenerativeAgent(
 }
 
 export async function generateAssetVariants(
-  input: GenerateVariantsInput,
+  input: GenerateVariantsInput, requestId?: string,
 ): Promise<GenerateVariantsOutput> {
-  return invoke("generate_asset_variants", { input });
+  return invoke("generate_asset_variants", { input, requestId });
 }
 
 export async function saveArtifactAs(

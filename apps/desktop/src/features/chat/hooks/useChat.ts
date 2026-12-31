@@ -1,5 +1,5 @@
 import { catalogModels } from "../../../lib/modelCatalog";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useToast } from "../../../app/ToastProvider";
 import {
   getBuiltinToolsSettings,
@@ -175,12 +175,27 @@ export function useChat({
   const headerImageModel =
     latestActiveRunImageModel ?? activeAgent?.imageModel ?? null;
 
-  useEffect(() => {
-    const messageScroll = messageScrollRef.current;
-    messageScroll?.scrollTo({
-      top: messageScroll.scrollHeight,
-      behavior: document.documentElement.dataset.reduceMotion === "true" ? "auto" : "smooth",
-    });
+  const [detached, setDetached] = useState(false);
+  const following = useRef(true);
+  function pauseFollow() {
+    following.current = false;
+    setDetached(true);
+  }
+  function onMessageScroll() {
+    const el = messageScrollRef.current;
+    if (!el) return;
+    following.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 4;
+    setDetached(!following.current);
+  }
+  function followBottom() {
+    following.current = true;
+    setDetached(false);
+    const el = messageScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }
+  useLayoutEffect(followBottom, [conversationId]);
+  useLayoutEffect(() => {
+    if (following.current) followBottom();
   }, [messages.length, activity]);
 
   const modelChoices = catalogModels(providers, localOnlyActive ? "ollama" : undefined)
@@ -267,7 +282,8 @@ export function useChat({
     selectedModel: catalogSelection, setSelectedModel, sending, setError,
     error, copiedId, messageScrollRef, activeAgent, enabledAgents, headerImageModel,
     modelChoices, submitPrompt, handleKeyDown, autoRoute, setAutoRoute,
-    activity, clearActivity, projects, agents,
+    detached, pauseFollow, onMessageScroll, followBottom,
+    stop: session.stop, activity, clearActivity, projects, agents,
     threads, threadsLoading, refreshThreads, conversationId, activeThreadTitle,
     sessionIdleResetHours, expiredPreviousThread,
     handleSwitchThread, handleDeleteThread, handleToggleTemporary,

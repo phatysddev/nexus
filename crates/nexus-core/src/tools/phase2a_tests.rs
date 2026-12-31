@@ -33,6 +33,7 @@ struct RecordedToolProgress {
 
 #[derive(Default)]
 struct IndexEvents {
+    chat_log: Mutex<Vec<String>>,
     brain_reports: Mutex<Vec<crate::domain::brain::BrainIndexSyncReport>>,
     tool_progress: Mutex<Vec<RecordedToolProgress>>,
 }
@@ -40,6 +41,15 @@ struct IndexEvents {
 impl EventEmitter for IndexEvents {
     fn emit(&self, event: RuntimeEvent<'_>) {
         match event {
+            RuntimeEvent::ChatActivityStep(evt) => {
+                let v = json!(evt);
+                self.chat_log.lock().unwrap().push(format!(
+                    "{}:{}",
+                    v["kind"].as_str().unwrap(),
+                    v["status"].as_str().unwrap()
+                ));
+            }
+            RuntimeEvent::ChatDelta(evt) => self.chat_log.lock().unwrap().push(evt.delta.into()),
             RuntimeEvent::BrainIndexUpdated(report) => {
                 self.brain_reports.lock().unwrap().push(report.clone());
             }
@@ -1597,4 +1607,229 @@ async fn general_chat_multi_image_ambiguity_blocks_router_and_direct_llm_tool_gu
             .unwrap_err();
         assert!(err.to_string().contains("unavailable"), "expected unavailable for {bad}, got {err}");
     }
+}
+
+#[tokio::test]
+async fn live_chat_plain_and_tool_synthesis_preserve_stream_order() {
+    for with_tool in [false, true] {
+        let server = MockServer::start().await;
+        let events = Arc::new(IndexEvents::default());
+        let (_dir, rt) = setup_runtime_with_events(&server, None, false, events.clone());
+        let stream = |parts: Vec<Value>| {
+            let body = parts
+                .iter()
+                .map(|d| format!("data: {}\n\n", json!({"choices":[{"delta":d}]})))
+                .collect::<String>();
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(body + "data: [DONE]\n\n")
+        };
+        if with_tool {
+            Mock::given(method("POST")).and(path("/chat/completions")).respond_with(stream(vec![
+                json!({"tool_calls":[{"index":0,"id":"call","function":{"name":"builtin__runtime_status","arguments":"{"}}]}),
+                json!({"tool_calls":[{"index":0,"function":{"arguments":"}"}}]})
+            ])).up_to_n_times(1).mount(&server).await;
+        }
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(stream(vec![
+                json!({"content":"Hello "}),
+                json!({"content":"world!"}),
+            ]))
+            .mount(&server)
+            .await;
+        let out = rt
+            .chat(ChatInput {
+                conversation_id: "live".into(),
+                auto_route: Some(false),
+                messages: vec![ChatMessage::user("hello")],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(out.content, "Hello world!");
+        assert!(out.ttft_ms.is_some_and(|t| t <= out.total_ms.unwrap()));
+        let mut expected = vec!["thinking:running", "thinking:done"];
+        if with_tool {
+            expected.extend(["tool_call:running", "tool_call:done"]);
+        }
+        expected.extend(["responding:running", "Hello ", "world!", "responding:done"]);
+        assert_eq!(*events.chat_log.lock().unwrap(), expected);
+        for req in server.received_requests().await.unwrap() {
+            let body: Value = req.body_json().unwrap();
+            assert_eq!(body["stream"], true);
+            assert!(body["tools"].is_array());
+        }
+        let thread = rt.get_chat_thread("live".into()).unwrap().unwrap();
+        assert_eq!(
+            thread.messages.last().unwrap().metadata["steps"],
+            json!(out.steps)
+        );
+    }
+}
+
+#[tokio::test]
+async fn tool_streams_use_provider_framing_and_hide_arguments() {
+    for (provider, model, endpoint, call, answer) in [
+        (
+            "gemini",
+            "gemini-2.5-flash",
+            "/models/gemini-2.5-flash:streamGenerateContent",
+            vec![
+                json!({"candidates":[{"content":{"parts":[{"functionCall":{"name":"builtin__time_now","args":{}},"thoughtSignature":"opaque"}]}}]}),
+            ],
+            vec![
+                json!({"candidates":[{"content":{"parts":[{"thought":true,"text":"hidden"},{"text":"Hello "}]}}]}),
+                json!({"candidates":[{"content":{"parts":[{"text":"world!"}]}}]}),
+            ],
+        ),
+        (
+            "ollama",
+            "mock-local",
+            "/api/chat",
+            vec![
+                json!({"message":{"tool_calls":[{"function":{"name":"builtin__time_now","arguments":{}}}]},"done":true}),
+            ],
+            vec![
+                json!({"message":{"content":"Hello "}}),
+                json!({"message":{"content":"world!"},"done":true}),
+            ],
+        ),
+        (
+            "anthropic",
+            "claude-test",
+            "/messages",
+            vec![
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"abc","name":"builtin__time_now","input":{}}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}),
+            ],
+            vec![
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello "}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"world!"}}),
+            ],
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let dir = TempDir::new().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        let mut cfg = NexusConfig::default();
+        cfg.providers.insert(
+            provider.into(),
+            ProviderConfig {
+                base_url: Some(server.uri()),
+                enabled: Some(true),
+                api_key: Some("fixture".into()),
+                ..Default::default()
+            },
+        );
+        cfg.models.primary = Some(format!("{provider}/{model}"));
+        cfg.chat.enable_builtin_tools = true;
+        std::fs::write(paths.config_file(), serde_json::to_string(&cfg).unwrap()).unwrap();
+        let events = Arc::new(IndexEvents::default());
+        let rt = NexusRuntime::at(paths, events.clone()).unwrap();
+        for frames in [call, answer] {
+            let body = frames
+                .iter()
+                .map(|v| {
+                    if provider == "ollama" {
+                        format!("{v}\n")
+                    } else {
+                        format!("data: {v}\n\n")
+                    }
+                })
+                .collect::<String>();
+            Mock::given(method("POST"))
+                .and(path(endpoint))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header(
+                            "content-type",
+                            if provider == "ollama" {
+                                "application/x-ndjson"
+                            } else {
+                                "text/event-stream"
+                            },
+                        )
+                        .set_body_string(body),
+                )
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let out = rt
+            .chat(ChatInput {
+                conversation_id: "ephemeral".into(),
+                temporary: true,
+                auto_route: Some(false),
+                messages: vec![ChatMessage::user("hello")],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(out.content, "Hello world!");
+        assert!(out.ttft_ms.is_some());
+        assert_eq!(
+            *events.chat_log.lock().unwrap(),
+            [
+                "thinking:running",
+                "thinking:done",
+                "tool_call:running",
+                "tool_call:done",
+                "responding:running",
+                "Hello ",
+                "world!",
+                "responding:done"
+            ]
+        );
+        let db = rt.db.lock().unwrap();
+        assert_eq!(db.chat_message_count().unwrap(), 0);
+        assert_eq!(db.chat_thread_count().unwrap(), 0);
+        assert!(db.recent_usage(1).unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn fallback_synthesizes_after_tool_without_repeating_it() {
+    let server = MockServer::start().await;
+    let dir = TempDir::new().unwrap();
+    let paths = NexusPaths::from_root(dir.path());
+    let mut cfg = NexusConfig::default();
+    cfg.providers.insert("openai".into(), ProviderConfig {
+        base_url: Some(server.uri()),
+        api_key: Some("fixture".into()),
+        ..Default::default()
+    });
+    cfg.models.primary = Some("openai/gpt-4o-mini".into());
+    cfg.models.fallback = Some("openai/gpt-4o".into());
+    cfg.chat.enable_builtin_tools = true;
+    std::fs::write(paths.config_file(), serde_json::to_vec(&cfg).unwrap()).unwrap();
+    let events = Arc::new(IndexEvents::default());
+    let rt = NexusRuntime::at(paths, events.clone()).unwrap();
+    let call = json!({"choices":[{"delta":{"tool_calls":[{
+        "index":0,"id":"a","function":{"name":"builtin__time_now","arguments":"{}"}
+    }]}}]});
+    let reply = json!({"choices":[{"delta":{"content":"Fallback answer."}}]});
+    let sse = |v: Value| ResponseTemplate::new(200).insert_header("content-type","text/event-stream")
+        .set_body_string(format!("data: {v}\n\ndata: [DONE]\n\n"));
+    for response in [sse(call), ResponseTemplate::new(503), sse(reply)] {
+        Mock::given(method("POST")).and(path("/chat/completions"))
+            .respond_with(response).up_to_n_times(1).expect(1).mount(&server).await;
+    }
+    let out = rt.chat(ChatInput {
+        conversation_id: "fallback".into(),
+        auto_route: Some(false),
+        messages: vec![ChatMessage::user("hello")],
+        ..Default::default()
+    }).await.unwrap();
+    assert!(out.fell_back);
+    assert_eq!(out.content, "Fallback answer.");
+    assert_eq!(out.tool_calls.len(), 1);
+    let requests = server.received_requests().await.unwrap();
+    let body: Value = requests.last().unwrap().body_json().unwrap();
+    assert_eq!(body["model"], "gpt-4o");
+    assert!(body.get("tools").is_none());
+    assert!(body["messages"].to_string().contains("builtin__time_now"));
+    assert!(out.steps.iter().any(|step|json!(step)["label"]=="Switching to fallback model"));
 }

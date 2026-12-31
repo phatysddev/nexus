@@ -3,7 +3,6 @@
 use serde_json::{Value, json};
 
 use super::{router::StructuredOptions, *};
-use crate::redact::redact;
 
 pub(crate) const ANTHROPIC_VERSION: &str = "2023-06-01";
 const DEFAULT_ANTHROPIC_MAX_TOKENS: u32 = 4096;
@@ -119,63 +118,19 @@ impl Router {
         }
         let url = format!("{}/messages", self.base_url("anthropic")?);
         let headers = self.anthropic_headers()?;
-        let mut resp = self
+        let resp = self
             .post_stream_headers(model, url, &headers, &body)
             .await?;
 
-        let mut buffer = String::new();
-        let mut full_text = String::new();
-        let mut usage = Usage::default();
-        let limit = self.config.runtime.error_body_limit;
-
-        while let Some(chunk) = resp.chunk().await.map_err(|e| RouterError::Network {
-            model: model.to_string(),
-            message: redact(&e.to_string()).chars().take(limit).collect(),
-        })? {
-            buffer.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(pos) = buffer.find('\n') {
-                let line = buffer[..pos].trim().to_string();
-                buffer.drain(..=pos);
-                let Some(data) = line.strip_prefix("data:") else {
-                    continue;
-                };
-                let data = data.trim();
-                if data.is_empty() || data == "[DONE]" {
-                    continue;
-                }
-                let Ok(val) = serde_json::from_str::<Value>(data) else {
-                    continue;
-                };
-                match val["type"].as_str() {
-                    Some("message_start") => {
-                        let u = &val["message"]["usage"];
-                        if let Some(inp) = u["input_tokens"].as_u64() {
-                            usage.input_tokens = inp;
-                        }
-                        if let Some(cached) = u["cache_read_input_tokens"].as_u64() {
-                            usage.cached_tokens = cached;
-                        }
-                    }
-                    Some("content_block_delta") => {
-                        if val["delta"]["type"].as_str() == Some("text_delta")
-                            && let Some(delta) = val["delta"]["text"].as_str()
-                            && !delta.is_empty()
-                        {
-                            full_text.push_str(delta);
-                            on_delta(delta);
-                        }
-                    }
-                    Some("message_delta") => {
-                        if let Some(out) = val["usage"]["output_tokens"].as_u64() {
-                            usage.output_tokens = out;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        Ok((full_text, usage))
+        let v = super::stream::read(model, resp, &mut on_delta).await?;
+        let usage = parse_anthropic_usage(&v["usage"]);
+        let content = v["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p["text"].as_str())
+            .collect();
+        Ok((content, usage))
     }
 
     pub(crate) async fn anthropic_tool_turn(
@@ -202,7 +157,7 @@ impl Router {
         }
         let url = format!("{}/messages", self.base_url("anthropic")?);
         let headers = self.anthropic_headers()?;
-        let v = self.post_json_headers(model, url, &headers, &body).await?;
+        let v = self.tool_response(model, url, &headers, &body).await?;
         let usage = parse_anthropic_usage(&v["usage"]);
         let blocks = v["content"]
             .as_array()

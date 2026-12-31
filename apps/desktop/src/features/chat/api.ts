@@ -16,7 +16,7 @@ export {
   resolveApproval,
   revealArtifact,
   saveArtifactAs,
-  sendChat,
+  sendChat, stopChat,
   subscribe,
   updateBuiltinToolsSettings,
 } from "../../lib/tauri";

@@ -2,6 +2,7 @@ import type {
   ApprovalDelivery,
   ApprovalRecord,
   BrainCitation,
+  ChatActivityStepEvent,
   ChatThreadSummary,
   GoalDispatchResult,
   PersistedChatMessage,
@@ -117,6 +118,7 @@ export function persistedMessageToUiMessage(msg: PersistedChatMessage): UiMessag
         : undefined,
     editSourceChoices: asArray<string>(meta.editSourceChoices),
     needsProject: asBoolean(meta.needsProject),
+    steps: asArray<ChatActivityStepEvent>(meta.steps),
     ttftMs: asNumber(meta.ttftMs),
     totalMs: asNumber(meta.totalMs),
   };

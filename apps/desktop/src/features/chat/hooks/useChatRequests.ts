@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useLiveChat } from "./useLiveChat";
+import { useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { redactSecrets } from "../../../lib/redact";
 import type { ChatOutput, GenerateVariantsOutput } from "../../../types";
-import { generateAssetVariants, isTauriRuntime, sendChat, subscribe } from "../api";
+import { generateAssetVariants, isTauriRuntime, sendChat } from "../api";
 import { newId, type AttachedImage, type ChatRunActivity, type UiMessage } from "../chat";
 
 interface ChatRequests {
@@ -35,6 +36,7 @@ function variantResponse(
 ): TurnResponse {
   return {
     agent: result.agent,
+    steps: result.steps,
     content,
     runId: result.runId,
     imageModel: result.model,
@@ -87,6 +89,7 @@ function chatResponse(result: ChatOutput): TurnResponse {
     pendingApprovals: agentRun?.pendingApprovals ?? variantsRun?.pendingApprovals ??
       (goalResult?.pendingApproval ? [goalResult.pendingApproval] : result.pendingApprovals ?? []),
     goalResult: goalResult ?? undefined,
+    steps: result.steps,
     ttftMs: result.ttftMs,
     totalMs: result.totalMs,
     persistedThreadId: result.threadId,
@@ -100,68 +103,44 @@ export function useChatRequests({
 }: ChatRequests) {
   const [sending, setSending] = useState(false);
   const requestInFlight = useRef(false);
-  const activeStreamConvRef = useRef<string>(conversationId);
-  const [activity, setActivity] = useState<ChatRunActivity | null>(null);
-  useEffect(() => {
-    if (!requestInFlight.current) {
-      activeStreamConvRef.current = conversationId;
-    }
-  }, [conversationId]);
-
-  useEffect(() => {
-    if (!isTauriRuntime()) return;
-    const isActive = (id: string) => id === activeStreamConvRef.current;
-    const patch = (fn: (cur: ChatRunActivity) => ChatRunActivity) =>
-      setActivity((cur) => cur && !cur.failure && cur.kind !== "variants" ? fn(cur) : cur);
-    const unsubs = [
-      subscribe("chat:agent_routed", (e) => {
-        if (isActive(e.conversationId)) patch((cur) => ({ ...cur, routingDecision: e.routingDecision }));
-      }),
-      subscribe("chat:delta", (e) => {
-        if (isActive(e.conversationId) && e.delta) {
-          patch((cur) => ({ ...cur, streamingContent: (cur.streamingContent ?? "") + e.delta }));
-        }
-      }),
-      subscribe("chat:tool_progress", (e) => {
-        if (isActive(e.threadId)) patch((cur) => ({ ...cur, toolProgress: e }));
-      }),
-      subscribe("runtime:emergency_stopped", () => {
-        setActivity((cur) => cur?.toolProgress ? { ...cur, toolProgress: undefined } : cur);
-      }),
-    ];
-    return () => unsubs.forEach((fn) => fn());
-  }, [setMessages]);
+  const { activity, setActivity, active, stop, dispose } = useLiveChat(conversationId, setError);
 
   async function runTurn(
     prompt: string,
     kind: ChatRunActivity["kind"],
     requestedAgent: string | undefined,
-    request: () => Promise<TurnResponse>,
+    request: (id: string) => Promise<TurnResponse>,
   ) {
     const run = { id: newId(), startedAt: performance.now(), kind, requestedAgent };
-    activeStreamConvRef.current = conversationId;
+    const stream = active.current = { id: run.id, thread: conversationId, text: "", shown: 0, frame: 0, stopped: false };
     requestInFlight.current = true;
     setSending(true);
     setActivity(run);
     setError(null);
     onTurnStarted?.();
     try {
-      const { persistedThreadId, ...response } = await request();
+      const { persistedThreadId, ...response } = await request(run.id);
+      if (active.current !== stream) return;
       setMessages((previous) => [...previous, {
         ...response, id: run.id, role: "assistant",
         sourcePrompt: prompt, createdAt: Date.now(),
       }]);
       setActivity(null);
       onTurnCompleted?.(persistedThreadId);
-      try {
-        await onAfterSend();
-      } catch (error) {
-        setError(String(error));
-      }
+      void onAfterSend().catch(error => setError(redactSecrets(String(error))));
     } catch (error) {
+      if (active.current !== stream) return;
+      if (stream.stopped || /emergency[_ -]stop|chat stopped/i.test(String(error))) {
+        setMessages(prev => [...prev, { id: run.id, role: "assistant", content: stream.text,
+          statusMessage: "Stopped", createdAt: Date.now() }]);
+        setActivity(null);
+        onTurnCompleted?.();
+        return;
+      }
       const failure = redactSecrets(String(error)) || "Execution failed";
-      setActivity((current) => ({ ...run, routingDecision: current?.routingDecision, failure }));
+      setActivity((current) => ({ ...run, streamingContent: stream.text, routingDecision: current?.routingDecision, failure }));
     } finally {
+      dispose(stream);
       requestInFlight.current = false;
       setSending(false);
     }
@@ -173,7 +152,7 @@ export function useChatRequests({
     refPath?: string,
   ) {
     if (!isTauriRuntime() || requestInFlight.current) return;
-    await runTurn(sourcePrompt, "variants", selectedAgent, async () => {
+    await runTurn(sourcePrompt, "variants", selectedAgent, async (id) => {
       const result = await generateAssetVariants({
         conversationId,
         agentName: selectedAgent,
@@ -181,7 +160,7 @@ export function useChatRequests({
         parentArtifactId,
         localOnly: localOnlyActive,
         temporary: temporaryChat,
-      });
+      }, id);
       const lineageLabel = refPath?.split(/[/\\]/).pop() ?? null;
       return variantResponse(result, result.pendingApprovals.length > 0
         ? "Cloud image transfer paused at the Approval Gate."
@@ -207,7 +186,7 @@ export function useChatRequests({
       id: newId(), createdAt: Date.now(), role: "user", content: prompt, agent: agentName,
     }]);
 
-    await runTurn(prompt, withVariantReferences ? "variants" : shouldRoute ? "route" : "reply", agentName, async () => {
+    await runTurn(prompt, withVariantReferences ? "variants" : shouldRoute ? "route" : "reply", agentName, async (id) => {
       if (withVariantReferences) {
         const result = await generateAssetVariants({
           conversationId,
@@ -219,7 +198,7 @@ export function useChatRequests({
             .map(({ filename, dataUrl }) => ({ filename, dataBase64: dataUrl })),
           localOnly: localOnlyActive,
           temporary: temporaryChat,
-        });
+        }, id);
         const firstRef = currentAttachments[0]?.filename;
         const lineageLabel = firstRef
           ? (currentAttachments.length > 1 ? `${firstRef} (+${currentAttachments.length - 1} ref)` : firstRef)
@@ -243,8 +222,8 @@ export function useChatRequests({
         sourceArtifactId: options?.sourceArtifactId,
         activeArtifactId: options?.general || options?.sourceArtifactId || currentAttachments.length ? undefined : activeArtifactId,
         referenceUploads: currentAttachments.map(({ filename, dataUrl }) => ({ filename, dataBase64: dataUrl })),
-      }));
+      }, id));
     });
   }
-  return { sending, activity, clearActivity: () => setActivity(null), submitPrompt, handleGenerateMoreVariants };
+  return { sending, stop, activity, clearActivity: () => setActivity(null), submitPrompt, handleGenerateMoreVariants };
 }
