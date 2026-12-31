@@ -9,6 +9,7 @@ interface ImageLightboxModalProps {
   images: ShowcaseImageItem[];
   activeIndex: number;
   onChangeIndex: (index: number) => void;
+  itemKind?: "variant" | "attachment";
   pixelated: boolean;
   onTogglePixelated: () => void;
   dimensionsById: Record<string, ImageDimensions>;
@@ -26,13 +27,14 @@ const chevronBtn =
   "absolute top-1/2 z-10 inline-flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-border-subtle bg-surface-glass text-primary backdrop-blur-md outline-offset-2 transition-colors hover:bg-surface-elevated focus-visible:outline-2 focus-visible:outline-mint";
 
 export function ImageLightboxModal({
-  images, activeIndex, onChangeIndex, pixelated, onTogglePixelated,
+  images, activeIndex, onChangeIndex, itemKind = "variant", pixelated, onTogglePixelated,
   dimensionsById, onDimensionsLoaded, isCopied, onCopyPath, onReveal, onUseAsReference, onClose,
 }: ImageLightboxModalProps) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const safeIndex = images.length > 0 ? Math.min(Math.max(0, activeIndex), images.length - 1) : 0;
   const active = images[safeIndex];
   const hasMultiple = images.length > 1;
+  const isAttachment = itemKind === "attachment";
 
   useEffect(() => {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -63,7 +65,7 @@ export function ImageLightboxModal({
   const fullPath = active.filePath ? redactSecrets(active.filePath) : undefined;
   const displayName = active.filename ?? extractFilename(active.filePath) ?? active.alt;
   const metaParts = [
-    hasMultiple ? `V${safeIndex + 1} / ${images.length}` : null,
+    hasMultiple ? (isAttachment ? `${safeIndex + 1} / ${images.length}` : `V${safeIndex + 1} / ${images.length}`) : null,
     dims && dims.width > 0 && dims.height > 0 ? `${dims.width}×${dims.height}` : null,
     active.format ?? null,
     active.exifStripped === true ? "EXIF stripped" : null,
@@ -122,7 +124,7 @@ export function ImageLightboxModal({
 
       <div onClick={(e) => e.stopPropagation()} className="flex w-full max-w-4xl flex-col items-center gap-2.5">
         {hasMultiple && (
-          <div role="listbox" aria-label="Variant thumbnails" className="flex max-w-full items-center gap-2 overflow-x-auto pb-0.5">
+          <div role="listbox" aria-label={isAttachment ? "Attached image thumbnails" : "Variant thumbnails"} className="flex max-w-full items-center gap-2 overflow-x-auto pb-0.5">
             {images.map((item, index) => {
               const isActive = index === safeIndex;
               return (
@@ -131,7 +133,7 @@ export function ImageLightboxModal({
                   type="button"
                   role="option"
                   aria-selected={isActive}
-                  aria-label={`Select variant ${index + 1}`}
+                  aria-label={isAttachment ? `Select image ${index + 1}` : `Select variant ${index + 1}`}
                   onClick={() => onChangeIndex(index)}
                   className={`chat-image-checkerboard relative h-12 w-12 shrink-0 overflow-hidden rounded-lg border outline-offset-2 transition-all focus-visible:outline-2 focus-visible:outline-mint ${
                     isActive ? "border-mint opacity-100 ring-1 ring-mint/30" : "border-border-subtle opacity-65 hover:opacity-100"
@@ -139,7 +141,7 @@ export function ImageLightboxModal({
                 >
                   <img src={item.src} alt={item.alt} className="relative z-[1] h-full w-full object-cover" />
                   <span className="pointer-events-none absolute bottom-0.5 left-0.5 z-[2] rounded bg-canvas/75 px-1 font-mono text-[10px] leading-tight text-primary backdrop-blur-xs">
-                    V{index + 1}
+                    {isAttachment ? index + 1 : `V${index + 1}`}
                   </span>
                 </button>
               );

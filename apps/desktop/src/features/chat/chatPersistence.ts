@@ -11,7 +11,8 @@ import type {
   ToolCallTrace,
   VariantArtifactOutput,
 } from "../../types";
-import type { CitationDetailItem, SummaryMetric, UiMessage } from "./chat";
+import type { CitationDetailItem, SummaryMetric, UiMessage, UiUserAttachment } from "./chat";
+import { safeAttachmentBasename, toSafeAttachmentPreviewSrc } from "./components/imageShowcaseUtils";
 
 function asString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
@@ -57,6 +58,32 @@ function normalizeVariants(value: unknown): VariantArtifactOutput[] | undefined 
   return out.length > 0 ? out : undefined;
 }
 
+function normalizeUserAttachments(value: unknown): UiUserAttachment[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: UiUserAttachment[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    const item = value[i];
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const artifactId = asString(rec.artifactId);
+    const filename = safeAttachmentBasename(asString(rec.filename) ?? asString(rec.path));
+    const mimeType = asString(rec.mimeType);
+    const width = asNumber(rec.width);
+    const height = asNumber(rec.height);
+    const previewSrc = toSafeAttachmentPreviewSrc(asString(rec.imageDataUrl));
+    out.push({
+      id: artifactId ?? `att-${i}-${filename}`,
+      artifactId,
+      filename,
+      mimeType,
+      width: width && width > 0 ? width : undefined,
+      height: height && height > 0 ? height : undefined,
+      previewSrc,
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 export function persistedMessageToUiMessage(msg: PersistedChatMessage): UiMessage {
   const role: "user" | "assistant" = msg.role === "assistant" ? "assistant" : "user";
   const meta = msg.metadata && typeof msg.metadata === "object" ? msg.metadata : {};
@@ -69,6 +96,7 @@ export function persistedMessageToUiMessage(msg: PersistedChatMessage): UiMessag
       content: msg.content,
       createdAt,
       agent: asString(meta.agent),
+      attachments: normalizeUserAttachments(meta.attachments),
     };
   }
 

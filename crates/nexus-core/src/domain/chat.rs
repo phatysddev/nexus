@@ -249,6 +249,29 @@ pub struct ChatThreadSummary {
     pub project_id: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserMessageAttachment {
+    pub artifact_id: String,
+    pub filename: String,
+    pub path: String,
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+    /// Hydrated in-memory preview (`data:<mime>;base64,...`) returned over IPC; never persisted to SQLite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_data_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserMessageMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<UserMessageAttachment>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedChatMessage {

@@ -33,6 +33,16 @@ export interface ChatToolProgressEvent {
   aspectRatio?: string | null;
 }
 
+export interface UserMessageAttachment {
+  artifactId: string;
+  filename: string;
+  path?: string;
+  mimeType: string;
+  width?: number;
+  height?: number;
+  imageDataUrl?: string | null;
+}
+
 export interface ChatOutput {
   steps?: ChatActivityStepEvent[];
   content: string;
@@ -69,6 +79,7 @@ export interface ChatOutput {
   parentArtifactId?: string | null;
   editedFrom?: string | null;
   exifStripped?: boolean | null;
+  userAttachments?: UserMessageAttachment[];
 }
 
 export interface ChatThreadSummary {
@@ -268,6 +279,7 @@ export interface GenerateVariantsOutput {
   statusMessage: string | null;
   editedFrom?: string | null;
   threadId?: string | null;
+  userAttachments?: UserMessageAttachment[];
 }
 
 export interface ArtifactRecord {

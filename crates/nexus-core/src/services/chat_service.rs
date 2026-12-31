@@ -8,6 +8,7 @@ use super::{NexusRuntime, err_str};
 use crate::domain::brain::BrainCitation;
 use crate::domain::chat::{
     ActiveSessionResolution, ChatThreadDetail, ChatThreadSummary, PersistedChatMessage,
+    UserMessageAttachment, UserMessageMetadata,
 };
 use crate::domain::prompt_boundary::{UNTRUSTED_DATA_POLICY, wrap_untrusted_context};
 use crate::scheduler::{NotificationEventKind, RuntimeEvent, record_activity};
@@ -1865,6 +1866,8 @@ pub struct ChatOutput {
     pub edited_from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exif_stripped: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_attachments: Vec<UserMessageAttachment>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1963,6 +1966,11 @@ fn build_framed_messages(
     messages
 }
 
+pub(super) struct PersistedUserUpload {
+    pub summary: UserMessageAttachment,
+    pub hydrated: UserMessageAttachment,
+}
+
 impl NexusRuntime {
     pub fn resolve_active_chat_session(
         &self,
@@ -2045,7 +2053,54 @@ impl NexusRuntime {
         if !root.is_dir() {
             return;
         }
+        let canonical_root = root.canonicalize().ok();
+        let contained_root = |candidate: &std::path::Path| -> Option<&std::path::Path> {
+            if self.is_safe_contained_path(&root, candidate) {
+                Some(&root)
+            } else if let Some(ref croot) = canonical_root
+                && self.is_safe_contained_path(croot, candidate)
+            {
+                Some(croot)
+            } else {
+                None
+            }
+        };
         for msg in messages {
+            if msg.role == "user" {
+                let Some(obj) = msg.metadata.as_object_mut() else {
+                    continue;
+                };
+                if let Some(Value::Array(attachments)) = obj.get_mut("attachments") {
+                    for att in attachments.iter_mut() {
+                        let Some(att_obj) = att.as_object_mut() else {
+                            continue;
+                        };
+                        if att_obj.get("imageDataUrl").and_then(Value::as_str).is_some() {
+                            continue;
+                        }
+                        let Some(path_str) = att_obj.get("path").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let mime_hint = att_obj
+                            .get("mimeType")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        let path = std::path::Path::new(path_str);
+                        if let Some(safe_root) = contained_root(path)
+                            && let Ok(bytes) =
+                                safe_fs::read_bounded(safe_root, path, MAX_HYDRATED_ARTIFACT_BYTES)
+                        {
+                            let mime = infer_image_mime(path, mime_hint.as_deref());
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                            att_obj.insert(
+                                "imageDataUrl".to_string(),
+                                Value::String(format!("data:{mime};base64,{b64}")),
+                            );
+                        }
+                    }
+                }
+                continue;
+            }
             if msg.role != "assistant" {
                 continue;
             }
@@ -2060,8 +2115,9 @@ impl NexusRuntime {
                 && let Some(path_str) = obj.get("artifactPath").and_then(Value::as_str)
             {
                 let path = std::path::Path::new(path_str);
-                if self.is_safe_contained_path(&root, path)
-                    && let Ok(bytes) = safe_fs::read_bounded(&root, path, MAX_HYDRATED_ARTIFACT_BYTES)
+                if let Some(safe_root) = contained_root(path)
+                    && let Ok(bytes) =
+                        safe_fs::read_bounded(safe_root, path, MAX_HYDRATED_ARTIFACT_BYTES)
                 {
                     let mime = infer_image_mime(path, mime_hint.as_deref());
                     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -2083,9 +2139,9 @@ impl NexusRuntime {
                         continue;
                     };
                     let path = std::path::Path::new(path_str);
-                    if self.is_safe_contained_path(&root, path)
+                    if let Some(safe_root) = contained_root(path)
                         && let Ok(bytes) =
-                            safe_fs::read_bounded(&root, path, MAX_HYDRATED_ARTIFACT_BYTES)
+                            safe_fs::read_bounded(safe_root, path, MAX_HYDRATED_ARTIFACT_BYTES)
                     {
                         let mime = infer_image_mime(path, None);
                         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -2097,6 +2153,44 @@ impl NexusRuntime {
                 }
             }
         }
+    }
+
+    pub(super) fn persist_user_attachment_bytes(
+        &self,
+        filename_hint: &str,
+        sanitized: &super::image_sanitizer::SanitizedImage,
+        index: usize,
+    ) -> Result<PersistedUserUpload, crate::NexusError> {
+        let safe_name =
+            super::artifact_service::sanitize_filename(filename_hint, sanitized.extension);
+        let artifact_id = format!("art_att_{}_{:08x}_{index}", now_unix(), rand::random::<u32>());
+        let artifacts_dir = self.artifacts_dir();
+        let attachments_dir = artifacts_dir.join("attachments");
+        safe_fs::mkdir(&artifacts_dir)?;
+        safe_fs::mkdir(&attachments_dir)?;
+        let artifacts_root = artifacts_dir.canonicalize()?;
+        let target_path = artifacts_root
+            .join("attachments")
+            .join(format!("{artifact_id}-{safe_name}"));
+        safe_fs::write(&artifacts_root, &target_path, &sanitized.bytes)?;
+        let canonical_path = target_path.canonicalize()?;
+        if !self.is_safe_contained_path(&artifacts_root, &canonical_path) {
+            return Err("User attachment path escaped the NEXUS artifacts directory.".into());
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&sanitized.bytes);
+        let data_url = format!("data:{};base64,{b64}", sanitized.mime_type);
+        let summary = UserMessageAttachment {
+            artifact_id,
+            filename: safe_name,
+            path: canonical_path.display().to_string(),
+            mime_type: sanitized.mime_type.clone(),
+            width: sanitized.width,
+            height: sanitized.height,
+            image_data_url: None,
+        };
+        let mut hydrated = summary.clone();
+        hydrated.image_data_url = Some(data_url);
+        Ok(PersistedUserUpload { summary, hydrated })
     }
 
     pub(super) fn persist_chat_message(&self, temporary: bool, msg: NewChatMessage<'_>) {
@@ -2515,10 +2609,35 @@ impl NexusRuntime {
             .as_deref()
             .filter(|id| !id.is_empty() && *id != "auto");
         let explicit_agent_selected = explicit_agent_id.is_some();
-        if !input.temporary && !prompt.trim().is_empty() {
-            let user_meta = json!({
-                "agent": explicit_agent_id,
-            });
+        let mut persisted_user_attachments = Vec::new();
+        let mut hydrated_user_attachments = Vec::new();
+        if !input.temporary && !input.reference_uploads.is_empty() {
+            let max_bytes = cfg.config.generative.max_reference_image_bytes;
+            let strip_exif = cfg.config.generative.strip_exif_on_upload;
+            for (idx, upload) in input.reference_uploads.iter().enumerate() {
+                let raw = super::artifact_service::decode_base64_payload(&upload.data_base64)?;
+                let sanitized =
+                    super::image_sanitizer::validate_and_sanitize_image(&raw, max_bytes, strip_exif)?;
+                let stored =
+                    self.persist_user_attachment_bytes(&upload.filename, &sanitized, idx)?;
+                persisted_user_attachments.push(stored.summary);
+                hydrated_user_attachments.push(stored.hydrated);
+            }
+        }
+        if !input.temporary && (!prompt.trim().is_empty() || !persisted_user_attachments.is_empty())
+        {
+            let user_meta = serde_json::to_value(UserMessageMetadata {
+                agent: explicit_agent_id.map(str::to_owned),
+                attachments: persisted_user_attachments.clone(),
+            })
+            .map_err(|err| format!("Could not serialize user message metadata: {err}"))?;
+            let title_hint = if !prompt.trim().is_empty() {
+                Some(prompt.as_str())
+            } else {
+                persisted_user_attachments
+                    .first()
+                    .map(|att| att.filename.as_str())
+            };
             self.persist_chat_message(
                 false,
                 NewChatMessage {
@@ -2528,7 +2647,7 @@ impl NexusRuntime {
                     metadata: &user_meta,
                     agent_id: explicit_agent_id,
                     model_id: None,
-                    title_hint: Some(&prompt),
+                    title_hint,
                     project_id: active_project.as_ref().map(|p| p.id.as_str()),
                     now: now_unix(),
                 },
@@ -2696,6 +2815,9 @@ impl NexusRuntime {
             response.total_ms = Some(total_ms);
             activity::complete(&mut response);
             let meta = build_assistant_metadata(&prompt, &response)?;
+            if !input.temporary && !hydrated_user_attachments.is_empty() {
+                response.user_attachments = hydrated_user_attachments;
+            }
             if input.temporary {
                 self.record_temporary_visual_turn(&input.conversation_id, &meta);
             } else {
@@ -5393,6 +5515,364 @@ mod tests {
         assert!(
             events.deltas.lock().unwrap().is_empty(),
             "image_edit resume must not emit text chat:stream_delta events"
+        );
+    }
+
+    #[tokio::test]
+    async fn user_message_attachments_persist_exif_stripped_and_hydrate_in_get_chat_thread() {
+        use crate::config::NexusPaths;
+        use crate::services::image_sanitizer::tests::{minimal_jpeg, minimal_png};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        paths.ensure_dirs().unwrap();
+        std::fs::write(
+            paths.config_file(),
+            json!({
+                "providers": {
+                    "openai": { "apiKey": "sk-test-attach-key", "baseUrl": server.uri() },
+                    "ollama": { "enabled": false, "baseUrl": "http://127.0.0.1:9" }
+                },
+                "models": { "primary": "openai/mock-vision" },
+                "governance": { "actionMatrix": { "transferPrivateReferenceImages": "allow" } },
+                "privacy": { "localOnlyRequests": false }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "content": "Analyzed both attachments." } }],
+                "usage": { "prompt_tokens": 40, "completion_tokens": 12 }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let rt = NexusRuntime::at(paths.clone(), Arc::new(RecordingEvents::default())).unwrap();
+        let png_data_url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(minimal_png(64, 48, true))
+        );
+        let jpg_data_url = format!(
+            "data:image/jpeg;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(minimal_jpeg(320, 240, true))
+        );
+
+        let out = rt
+            .chat(ChatInput {
+                conversation_id: "persist-attach-thread".into(),
+                messages: vec![ChatMessage::user("Compare these two screenshots")],
+                auto_route: Some(false),
+                reference_uploads: vec![
+                    AdHocReferenceUpload {
+                        filename: "screenshot.png".into(),
+                        data_base64: png_data_url,
+                    },
+                    AdHocReferenceUpload {
+                        filename: "photo.jpg".into(),
+                        data_base64: jpg_data_url,
+                    },
+                ],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        server.verify().await;
+
+        assert_eq!(out.user_attachments.len(), 2);
+        let attachments_root = paths
+            .artifacts_dir()
+            .join("attachments")
+            .canonicalize()
+            .unwrap();
+        for (att, (expected_mime, expected_w, expected_h, expected_prefix)) in out
+            .user_attachments
+            .iter()
+            .zip([
+                ("image/png", 64, 48, "data:image/png;base64,"),
+                ("image/jpeg", 320, 240, "data:image/jpeg;base64,"),
+            ])
+        {
+            assert!(att.artifact_id.starts_with("art_att_"), "{att:?}");
+            assert_eq!(att.mime_type, expected_mime);
+            assert_eq!((att.width, att.height), (expected_w, expected_h));
+            let disk_path = std::path::Path::new(&att.path);
+            assert!(disk_path.starts_with(&attachments_root), "{disk_path:?}");
+            let disk_bytes = std::fs::read(disk_path).unwrap();
+            assert!(!disk_bytes.windows(4).any(|w| w == b"eXIf"));
+            assert!(!disk_bytes.windows(15).any(|w| w == b"GPS_COORDS_SECR"));
+            assert!(
+                att.image_data_url
+                    .as_deref()
+                    .is_some_and(|u| u.starts_with(expected_prefix))
+            );
+        }
+
+        // Verify raw SQLite row omits imageDataUrl while storing compact attachment summaries.
+        let raw_meta_json: String = {
+            let db = rt.db.lock().unwrap();
+            db.conn()
+                .query_row(
+                    "SELECT metadata_json FROM chat_messages WHERE thread_id = ?1 AND role = 'user' LIMIT 1",
+                    ["persist-attach-thread"],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let raw_meta: Value = serde_json::from_str(&raw_meta_json).unwrap();
+        let raw_atts = raw_meta["attachments"].as_array().unwrap();
+        assert_eq!(raw_atts.len(), 2);
+        for item in raw_atts {
+            assert!(item.get("imageDataUrl").is_none(), "{item:?}");
+            assert!(item.get("artifactId").and_then(Value::as_str).is_some());
+            assert!(item.get("filename").and_then(Value::as_str).is_some());
+            assert!(item.get("path").and_then(Value::as_str).is_some());
+            assert!(item.get("mimeType").and_then(Value::as_str).is_some());
+            assert!(item.get("width").and_then(Value::as_u64).is_some());
+            assert!(item.get("height").and_then(Value::as_u64).is_some());
+        }
+
+        // get_chat_thread hydrates both attachments cleanly.
+        let detail = rt
+            .get_chat_thread("persist-attach-thread".into())
+            .unwrap()
+            .expect("thread should exist");
+        let user_msg = detail
+            .messages
+            .iter()
+            .find(|m| m.role == "user")
+            .expect("user message should exist");
+        let hydrated_atts = user_msg.metadata["attachments"].as_array().unwrap();
+        assert_eq!(hydrated_atts.len(), 2);
+        assert!(
+            hydrated_atts[0]["imageDataUrl"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("data:image/png;base64,"))
+        );
+        assert!(
+            hydrated_atts[1]["imageDataUrl"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("data:image/jpeg;base64,"))
+        );
+
+        // Removing one file from disk degrades gracefully without failing get_chat_thread.
+        std::fs::remove_file(&out.user_attachments[0].path).unwrap();
+        let after_delete = rt
+            .get_chat_thread("persist-attach-thread".into())
+            .unwrap()
+            .expect("thread should still load");
+        let after_atts = after_delete
+            .messages
+            .iter()
+            .find(|m| m.role == "user")
+            .unwrap()
+            .metadata["attachments"]
+            .as_array()
+            .unwrap();
+        assert!(after_atts[0].get("imageDataUrl").is_none());
+        assert_eq!(
+            after_atts[0]["filename"].as_str(),
+            Some(out.user_attachments[0].filename.as_str())
+        );
+        assert!(
+            after_atts[1]["imageDataUrl"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("data:image/jpeg;base64,"))
+        );
+
+        // Path containment: referencing a file outside artifacts_dir must never hydrate imageDataUrl.
+        let outside_path = dir.path().join("outside-secret.png");
+        std::fs::write(&outside_path, minimal_png(16, 16, false)).unwrap();
+        let escaped_meta = json!({
+            "attachments": [{
+                "artifactId": "art_escape_1",
+                "filename": "outside-secret.png",
+                "path": outside_path.display().to_string(),
+                "mimeType": "image/png",
+                "width": 16,
+                "height": 16,
+            }]
+        });
+        rt.persist_chat_message(
+            false,
+            NewChatMessage {
+                thread_id: "escape-thread",
+                role: "user",
+                content: "check escape",
+                metadata: &escaped_meta,
+                agent_id: None,
+                model_id: None,
+                title_hint: Some("check escape"),
+                project_id: None,
+                now: now_unix(),
+            },
+        );
+        let escape_detail = rt
+            .get_chat_thread("escape-thread".into())
+            .unwrap()
+            .expect("escape thread exists");
+        assert!(
+            escape_detail.messages[0].metadata["attachments"][0]
+                .get("imageDataUrl")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn legacy_user_messages_without_attachments_deserialize_cleanly() {
+        use crate::config::NexusPaths;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        paths.ensure_dirs().unwrap();
+        let rt = NexusRuntime::at(paths, Arc::new(RecordingEvents::default())).unwrap();
+
+        rt.persist_chat_message(
+            false,
+            NewChatMessage {
+                thread_id: "legacy-thread",
+                role: "user",
+                content: "old empty metadata",
+                metadata: &json!({}),
+                agent_id: None,
+                model_id: None,
+                title_hint: Some("old empty metadata"),
+                project_id: None,
+                now: now_unix(),
+            },
+        );
+        rt.persist_chat_message(
+            false,
+            NewChatMessage {
+                thread_id: "legacy-thread",
+                role: "user",
+                content: "old agent metadata",
+                metadata: &json!({ "agent": "general-chat" }),
+                agent_id: Some("general-chat"),
+                model_id: None,
+                title_hint: Some("old agent metadata"),
+                project_id: None,
+                now: now_unix(),
+            },
+        );
+
+        let detail = rt
+            .get_chat_thread("legacy-thread".into())
+            .unwrap()
+            .expect("legacy thread should load");
+        assert_eq!(detail.messages.len(), 2);
+
+        let meta_empty: UserMessageMetadata =
+            serde_json::from_value(detail.messages[0].metadata.clone()).unwrap();
+        assert!(meta_empty.agent.is_none());
+        assert!(meta_empty.attachments.is_empty());
+
+        let meta_agent: UserMessageMetadata =
+            serde_json::from_value(detail.messages[1].metadata.clone()).unwrap();
+        assert_eq!(meta_agent.agent.as_deref(), Some("general-chat"));
+        assert!(meta_agent.attachments.is_empty());
+    }
+
+    #[tokio::test]
+    async fn temporary_chat_with_attached_image_writes_zero_rows_and_files() {
+        use crate::config::NexusPaths;
+        use crate::services::image_sanitizer::tests::minimal_png;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        paths.ensure_dirs().unwrap();
+        std::fs::write(
+            paths.config_file(),
+            json!({
+                "providers": {
+                    "openai": { "apiKey": "sk-test-temp-key", "baseUrl": server.uri() },
+                    "ollama": { "enabled": false, "baseUrl": "http://127.0.0.1:9" }
+                },
+                "models": { "primary": "openai/mock-vision" },
+                "governance": { "actionMatrix": { "transferPrivateReferenceImages": "allow" } },
+                "privacy": { "localOnlyRequests": false }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "content": "Temp vision reply" } }],
+                "usage": { "prompt_tokens": 20, "completion_tokens": 8 }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let rt = NexusRuntime::at(paths.clone(), Arc::new(RecordingEvents::default())).unwrap();
+        let png_data_url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(minimal_png(32, 32, true))
+        );
+
+        let out = rt
+            .chat(ChatInput {
+                conversation_id: "temp-attach-thread".into(),
+                messages: vec![ChatMessage::user("What is in this temp image?")],
+                temporary: true,
+                auto_route: Some(false),
+                reference_uploads: vec![AdHocReferenceUpload {
+                    filename: "ephemeral.png".into(),
+                    data_base64: png_data_url,
+                }],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        server.verify().await;
+
+        assert_eq!(out.content, "Temp vision reply");
+        assert!(out.user_attachments.is_empty());
+        assert!(
+            rt.get_chat_thread("temp-attach-thread".into())
+                .unwrap()
+                .is_none()
+        );
+
+        let (thread_count, msg_count): (i64, i64) = {
+            let db = rt.db.lock().unwrap();
+            let tc = db
+                .conn()
+                .query_row(
+                    "SELECT COUNT(*) FROM chat_threads WHERE id = ?1",
+                    ["temp-attach-thread"],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let mc = db
+                .conn()
+                .query_row(
+                    "SELECT COUNT(*) FROM chat_messages WHERE thread_id = ?1",
+                    ["temp-attach-thread"],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            (tc, mc)
+        };
+        assert_eq!(thread_count, 0);
+        assert_eq!(msg_count, 0);
+
+        let attachments_dir = paths.artifacts_dir().join("attachments");
+        assert!(
+            !attachments_dir.exists()
+                || std::fs::read_dir(&attachments_dir).unwrap().next().is_none(),
+            "temporary chat must not persist attachment files"
         );
     }
 }

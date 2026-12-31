@@ -26,6 +26,7 @@ use crate::domain::approval::{
 };
 use crate::domain::chat::{
     ChatMessage, ImageResponse, ImageVariantRequest, ModelRef, ReferenceImageInput,
+    UserMessageAttachment, UserMessageMetadata,
 };
 use crate::governance::approvals::{
     ApprovalExecution, ClaimedApproval, get_approval, mark_approval_emergency_stopped,
@@ -117,6 +118,8 @@ pub struct GenerateVariantsOutput {
     pub edited_from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_attachments: Vec<UserMessageAttachment>,
 }
 
 #[derive(Debug, Clone)]
@@ -127,9 +130,15 @@ struct PreparedReference {
     staged: bool,
     bytes: Vec<u8>,
     mime_type: String,
+    extension: &'static str,
     width: u32,
     height: u32,
+    sha256: String,
+    exif_stripped: bool,
+    original_size_bytes: u64,
     privacy_tier: ReferencePrivacyTier,
+    /// `None` = agent default style ref; `Some(Some(art_id))` = explicit artifact attachment; `Some(None)` = ad-hoc upload/path.
+    user_attachment_source: Option<Option<String>>,
 }
 
 pub(crate) const IMAGE_TRANSFER_SERVER: &str = "cloud_image_transfer";
@@ -696,10 +705,10 @@ impl NexusRuntime {
             || format!("var-{}-{:016x}", now_unix(), rand::random::<u64>()),
             |capability| capability.run_id.clone(),
         );
-        let sources = if authorization.is_none() {
+        let (sources, explicit_user_artifact_ids) = if authorization.is_none() {
             self.resolve_variant_sources(&mut input)?
         } else {
-            Vec::new()
+            (Vec::new(), std::collections::BTreeSet::new())
         };
         let edited_from = authorization
             .as_ref()
@@ -719,8 +728,15 @@ impl NexusRuntime {
             &input,
             &run_id,
             &sources,
+            &explicit_user_artifact_ids,
             authorization.is_some(),
         )?;
+        let (persisted_user_attachments, hydrated_user_attachments) =
+            if persist_chat && !input.temporary.unwrap_or(false) {
+                self.prepare_variant_user_attachments(&prepared, &sources)?
+            } else {
+                (Vec::new(), Vec::new())
+            };
         if edit.is_some() && prepared.is_empty() {
             return Err("The previous image file is unavailable.".into());
         }
@@ -802,12 +818,15 @@ impl NexusRuntime {
                         status_message,
                         edited_from,
                         thread_id: None,
+                        user_attachments: Vec::new(),
                     };
                     if persist_chat && !input.temporary.unwrap_or(false) {
+                        out.user_attachments = hydrated_user_attachments;
                         out.thread_id = self.persist_variants_turn(
                             input.conversation_id.as_deref(),
                             &prompt_trimmed,
                             &out,
+                            &persisted_user_attachments,
                         );
                     }
                     return Ok(out);
@@ -1085,12 +1104,79 @@ impl NexusRuntime {
             status_message: None,
             edited_from,
             thread_id: None,
+            user_attachments: Vec::new(),
         };
         if persist_chat && !input.temporary.unwrap_or(false) {
-            out.thread_id =
-                self.persist_variants_turn(input.conversation_id.as_deref(), &prompt_trimmed, &out);
+            out.user_attachments = hydrated_user_attachments;
+            out.thread_id = self.persist_variants_turn(
+                input.conversation_id.as_deref(),
+                &prompt_trimmed,
+                &out,
+                &persisted_user_attachments,
+            );
         }
         Ok(out)
+    }
+
+    fn prepare_variant_user_attachments(
+        &self,
+        prepared: &[PreparedReference],
+        sources: &[RecentArtifactSummary],
+    ) -> Result<(Vec<UserMessageAttachment>, Vec<UserMessageAttachment>), crate::NexusError> {
+        let mut persisted = Vec::new();
+        let mut hydrated = Vec::new();
+        let artifacts_dir = self.artifacts_dir();
+        let artifacts_root = if artifacts_dir.is_dir() {
+            artifacts_dir.canonicalize().ok()
+        } else {
+            None
+        };
+        let mut idx = 0usize;
+        for reference in prepared {
+            let Some(source_art_id) = &reference.user_attachment_source else {
+                continue;
+            };
+            if let Some(art_id) = source_art_id
+                && let Some(root) = &artifacts_root
+                && let Some(src) = sources.iter().find(|s| &s.artifact_id == art_id)
+                && let Ok(canonical) = Path::new(&src.file_path).canonicalize()
+                && self.is_safe_contained_path(root, &canonical)
+            {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&reference.bytes);
+                let data_url = format!("data:{};base64,{b64}", reference.mime_type);
+                let summary = UserMessageAttachment {
+                    artifact_id: art_id.clone(),
+                    filename: reference.filename.clone(),
+                    path: canonical.display().to_string(),
+                    mime_type: reference.mime_type.clone(),
+                    width: reference.width,
+                    height: reference.height,
+                    image_data_url: None,
+                };
+                let mut with_url = summary.clone();
+                with_url.image_data_url = Some(data_url);
+                persisted.push(summary);
+                hydrated.push(with_url);
+                idx += 1;
+                continue;
+            }
+            let sanitized = super::image_sanitizer::SanitizedImage {
+                bytes: reference.bytes.clone(),
+                mime_type: reference.mime_type.clone(),
+                extension: reference.extension,
+                width: reference.width,
+                height: reference.height,
+                sha256: reference.sha256.clone(),
+                exif_stripped: reference.exif_stripped,
+                original_size_bytes: reference.original_size_bytes,
+            };
+            let stored =
+                self.persist_user_attachment_bytes(&reference.filename, &sanitized, idx)?;
+            persisted.push(stored.summary);
+            hydrated.push(stored.hydrated);
+            idx += 1;
+        }
+        Ok((persisted, hydrated))
     }
 
     fn persist_variants_turn(
@@ -1098,6 +1184,7 @@ impl NexusRuntime {
         conversation_id: Option<&str>,
         prompt: &str,
         out: &GenerateVariantsOutput,
+        user_attachments: &[UserMessageAttachment],
     ) -> Option<String> {
         let tid = conversation_id
             .map(str::trim)
@@ -1105,8 +1192,17 @@ impl NexusRuntime {
             .to_string();
         let now = now_unix();
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        if !prompt.trim().is_empty() {
-            let user_meta = json!({ "agent": out.agent });
+        if !prompt.trim().is_empty() || !user_attachments.is_empty() {
+            let user_meta = serde_json::to_value(UserMessageMetadata {
+                agent: Some(out.agent.clone()),
+                attachments: user_attachments.to_vec(),
+            })
+            .unwrap_or_else(|_| json!({ "agent": out.agent }));
+            let title_hint = if !prompt.trim().is_empty() {
+                Some(prompt)
+            } else {
+                user_attachments.first().map(|a| a.filename.as_str())
+            };
             if let Err(err) = db.append_chat_message(&crate::storage::chat_repo::NewChatMessage {
                 thread_id: &tid,
                 role: "user",
@@ -1114,7 +1210,7 @@ impl NexusRuntime {
                 metadata: &user_meta,
                 agent_id: Some(&out.agent),
                 model_id: None,
-                title_hint: Some(prompt),
+                title_hint,
                 project_id: None,
                 now,
             }) {
@@ -1144,7 +1240,8 @@ impl NexusRuntime {
     fn resolve_variant_sources(
         &self,
         input: &mut GenerateVariantsInput,
-    ) -> Result<Vec<RecentArtifactSummary>, crate::NexusError> {
+    ) -> Result<(Vec<RecentArtifactSummary>, std::collections::BTreeSet<String>), crate::NexusError>
+    {
         let root = self.artifacts_dir();
         let canonical_root = root.canonicalize().ok();
         let is_artifact_path = |path: &str| {
@@ -1161,7 +1258,7 @@ impl NexusRuntime {
                 .iter()
                 .any(|path| is_artifact_path(path))
         {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), std::collections::BTreeSet::new()));
         }
         let unavailable = "The selected image is unavailable in this chat’s recent turns.";
         let thread = input.conversation_id.as_deref().ok_or(unavailable)?;
@@ -1170,6 +1267,8 @@ impl NexusRuntime {
             temporary: input.temporary.unwrap_or(false),
             ..Default::default()
         })?;
+        let mut explicit_user_artifact_ids: std::collections::BTreeSet<String> =
+            input.reference_artifact_ids.iter().cloned().collect();
         let mut source_ids: Vec<_> = input
             .parent_artifact_id
             .iter()
@@ -1191,6 +1290,7 @@ impl NexusRuntime {
                         .is_ok_and(|path| path == selected)
                 })
                 .ok_or(unavailable)?;
+            explicit_user_artifact_ids.insert(owned.artifact_id.clone());
             source_ids.push(owned.artifact_id.clone());
         }
         input.reference_paths = external_paths;
@@ -1207,7 +1307,7 @@ impl NexusRuntime {
             }
         }
         input.parent_artifact_id = sources.first().map(|source| source.artifact_id.clone());
-        Ok(sources)
+        Ok((sources, explicit_user_artifact_ids))
     }
 
     async fn enhance_reference_prompt(
@@ -1273,6 +1373,7 @@ impl NexusRuntime {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn prepare_reference_inputs(
         &self,
         cfg: &crate::config::Config,
@@ -1280,6 +1381,7 @@ impl NexusRuntime {
         input: &GenerateVariantsInput,
         run_id: &str,
         sources: &[RecentArtifactSummary],
+        explicit_user_artifact_ids: &std::collections::BTreeSet<String>,
         resuming_approved_transfer: bool,
     ) -> Result<Vec<PreparedReference>, crate::NexusError> {
         let mut out = Vec::new();
@@ -1306,9 +1408,14 @@ impl NexusRuntime {
                     staged: false,
                     bytes: sanitized.bytes,
                     mime_type: sanitized.mime_type,
+                    extension: sanitized.extension,
                     width: sanitized.width,
                     height: sanitized.height,
+                    sha256: sanitized.sha256,
+                    exif_stripped: sanitized.exif_stripped,
+                    original_size_bytes: sanitized.original_size_bytes,
                     privacy_tier: entry.privacy_tier,
+                    user_attachment_source: None,
                 });
             }
         }
@@ -1353,6 +1460,13 @@ impl NexusRuntime {
             let rel = format!("references/_adhoc/{run_id}-{idx}-{filename}");
             let preview_path = resolve_safe_asset_path(&assets_dir, &rel)?;
             safe_fs::write(&assets_root, &preview_path, &sanitized.bytes)?;
+            let user_attachment_source = match source_id {
+                Some(sid) if explicit_user_artifact_ids.contains(sid) => {
+                    Some(Some(sid.to_string()))
+                }
+                Some(_) => None,
+                None => Some(None),
+            };
             out.push(PreparedReference {
                 id,
                 filename,
@@ -1360,9 +1474,14 @@ impl NexusRuntime {
                 staged: true,
                 bytes: sanitized.bytes,
                 mime_type: sanitized.mime_type,
+                extension: sanitized.extension,
                 width: sanitized.width,
                 height: sanitized.height,
+                sha256: sanitized.sha256,
+                exif_stripped: sanitized.exif_stripped,
+                original_size_bytes: sanitized.original_size_bytes,
                 privacy_tier: ReferencePrivacyTier::Private,
+                user_attachment_source,
             });
         }
 
@@ -1381,9 +1500,14 @@ impl NexusRuntime {
                 staged: true,
                 bytes: sanitized.bytes,
                 mime_type: sanitized.mime_type,
+                extension: sanitized.extension,
                 width: sanitized.width,
                 height: sanitized.height,
+                sha256: sanitized.sha256,
+                exif_stripped: sanitized.exif_stripped,
+                original_size_bytes: sanitized.original_size_bytes,
                 privacy_tier: ReferencePrivacyTier::Private,
+                user_attachment_source: Some(None),
             });
         }
 

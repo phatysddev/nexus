@@ -21,6 +21,8 @@ export function Composer({
   const matches = mention
     ? enabledAgents.filter((agent) => agent.name.toLowerCase().includes(mention.query.toLowerCase()))
     : [];
+  const hasVariantRef = attachedImages.some((img) => img.variantReference);
+  const canSend = Boolean(draft.trim()) || (attachedImages.length > 0 && !hasVariantRef);
 
   useLayoutEffect(() => {
     const input = textareaRef.current;
@@ -83,7 +85,7 @@ export function Composer({
           <div className="mb-2 flex flex-wrap gap-2">
             {attachedImages.map((img) => (
               <div key={img.id} className="flex items-center gap-2 rounded-lg border border-border-subtle bg-canvas py-1 pl-1 pr-2 text-xs">
-                <img src={img.dataUrl} alt={img.filename} className="h-7 w-7 rounded object-cover" />
+                <img src={img.previewUrl ?? img.dataUrl} alt={img.filename} className="h-7 w-7 rounded object-cover" />
                 <span className="max-w-[140px] truncate font-mono text-[11px] text-primary">{img.filename}</span>
                 <button type="button" onClick={() => handleRemoveAttachment(img.id)}
                   aria-label={`Remove ${img.filename}`} className="rounded p-0.5 text-muted hover:text-danger">
@@ -136,9 +138,9 @@ export function Composer({
           }}
           disabled={sending} placeholder={placeholder}
           className="my-auto max-h-40 min-w-0 flex-1 resize-none bg-transparent py-1 text-[13px] leading-5 text-primary placeholder:text-muted focus:outline-none disabled:opacity-60" />
-          <button type="button" onClick={sending ? model.stop : () => void submitPrompt(draft)} disabled={!sending && !draft.trim()}
+          <button type="button" onClick={sending ? model.stop : () => void submitPrompt(draft)} disabled={!sending && !canSend}
             aria-label={sending ? "Stop" : "Send message"}
-            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-all duration-150 ease-tactile disabled:cursor-not-allowed ${sending || draft.trim() ? "bg-mint text-mint-text shadow-[0_0_12px_var(--accent-mint-glow)] hover:brightness-105 active:scale-95" : "border border-border-subtle bg-surface-recessed text-muted"}`}>
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-all duration-150 ease-tactile disabled:cursor-not-allowed ${sending || canSend ? "bg-mint text-mint-text shadow-[0_0_12px_var(--accent-mint-glow)] hover:brightness-105 active:scale-95" : "border border-border-subtle bg-surface-recessed text-muted"}`}>
             {sending ? <Square size={13} fill="currentColor" strokeWidth={1.75} /> : <ArrowUp className="h-4 w-4" strokeWidth={1.75} />}
           </button>
         </div>

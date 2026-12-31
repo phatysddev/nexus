@@ -1,9 +1,10 @@
 import { useLiveChat } from "./useLiveChat";
 import { useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { redactSecrets } from "../../../lib/redact";
-import type { ChatOutput, GenerateVariantsOutput } from "../../../types";
+import type { ChatOutput, GenerateVariantsOutput, UserMessageAttachment } from "../../../types";
 import { generateAssetVariants, isTauriRuntime, sendChat } from "../api";
-import { newId, type AttachedImage, type ChatRunActivity, type UiMessage } from "../chat";
+import { newId, type AttachedImage, type ChatRunActivity, type UiMessage, type UiUserAttachment } from "../chat";
+import { safeAttachmentBasename, toSafeAttachmentPreviewSrc } from "../components/imageShowcaseUtils";
 
 interface ChatRequests {
   conversationId: string;
@@ -14,6 +15,7 @@ interface ChatRequests {
   setDraft: (value: string) => void;
   attachedImages: AttachedImage[];
   setAttachedImages: (images: AttachedImage[]) => void;
+  revokeBlobUrl: (url?: string | null) => void;
   selectedAgent?: string;
   selectedModel: string;
   autoRoute: boolean;
@@ -27,6 +29,7 @@ interface ChatRequests {
 
 type TurnResponse = Omit<UiMessage, "id" | "role" | "sourcePrompt" | "createdAt"> & {
   persistedThreadId?: string | null;
+  userAttachments?: UserMessageAttachment[];
 };
 
 function variantResponse(
@@ -50,6 +53,7 @@ function variantResponse(
     statusMessage: result.statusMessage,
     pendingApprovals: result.pendingApprovals,
     persistedThreadId: result.threadId,
+    userAttachments: result.userAttachments,
   };
 }
 
@@ -93,12 +97,13 @@ function chatResponse(result: ChatOutput): TurnResponse {
     ttftMs: result.ttftMs,
     totalMs: result.totalMs,
     persistedThreadId: result.threadId,
+    userAttachments: result.userAttachments,
   };
 }
 
 export function useChatRequests({
   conversationId, projectId, activeArtifactId, messages, setMessages, setDraft, attachedImages, setAttachedImages,
-  selectedAgent, selectedModel, autoRoute, temporaryChat, localOnlyActive, setError, onAfterSend,
+  revokeBlobUrl, selectedAgent, selectedModel, autoRoute, temporaryChat, localOnlyActive, setError, onAfterSend,
   onTurnStarted, onTurnCompleted,
 }: ChatRequests) {
   const [sending, setSending] = useState(false);
@@ -110,6 +115,11 @@ export function useChatRequests({
     kind: ChatRunActivity["kind"],
     requestedAgent: string | undefined,
     request: (id: string) => Promise<TurnResponse>,
+    reconcile?: {
+      userMessageId: string;
+      optimisticAttachments?: UiUserAttachment[];
+      optimisticBlobUrls: string[];
+    },
   ) {
     const run = { id: newId(), startedAt: performance.now(), kind, requestedAgent };
     const stream = active.current = { id: run.id, thread: conversationId, text: "", shown: 0, frame: 0, stopped: false };
@@ -119,12 +129,52 @@ export function useChatRequests({
     setError(null);
     onTurnStarted?.();
     try {
-      const { persistedThreadId, ...response } = await request(run.id);
+      const { persistedThreadId, userAttachments, ...response } = await request(run.id);
       if (active.current !== stream) return;
-      setMessages((previous) => [...previous, {
-        ...response, id: run.id, role: "assistant",
-        sourcePrompt: prompt, createdAt: Date.now(),
-      }]);
+      const shouldReconcile =
+        !temporaryChat &&
+        Boolean(reconcile) &&
+        Array.isArray(userAttachments) &&
+        userAttachments.length > 0;
+      const reconciledAttachments: UiUserAttachment[] | undefined = shouldReconcile && userAttachments
+        ? userAttachments.map((att, idx) => ({
+            id: att.artifactId || `att-${idx}`,
+            artifactId: att.artifactId,
+            filename: safeAttachmentBasename(att.filename),
+            mimeType: att.mimeType,
+            width: att.width && att.width > 0 ? att.width : undefined,
+            height: att.height && att.height > 0 ? att.height : undefined,
+            previewSrc:
+              toSafeAttachmentPreviewSrc(att.imageDataUrl) ??
+              reconcile?.optimisticAttachments?.[idx]?.previewSrc ??
+              null,
+          }))
+        : undefined;
+      if (reconciledAttachments && reconcile) {
+        const retainedUrls = new Set(
+          reconciledAttachments
+            .map((item) => item.previewSrc)
+            .filter((url): url is string => Boolean(url && url.startsWith("blob:"))),
+        );
+        for (const blobUrl of reconcile.optimisticBlobUrls) {
+          if (!retainedUrls.has(blobUrl)) {
+            revokeBlobUrl(blobUrl);
+          }
+        }
+      }
+      setMessages((previous) => {
+        const updated = reconciledAttachments && reconcile
+          ? previous.map((msg) =>
+              msg.id === reconcile.userMessageId
+                ? { ...msg, attachments: reconciledAttachments }
+                : msg,
+            )
+          : previous;
+        return [...updated, {
+          ...response, id: run.id, role: "assistant",
+          sourcePrompt: prompt, createdAt: Date.now(),
+        }];
+      });
       setActivity(null);
       onTurnCompleted?.(persistedThreadId);
       void onAfterSend().catch(error => setError(redactSecrets(String(error))));
@@ -174,60 +224,85 @@ export function useChatRequests({
 
   async function submitPrompt(rawPrompt: string, options?: { general?: boolean; agent?: string; projectId?: string; sourceArtifactId?: string }) {
     const prompt = rawPrompt.trim();
-    if (!prompt || requestInFlight.current) return;
+    const currentAttachments = options ? [] : attachedImages;
+    const withVariantReferences = currentAttachments.some((image) => image.variantReference);
+    if (requestInFlight.current) return;
+    if (!prompt && (currentAttachments.length === 0 || withVariantReferences)) return;
     if (!isTauriRuntime()) {
       setError("Tauri backend is not attached in standalone browser preview.");
       return;
     }
 
-    const currentAttachments = options ? [] : attachedImages;
     const agentName = options?.general ? undefined : options?.agent ?? selectedAgent;
     const shouldRoute = !options?.general && autoRoute;
-    const withVariantReferences = currentAttachments.some((image) => image.variantReference);
+    const userMessageId = newId();
+    const optimisticAttachments: UiUserAttachment[] | undefined =
+      currentAttachments.length > 0
+        ? currentAttachments.map((img) => ({
+            id: img.id,
+            artifactId: img.artifactId,
+            filename: safeAttachmentBasename(img.filename),
+            previewSrc: toSafeAttachmentPreviewSrc(img.previewUrl ?? img.dataUrl),
+          }))
+        : undefined;
+    const optimisticBlobUrls = currentAttachments
+      .map((img) => img.previewUrl)
+      .filter((url): url is string => Boolean(url && url.startsWith("blob:")));
     setDraft("");
     if (!options) setAttachedImages([]);
     setMessages((previous) => [...previous, {
-      id: newId(), createdAt: Date.now(), role: "user", content: prompt, agent: agentName,
+      id: userMessageId,
+      createdAt: Date.now(),
+      role: "user",
+      content: prompt,
+      agent: agentName,
+      attachments: optimisticAttachments,
     }]);
 
-    await runTurn(prompt, withVariantReferences ? "variants" : shouldRoute ? "route" : "reply", agentName, async (id) => {
-      if (withVariantReferences) {
-        const result = await generateAssetVariants({
+    await runTurn(
+      prompt,
+      withVariantReferences ? "variants" : shouldRoute ? "route" : "reply",
+      agentName,
+      async (id) => {
+        if (withVariantReferences) {
+          const result = await generateAssetVariants({
+            conversationId,
+            agentName: selectedAgent,
+            prompt,
+            referenceArtifactIds: currentAttachments.flatMap(({ artifactId }) => artifactId ? [artifactId] : []),
+            referencePaths: currentAttachments.flatMap(({ artifactId, filePath }) => !artifactId && filePath ? [filePath] : []),
+            referenceUploads: currentAttachments.filter((image) => !image.artifactId && !image.filePath)
+              .map(({ filename, dataUrl }) => ({ filename, dataBase64: dataUrl })),
+            localOnly: localOnlyActive,
+            temporary: temporaryChat,
+          }, id);
+          const firstRef = currentAttachments[0]?.filename;
+          const lineageLabel = firstRef
+            ? (currentAttachments.length > 1 ? `${firstRef} (+${currentAttachments.length - 1} ref)` : firstRef)
+            : null;
+          return variantResponse(result, result.pendingApprovals.length > 0
+            ? "Private reference image transfer paused at the Approval Gate."
+            : `Generated ${result.variants.length} asset variant(s) (EXIF stripped: ${result.exifStripped ? "yes" : "no"}).`, lineageLabel);
+        }
+        return chatResponse(await sendChat({
           conversationId,
-          agentName: selectedAgent,
-          prompt,
-          referenceArtifactIds: currentAttachments.flatMap(({ artifactId }) => artifactId ? [artifactId] : []),
-          referencePaths: currentAttachments.flatMap(({ artifactId, filePath }) => !artifactId && filePath ? [filePath] : []),
-          referenceUploads: currentAttachments.filter((image) => !image.artifactId && !image.filePath)
-            .map(({ filename, dataUrl }) => ({ filename, dataBase64: dataUrl })),
-          localOnly: localOnlyActive,
+          messages: [
+            ...messages.map(({ role, content }) => ({ role, content })),
+            { role: "user", content: prompt },
+          ],
+          model: !agentName ? selectedModel || undefined : undefined,
           temporary: temporaryChat,
-        }, id);
-        const firstRef = currentAttachments[0]?.filename;
-        const lineageLabel = firstRef
-          ? (currentAttachments.length > 1 ? `${firstRef} (+${currentAttachments.length - 1} ref)` : firstRef)
-          : null;
-        return variantResponse(result, result.pendingApprovals.length > 0
-          ? "Private reference image transfer paused at the Approval Gate."
-          : `Generated ${result.variants.length} asset variant(s) (EXIF stripped: ${result.exifStripped ? "yes" : "no"}).`, lineageLabel);
-      }
-      return chatResponse(await sendChat({
-        conversationId,
-        messages: [
-          ...messages.map(({ role, content }) => ({ role, content })),
-          { role: "user", content: prompt },
-        ],
-        model: !agentName ? selectedModel || undefined : undefined,
-        temporary: temporaryChat,
-        localOnly: localOnlyActive,
-        autoRoute: shouldRoute,
-        agentName,
-        projectId: options?.projectId ?? projectId,
-        sourceArtifactId: options?.sourceArtifactId,
-        activeArtifactId: options?.general || options?.sourceArtifactId || currentAttachments.length ? undefined : activeArtifactId,
-        referenceUploads: currentAttachments.map(({ filename, dataUrl }) => ({ filename, dataBase64: dataUrl })),
-      }, id));
-    });
+          localOnly: localOnlyActive,
+          autoRoute: shouldRoute,
+          agentName,
+          projectId: options?.projectId ?? projectId,
+          sourceArtifactId: options?.sourceArtifactId,
+          activeArtifactId: options?.general || options?.sourceArtifactId || currentAttachments.length ? undefined : activeArtifactId,
+          referenceUploads: currentAttachments.map(({ filename, dataUrl }) => ({ filename, dataBase64: dataUrl })),
+        }, id));
+      },
+      { userMessageId, optimisticAttachments, optimisticBlobUrls },
+    );
   }
   return { sending, stop, activity, clearActivity: () => setActivity(null), submitPrompt, handleGenerateMoreVariants };
 }

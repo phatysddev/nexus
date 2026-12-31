@@ -211,6 +211,11 @@ export function useChat({
     const generation = attachmentGeneration.current;
     const files = Array.from(fileList);
     for (const file of files) {
+      const previewUrl =
+        typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
+          ? URL.createObjectURL(file)
+          : undefined;
+      session.registerBlobUrl(previewUrl);
       try {
         const dataUrl = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
@@ -221,17 +226,26 @@ export function useChat({
         if (generation === attachmentGeneration.current) {
           setAttachedImages((prev) => [
             ...prev,
-            { id: newId(), filename: file.name, dataUrl },
+            { id: newId(), filename: file.name, dataUrl, previewUrl },
           ]);
+        } else {
+          session.revokeBlobUrl(previewUrl);
         }
       } catch (e) {
+        session.revokeBlobUrl(previewUrl);
         if (generation === attachmentGeneration.current) setError(String(e));
       }
     }
   }
 
   function handleRemoveAttachment(id: string) {
-    setAttachedImages((prev) => prev.filter((a) => a.id !== id));
+    setAttachedImages((prev) => {
+      const removed = prev.find((a) => a.id === id);
+      if (removed?.previewUrl) {
+        session.revokeBlobUrl(removed.previewUrl);
+      }
+      return prev.filter((a) => a.id !== id);
+    });
   }
 
   function handleUseImageAsReference(image: {

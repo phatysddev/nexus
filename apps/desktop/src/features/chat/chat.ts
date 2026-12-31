@@ -19,9 +19,20 @@ export interface AttachedImage {
   id: string;
   filename: string;
   dataUrl: string;
+  previewUrl?: string;
   filePath?: string;
   artifactId?: string;
   variantReference?: boolean;
+}
+
+export interface UiUserAttachment {
+  id: string;
+  artifactId?: string;
+  filename: string;
+  mimeType?: string;
+  width?: number;
+  height?: number;
+  previewSrc?: string | null;
 }
 
 export interface SummaryMetric {
@@ -85,6 +96,7 @@ export interface UiMessage {
   steps?: ChatActivityStepEvent[];
   ttftMs?: number;
   totalMs?: number;
+  attachments?: UiUserAttachment[];
 }
 
 export interface ChatRunActivity {

@@ -47,12 +47,32 @@ export function toSafeImageSrc(url?: string | null): string | null {
   return null;
 }
 
+/**
+ * Strictly validates user-message attachment preview URLs.
+ * Allows only inline raster base64 data URLs, temporary blob URLs, or Tauri asset protocol URLs.
+ * Rejects arbitrary filesystem paths (`/Users/...`) and external `http(s)://` URLs.
+ */
+export function toSafeAttachmentPreviewSrc(url?: string | null): string | null {
+  if (!url) return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  if (SAFE_DATA_IMAGE_RE.test(trimmed)) return trimmed;
+  if (trimmed.startsWith("blob:")) return trimmed;
+  if (trimmed.startsWith("asset:")) return trimmed;
+  if (SAFE_ASSET_ORIGIN_RE.test(trimmed)) return trimmed;
+  return null;
+}
+
 export function extractFilename(path?: string | null): string | null {
   if (!path) return null;
   const redacted = redactSecrets(path.trim());
   if (!redacted) return null;
   const name = redacted.split(/[/\\]/).pop();
   return name && name.length > 0 ? name : null;
+}
+
+export function safeAttachmentBasename(raw?: string | null): string {
+  return extractFilename(raw) ?? "image";
 }
 
 export function detectImageFormat(

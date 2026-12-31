@@ -15,6 +15,7 @@ import { ChatImageSkeleton } from "./ChatImageSkeleton";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { normalizeMessageImages } from "./imageShowcaseUtils";
 import { TimelineTime } from "./TimelineTime";
+import { UserMessageBubble } from "./UserMessageBubble";
 
 function completedNotice(message: UiMessage): AgentRunNotice | undefined {
   const decision = message.routingDecision;
@@ -178,12 +179,7 @@ export function MessageStream({
             <div key={turn.id}>
               {showTime ? <div className="mb-5"><TimelineTime timestamp={timestamp} /></div> : null}
               {message?.role === "user" ? (
-                <div className="flex justify-end">
-                  <div className="max-w-[82%] rounded-xl border border-border-strong bg-surface-elevated px-4 py-3 text-[13px] leading-relaxed text-primary">
-                    {message.agent && <div className="mb-1 font-mono text-[11px] font-medium text-mint">@{message.agent}</div>}
-                    <p className="whitespace-pre-wrap wrap-anywhere">{message.content}</p>
-                  </div>
-                </div>
+                <UserMessageBubble model={model} message={message} />
               ) : (
                 <AgentOutputFrame
                   message={message}

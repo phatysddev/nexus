@@ -39,6 +39,8 @@ export interface ChatSessionContextValue {
   pendingAttachments: AttachedImage[];
   setPendingAttachments: Dispatch<SetStateAction<AttachedImage[]>>;
   attachmentGeneration: React.MutableRefObject<number>;
+  registerBlobUrl: (url?: string | null) => void;
+  revokeBlobUrl: (url?: string | null) => void;
   isStreaming: boolean;
   stop: () => void;
   activity: ChatRunActivity | null;
@@ -116,7 +118,33 @@ export function ChatSessionProvider({
   const [threads, setThreads] = useState<ChatThreadSummary[]>([]);
   const [threadsLoading, setThreadsLoading] = useState(false);
   const attachmentGeneration = useRef(0);
+  const trackedBlobUrlsRef = useRef<Set<string>>(new Set());
   const hydratedRef = useRef(false);
+
+  const registerBlobUrl = useCallback((url?: string | null) => {
+    if (url && url.startsWith("blob:")) {
+      trackedBlobUrlsRef.current.add(url);
+    }
+  }, []);
+
+  const revokeBlobUrl = useCallback((url?: string | null) => {
+    if (!url || !url.startsWith("blob:")) return;
+    if (trackedBlobUrlsRef.current.delete(url) && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(url);
+    }
+  }, []);
+
+  const revokeAllBlobUrls = useCallback(() => {
+    const urls = Array.from(trackedBlobUrlsRef.current);
+    trackedBlobUrlsRef.current.clear();
+    if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+      for (const url of urls) {
+        URL.revokeObjectURL(url);
+      }
+    }
+  }, []);
+
+  useEffect(() => () => revokeAllBlobUrls(), [revokeAllBlobUrls]);
 
   const refreshThreads = useCallback(
     async (query?: string): Promise<ChatThreadSummary[]> => {
@@ -141,6 +169,7 @@ export function ChatSessionProvider({
 
   const resetCanvas = useCallback((keepExpired: ChatThreadSummary | null = null) => {
     attachmentGeneration.current += 1;
+    revokeAllBlobUrls();
     setActiveThreadId(newId());
     setActiveThreadTitle(null);
     setIdleReferenceMs(null);
@@ -150,7 +179,7 @@ export function ChatSessionProvider({
     setPendingAttachments([]);
     setError(null);
     setExpiredPreviousThread(keepExpired);
-  }, []);
+  }, [revokeAllBlobUrls]);
 
   const handleTurnStarted = useCallback(() => {
     if (!temporaryMode) {
@@ -190,6 +219,7 @@ export function ChatSessionProvider({
       setDraft: setDraftInput,
       attachedImages: pendingAttachments,
       setAttachedImages: setPendingAttachments,
+      revokeBlobUrl,
       selectedAgent: selectedAgent ?? undefined,
       selectedModel,
       autoRoute,
@@ -277,6 +307,7 @@ export function ChatSessionProvider({
         const detail = await getChatThread(threadId);
         if (!detail) return;
         attachmentGeneration.current += 1;
+        revokeAllBlobUrls();
         clearActivity();
         setActiveThreadId(detail.thread.id);
         setActiveThreadTitle(detail.thread.title);
@@ -291,7 +322,7 @@ export function ChatSessionProvider({
         setError(String(err));
       }
     },
-    [clearActivity, inTauri, isStreaming, temporaryMode],
+    [clearActivity, inTauri, isStreaming, revokeAllBlobUrls, temporaryMode],
   );
 
   const deleteThread = useCallback(
@@ -320,6 +351,7 @@ export function ChatSessionProvider({
         activeThreadId, activeThreadTitle, sessionIdleResetHours,
         messages, applyApproval, activeArtifactId, selectActiveArtifact, draftInput, setDraftInput,
         pendingAttachments, setPendingAttachments, attachmentGeneration,
+        registerBlobUrl, revokeBlobUrl,
         isStreaming, stop, activity, clearActivity, error, setError,
         selectedAgent, setSelectedAgent, selectedModel, setSelectedModel,
         autoRoute, setAutoRoute, temporaryMode, toggleTemporaryMode,
