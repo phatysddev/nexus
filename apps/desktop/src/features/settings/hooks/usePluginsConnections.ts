@@ -8,27 +8,46 @@ import {
   startGoogleOAuth,
   updateMcpServerConfig,
 } from "../api";
+import { localToolDisplayInfo } from "../components/pluginIcons";
 import {
   COMING_LATER_CLOUD,
   LOCAL_TOOLS,
   buildDraft,
+  buildEmptyStdioDraft,
   draftToUpdateInput,
   honestServerStatus,
+  isGoogleWorkspaceServer,
 } from "../plugins";
 import { useConnections } from "./useConnections";
+
+const SERVER_ID_PATTERN = /^[a-z0-9][a-z0-9-_]*$/i;
 
 export function usePluginsConnections() {
   const connections = useConnections();
   const toast = useToast();
   const {
-    inTauri, setServers, servers, googleAuth, setGoogleAuth, activeTab,
-    searchQuery, setManagingServer, setDraft, draft,
+    inTauri, setServers, servers, googleAuth, setGoogleAuth,
+    builtinTools, localBuiltinsEnabled,
+    statusFilter, searchQuery,
+    creatingServer, setCreatingServer,
+    setManagingServer, setDraft, draft,
     setModalTools, setLoadingTools, setToolsError, setSaving,
-    setSaveMessage, setOauthPending, setOauthMessage,
+    setSaveMessage, setOauthPending, setOauthMessage, setGoogleModalOpen,
     setSwitchingModeId, refreshServers,
   } = connections;
 
+  function openCreateServerModal() {
+    setCreatingServer(true);
+    setManagingServer(null);
+    setDraft(buildEmptyStdioDraft());
+    setSaveMessage(null);
+    setToolsError(null);
+    setModalTools([]);
+    setLoadingTools(false);
+  }
+
   async function openManageModal(server: McpServerSummary) {
+    setCreatingServer(false);
     setManagingServer(server);
     setDraft(buildDraft(server));
     setSaveMessage(null);
@@ -90,6 +109,13 @@ export function usePluginsConnections() {
 
   async function handleSaveDraft() {
     if (!draft) return;
+    const trimmedId = draft.serverId.trim();
+    if (creatingServer && !SERVER_ID_PATTERN.test(trimmedId)) {
+      toast.error(
+        "Server ID must start with a letter or number and contain only letters, numbers, hyphens, or underscores.",
+      );
+      return;
+    }
     if (!inTauri) {
       toast.info("Saving configuration requires the Tauri desktop runtime.");
       return;
@@ -101,11 +127,19 @@ export function usePluginsConnections() {
       const updated = await updateMcpServerConfig(draftToUpdateInput(draft));
 
       setServers((prev) =>
-        prev.map((s) => (s.id === updated.id ? updated : s)),
+        prev.some((s) => s.id === updated.id)
+          ? prev.map((s) => (s.id === updated.id ? updated : s))
+          : [...prev, updated],
       );
+      const wasCreating = creatingServer;
+      setCreatingServer(false);
       setManagingServer(updated);
       setDraft(buildDraft(updated));
-      toast.success(`Saved ${updated.label} configuration`);
+      toast.success(
+        wasCreating
+          ? `Added ${updated.label} MCP server`
+          : `Saved ${updated.label} configuration`,
+      );
     } catch (err) {
       toast.error(String(err));
     } finally {
@@ -134,6 +168,15 @@ export function usePluginsConnections() {
     }
   }
 
+  async function handleConnectGoogle() {
+    if (googleAuth.clientIdConfigured) {
+      await handleStartGoogleOAuth(googleAuth.clientId ?? "", "");
+    } else {
+      setOauthMessage(null);
+      setGoogleModalOpen(true);
+    }
+  }
+
   async function handleDisconnectGoogleOAuth() {
     if (!inTauri) return;
     setOauthPending(true);
@@ -141,7 +184,8 @@ export function usePluginsConnections() {
     try {
       const next = await disconnectGoogleOAuth();
       setGoogleAuth(next);
-      setOauthMessage("Disconnected Google Workspace account.");
+      setOauthMessage(null);
+      toast.info("Disconnected Google Workspace account.");
       await refreshServers();
     } catch (err) {
       setOauthMessage(`Error: ${String(err)}`);
@@ -233,12 +277,15 @@ export function usePluginsConnections() {
   }
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
+  const builtinsEnabled = builtinTools?.enableBuiltinTools ?? localBuiltinsEnabled;
+  const liveBuiltins = builtinTools?.tools ?? [];
+  const hasLiveBuiltins = liveBuiltins.length > 0;
 
   const filteredServers = useMemo(() => {
     return servers.filter((s) => {
       const isConnected = honestServerStatus(s, googleAuth).live;
-      if (activeTab === "connected" && !isConnected) return false;
-      if (activeTab === "available" && isConnected) return false;
+      if (statusFilter === "connected" && !isConnected) return false;
+      if (statusFilter === "available" && isConnected) return false;
       if (!normalizedQuery) return true;
       const toolNames = Object.keys(s.permissions).join(" ").toLowerCase();
       return (
@@ -248,10 +295,20 @@ export function usePluginsConnections() {
         toolNames.includes(normalizedQuery)
       );
     });
-  }, [servers, googleAuth, activeTab, normalizedQuery]);
+  }, [servers, googleAuth, statusFilter, normalizedQuery]);
+
+  const googleServers = useMemo(
+    () => filteredServers.filter((s) => isGoogleWorkspaceServer(s.id)),
+    [filteredServers],
+  );
+
+  const customServers = useMemo(
+    () => filteredServers.filter((s) => !isGoogleWorkspaceServer(s.id)),
+    [filteredServers],
+  );
 
   const filteredComingLater = useMemo(() => {
-    if (activeTab === "connected") return [];
+    if (statusFilter === "connected") return [];
     return COMING_LATER_CLOUD.filter((item) => {
       if (!normalizedQuery) return true;
       return (
@@ -260,11 +317,33 @@ export function usePluginsConnections() {
         item.description.toLowerCase().includes(normalizedQuery)
       );
     });
-  }, [activeTab, normalizedQuery]);
+  }, [statusFilter, normalizedQuery]);
+
+  const filteredBuiltinTools = useMemo(() => {
+    return liveBuiltins.filter((t) => {
+      const isActiveAllowed = builtinsEnabled && t.permission === "allow";
+      if (statusFilter === "connected" && !isActiveAllowed) return false;
+      if (statusFilter === "available" && isActiveAllowed) return false;
+      if (!normalizedQuery) return true;
+      const displayTitle = localToolDisplayInfo(t.name, t.label).title.toLowerCase();
+      return (
+        t.name.toLowerCase().includes(normalizedQuery) ||
+        t.label.toLowerCase().includes(normalizedQuery) ||
+        displayTitle.includes(normalizedQuery) ||
+        t.description.toLowerCase().includes(normalizedQuery) ||
+        t.category.toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [liveBuiltins, builtinsEnabled, statusFilter, normalizedQuery]);
 
   const filteredLocalTools = useMemo(() => {
-    if (activeTab === "available") return [];
     return LOCAL_TOOLS.filter((tool) => {
+      const isAllowed =
+        builtinsEnabled &&
+        tool.scope !== "external_only" &&
+        tool.policies.some((p) => p.policy === "allowed");
+      if (statusFilter === "connected" && !isAllowed) return false;
+      if (statusFilter === "available" && isAllowed) return false;
       if (!normalizedQuery) return true;
       return (
         tool.label.toLowerCase().includes(normalizedQuery) ||
@@ -272,34 +351,66 @@ export function usePluginsConnections() {
         tool.description.toLowerCase().includes(normalizedQuery)
       );
     });
-  }, [activeTab, normalizedQuery]);
+  }, [builtinsEnabled, statusFilter, normalizedQuery]);
 
-  const tabCounts = useMemo(() => {
-    const connectedCloud = servers.filter((s) => honestServerStatus(s, googleAuth).live).length;
-    const availableCloud =
-      servers.filter((s) => !honestServerStatus(s, googleAuth).live).length +
-      COMING_LATER_CLOUD.length;
-    const total = servers.length + COMING_LATER_CLOUD.length + LOCAL_TOOLS.length;
-    const connected = connectedCloud + LOCAL_TOOLS.length;
+  const filteredExternalTools = useMemo(
+    () => filteredLocalTools.filter((t) => t.scope === "external_only"),
+    [filteredLocalTools],
+  );
+
+  const directoryCounts = useMemo(() => {
+    const localCount = hasLiveBuiltins
+      ? filteredBuiltinTools.length + filteredExternalTools.length
+      : filteredLocalTools.length;
     return {
-      all: total,
-      connected,
-      available: availableCloud,
+      plugins: filteredServers.length + filteredComingLater.length,
+      local: localCount,
     };
-  }, [servers, googleAuth]);
+  }, [
+    hasLiveBuiltins,
+    filteredBuiltinTools.length,
+    filteredExternalTools.length,
+    filteredLocalTools.length,
+    filteredServers.length,
+    filteredComingLater.length,
+  ]);
 
-  const noMatches =
-    filteredServers.length === 0 &&
-    filteredComingLater.length === 0 &&
-    filteredLocalTools.length === 0;
+  const totalCounts = useMemo(() => {
+    const externalCount = LOCAL_TOOLS.filter((t) => t.scope === "external_only").length;
+    return {
+      plugins: servers.length + COMING_LATER_CLOUD.length,
+      local: hasLiveBuiltins ? liveBuiltins.length + externalCount : LOCAL_TOOLS.length,
+    };
+  }, [servers.length, hasLiveBuiltins, liveBuiltins.length]);
+
+  const hasAnyGoogleServer = useMemo(
+    () => servers.some((s) => isGoogleWorkspaceServer(s.id)),
+    [servers],
+  );
 
   return {
     ...connections,
-    openManageModal, handleSaveDraft, handleStartGoogleOAuth,
-    handleDisconnectGoogleOAuth, handleSetPluginMode,
+    builtinsEnabled,
+    hasLiveBuiltins,
+    hasAnyGoogleServer,
+    normalizedQuery,
+    openCreateServerModal,
+    openManageModal,
+    handleSaveDraft,
+    handleStartGoogleOAuth,
+    handleConnectGoogle,
+    handleDisconnectGoogleOAuth,
+    handleSetPluginMode,
     handleToggleServerModeOrOff,
-    filteredServers, filteredComingLater,
-    filteredLocalTools, tabCounts, noMatches,
+    filteredServers,
+    googleServers,
+    customServers,
+    filteredComingLater,
+    filteredBuiltinTools,
+    filteredLocalTools,
+    filteredExternalTools,
+    directoryCounts,
+    totalCounts,
   };
 }
 

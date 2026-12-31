@@ -125,7 +125,7 @@
           "description": "Search and read receipt emails for subscription tracking and summaries.",
           "enabled": true,
           "label": "Gmail",
-          "mode": "mock",
+          "mode": "live_native",
           "permissions": {
             "create_draft": "ask",
             "delete_email": "deny",
@@ -133,14 +133,14 @@
             "search_messages": "allow",
             "send_email": "deny"
           },
-          "synthetic": true
+          "synthetic": false
         },
         "google-calendar": {
           "defaultPermission": "ask",
           "description": "Inspect upcoming events and free slots for Overview reminders; governed event writes.",
           "enabled": true,
           "label": "Google Calendar",
-          "mode": "mock",
+          "mode": "live_native",
           "permissions": {
             "create_event": "ask",
             "delete_event": "deny",
@@ -149,14 +149,14 @@
             "list_events": "allow",
             "update_event": "ask"
           },
-          "synthetic": true
+          "synthetic": false
         },
         "google-drive": {
           "defaultPermission": "ask",
           "description": "Search, read metadata, and export text from Drive files; governed uploads and sharing.",
           "enabled": true,
           "label": "Google Drive",
-          "mode": "mock",
+          "mode": "live_native",
           "permissions": {
             "delete_file": "deny",
             "export_text": "allow",
@@ -166,19 +166,20 @@
             "update_file": "ask",
             "upload_file": "ask"
           },
-          "synthetic": true
+          "synthetic": false
         },
         "google-sheets": {
           "defaultPermission": "ask",
           "description": "Append structured rows and update spreadsheets for reports and audits.",
           "enabled": true,
           "label": "Google Sheets",
-          "mode": "mock",
+          "mode": "live_native",
           "permissions": {
             "append_rows": "ask",
+            "read_sheet": "allow",
             "update_sheet": "ask"
           },
-          "synthetic": true
+          "synthetic": false
         }
       }
     },

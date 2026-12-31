@@ -44,6 +44,7 @@ export function SettingsLayout(props: SettingsLayoutProps) {
       if (configuringProvider) return;
       if (searchQuery.trim() !== "") return;
       if (
+        document.querySelector('dialog[open]') ||
         document.querySelector('[role="dialog"]') ||
         document.querySelector('[data-nexus-portal="select"]')
       ) {
@@ -81,7 +82,11 @@ export function SettingsLayout(props: SettingsLayoutProps) {
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
         <div data-tauri-drag-region className="h-4 shrink-0" />
         <div className="flex-1 overflow-y-auto">
-          <div className="mx-auto max-w-[680px] px-8 py-8 pb-12">
+          <div
+            className={`mx-auto px-8 py-8 pb-12 ${
+              activeSection === "plugins" ? "max-w-[860px]" : "max-w-[680px]"
+            }`}
+          >
             {SELF_HEADER_SECTIONS.has(activeSection) ? (
               <>
                 {activeSection === "models" && <ModelsProvidersView model={model} />}

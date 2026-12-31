@@ -2912,7 +2912,11 @@ impl NexusRuntime {
                     model: input.model.clone().filter(|m| !m.trim().is_empty()),
                     temperature: None,
                     messages,
-                    mcp_servers: Vec::new(),
+                    mcp_servers: live_mcp_servers_for_general_chat(
+                        &cfg.config,
+                        &self.google_auth,
+                        local_only,
+                    ),
                     tool_permissions: BTreeMap::new(),
                     enable_builtin_tools: true,
                     builtin_tool_policies: cfg.config.chat.builtin_tool_policies.clone(),
@@ -3869,6 +3873,96 @@ mod tests {
         assert_eq!(rt.db.lock().unwrap().chat_thread_count().unwrap(), 0);
         assert_eq!(rt.db.lock().unwrap().chat_message_count().unwrap(), 0);
     }
+
+    #[test]
+    fn general_chat_attaches_only_connected_live_and_stdio_mcp_servers() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let auth_path = dir.path().join("auth.json");
+        let auth = crate::mcp::google_auth::GoogleAuthManager::new(&auth_path);
+        let mut cfg = crate::config::NexusConfig::default();
+
+        // Mock servers must never be attached to General Chat.
+        for srv in cfg.mcp_servers.values_mut() {
+            srv.mode = Some(crate::config::McpServerMode::Mock);
+            srv.synthetic = true;
+        }
+        assert!(live_mcp_servers_for_general_chat(&cfg, &auth, false).is_empty());
+
+        // Switching to live_native without OAuth tokens still attaches nothing.
+        cfg.mcp_servers.get_mut("gmail").unwrap().mode =
+            Some(crate::config::McpServerMode::LiveNative);
+        cfg.mcp_servers.get_mut("google-calendar").unwrap().mode =
+            Some(crate::config::McpServerMode::LiveNative);
+        assert!(live_mcp_servers_for_general_chat(&cfg, &auth, false).is_empty());
+
+        // Configured stdio server is attached when !local_only.
+        let stdio = crate::config::McpServerConfig {
+            enabled: true,
+            mode: Some(crate::config::McpServerMode::Stdio),
+            synthetic: false,
+            command: Some("my-mcp-server".into()),
+            ..Default::default()
+        };
+        cfg.mcp_servers.insert("custom-stdio".into(), stdio);
+        assert_eq!(
+            live_mcp_servers_for_general_chat(&cfg, &auth, false),
+            vec!["custom-stdio".to_string()]
+        );
+
+        // Once Google OAuth is connected, enabled live_native Google servers join too.
+        let mut store = crate::config::AuthStore::default();
+        store.set_google_oauth(crate::config::GoogleOAuthTokens {
+            client_id: "desktop.apps.googleusercontent.com".into(),
+            client_secret: Some("GOCSPX-test".into()),
+            access_token: "ya29.test".into(),
+            refresh_token: Some("1//test".into()),
+            expires_at: now_unix() + 3600,
+            granted_scopes: vec!["https://www.googleapis.com/auth/gmail.readonly".into()],
+            account_email: Some("me@example.com".into()),
+        });
+        store.save(&auth_path).unwrap();
+        assert_eq!(
+            live_mcp_servers_for_general_chat(&cfg, &auth, false),
+            vec![
+                "custom-stdio".to_string(),
+                "gmail".to_string(),
+                "google-calendar".to_string()
+            ]
+        );
+
+        // Local-only mode blocks all MCP attachment.
+        assert!(live_mcp_servers_for_general_chat(&cfg, &auth, true).is_empty());
+    }
+}
+
+fn live_mcp_servers_for_general_chat(
+    cfg: &crate::config::NexusConfig,
+    google_auth: &crate::mcp::google_auth::GoogleAuthManager,
+    local_only: bool,
+) -> Vec<String> {
+    if local_only {
+        return Vec::new();
+    }
+    let google_connected = google_auth
+        .status()
+        .is_ok_and(|s| s.connected && !s.reauth_required);
+    cfg.mcp_servers
+        .iter()
+        .filter(|(_, server)| {
+            if !server.enabled {
+                return false;
+            }
+            match server.effective_mode() {
+                crate::config::McpServerMode::LiveNative => google_connected,
+                crate::config::McpServerMode::Stdio => server
+                    .command
+                    .as_deref()
+                    .is_some_and(|cmd| !cmd.trim().is_empty()),
+                crate::config::McpServerMode::Mock => false,
+            }
+        })
+        .map(|(id, _)| id.clone())
+        .collect()
 }
 
 #[cfg(test)]

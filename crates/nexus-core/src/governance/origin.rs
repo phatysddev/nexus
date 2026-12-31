@@ -212,7 +212,12 @@ mod tests {
         })
         .await;
 
-        let mcp = McpManager::from_config(&NexusConfig::default());
+        let mut cfg = NexusConfig::default();
+        for srv in cfg.mcp_servers.values_mut() {
+            srv.mode = Some(crate::config::McpServerMode::Mock);
+            srv.synthetic = true;
+        }
+        let mcp = McpManager::from_config(&cfg);
         let res = crate::governance::approvals::resolve_mcp_approval(
             &db,
             &mcp,

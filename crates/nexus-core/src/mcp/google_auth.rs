@@ -38,6 +38,68 @@ const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 const DEFAULT_RETRY_BASE_DELAY: Duration = Duration::from_millis(250);
 const MAX_TRANSIENT_RETRIES: u32 = 3;
 
+fn bundled_google_client_id() -> Option<&'static str> {
+    option_env!("NEXUS_GOOGLE_CLIENT_ID")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn bundled_google_client_secret() -> Option<&'static str> {
+    option_env!("NEXUS_GOOGLE_CLIENT_SECRET")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn env_google_client_id() -> Option<String> {
+    std::env::var("NEXUS_GOOGLE_CLIENT_ID")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| bundled_google_client_id().map(str::to_string))
+}
+
+fn env_google_client_secret() -> Option<String> {
+    std::env::var("NEXUS_GOOGLE_CLIENT_SECRET")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| bundled_google_client_secret().map(str::to_string))
+}
+
+fn resolve_oauth_client(
+    input_id: Option<&str>,
+    input_secret: Option<&str>,
+    existing_id: Option<&str>,
+    existing_secret: Option<&str>,
+    env_id: Option<&str>,
+    env_secret: Option<&str>,
+) -> Option<(String, Option<String>)> {
+    let clean = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let explicit_id = clean(input_id);
+    let saved_id = clean(existing_id);
+    let fallback_id = clean(env_id);
+
+    let client_id = explicit_id
+        .clone()
+        .or_else(|| saved_id.clone())
+        .or_else(|| fallback_id.clone())?;
+
+    let explicit_secret = clean(input_secret);
+    let client_secret = if explicit_secret.is_some() {
+        explicit_secret
+    } else if input_secret.is_some() && explicit_id.is_some() && explicit_id != saved_id && explicit_id != fallback_id {
+        None
+    } else if explicit_id.is_some() && explicit_id != saved_id && explicit_id == fallback_id {
+        clean(env_secret)
+    } else if explicit_id.is_some() && explicit_id != saved_id {
+        None
+    } else {
+        clean(existing_secret).or_else(|| clean(env_secret))
+    };
+
+    Some((client_id, client_secret))
+}
+
 /// Configurable OAuth endpoints (injectable for `wiremock` integration tests).
 #[derive(Debug, Clone)]
 pub struct GoogleOAuthEndpoints {
@@ -167,6 +229,21 @@ fn requires_oauth(server: &crate::config::McpServerConfig) -> bool {
             }),
         }
 }
+const GOOGLE_WORKSPACE_SERVER_IDS: [&str; 4] = [
+    "gmail",
+    "google-sheets",
+    "google-drive",
+    "google-calendar",
+];
+
+fn include_server(server: &crate::config::McpServerConfig, has_explicit_oauth: bool) -> bool {
+    if has_explicit_oauth {
+        requires_oauth(server)
+    } else {
+        server.enabled
+    }
+}
+
 pub fn scopes_for_config(config: &NexusConfig) -> Vec<String> {
     let mut scopes = vec!["https://www.googleapis.com/auth/userinfo.email".to_string()];
 
@@ -176,15 +253,29 @@ pub fn scopes_for_config(config: &NexusConfig) -> Vec<String> {
         }
     };
 
+    // Preserve explicit least-privilege scoping when at least one Google server
+    // is already configured for live OAuth. On a fresh profile where all enabled
+    // Google servers start in `mock`, request least-privilege scopes for all
+    // enabled Google Workspace servers so one Connect flow works immediately.
+    let has_explicit_oauth = GOOGLE_WORKSPACE_SERVER_IDS.iter().any(|id| {
+        config
+            .mcp_servers
+            .get(*id)
+            .is_some_and(requires_oauth)
+    });
+
     if let Some(gmail) = config.mcp_servers.get("gmail")
-        && requires_oauth(gmail)
+        && include_server(gmail, has_explicit_oauth)
     {
-        // Least privilege: strictly read-only for Gmail receipts; never full mail/send/delete.
+        // Least privilege: never request full mail access or gmail.send.
         push_unique("https://www.googleapis.com/auth/gmail.readonly");
+        if gmail.permission_for("create_draft") != ToolPermission::Deny {
+            push_unique("https://www.googleapis.com/auth/gmail.compose");
+        }
     }
 
     if let Some(sheets) = config.mcp_servers.get("google-sheets")
-        && requires_oauth(sheets)
+        && include_server(sheets, has_explicit_oauth)
     {
         if ["append_rows", "update_sheet"]
             .iter()
@@ -197,18 +288,19 @@ pub fn scopes_for_config(config: &NexusConfig) -> Vec<String> {
     }
 
     if let Some(drive) = config.mcp_servers.get("google-drive")
-        && requires_oauth(drive)
+        && include_server(drive, has_explicit_oauth)
     {
         push_unique("https://www.googleapis.com/auth/drive.readonly");
-        let upload_allowed = drive.permission_for("upload_file") != ToolPermission::Deny;
-        let update_allowed = drive.permission_for("update_file") != ToolPermission::Deny;
-        if upload_allowed || update_allowed {
+        let write_allowed = ["upload_file", "update_file", "share_file"]
+            .iter()
+            .any(|tool| drive.permission_for(tool) != ToolPermission::Deny);
+        if write_allowed {
             push_unique("https://www.googleapis.com/auth/drive.file");
         }
     }
 
     if let Some(cal) = config.mcp_servers.get("google-calendar")
-        && requires_oauth(cal)
+        && include_server(cal, has_explicit_oauth)
     {
         let create_allowed = cal.permission_for("create_event") != ToolPermission::Deny;
         let update_allowed = cal.permission_for("update_event") != ToolPermission::Deny;
@@ -628,40 +720,22 @@ impl GoogleAuthManager {
         }
         self.check_cloud()?;
         let existing = store.google_oauth();
-
-        let client_id = input
-            .client_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| existing.map(|g| g.client_id.clone()).filter(|s| !s.is_empty()))
-            .or_else(|| {
-                std::env::var("NEXUS_GOOGLE_CLIENT_ID")
-                    .ok()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-            })
-            .ok_or_else(|| {
-                NexusError::Message(
-                    "Google OAuth Client ID is required. Enter your Desktop OAuth Client ID or set NEXUS_GOOGLE_CLIENT_ID."
-                        .into(),
-                )
-            })?;
-
-        let client_secret = match input.client_secret {
-            Some(ref s) if !s.trim().is_empty() => Some(s.trim().to_string()),
-            Some(_) => None,
-            None => existing
-                .and_then(|g| g.client_secret.clone())
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| {
-                    std::env::var("NEXUS_GOOGLE_CLIENT_SECRET")
-                        .ok()
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                }),
-        };
+        let env_id = env_google_client_id();
+        let env_secret = env_google_client_secret();
+        let (client_id, client_secret) = resolve_oauth_client(
+            input.client_id.as_deref(),
+            input.client_secret.as_deref(),
+            existing.map(|g| g.client_id.as_str()),
+            existing.and_then(|g| g.client_secret.as_deref()),
+            env_id.as_deref(),
+            env_secret.as_deref(),
+        )
+        .ok_or_else(|| {
+            NexusError::Message(
+                "Google OAuth Client ID is required. Enter your Desktop OAuth Client ID or set NEXUS_GOOGLE_CLIENT_ID."
+                    .into(),
+            )
+        })?;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| {
             NexusError::Message(format!("Failed to bind OAuth loopback listener: {e}"))
@@ -876,10 +950,26 @@ impl GoogleAuthManager {
 
 fn build_status(tokens: Option<&GoogleOAuthTokens>, reauth_required: bool) -> GoogleAuthStatus {
     let now = now_unix();
+    let env_id = env_google_client_id();
+    let env_secret_present = env_google_client_secret().is_some();
     match tokens {
-        None => GoogleAuthStatus::default(),
+        None => GoogleAuthStatus {
+            client_id_configured: env_id.is_some(),
+            client_id: env_id,
+            has_client_secret: env_secret_present,
+            ..GoogleAuthStatus::default()
+        },
         Some(t) => {
-            let client_id_configured = !t.client_id.trim().is_empty();
+            let saved_id = (!t.client_id.trim().is_empty()).then(|| t.client_id.clone());
+            let client_id = saved_id.clone().or(env_id);
+            let client_id_configured = client_id.is_some();
+            let has_client_secret = if saved_id.is_some() {
+                t.client_secret
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+            } else {
+                env_secret_present
+            };
             let has_token = !t.access_token.trim().is_empty() || t.refresh_token.is_some();
             let is_expired = t.expires_at <= now;
             let connected = has_token && !reauth_required;
@@ -887,11 +977,8 @@ fn build_status(tokens: Option<&GoogleOAuthTokens>, reauth_required: bool) -> Go
                 connected,
                 reauth_required,
                 client_id_configured,
-                client_id: client_id_configured.then(|| t.client_id.clone()),
-                has_client_secret: t
-                    .client_secret
-                    .as_deref()
-                    .is_some_and(|s| !s.trim().is_empty()),
+                client_id,
+                has_client_secret,
                 account_email: t.account_email.clone(),
                 granted_scopes: t.granted_scopes.clone(),
                 expires_at: (t.expires_at > 0).then_some(t.expires_at),
@@ -1122,12 +1209,62 @@ mod tests {
         assert_eq!(pkce.code_challenge, expected_challenge);
 
         let mut cfg = NexusConfig::default();
+        // Fresh default profile (all 4 Google servers enabled in mock) requests
+        // least-privilege scopes for all enabled Google Workspace services.
+        let default_scopes = scopes_for_config(&cfg);
+        assert!(
+            default_scopes.contains(&"https://www.googleapis.com/auth/userinfo.email".to_string())
+        );
+        assert!(
+            default_scopes.contains(&"https://www.googleapis.com/auth/gmail.readonly".to_string())
+        );
+        assert!(
+            default_scopes.contains(&"https://www.googleapis.com/auth/gmail.compose".to_string())
+        );
+        assert!(
+            default_scopes.contains(&"https://www.googleapis.com/auth/spreadsheets".to_string())
+        );
+        assert!(
+            default_scopes.contains(&"https://www.googleapis.com/auth/drive.readonly".to_string())
+        );
+        assert!(
+            default_scopes.contains(&"https://www.googleapis.com/auth/drive.file".to_string())
+        );
+        assert!(
+            default_scopes.contains(&"https://www.googleapis.com/auth/calendar.events".to_string())
+        );
+        assert!(
+            !default_scopes
+                .iter()
+                .any(|s| s.contains("mail.google.com") || s.contains("gmail.send"))
+        );
+
+        // Disabling all Google servers requests only userinfo.email.
+        for server in cfg.mcp_servers.values_mut() {
+            server.enabled = false;
+        }
         assert_eq!(scopes_for_config(&cfg).len(), 1);
+
+        // Explicit live_native on a single service narrows scopes to that service only.
+        for server in cfg.mcp_servers.values_mut() {
+            server.enabled = true;
+            server.mode = Some(crate::config::McpServerMode::Mock);
+        }
+        cfg.mcp_servers.get_mut("gmail").unwrap().mode =
+            Some(crate::config::McpServerMode::LiveNative);
+        let gmail_only = scopes_for_config(&cfg);
+        assert_eq!(gmail_only.len(), 3);
+        assert!(gmail_only.contains(&"https://www.googleapis.com/auth/userinfo.email".to_string()));
+        assert!(gmail_only.contains(&"https://www.googleapis.com/auth/gmail.readonly".to_string()));
+        assert!(gmail_only.contains(&"https://www.googleapis.com/auth/gmail.compose".to_string()));
+
+        // All 4 services explicit live_native.
         for server in cfg.mcp_servers.values_mut() {
             server.mode = Some(crate::config::McpServerMode::LiveNative);
         }
         let scopes = scopes_for_config(&cfg);
         assert!(scopes.contains(&"https://www.googleapis.com/auth/gmail.readonly".to_string()));
+        assert!(scopes.contains(&"https://www.googleapis.com/auth/gmail.compose".to_string()));
         assert!(
             !scopes
                 .iter()
@@ -1138,7 +1275,15 @@ mod tests {
         assert!(scopes.contains(&"https://www.googleapis.com/auth/drive.file".to_string()));
         assert!(scopes.contains(&"https://www.googleapis.com/auth/calendar.events".to_string()));
 
-        // Restricting calendar writes downgrades requested scope to calendar.readonly
+        // Restricting writes downgrades or drops write scopes.
+        let gmail = cfg.mcp_servers.get_mut("gmail").unwrap();
+        gmail
+            .permissions
+            .insert("create_draft".into(), ToolPermission::Deny);
+        let drive = cfg.mcp_servers.get_mut("google-drive").unwrap();
+        for t in ["upload_file", "update_file", "share_file"] {
+            drive.permissions.insert(t.into(), ToolPermission::Deny);
+        }
         let cal = cfg.mcp_servers.get_mut("google-calendar").unwrap();
         cal.permissions
             .insert("create_event".into(), ToolPermission::Deny);
@@ -1149,6 +1294,16 @@ mod tests {
             sheets.permissions.insert(t.into(), ToolPermission::Deny);
         }
         let restricted = scopes_for_config(&cfg);
+        assert!(
+            !restricted
+                .iter()
+                .any(|s| s.ends_with("/gmail.compose"))
+        );
+        assert!(
+            !restricted
+                .iter()
+                .any(|s| s.ends_with("/drive.file"))
+        );
         assert!(
             restricted
                 .iter()
@@ -1161,6 +1316,53 @@ mod tests {
         assert!(
             !restricted.contains(&"https://www.googleapis.com/auth/calendar.events".to_string())
         );
+    }
+
+    #[test]
+    fn resolve_oauth_client_never_pairs_mismatched_secret() {
+        // Fallback to env/bundled when no input or saved creds exist.
+        assert_eq!(
+            resolve_oauth_client(None, None, None, None, Some("env-id"), Some("env-sec")),
+            Some(("env-id".into(), Some("env-sec".into())))
+        );
+        // Existing credentials win over env/bundled.
+        assert_eq!(
+            resolve_oauth_client(
+                None,
+                None,
+                Some("saved-id"),
+                Some("saved-sec"),
+                Some("env-id"),
+                Some("env-sec"),
+            ),
+            Some(("saved-id".into(), Some("saved-sec".into())))
+        );
+        // Switching to a brand-new client_id without a secret does not reuse saved secret.
+        assert_eq!(
+            resolve_oauth_client(
+                Some("other-id"),
+                Some(""),
+                Some("saved-id"),
+                Some("saved-sec"),
+                Some("env-id"),
+                Some("env-sec"),
+            ),
+            Some(("other-id".into(), None))
+        );
+        // Explicitly selecting env/bundled client_id keeps its matching secret.
+        assert_eq!(
+            resolve_oauth_client(
+                Some("env-id"),
+                Some(""),
+                Some("saved-id"),
+                Some("saved-sec"),
+                Some("env-id"),
+                Some("env-sec"),
+            ),
+            Some(("env-id".into(), Some("env-sec".into())))
+        );
+        // Missing everywhere returns None.
+        assert_eq!(resolve_oauth_client(None, None, None, None, None, None), None);
     }
 
     #[tokio::test]

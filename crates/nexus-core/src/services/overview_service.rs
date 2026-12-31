@@ -215,7 +215,26 @@ impl NexusRuntime {
         let Some(cal_cfg) = snapshot.config.config.mcp_servers.get("google-calendar") else {
             return Vec::new();
         };
-        if !cal_cfg.enabled || (!cal_cfg.synthetic && cal_cfg.command.as_deref().is_none_or(|c| c.trim().is_empty())) {
+        let local_only = snapshot.config.config.privacy.is_local_only_enforced();
+        let ready = cal_cfg.enabled
+            && match cal_cfg.effective_mode() {
+                crate::config::McpServerMode::Mock => true,
+                crate::config::McpServerMode::LiveNative => {
+                    !local_only
+                        && self
+                            .google_auth
+                            .status()
+                            .is_ok_and(|s| s.connected && !s.reauth_required)
+                }
+                crate::config::McpServerMode::Stdio => {
+                    !local_only
+                        && cal_cfg
+                            .command
+                            .as_deref()
+                            .is_some_and(|c| !c.trim().is_empty())
+                }
+            };
+        if !ready {
             return Vec::new();
         }
         let Ok(res) = snapshot
@@ -355,9 +374,9 @@ mod tests {
         let events = Arc::new(TestEvents::default());
         let runtime = NexusRuntime::at(paths.clone(), events).unwrap();
 
-        let summary = runtime.get_overview_summary().await.unwrap();
-        assert!(!summary.upcoming_events.is_empty());
-        assert_eq!(summary.upcoming_events[0].source, "google-calendar");
+        // Fresh default profile uses live_native (unauthenticated -> no fake events).
+        let unauth_summary = runtime.get_overview_summary().await.unwrap();
+        assert!(unauth_summary.upcoming_events.is_empty());
 
         let mut cal = runtime
             .current_config()
@@ -365,6 +384,14 @@ mod tests {
             .get("google-calendar")
             .cloned()
             .unwrap();
+        cal.mode = Some(crate::config::McpServerMode::Mock);
+        cal.synthetic = true;
+        update_mcp_server_in_file(&paths.config_file(), "google-calendar", &cal).unwrap();
+
+        let summary = runtime.get_overview_summary().await.unwrap();
+        assert!(!summary.upcoming_events.is_empty());
+        assert_eq!(summary.upcoming_events[0].source, "google-calendar");
+
         cal.enabled = false;
         update_mcp_server_in_file(&paths.config_file(), "google-calendar", &cal).unwrap();
 

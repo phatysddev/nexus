@@ -192,6 +192,18 @@ async fn story1_my_subscription_reads_receipts_and_pauses_sheets_at_approval_gat
     write_mock_openai_config(dir2.path(), &server.uri());
     let paths2 = NexusPaths::from_root(dir2.path());
     let runtime2 = NexusRuntime::at(paths2.clone(), Arc::new(NoopEvents)).unwrap();
+    nexus_core::config::update_mcp_server_mode_in_file(
+        &paths2.config_file(),
+        "gmail",
+        nexus_core::config::McpServerMode::Mock,
+    )
+    .unwrap();
+    nexus_core::config::update_mcp_server_mode_in_file(
+        &paths2.config_file(),
+        "google-sheets",
+        nexus_core::config::McpServerMode::Mock,
+    )
+    .unwrap();
     std::fs::write(
         paths2.agents_dir().join("my-subscription.md"),
         "---\nname: my-subscription\ndescription: Tracks recurring online subscriptions.\nkind: native\nmcp_servers:\n  - gmail\n  - google-sheets\ntool_permissions:\n  gmail:search_messages: allow\n  gmail:read_message: allow\n  google-sheets:append_rows: ask\n---\nTrack subscriptions.",

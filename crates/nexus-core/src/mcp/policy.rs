@@ -82,6 +82,7 @@ pub(crate) fn is_read(server: &str, name: &str) -> bool {
     matches!(
         (server, name),
         ("gmail", "search_messages" | "read_message")
+            | ("google-sheets", "read_sheet")
             | (
                 "google-drive",
                 "search_files" | "read_file_metadata" | "export_text"

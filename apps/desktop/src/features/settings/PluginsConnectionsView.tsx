@@ -1,52 +1,39 @@
-import { RefreshCw } from "lucide-react";
-import { CloudConnections } from "./components/CloudConnections";
-import { ConnectionFilters } from "./components/ConnectionFilters";
 import { GoogleOAuthModal } from "./components/GoogleOAuthModal";
-import { GoogleWorkspaceCard } from "./components/GoogleWorkspaceCard";
 import { LocalTools } from "./components/LocalTools";
 import { ManageServerModal } from "./components/ManageServerModal";
-import { SettingsPageHeader } from "./components/SettingsPrimitives";
+import { PluginsDirectory } from "./components/PluginsDirectory";
+import { PluginsHeader } from "./components/PluginsHeader";
 import { usePluginsConnections } from "./hooks/usePluginsConnections";
 
 export function PluginsConnectionsView() {
   const model = usePluginsConnections();
   const {
-    loading,
     loadError,
+    directoryTab,
+    setDirectoryTab,
+    statusFilter,
+    setStatusFilter,
     searchQuery,
-    managingServer,
-    draft,
+    setSearchQuery,
+    normalizedQuery,
+    directoryCounts,
     googleModalOpen,
-    filteredServers,
-    filteredComingLater,
-    filteredLocalTools,
-    noMatches,
-    refreshServers,
+    managingServer,
+    creatingServer,
+    draft,
   } = model;
 
-  return (
-    <div className="pb-6">
-      <SettingsPageHeader
-        title="Plugins & Connections"
-        description="Cloud MCP connections and local tool capabilities."
-        action={
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => void refreshServers()}
-            aria-label="Refresh connections"
-            title="Refresh connections"
-            className="rounded-lg p-1.5 text-muted transition-colors hover:bg-surface-elevated/60 hover:text-primary disabled:opacity-45"
-          >
-            <RefreshCw
-              className={`h-4 w-4 ${loading ? "animate-spin" : ""}`}
-              strokeWidth={1.75}
-            />
-          </button>
-        }
-      />
+  const isFiltered = statusFilter !== "all" || Boolean(normalizedQuery);
+  const pluginsEmpty = directoryTab === "plugins" && directoryCounts.plugins === 0;
+  const localEmpty = directoryTab === "local" && directoryCounts.local === 0;
+  const showEmpty = isFiltered && (pluginsEmpty || localEmpty);
+  const otherTab = directoryTab === "plugins" ? "local" : "plugins";
+  const otherTabLabel = otherTab === "local" ? "Local Tools" : "Plugins";
+  const otherTabCount = directoryCounts[otherTab];
 
-      <ConnectionFilters model={model} />
+  return (
+    <div className="mx-auto max-w-[860px] pb-6">
+      <PluginsHeader model={model} />
 
       {loadError && (
         <div
@@ -57,28 +44,54 @@ export function PluginsConnectionsView() {
         </div>
       )}
 
-      <GoogleWorkspaceCard model={model} />
-
-      {(filteredServers.length > 0 || filteredComingLater.length > 0) && (
-        <CloudConnections model={model} />
+      {directoryTab === "plugins" && !pluginsEmpty && (
+        <PluginsDirectory model={model} />
       )}
 
-      {filteredLocalTools.length > 0 && <LocalTools model={model} />}
+      {directoryTab === "local" && !localEmpty && <LocalTools model={model} />}
 
-      {noMatches && (
-        <div className="border-t border-border-subtle py-10 text-center">
+      {showEmpty && (
+        <div className="border-t border-border-subtle py-12 text-center">
           <p className="text-[13.5px] font-medium text-primary">
-            No plugins match &ldquo;{searchQuery}&rdquo;
+            {normalizedQuery
+              ? `No ${directoryTab === "plugins" ? "plugins" : "local tools"} match “${searchQuery.trim()}”`
+              : `No ${statusFilter} ${directoryTab === "plugins" ? "plugins" : "local tools"}`}
           </p>
           <p className="mt-1 text-xs text-muted">
-            Try switching tabs or clearing your search filter.
+            {otherTabCount > 0
+              ? `${otherTabCount} matching ${otherTabCount === 1 ? "item" : "items"} found in ${otherTabLabel}.`
+              : "Try clearing your search or changing the status filter."}
           </p>
+          <div className="mt-4 flex items-center justify-center gap-2">
+            {otherTabCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setDirectoryTab(otherTab)}
+                className="rounded-full border border-border-strong bg-surface-elevated px-3.5 py-1.5 text-xs font-medium text-primary transition-colors hover:border-mint/50"
+              >
+                View {otherTabCount} {otherTabCount === 1 ? "match" : "matches"} in{" "}
+                {otherTabLabel}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery("");
+                setStatusFilter("all");
+              }}
+              className="rounded-full px-3 py-1.5 text-xs font-medium text-muted transition-colors hover:bg-surface hover:text-primary"
+            >
+              Clear filter
+            </button>
+          </div>
         </div>
       )}
 
       {googleModalOpen && <GoogleOAuthModal model={model} />}
 
-      {managingServer && draft && <ManageServerModal model={model} />}
+      {(managingServer || creatingServer) && draft && (
+        <ManageServerModal model={model} />
+      )}
     </div>
   );
 }

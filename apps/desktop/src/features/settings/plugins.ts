@@ -7,7 +7,8 @@ import {
   type UpdateMcpServerInput,
 } from "../../types";
 
-export type PluginTab = "all" | "connected" | "available";
+export type DirectoryTab = "plugins" | "local";
+export type PluginStatusFilter = "all" | "connected" | "available";
 
 export interface ComingSoonPlugin {
   id: string;
@@ -150,8 +151,8 @@ export const OFFLINE_FALLBACK_SERVERS: McpServerSummary[] = [
     description:
       "Search and read receipt emails for subscription tracking and summaries.",
     enabled: true,
-    mode: "mock",
-    synthetic: true,
+    mode: "live_native",
+    synthetic: false,
     command: null,
     args: [],
     env: {},
@@ -163,7 +164,7 @@ export const OFFLINE_FALLBACK_SERVERS: McpServerSummary[] = [
       delete_email: "deny",
     },
     defaultPermission: "ask",
-    status: "connected",
+    status: "unconfigured",
     permissionSummary: { allow: 2, ask: 1, deny: 2 },
   },
   {
@@ -172,18 +173,19 @@ export const OFFLINE_FALLBACK_SERVERS: McpServerSummary[] = [
     description:
       "Append structured rows and update spreadsheets for reports and audits.",
     enabled: true,
-    mode: "mock",
-    synthetic: true,
+    mode: "live_native",
+    synthetic: false,
     command: null,
     args: [],
     env: {},
     permissions: {
+      read_sheet: "allow",
       append_rows: "ask",
       update_sheet: "ask",
     },
     defaultPermission: "ask",
-    status: "connected",
-    permissionSummary: { allow: 0, ask: 2, deny: 0 },
+    status: "unconfigured",
+    permissionSummary: { allow: 1, ask: 2, deny: 0 },
   },
   {
     id: "google-drive",
@@ -191,8 +193,8 @@ export const OFFLINE_FALLBACK_SERVERS: McpServerSummary[] = [
     description:
       "Search, read metadata, and export text from Drive files; governed uploads and sharing.",
     enabled: true,
-    mode: "mock",
-    synthetic: true,
+    mode: "live_native",
+    synthetic: false,
     command: null,
     args: [],
     env: {},
@@ -206,7 +208,7 @@ export const OFFLINE_FALLBACK_SERVERS: McpServerSummary[] = [
       delete_file: "deny",
     },
     defaultPermission: "ask",
-    status: "connected",
+    status: "unconfigured",
     permissionSummary: { allow: 3, ask: 3, deny: 1 },
   },
   {
@@ -215,8 +217,8 @@ export const OFFLINE_FALLBACK_SERVERS: McpServerSummary[] = [
     description:
       "Inspect upcoming events and free slots for Overview reminders; governed event writes.",
     enabled: true,
-    mode: "mock",
-    synthetic: true,
+    mode: "live_native",
+    synthetic: false,
     command: null,
     args: [],
     env: {},
@@ -229,7 +231,7 @@ export const OFFLINE_FALLBACK_SERVERS: McpServerSummary[] = [
       delete_event: "deny",
     },
     defaultPermission: "ask",
-    status: "connected",
+    status: "unconfigured",
     permissionSummary: { allow: 3, ask: 2, deny: 1 },
   },
 ];
@@ -258,7 +260,7 @@ export function honestServerStatus(
     if (server.status === "connected" && googleAuth.connected) {
       return { tone: "mint", label: "Live", live: true };
     }
-    return { tone: "muted", label: "Needs setup", live: false };
+    return { tone: "muted", label: "Not connected", live: false, hollow: true };
   }
   if (server.status === "connected") {
     return { tone: "mint", label: "Stdio", live: true };
@@ -287,6 +289,22 @@ export interface ManageDraft {
   envRows: EnvRow[];
   permissions: Record<string, ToolPermission>;
   defaultPermission: ToolPermission;
+}
+
+export function buildEmptyStdioDraft(): ManageDraft {
+  return {
+    serverId: "",
+    label: "",
+    description: "",
+    enabled: true,
+    mode: "stdio",
+    synthetic: false,
+    command: "",
+    argsText: "",
+    envRows: [],
+    permissions: {},
+    defaultPermission: "ask",
+  };
 }
 
 export function buildDraft(server: McpServerSummary): ManageDraft {

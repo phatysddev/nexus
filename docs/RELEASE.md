@@ -30,6 +30,8 @@ This creates:
 
 For optional macOS Developer ID signing and notarization, configure `APPLE_CERTIFICATE` (base64 Developer ID Application .p12), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (app-specific) and `APPLE_TEAM_ID` as GitHub Actions secrets. Keep signing material outside the repository. The updater key and the Apple signing identity have separate purposes.
 
+For optional one-click Google Workspace OAuth in official builds (so users can click **Connect** on Gmail, Calendar, Drive, or Sheets without pasting their own Desktop OAuth Client ID), configure `NEXUS_GOOGLE_CLIENT_ID` and `NEXUS_GOOGLE_CLIENT_SECRET` as GitHub Actions secrets. They are read at build time via `option_env!`, and users can always override them via environment variables or the in-app **Manage** modal.
+
 Every release run requires a matching tag, passing CI on all three platforms and the existing Tauri updater key. When all six Apple secrets are configured, the macOS build must pass Developer ID and Gatekeeper checks. Otherwise the workflow warns and omits Apple credentials. Both paths check the universal binary, version and DMG, then verify all six Tauri signatures before uploading `latest.json`. Manual runs must select a tag and follow the same checks.
 
 ### Step 3: Tag & Publish `vX.Y.Z`

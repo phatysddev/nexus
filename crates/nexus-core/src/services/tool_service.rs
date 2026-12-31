@@ -140,16 +140,36 @@ impl NexusRuntime {
         match res {
             Ok(status) => {
                 self.google_auth.mark_reauth_cleared();
+                let promoted =
+                    promote_mock_google_servers(&self.config.paths.config_file(), &status.granted_scopes);
+                for err in promoted.errors {
+                    self.push_runtime_log(
+                        "WARN",
+                        "nexus_core::mcp::google_auth",
+                        &format!("Failed to auto-promote Google plugin: {}", redact(&err)),
+                    );
+                }
                 self.refresh();
                 let who = status
                     .account_email
                     .as_deref()
                     .unwrap_or("Google Workspace");
-                self.push_runtime_log(
-                    "INFO",
-                    "nexus_core::mcp::google_auth",
-                    &format!("Connected Google OAuth account ({who})"),
-                );
+                if promoted.promoted.is_empty() {
+                    self.push_runtime_log(
+                        "INFO",
+                        "nexus_core::mcp::google_auth",
+                        &format!("Connected Google OAuth account ({who})"),
+                    );
+                } else {
+                    self.push_runtime_log(
+                        "INFO",
+                        "nexus_core::mcp::google_auth",
+                        &format!(
+                            "Connected Google OAuth account ({who}); switched {} to live_native",
+                            promoted.promoted.join(", ")
+                        ),
+                    );
+                }
                 let event = GoogleOAuthCompletedEvent {
                     ok: true,
                     status: status.clone(),
@@ -842,6 +862,56 @@ impl NexusRuntime {
     }
 }
 
+#[derive(Default)]
+struct PromoteOutcome {
+    promoted: Vec<String>,
+    errors: Vec<String>,
+}
+
+fn scopes_cover_service(granted_scopes: &[String], server_id: &str) -> bool {
+    if granted_scopes.is_empty() {
+        return true;
+    }
+    let needle = match server_id {
+        "gmail" => "gmail",
+        "google-sheets" => "spreadsheets",
+        "google-drive" => "drive",
+        "google-calendar" => "calendar",
+        _ => return false,
+    };
+    granted_scopes.iter().any(|s| s.contains(needle))
+}
+
+fn promote_mock_google_servers(
+    config_path: &std::path::Path,
+    granted_scopes: &[String],
+) -> PromoteOutcome {
+    let mut outcome = PromoteOutcome::default();
+    let servers = match load_raw_mcp_servers(config_path) {
+        Ok(s) => s,
+        Err(e) => {
+            outcome.errors.push(e.to_string());
+            return outcome;
+        }
+    };
+    for server_id in ["gmail", "google-sheets", "google-drive", "google-calendar"] {
+        let Some(cfg) = servers.get(server_id) else {
+            continue;
+        };
+        if !cfg.enabled || cfg.effective_mode() != McpServerMode::Mock {
+            continue;
+        }
+        if !scopes_cover_service(granted_scopes, server_id) {
+            continue;
+        }
+        match update_mcp_server_mode_in_file(config_path, server_id, McpServerMode::LiveNative) {
+            Ok(_) => outcome.promoted.push(server_id.to_string()),
+            Err(e) => outcome.errors.push(format!("{server_id}: {e}")),
+        }
+    }
+    outcome
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -870,6 +940,9 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let paths = NexusPaths::from_root(dir.path());
         let rt = NexusRuntime::at(paths.clone(), Arc::new(Events)).unwrap();
+        update_mcp_server_mode_in_file(&paths.config_file(), "google-sheets", McpServerMode::Mock)
+            .unwrap();
+        rt.refresh();
         let agent = "my-subscription";
         std::fs::write(
             paths.agents_dir().join("my-subscription.md"),
@@ -1039,11 +1112,16 @@ mod tests {
         .unwrap();
 
         let mut cfg = rt.current_config();
-        cfg.mcp_servers.get_mut(server).unwrap().mode = Some(McpServerMode::LiveNative);
+        let mut mock_cfg = cfg.clone();
+        mock_cfg.mcp_servers.get_mut(server).unwrap().mode = Some(McpServerMode::Mock);
+        mock_cfg.mcp_servers.get_mut(server).unwrap().synthetic = true;
         let auth = Arc::new(GoogleAuthManager::new(paths.auth_file()));
+        let mock_mgr = McpManager::from_config(&mock_cfg).with_google_auth(auth.clone());
+        cfg.mcp_servers.get_mut(server).unwrap().mode = Some(McpServerMode::LiveNative);
         let stale = McpManager::from_config(&cfg).with_google_auth(auth.clone());
         assert!(stale.is_cloud_action(server));
-        assert!(!rt.mcp().is_cloud_action(server));
+        assert!(rt.mcp().is_cloud_action(server));
+        assert!(!mock_mgr.is_cloud_action(server));
         assert!(matches!(
             stale
                 .call_tool_with_privacy(server, tool, args.clone(), true)
@@ -1068,5 +1146,47 @@ mod tests {
             matches!(outcome, Err(crate::NexusError::LocalOnlyPolicyBlocked(_))),
             "{outcome:?}"
         );
+    }
+
+    #[test]
+    fn promote_mock_google_servers_respects_enabled_mode_and_scopes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        let rt = NexusRuntime::at(paths.clone(), Arc::new(Events)).unwrap();
+        let config_path = paths.config_file();
+
+        // Set Google Workspace servers to legacy mock mode before testing promotion.
+        for id in ["gmail", "google-sheets", "google-calendar"] {
+            let mut srv = rt.current_config().mcp_servers[id].clone();
+            srv.mode = Some(McpServerMode::Mock);
+            srv.synthetic = true;
+            update_mcp_server_in_file(&config_path, id, &srv).unwrap();
+        }
+        // Disable google-calendar and switch google-drive to stdio so neither is promoted.
+        let mut cal = rt.current_config().mcp_servers["google-calendar"].clone();
+        cal.enabled = false;
+        cal.mode = Some(McpServerMode::Mock);
+        cal.synthetic = true;
+        update_mcp_server_in_file(&config_path, "google-calendar", &cal).unwrap();
+        let mut drive = rt.current_config().mcp_servers["google-drive"].clone();
+        drive.mode = Some(McpServerMode::Stdio);
+        drive.synthetic = false;
+        drive.command = Some("custom-drive-mcp".into());
+        update_mcp_server_in_file(&config_path, "google-drive", &drive).unwrap();
+
+        let granted = vec![
+            "https://www.googleapis.com/auth/gmail.readonly".to_string(),
+            "https://www.googleapis.com/auth/calendar.events".to_string(),
+        ];
+        let outcome = promote_mock_google_servers(&config_path, &granted);
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        assert_eq!(outcome.promoted, vec!["gmail".to_string()]);
+
+        let after = load_raw_mcp_servers(&config_path).unwrap();
+        assert_eq!(after["gmail"].effective_mode(), McpServerMode::LiveNative);
+        assert_eq!(after["google-sheets"].effective_mode(), McpServerMode::Mock);
+        assert_eq!(after["google-drive"].effective_mode(), McpServerMode::Stdio);
+        assert_eq!(after["google-calendar"].effective_mode(), McpServerMode::Mock);
+        assert!(!after["google-calendar"].enabled);
     }
 }

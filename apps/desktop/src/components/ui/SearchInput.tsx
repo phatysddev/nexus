@@ -10,10 +10,11 @@ interface SearchInputProps {
   busy?: boolean;
   focusOnSlash?: boolean;
   blurOnEscape?: boolean;
+  pill?: boolean;
 }
 
 export function SearchInput({
-  label, value, onChange, widthClassName, busy, focusOnSlash = true, blurOnEscape = false,
+  label, value, onChange, widthClassName, busy, focusOnSlash = true, blurOnEscape = false, pill = false,
 }: SearchInputProps) {
   const input = useRef<HTMLInputElement>(null);
 
@@ -36,7 +37,9 @@ export function SearchInput({
 
   return (
     <div
-      className={`flex h-8 min-w-0 items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-recessed px-2.5 transition-[width] duration-150 focus-within:border-mint/50 ${widthClassName}`}
+      className={`flex h-8 min-w-0 items-center gap-1.5 border border-border-subtle bg-surface-recessed transition-[width] duration-150 focus-within:border-mint/50 ${
+        pill ? "rounded-full px-3" : "rounded-lg px-2.5"
+      } ${widthClassName}`}
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
         event.preventDefault();
@@ -68,7 +71,9 @@ export function SearchInput({
           type="button"
           aria-label="Clear search"
           onClick={clearSearch}
-          className="grid size-5 shrink-0 place-items-center rounded-md text-muted hover:bg-surface-elevated hover:text-primary"
+          className={`grid size-5 shrink-0 place-items-center text-muted hover:bg-surface-elevated hover:text-primary ${
+            pill ? "rounded-full" : "rounded-md"
+          }`}
         >
           <X className="size-3.5" strokeWidth={1.75} />
         </button>

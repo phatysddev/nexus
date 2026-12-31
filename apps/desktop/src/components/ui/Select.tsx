@@ -65,6 +65,7 @@ export function Select({
   });
 
   const sizeClass = size === "sm" ? "h-8 px-2.5 text-xs" : "h-9 px-3 text-xs";
+  const widthClass = /\b(?:[a-z0-9-]+:)?w-/.test(className) ? "shrink-0" : "w-full";
   const displayDot = selected?.dot;
   const displayIcon = leadingIcon ?? selected?.icon;
 
@@ -86,7 +87,7 @@ export function Select({
         disabled={disabled}
         onClick={() => !disabled && dropdown.setOpen((prev) => !prev)}
         onKeyDown={dropdown.handleTriggerKeyDown}
-        className={`group flex w-full items-center justify-between gap-2 rounded-lg border bg-surface-recessed text-left transition-colors duration-150 ease-tactile focus-visible:outline-2 focus-visible:outline-mint focus-visible:outline-offset-1 disabled:cursor-not-allowed disabled:opacity-50 ${sizeClass} ${
+        className={`group flex ${widthClass} items-center justify-between gap-2 rounded-lg border bg-surface-recessed text-left transition-colors duration-150 ease-tactile focus-visible:outline-2 focus-visible:outline-mint focus-visible:outline-offset-1 disabled:cursor-not-allowed disabled:opacity-50 ${sizeClass} ${
           dropdown.open
             ? "border-mint/50 text-primary"
             : "border-border-subtle text-primary hover:border-border-strong"

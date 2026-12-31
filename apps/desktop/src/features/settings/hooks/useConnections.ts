@@ -20,8 +20,9 @@ import {
 import {
   EMPTY_GOOGLE_AUTH_STATUS,
   OFFLINE_FALLBACK_SERVERS,
+  type DirectoryTab,
   type ManageDraft,
-  type PluginTab,
+  type PluginStatusFilter,
 } from "../plugins";
 
 export function useConnections() {
@@ -37,11 +38,13 @@ export function useConnections() {
   const builtinRef = useRef<BuiltinToolsSettings | null>(null);
   const builtinRevRef = useRef(0);
   const builtinQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const [localBuiltinsEnabled, setLocalBuiltinsEnabled] = useState(true);
   const [savingBuiltins, setSavingBuiltins] = useState(false);
   const [loading, setLoading] = useState(inTauri);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<PluginTab>("all");
+  const [directoryTab, setDirectoryTab] = useState<DirectoryTab>("plugins");
+  const [statusFilter, setStatusFilter] = useState<PluginStatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
 
   const [testingId, setTestingId] = useState<string | null>(null);
@@ -55,7 +58,8 @@ export function useConnections() {
   const [oauthPending, setOauthPending] = useState(false);
   const [oauthMessage, setOauthMessage] = useState<string | null>(null);
 
-  // Manage modal state
+  // Manage / Create drawer state
+  const [creatingServer, setCreatingServer] = useState(false);
   const [managingServer, setManagingServer] = useState<McpServerSummary | null>(
     null,
   );
@@ -104,11 +108,10 @@ export function useConnections() {
       setOauthPending(false);
       setGoogleAuth(payload.status);
       if (payload.ok) {
-        setOauthMessage(
-          payload.status.accountEmail
-            ? `Connected as ${payload.status.accountEmail}.`
-            : "Google Workspace disconnected.",
-        );
+        setOauthMessage(null);
+        if (payload.status.accountEmail) {
+          toast.success(`Connected Google Workspace (${payload.status.accountEmail}).`);
+        }
       } else {
         setOauthMessage(
           `Error: ${payload.error ?? "Google OAuth flow did not complete."}`,
@@ -116,7 +119,7 @@ export function useConnections() {
       }
       void refreshServers();
     });
-  }, [inTauri, refreshServers]);
+  }, [inTauri, refreshServers, toast]);
 
   async function handleTestConnection(serverId: string) {
     if (!inTauri) {
@@ -164,6 +167,7 @@ export function useConnections() {
   }
 
   function handleToggleBuiltinTools(enableBuiltinTools: boolean) {
+    setLocalBuiltinsEnabled(enableBuiltinTools);
     const prev = builtinRef.current;
     if (prev) {
       const next: BuiltinToolsSettings = { ...prev, enableBuiltinTools };
@@ -187,6 +191,7 @@ export function useConnections() {
         if (rev === builtinRevRef.current && prev) {
           builtinRef.current = prev;
           setBuiltinTools(prev);
+          setLocalBuiltinsEnabled(prev.enableBuiltinTools);
         }
         toast.error(String(err));
       }
@@ -209,11 +214,12 @@ export function useConnections() {
 
   return {
     inTauri, setServers, servers, googleAuth, setGoogleAuth, loading,
-    builtinTools, savingBuiltins, handleToggleBuiltinTools, handleSetBuiltinToolPolicy,
-    loadError, activeTab, setActiveTab, searchQuery,
+    builtinTools, localBuiltinsEnabled, savingBuiltins, handleToggleBuiltinTools, handleSetBuiltinToolPolicy,
+    loadError, directoryTab, setDirectoryTab, statusFilter, setStatusFilter, searchQuery,
     setSearchQuery, testingId, switchingModeId, setSwitchingModeId,
     testResults, googleModalOpen, setGoogleModalOpen, oauthPending,
-    setOauthPending, oauthMessage, setOauthMessage, setManagingServer,
+    setOauthPending, oauthMessage, setOauthMessage,
+    creatingServer, setCreatingServer, setManagingServer,
     managingServer, setDraft, draft, setModalTools,
     modalTools, setLoadingTools, loadingTools, setToolsError,
     toolsError, setSaving, saving, setSaveMessage,

@@ -608,8 +608,8 @@ fn default_config_jsonc() -> String {
       "label": "Gmail",
       "description": "Search and read receipt emails for subscription tracking and summaries.",
       "enabled": true,
-      "mode": "mock",
-      "synthetic": true,
+      "mode": "live_native",
+      "synthetic": false,
       "permissions": {{
         "search_messages": "allow",
         "read_message": "allow",
@@ -623,9 +623,10 @@ fn default_config_jsonc() -> String {
       "label": "Google Sheets",
       "description": "Append structured rows and update spreadsheets for reports and audits.",
       "enabled": true,
-      "mode": "mock",
-      "synthetic": true,
+      "mode": "live_native",
+      "synthetic": false,
       "permissions": {{
+        "read_sheet": "allow",
         "append_rows": "ask",
         "update_sheet": "ask"
       }},
@@ -635,8 +636,8 @@ fn default_config_jsonc() -> String {
       "label": "Google Drive",
       "description": "Search, read metadata, and export text from Drive files; governed uploads and sharing.",
       "enabled": true,
-      "mode": "mock",
-      "synthetic": true,
+      "mode": "live_native",
+      "synthetic": false,
       "permissions": {{
         "search_files": "allow",
         "read_file_metadata": "allow",
@@ -652,8 +653,8 @@ fn default_config_jsonc() -> String {
       "label": "Google Calendar",
       "description": "Inspect upcoming events and free slots for Overview reminders; governed event writes.",
       "enabled": true,
-      "mode": "mock",
-      "synthetic": true,
+      "mode": "live_native",
+      "synthetic": false,
       "permissions": {{
         "list_events": "allow",
         "get_event": "allow",
@@ -2177,7 +2178,8 @@ mod tests {
         let cfg = Config::load_with_env(paths, &env_from(&[])).unwrap();
         let gmail = &cfg.config.mcp_servers["gmail"];
         assert!(gmail.enabled);
-        assert!(gmail.synthetic);
+        assert!(!gmail.synthetic);
+        assert_eq!(gmail.effective_mode(), McpServerMode::LiveNative);
         assert_eq!(
             gmail.permission_for("search_messages"),
             ToolPermission::Allow
@@ -2190,7 +2192,9 @@ mod tests {
 
         let sheets = &cfg.config.mcp_servers["google-sheets"];
         assert!(sheets.enabled);
-        assert!(sheets.synthetic);
+        assert!(!sheets.synthetic);
+        assert_eq!(sheets.effective_mode(), McpServerMode::LiveNative);
+        assert_eq!(sheets.permission_for("read_sheet"), ToolPermission::Allow);
         assert_eq!(sheets.permission_for("append_rows"), ToolPermission::Ask);
         assert_eq!(sheets.permission_for("update_sheet"), ToolPermission::Ask);
     }

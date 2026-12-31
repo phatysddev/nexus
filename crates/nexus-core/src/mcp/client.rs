@@ -723,6 +723,23 @@ pub(crate) fn synthetic_tools(server_id: &str, cfg: &McpServerConfig) -> Vec<Mcp
         ],
         "google-sheets" => vec![
             (
+                "read_sheet",
+                "Read cell values from a Google Sheets spreadsheet range (read-only).",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "spreadsheetId": { "type": "string" },
+                        "range": { "type": "string" },
+                        "valueRenderOption": {
+                            "type": "string",
+                            "enum": ["FORMATTED_VALUE", "UNFORMATTED_VALUE", "FORMULA"],
+                            "default": "FORMATTED_VALUE"
+                        }
+                    },
+                    "required": ["spreadsheetId", "range"]
+                }),
+            ),
+            (
                 "append_rows",
                 "Append structured rows to a Google Sheets spreadsheet.",
                 json!({
@@ -1031,6 +1048,35 @@ fn call_synthetic_tool(
                 "to": arguments.get("to").cloned().unwrap_or(Value::Null),
                 "subject": arguments.get("subject").cloned().unwrap_or(Value::Null),
                 "status": "draft_created"
+            });
+            Ok(McpToolCallResult {
+                server_id: server_id.to_string(),
+                tool_name: tool_name.to_string(),
+                is_error: false,
+                content: vec![json!({ "type": "text", "text": payload.to_string() })],
+                structured: Some(payload),
+            })
+        }
+        ("google-sheets", "read_sheet") => {
+            let spreadsheet_id = arguments
+                .get("spreadsheetId")
+                .and_then(Value::as_str)
+                .unwrap_or("synth_sheet_001");
+            let range = arguments
+                .get("range")
+                .and_then(Value::as_str)
+                .unwrap_or("Sheet1!A1:C3");
+            let values = json!([
+                ["Service", "Amount THB", "Cycle"],
+                ["Cloud IDE", 700, "monthly"],
+                ["Design Suite", 1200, "monthly"]
+            ]);
+            let payload = json!({
+                "synthetic": true,
+                "spreadsheetId": spreadsheet_id,
+                "range": range,
+                "values": values,
+                "rowCount": 3
             });
             Ok(McpToolCallResult {
                 server_id: server_id.to_string(),
@@ -2017,6 +2063,7 @@ pub async fn run_native_synthetic_test(
 ) -> NativeSyntheticTestResult {
     let mut cfg = NexusConfig::default();
     for (server_id, srv) in &mut cfg.mcp_servers {
+        srv.mode = Some(crate::config::McpServerMode::Mock);
         srv.synthetic = true;
         srv.enabled = true;
         for (tool_key, perm) in &req.tool_permissions {
@@ -2241,9 +2288,18 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+    fn mock_config() -> NexusConfig {
+        let mut cfg = NexusConfig::default();
+        for srv in cfg.mcp_servers.values_mut() {
+            srv.mode = Some(crate::config::McpServerMode::Mock);
+            srv.synthetic = true;
+        }
+        cfg
+    }
+
     #[tokio::test]
     async fn synthetic_gmail_and_sheets_list_and_test_connection() {
-        let cfg = NexusConfig::default();
+        let cfg = mock_config();
         let mgr = McpManager::from_config(&cfg);
 
         let servers = mgr.list_servers();
@@ -2274,12 +2330,12 @@ mod tests {
 
         let test_sheets = mgr.test_connection("google-sheets").await;
         assert!(test_sheets.ok);
-        assert_eq!(test_sheets.tool_count, 2);
+        assert_eq!(test_sheets.tool_count, 3);
     }
 
     #[tokio::test]
     async fn synthetic_drive_and_calendar_policies_and_fixtures() {
-        let cfg = NexusConfig::default();
+        let cfg = mock_config();
         let mgr = McpManager::from_config(&cfg);
 
         let servers = mgr.list_servers();
@@ -2422,7 +2478,7 @@ mod tests {
     #[tokio::test]
     async fn autonomy_gates_real_dispatch_before_synthetic_execution() {
         use crate::config::AutonomyLevel::*;
-        let mut cfg = NexusConfig::default();
+        let mut cfg = mock_config();
         cfg.mcp_servers.get_mut("google-sheets").unwrap().permissions.insert("append_rows".into(), ToolPermission::Allow);
         cfg.governance.action_matrix.insert("external_cloud_write".into(), ToolPermission::Allow);
         let mgr = McpManager::from_config(&cfg);
@@ -2441,7 +2497,7 @@ mod tests {
 
     #[tokio::test]
     async fn synthetic_call_tool_enforces_allow_ask_deny() {
-        let cfg = NexusConfig::default();
+        let cfg = mock_config();
         let mgr = McpManager::from_config(&cfg);
 
         // Allow: succeeds without explicit approval

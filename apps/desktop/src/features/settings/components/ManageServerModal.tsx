@@ -1,9 +1,10 @@
 import { Activity, KeyRound, X } from "lucide-react";
-import { Button, Select, SlideOverDrawer, Switch } from "../../../components/ui";
+import { Button, Select, SlideOverDrawer } from "../../../components/ui";
 import { collapseEmbeddedHomePaths } from "../../../lib/format";
 import { type McpServerMode } from "../../../types";
 import { type PluginsConnectionsModel } from "../hooks/usePluginsConnections";
 import { isGoogleWorkspaceServer, serverModeLabel } from "../plugins";
+import { PluginIcon } from "./pluginIcons";
 import { StdioFields } from "./StdioFields";
 import { ToolPermissions } from "./ToolPermissions";
 
@@ -11,6 +12,8 @@ export function ManageServerModal({ model }: { model: PluginsConnectionsModel })
   const {
     testingId,
     testResults,
+    creatingServer,
+    setCreatingServer,
     setManagingServer,
     managingServer,
     setDraft,
@@ -21,34 +24,47 @@ export function ManageServerModal({ model }: { model: PluginsConnectionsModel })
     handleTestConnection,
     handleSaveDraft,
   } = model;
-  if (!managingServer || !draft) return null;
+  if ((!managingServer && !creatingServer) || !draft) return null;
 
-  const isGoogle = isGoogleWorkspaceServer(managingServer.id);
-  const availableModes: McpServerMode[] = isGoogle
-    ? ["live_native", "stdio", "mock"]
-    : ["stdio", "mock"];
-  const testRes = testResults[managingServer.id];
+  const isEditing = Boolean(managingServer) && !creatingServer;
+  const isGoogle = managingServer
+    ? isGoogleWorkspaceServer(managingServer.id)
+    : false;
+  const availableModes: (McpServerMode | "off")[] = isGoogle
+    ? ["live_native", "stdio", "mock", "off"]
+    : ["stdio", "mock", "off"];
+  const modeSelectValue: McpServerMode | "off" = draft.enabled
+    ? draft.mode
+    : "off";
+  const testRes = managingServer ? testResults[managingServer.id] : undefined;
 
   function closeDrawer() {
+    setCreatingServer(false);
     setManagingServer(null);
     setDraft(null);
   }
 
   return (
     <SlideOverDrawer
-      label={`Manage ${managingServer.label}`}
+      label={isEditing ? `Manage ${managingServer!.label}` : "Add MCP server"}
       width={460}
       animated
       onRequestClose={closeDrawer}
     >
-      <div className="flex items-start justify-between gap-3 border-b border-border-subtle px-5 py-4">
-        <div className="min-w-0">
-          <h3 className="truncate text-[15px] font-semibold text-primary">
-            {managingServer.label}
-          </h3>
-          <p className="mt-0.5 font-mono text-[11px] text-muted">
-            {managingServer.id}
-          </p>
+      <div className="flex items-center justify-between gap-3 border-b border-border-subtle px-5 py-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <PluginIcon
+            id={isEditing ? managingServer!.id : "custom"}
+            size="sm"
+          />
+          <div className="min-w-0">
+            <h3 className="truncate text-[15px] font-semibold text-primary">
+              {isEditing ? managingServer!.label : "Add MCP server"}
+            </h3>
+            <p className="mt-0.5 truncate font-mono text-[11px] text-muted">
+              {isEditing ? managingServer!.id : "Local stdio MCP connector"}
+            </p>
+          </div>
         </div>
         <button
           type="button"
@@ -61,50 +77,101 @@ export function ManageServerModal({ model }: { model: PluginsConnectionsModel })
       </div>
 
       <div className="flex-1 overflow-y-auto px-5 py-2">
+        {!isEditing && (
+          <div className="space-y-3 border-b border-border-subtle py-4">
+            <div>
+              <label
+                htmlFor="mcp-new-server-id"
+                className="block text-xs text-secondary"
+              >
+                Server ID
+              </label>
+              <input
+                id="mcp-new-server-id"
+                type="text"
+                value={draft.serverId}
+                onChange={(e) => setDraft({ ...draft, serverId: e.target.value })}
+                placeholder="e.g. filesystem-notes"
+                className="mt-1 h-8 w-full rounded-lg border border-border-subtle bg-surface-recessed px-3 font-mono text-xs text-primary placeholder:text-muted outline-none focus:border-border-strong"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="mcp-new-server-label"
+                className="block text-xs text-secondary"
+              >
+                Display name
+              </label>
+              <input
+                id="mcp-new-server-label"
+                type="text"
+                value={draft.label}
+                onChange={(e) => setDraft({ ...draft, label: e.target.value })}
+                placeholder="e.g. Notes MCP"
+                className="mt-1 h-8 w-full rounded-lg border border-border-subtle bg-surface-recessed px-3 text-xs text-primary placeholder:text-muted outline-none focus:border-border-strong"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="mcp-new-server-desc"
+                className="block text-xs text-secondary"
+              >
+                Description
+              </label>
+              <input
+                id="mcp-new-server-desc"
+                type="text"
+                value={draft.description}
+                onChange={(e) =>
+                  setDraft({ ...draft, description: e.target.value })
+                }
+                placeholder="What tools this server exposes"
+                className="mt-1 h-8 w-full rounded-lg border border-border-subtle bg-surface-recessed px-3 text-xs text-primary placeholder:text-muted outline-none focus:border-border-strong"
+              />
+            </div>
+          </div>
+        )}
+
         <div className="divide-y divide-border-subtle">
           <div className="flex items-center justify-between gap-4 py-3.5">
             <div className="min-w-0">
-              <div className="text-[13.5px] font-medium text-primary">Enabled</div>
-              <div className="mt-0.5 text-xs text-muted">
-                Allow agents to access this connection
-              </div>
-            </div>
-            <Switch
-              checked={draft.enabled}
-              label="Enabled"
-              hideLabel
-              onChange={(enabled) => setDraft({ ...draft, enabled })}
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-4 py-3.5">
-            <div className="min-w-0">
               <div className="text-[13.5px] font-medium text-primary">
-                Transport mode
+                Connection mode
               </div>
               <div className="mt-0.5 text-xs text-muted">
-                Choose live OAuth, local stdio, or offline mock
+                {isGoogle
+                  ? "Live OAuth, local stdio, offline mock, or off"
+                  : "Local stdio, offline mock, or off"}
               </div>
             </div>
             <Select
-              ariaLabel="Transport mode"
+              ariaLabel="Connection mode"
               size="sm"
               align="right"
               className="w-[180px]"
-              value={draft.mode}
+              value={modeSelectValue}
               onChange={(val) => {
-                const mode = val as McpServerMode;
-                setDraft({ ...draft, mode, synthetic: mode === "mock" });
+                if (val === "off") {
+                  setDraft({ ...draft, enabled: false });
+                } else {
+                  const mode = val as McpServerMode;
+                  setDraft({
+                    ...draft,
+                    enabled: true,
+                    mode,
+                    synthetic: mode === "mock",
+                  });
+                }
               }}
               options={availableModes.map((m) => ({
                 value: m,
-                label: serverModeLabel(m),
-                dot: m === "mock" ? "amber" : "mint",
+                label: m === "off" ? "Off (Disabled)" : serverModeLabel(m),
+                dot: m === "off" ? "muted" : m === "mock" ? "amber" : "mint",
               }))}
             />
           </div>
 
-          {draft.mode === "live_native" && (
+          {draft.enabled && draft.mode === "live_native" && (
             <div className="flex items-center justify-between gap-3 py-3.5">
               <div className="min-w-0">
                 <div className="text-[13px] font-medium text-primary">
@@ -140,8 +207,8 @@ export function ManageServerModal({ model }: { model: PluginsConnectionsModel })
           )}
         </div>
 
-        {draft.mode === "stdio" && (
-          <div className="mt-4 border-t border-border-subtle pt-4">
+        {draft.enabled && draft.mode === "stdio" && (
+          <div className="mt-3 border-t border-border-subtle pt-4">
             <StdioFields model={model} />
           </div>
         )}
@@ -167,27 +234,37 @@ export function ManageServerModal({ model }: { model: PluginsConnectionsModel })
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle px-5 py-3.5">
-        <Button
-          onClick={() => void handleTestConnection(managingServer.id)}
-          disabled={testingId === managingServer.id}
-          variant="secondary"
-        >
-          <Activity className="h-3.5 w-3.5 text-mint" strokeWidth={1.75} />
-          <span>
-            {testingId === managingServer.id ? "Testing…" : "Test connection"}
-          </span>
-        </Button>
+        <div>
+          {isEditing && (
+            <Button
+              onClick={() => void handleTestConnection(managingServer!.id)}
+              disabled={testingId === managingServer!.id}
+              variant="secondary"
+            >
+              <Activity className="h-3.5 w-3.5 text-mint" strokeWidth={1.75} />
+              <span>
+                {testingId === managingServer!.id
+                  ? "Testing…"
+                  : "Test connection"}
+              </span>
+            </Button>
+          )}
+        </div>
 
         <div className="flex items-center gap-2">
           <Button variant="ghost" onClick={closeDrawer}>
-            Close
+            {isEditing ? "Close" : "Cancel"}
           </Button>
           <Button
             variant="primarySmall"
             onClick={() => void handleSaveDraft()}
-            disabled={saving}
+            disabled={saving || (!isEditing && !draft.serverId.trim())}
           >
-            {saving ? "Saving…" : "Save changes"}
+            {saving
+              ? "Saving…"
+              : isEditing
+                ? "Save changes"
+                : "Add server"}
           </Button>
         </div>
       </div>

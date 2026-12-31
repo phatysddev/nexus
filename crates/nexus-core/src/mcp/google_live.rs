@@ -250,6 +250,10 @@ impl GoogleLiveClient {
                 self.gmail_search_messages(arguments, &mut dispatch).await
             }
             ("gmail", "read_message") => self.gmail_read_message(arguments, &mut dispatch).await,
+            ("gmail", "create_draft") => self.gmail_create_draft(arguments, &mut dispatch).await,
+            ("google-sheets", "read_sheet") => {
+                self.sheets_read_sheet(arguments, &mut dispatch).await
+            }
             ("google-sheets", "append_rows") => {
                 self.sheets_append_rows(arguments, &mut dispatch).await
             }
@@ -269,6 +273,12 @@ impl GoogleLiveClient {
             ("google-drive", "upload_file") => {
                 self.drive_upload_file(arguments, &mut dispatch).await
             }
+            ("google-drive", "update_file") => {
+                self.drive_update_file(arguments, &mut dispatch).await
+            }
+            ("google-drive", "share_file") => {
+                self.drive_share_file(arguments, &mut dispatch).await
+            }
             ("google-calendar", "list_events") => {
                 self.calendar_list_events(arguments, &mut dispatch).await
             }
@@ -281,6 +291,9 @@ impl GoogleLiveClient {
             }
             ("google-calendar", "create_event") => {
                 self.calendar_create_event(arguments, &mut dispatch).await
+            }
+            ("google-calendar", "update_event") => {
+                self.calendar_update_event(arguments, &mut dispatch).await
             }
             _ => Err(McpError::InvalidConfig(format!(
                 "tool `{tool_name}` is not supported in live_native mode on `{server_id}`"
@@ -403,9 +416,108 @@ impl GoogleLiveClient {
         })
     }
 
+    async fn gmail_create_draft(
+        &self,
+        args: &Value,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<McpToolCallResult, McpError> {
+        let to = required_str(args, "to", "gmail", "create_draft")?;
+        let subject = required_str(args, "subject", "gmail", "create_draft")?;
+        if to.contains(['\r', '\n']) || subject.contains(['\r', '\n']) {
+            return Err(McpError::InvalidConfig(
+                "gmail:create_draft `to` and `subject` must not contain CR/LF characters".into(),
+            ));
+        }
+        let body = args.get("body").and_then(Value::as_str).ok_or_else(|| {
+            McpError::InvalidConfig("gmail:create_draft requires `body` string".into())
+        })?;
+
+        let raw_mime = format!(
+            "To: {to}\r\nSubject: {subject}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=\"UTF-8\"\r\n\r\n{body}"
+        );
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw_mime.as_bytes());
+        let mut message = json!({ "raw": encoded });
+        if let Some(thread_id) = args
+            .get("threadId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            message["threadId"] = Value::String(thread_id.to_string());
+        }
+
+        let url = format!("{}/users/me/drafts", self.endpoints.gmail_base);
+        let resp = self
+            .request_json(
+                reqwest::Method::POST,
+                &url,
+                Some(json!({ "message": message })),
+                dispatch,
+            )
+            .await?;
+
+        let payload = json!({
+            "synthetic": false,
+            "draftId": resp.get("id").cloned().unwrap_or(Value::Null),
+            "messageId": resp["message"].get("id").cloned().unwrap_or(Value::Null),
+            "to": to,
+            "subject": subject,
+            "status": "draft_created"
+        });
+        Ok(ok_result("gmail", "create_draft", payload))
+    }
+
     // -----------------------------------------------------------------------
     // Google Sheets
     // -----------------------------------------------------------------------
+
+    async fn sheets_read_sheet(
+        &self,
+        args: &Value,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<McpToolCallResult, McpError> {
+        let spreadsheet_id = required_str(args, "spreadsheetId", "google-sheets", "read_sheet")?;
+        let range = required_str(args, "range", "google-sheets", "read_sheet")?;
+        let render_option = args
+            .get("valueRenderOption")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("FORMATTED_VALUE");
+        if !matches!(
+            render_option,
+            "FORMATTED_VALUE" | "UNFORMATTED_VALUE" | "FORMULA"
+        ) {
+            return Err(McpError::InvalidConfig(format!(
+                "invalid valueRenderOption `{render_option}`; expected FORMATTED_VALUE, UNFORMATTED_VALUE, or FORMULA"
+            )));
+        }
+
+        let url = format!(
+            "{}/spreadsheets/{}/values/{}?valueRenderOption={}",
+            self.endpoints.sheets_base,
+            percent_encode(&spreadsheet_id),
+            percent_encode(&range),
+            render_option
+        );
+        let resp = self
+            .request_json(reqwest::Method::GET, &url, None, dispatch)
+            .await?;
+        let values = resp
+            .get("values")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let row_count = values.len();
+        let payload = json!({
+            "synthetic": false,
+            "spreadsheetId": spreadsheet_id,
+            "range": resp.get("range").and_then(Value::as_str).unwrap_or(&range),
+            "values": values,
+            "rowCount": row_count
+        });
+        Ok(ok_result("google-sheets", "read_sheet", payload))
+    }
 
     async fn sheets_append_rows(
         &self,
@@ -701,6 +813,137 @@ impl GoogleLiveClient {
         Ok(ok_result("google-drive", "upload_file", payload))
     }
 
+    async fn drive_update_file(
+        &self,
+        args: &Value,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<McpToolCallResult, McpError> {
+        let file_id = required_str(args, "fileId", "google-drive", "update_file")?;
+        let name = args
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let content = args.get("content").and_then(Value::as_str);
+        if name.is_none() && content.is_none() {
+            return Err(McpError::InvalidConfig(
+                "google-drive:update_file requires at least `name` or `content`".into(),
+            ));
+        }
+        let mime_type = args
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("text/plain");
+
+        let parsed = if let Some(body_text) = content {
+            let metadata = match name {
+                Some(n) => json!({ "name": n }),
+                None => json!({}),
+            };
+            let boundary = "nexus_drive_update_boundary";
+            let multipart_body = format!(
+                "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Type: {mime_type}\r\n\r\n{body_text}\r\n--{boundary}--\r\n"
+            );
+            let url = format!(
+                "{}/files/{}?uploadType=multipart&fields=id,name,mimeType,modifiedTime,webViewLink",
+                self.endpoints.drive_upload_base,
+                percent_encode(&file_id)
+            );
+            let resp = self
+                .send_raw_with_retry(
+                    reqwest::Method::PATCH,
+                    &url,
+                    &format!("multipart/related; boundary={boundary}"),
+                    multipart_body.into_bytes(),
+                    dispatch,
+                )
+                .await?;
+            serde_json::from_str::<Value>(&resp).map_err(|e| {
+                McpError::Protocol(format!(
+                    "invalid Drive update JSON: {}",
+                    redact(&e.to_string())
+                ))
+            })?
+        } else {
+            let url = format!(
+                "{}/files/{}?fields=id,name,mimeType,modifiedTime,webViewLink",
+                self.endpoints.drive_base,
+                percent_encode(&file_id)
+            );
+            self.request_json(
+                reqwest::Method::PATCH,
+                &url,
+                Some(json!({ "name": name.unwrap_or_default() })),
+                dispatch,
+            )
+            .await?
+        };
+
+        let payload = json!({
+            "synthetic": false,
+            "fileId": parsed.get("id").and_then(Value::as_str).unwrap_or(&file_id),
+            "name": parsed.get("name").cloned().unwrap_or(Value::Null),
+            "mimeType": parsed.get("mimeType").cloned().unwrap_or(Value::Null),
+            "modifiedTime": parsed.get("modifiedTime").cloned().unwrap_or(Value::Null),
+            "webViewLink": parsed.get("webViewLink").cloned().unwrap_or(Value::Null),
+            "status": "updated"
+        });
+        Ok(ok_result("google-drive", "update_file", payload))
+    }
+
+    async fn drive_share_file(
+        &self,
+        args: &Value,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<McpToolCallResult, McpError> {
+        let file_id = required_str(args, "fileId", "google-drive", "share_file")?;
+        let email = required_str(args, "email", "google-drive", "share_file")?;
+        let role = args
+            .get("role")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("reader");
+        if !matches!(role, "reader" | "commenter" | "writer") {
+            return Err(McpError::InvalidConfig(format!(
+                "invalid Drive share role `{role}`; expected reader, commenter, or writer"
+            )));
+        }
+        let notify = args
+            .get("sendNotificationEmail")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let url = format!(
+            "{}/files/{}/permissions?sendNotificationEmail={notify}",
+            self.endpoints.drive_base,
+            percent_encode(&file_id)
+        );
+        let resp = self
+            .request_json(
+                reqwest::Method::POST,
+                &url,
+                Some(json!({
+                    "type": "user",
+                    "role": role,
+                    "emailAddress": email
+                })),
+                dispatch,
+            )
+            .await?;
+
+        let payload = json!({
+            "synthetic": false,
+            "permissionId": resp.get("id").cloned().unwrap_or(Value::Null),
+            "fileId": file_id,
+            "email": email,
+            "role": resp.get("role").and_then(Value::as_str).unwrap_or(role),
+            "status": "shared"
+        });
+        Ok(ok_result("google-drive", "share_file", payload))
+    }
+
     // -----------------------------------------------------------------------
     // Google Calendar
     // -----------------------------------------------------------------------
@@ -938,6 +1181,90 @@ impl GoogleLiveClient {
         Ok(ok_result("google-calendar", "create_event", payload))
     }
 
+    async fn calendar_update_event(
+        &self,
+        args: &Value,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<McpToolCallResult, McpError> {
+        let event_id = required_str(args, "eventId", "google-calendar", "update_event")?;
+        let calendar_id = args
+            .get("calendar")
+            .or_else(|| args.get("calendarId"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("primary");
+
+        let mut patch = serde_json::Map::new();
+        if let Some(title) = args
+            .get("title")
+            .or_else(|| args.get("summary"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            patch.insert("summary".into(), Value::String(title.to_string()));
+        }
+        if let Some(start) = args
+            .get("start")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            patch.insert("start".into(), json!({ "dateTime": start }));
+        }
+        if let Some(end) = args
+            .get("end")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            patch.insert("end".into(), json!({ "dateTime": end }));
+        }
+        if let Some(location) = args.get("location").and_then(Value::as_str) {
+            patch.insert("location".into(), Value::String(location.to_string()));
+        }
+        if let Some(attendees) = args.get("attendees").and_then(Value::as_array) {
+            let list: Vec<Value> = attendees
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|email| json!({ "email": email }))
+                .collect();
+            patch.insert("attendees".into(), Value::Array(list));
+        }
+
+        if patch.is_empty() {
+            return Err(McpError::InvalidConfig(
+                "google-calendar:update_event requires at least one field to update".into(),
+            ));
+        }
+
+        let url = format!(
+            "{}/calendars/{}/events/{}",
+            self.endpoints.calendar_base,
+            percent_encode(calendar_id),
+            percent_encode(&event_id)
+        );
+        let resp = self
+            .request_json(
+                reqwest::Method::PATCH,
+                &url,
+                Some(Value::Object(patch)),
+                dispatch,
+            )
+            .await?;
+
+        let payload = json!({
+            "synthetic": false,
+            "eventId": resp.get("id").and_then(Value::as_str).unwrap_or(&event_id),
+            "title": resp.get("summary").cloned().unwrap_or(Value::Null),
+            "start": resp["start"].get("dateTime").or_else(|| resp["start"].get("date")).cloned().unwrap_or(Value::Null),
+            "end": resp["end"].get("dateTime").or_else(|| resp["end"].get("date")).cloned().unwrap_or(Value::Null),
+            "htmlLink": resp.get("htmlLink").cloned().unwrap_or(Value::Null),
+            "status": resp.get("status").and_then(Value::as_str).unwrap_or("confirmed")
+        });
+        Ok(ok_result("google-calendar", "update_event", payload))
+    }
+
     // -----------------------------------------------------------------------
     // HTTP transport with 401 refresh + bounded 429/503 exponential backoff
     // -----------------------------------------------------------------------
@@ -1040,10 +1367,28 @@ impl GoogleLiveClient {
             }
 
             let safe_body = redact(&text);
-            if status.as_u16() == 401 || safe_body.to_ascii_lowercase().contains("invalid_grant") {
+            let lower_body = safe_body.to_ascii_lowercase();
+            if status.as_u16() == 401 || lower_body.contains("invalid_grant") {
                 return Err(McpError::ReauthRequired(format!(
                     "Google API returned {status}; re-authentication required."
                 )));
+            }
+            if status.as_u16() == 403 {
+                if lower_body.contains("access_token_scope_insufficient")
+                    || lower_body.contains("insufficientpermissions")
+                {
+                    return Err(McpError::ReauthRequired(
+                        "Google OAuth token is missing required scope. Re-authenticate in Settings → Plugins & Connections."
+                            .into(),
+                    ));
+                }
+                if lower_body.contains("service_disabled")
+                    || lower_body.contains("accessnotconfigured")
+                {
+                    return Err(McpError::Http(format!(
+                        "Google Cloud API is not enabled for this OAuth project. Enable the Gmail, Sheets, Drive, and Calendar APIs in Google Cloud Console ({safe_body})"
+                    )));
+                }
             }
 
             return Err(McpError::Http(format!(
@@ -1742,6 +2087,239 @@ mod tests {
         assert_eq!(
             opt_in_res.structured.unwrap()["valueInputOption"],
             "USER_ENTERED"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_draft_read_sheet_update_share_and_update_event_work() {
+        let server = MockServer::start().await;
+        let uri = server.uri();
+
+        Mock::given(method("POST"))
+            .and(path("/gmail/v1/users/me/drafts"))
+            .and(header("authorization", "Bearer ya29.liveTestAccessToken"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "r_draft_01",
+                "message": { "id": "m_draft_01" }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path(
+                "/sheets/v4/spreadsheets/sheet_read/values/Sheet1%21A1%3AB2",
+            ))
+            .and(query_param("valueRenderOption", "FORMATTED_VALUE"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "range": "Sheet1!A1:B2",
+                "values": [["Item", "Cost"], ["Cloud", "700"]]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("PATCH"))
+            .and(path("/drive/v3/files/file_01"))
+            .and(body_string_contains("renamed.md"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "file_01",
+                "name": "renamed.md",
+                "mimeType": "text/markdown",
+                "modifiedTime": "2026-12-31T12:00:00Z",
+                "webViewLink": "https://drive.google.com/file/d/file_01/view"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("PATCH"))
+            .and(path("/upload/drive/v3/files/file_02"))
+            .and(query_param("uploadType", "multipart"))
+            .and(body_string_contains("updated body"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "file_02",
+                "name": "note.md",
+                "mimeType": "text/markdown"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/drive/v3/files/file_01/permissions"))
+            .and(query_param("sendNotificationEmail", "false"))
+            .and(body_string_contains("reviewer@example.com"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "perm_01",
+                "role": "commenter"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("PATCH"))
+            .and(path("/calendar/v3/calendars/primary/events/evt_01"))
+            .and(body_string_contains("Rescheduled Review"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "evt_01",
+                "summary": "Rescheduled Review",
+                "start": { "dateTime": "2027-01-02T10:00:00Z" },
+                "end": { "dateTime": "2027-01-02T11:00:00Z" },
+                "status": "confirmed"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let dir = TempDir::new().unwrap();
+        let auth_path = dir.path().join("auth.json");
+        seed_valid_auth(&auth_path);
+        let auth = Arc::new(GoogleAuthManager::with_http_and_endpoints(
+            &auth_path,
+            test_http(),
+            GoogleOAuthEndpoints::default(),
+        ));
+        let live =
+            GoogleLiveClient::with_http_and_endpoints(auth, test_http(), live_endpoints(&uri))
+                .with_retry_base_delay(Duration::from_millis(1));
+
+        // Header injection rejected
+        assert!(
+            live.call_tool_with_dispatch(
+                "gmail",
+                "create_draft",
+                &json!({ "to": "a@example.com\r\nBcc: evil@example.com", "subject": "Hi", "body": "x" }),
+                || Ok(()),
+            )
+            .await
+            .is_err()
+        );
+
+        let draft = live
+            .call_tool_with_dispatch(
+                "gmail",
+                "create_draft",
+                &json!({ "to": "team@example.com", "subject": "Status", "body": "All green." }),
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(draft.structured.unwrap()["draftId"], "r_draft_01");
+
+        let sheet = live
+            .call_tool_with_dispatch(
+                "google-sheets",
+                "read_sheet",
+                &json!({ "spreadsheetId": "sheet_read", "range": "Sheet1!A1:B2" }),
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sheet.structured.unwrap()["rowCount"], 2);
+
+        let renamed = live
+            .call_tool_with_dispatch(
+                "google-drive",
+                "update_file",
+                &json!({ "fileId": "file_01", "name": "renamed.md" }),
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(renamed.structured.unwrap()["name"], "renamed.md");
+
+        let updated = live
+            .call_tool_with_dispatch(
+                "google-drive",
+                "update_file",
+                &json!({ "fileId": "file_02", "content": "updated body", "mimeType": "text/markdown" }),
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.structured.unwrap()["status"], "updated");
+
+        let shared = live
+            .call_tool_with_dispatch(
+                "google-drive",
+                "share_file",
+                &json!({ "fileId": "file_01", "email": "reviewer@example.com", "role": "commenter" }),
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(shared.structured.unwrap()["permissionId"], "perm_01");
+
+        let ev = live
+            .call_tool_with_dispatch(
+                "google-calendar",
+                "update_event",
+                &json!({
+                    "eventId": "evt_01",
+                    "title": "Rescheduled Review",
+                    "start": "2027-01-02T10:00:00Z",
+                    "end": "2027-01-02T11:00:00Z"
+                }),
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ev.structured.unwrap()["title"], "Rescheduled Review");
+    }
+
+    #[tokio::test]
+    async fn live_403_maps_scope_insufficient_and_service_disabled() {
+        let server = MockServer::start().await;
+        let uri = server.uri();
+
+        Mock::given(method("GET"))
+            .and(path("/gmail/v1/users/me/profile"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+                "error": { "status": "PERMISSION_DENIED", "message": "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/drive/v3/about"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+                "error": { "errors": [{ "reason": "accessNotConfigured" }], "message": "SERVICE_DISABLED" }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let dir = TempDir::new().unwrap();
+        let auth_path = dir.path().join("auth.json");
+        seed_valid_auth(&auth_path);
+        let auth = Arc::new(GoogleAuthManager::with_http_and_endpoints(
+            &auth_path,
+            test_http(),
+            GoogleOAuthEndpoints::default(),
+        ));
+        let live =
+            GoogleLiveClient::with_http_and_endpoints(auth.clone(), test_http(), live_endpoints(&uri))
+                .with_retry_base_delay(Duration::from_millis(1));
+        let mgr = McpManager::from_config(&live_config())
+            .with_google_auth(auth)
+            .with_google_live(live);
+
+        let gmail_res = mgr.test_connection("gmail").await;
+        assert!(!gmail_res.ok);
+        assert!(
+            gmail_res.message.contains("missing required scope"),
+            "{}",
+            gmail_res.message
+        );
+
+        let drive_res = mgr.test_connection("google-drive").await;
+        assert!(!drive_res.ok);
+        assert!(
+            drive_res.message.contains("Enable the Gmail, Sheets, Drive, and Calendar APIs"),
+            "{}",
+            drive_res.message
         );
     }
 }

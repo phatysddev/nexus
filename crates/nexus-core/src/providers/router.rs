@@ -2905,7 +2905,12 @@ mod tests {
             .mount(&f.server)
             .await;
 
-        let mcp = McpManager::from_config(&NexusConfig::default());
+        let mut cfg = NexusConfig::default();
+        for srv in cfg.mcp_servers.values_mut() {
+            srv.mode = Some(crate::config::McpServerMode::Mock);
+            srv.synthetic = true;
+        }
+        let mcp = McpManager::from_config(&cfg);
         let resp = f
             .router
             .chat_with_mcp(
@@ -3089,7 +3094,12 @@ mod tests {
             .mount(&f.server)
             .await;
 
-        let mcp = McpManager::from_config(&NexusConfig::default())
+        let mut cfg = NexusConfig::default();
+        for srv in cfg.mcp_servers.values_mut() {
+            srv.mode = Some(crate::config::McpServerMode::Mock);
+            srv.synthetic = true;
+        }
+        let mcp = McpManager::from_config(&cfg)
             .for_agent(Some(crate::config::AutonomyLevel::Autonomous));
         let req = AgenticChatRequest {
             agent_id: Some("my-subscription".into()),

@@ -951,7 +951,12 @@ mod tests {
             .unwrap()
         };
 
-        let mcp = McpManager::from_config(&NexusConfig::default());
+        let mut cfg = NexusConfig::default();
+        for srv in cfg.mcp_servers.values_mut() {
+            srv.mode = Some(crate::config::McpServerMode::Mock);
+            srv.synthetic = true;
+        }
+        let mcp = McpManager::from_config(&cfg);
         let res =
             resolve_and_execute_approval(&db, &mcp, created.id, ApprovalDecision::ApproveOnce)
                 .await
@@ -1099,7 +1104,12 @@ mod tests {
             .unwrap()
         };
 
-        let mcp = McpManager::from_config(&NexusConfig::default());
+        let mut cfg = NexusConfig::default();
+        for srv in cfg.mcp_servers.values_mut() {
+            srv.mode = Some(crate::config::McpServerMode::Mock);
+            srv.synthetic = true;
+        }
+        let mcp = McpManager::from_config(&cfg);
         let res = resolve_and_execute_approval(&db, &mcp, created.id, ApprovalDecision::ApproveOnce)
             .await
             .unwrap();
