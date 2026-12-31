@@ -201,7 +201,9 @@ export function MessageStream({
                   showSourceReferences={model.showSourceReferences !== false && agent?.includeSourceReferences !== false}
                   onOpenKnowledge={model.onOpenKnowledge}
                 >
-                  <ChatActivityTimeline steps={turn.steps} live={!!currentActivity} pending={!!message?.pendingApprovals?.length} totalMs={message?.totalMs} />
+                  <ChatActivityTimeline steps={turn.steps} live={!!currentActivity && !failure}
+                    hasArtifact={Boolean(message?.artifactId || message?.imageDataUrl || message?.variants?.length)}
+                    pending={!!message?.pendingApprovals?.length} totalMs={message?.totalMs} />
                   {message?.statusMessage === "Stopped" && <span className="text-xs text-muted">Stopped</span>}
                   {showImageSkeleton && <ChatImageSkeleton count={expectedCount} aspectRatio={expectedAspectRatio} />}
                   {message ? (

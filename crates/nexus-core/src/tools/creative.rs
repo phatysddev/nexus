@@ -36,27 +36,45 @@ use super::builtins::{
 
 pub(super) const GENERAL_ARTIFACTS_SUBDIR: &str = "general";
 
-fn size_for_builtin_aspect(aspect: Option<&str>) -> Result<&'static str, BuiltinToolError> {
-    match aspect.map(|s| s.trim()) {
-        None => Ok("1024x1024"),
-        Some("1:1") => Ok("1024x1024"),
-        Some("16:9") => Ok("1536x1024"),
-        Some("4:3") => Ok("1536x1024"),
-        Some("9:16") => Ok("1024x1536"),
-        Some(other) => Err(BuiltinToolError::Message(format!(
-            "invalid aspect_ratio `{other}` (expected 1:1, 16:9, 4:3, or 9:16)"
-        ))),
+fn image_prompt(args: &Value) -> Result<&str, BuiltinToolError> {
+    ["prompt", "image_prompt", "imagePrompt", "description"]
+        .into_iter()
+        .find_map(|key| arg_str(args, key))
+        .ok_or_else(|| {
+            BuiltinToolError::InvalidArguments("Invalid arguments: missing prompt".into())
+        })
+}
+
+fn image_dimensions(args: &Value) -> Result<(&'static str, &'static str), BuiltinToolError> {
+    let ratio = arg_str(args, "aspect_ratio")
+        .or_else(|| arg_str(args, "aspectRatio"))
+        .or_else(|| arg_str(args, "size"));
+    let key = ratio
+        .unwrap_or("1:1")
+        .to_ascii_lowercase()
+        .replace(' ', "")
+        .replace(['×', '/', 'x'], ":");
+    match key.as_str() {
+        "auto" | "default" | "square" | "1:1" | "512:512" | "1024:1024" => Ok(("1024x1024", "1:1")),
+        "landscape" | "wide" | "16:9" | "3:2" | "1536:1024" => Ok(("1536x1024", "16:9")),
+        "4:3" => Ok(("1536x1024", "4:3")),
+        "portrait" | "vertical" | "9:16" | "2:3" | "3:4" | "1024:1536" => Ok(("1024x1536", "9:16")),
+        _ => Err(BuiltinToolError::InvalidArguments(
+            "Invalid arguments: unsupported aspect_ratio or size (use 1:1, 16:9, 4:3 or 9:16)"
+                .into(),
+        )),
     }
 }
 
-fn validate_format(format: Option<&str>) -> Result<Option<&'static str>, BuiltinToolError> {
-    match format.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        None => Ok(None),
-        Some("png") => Ok(Some("png")),
-        Some("webp") => Ok(Some("webp")),
-        Some(other) => Err(BuiltinToolError::Message(format!(
-            "invalid format `{other}` (expected png or webp)"
-        ))),
+fn validate_format(format: Option<&str>) -> Result<(), BuiltinToolError> {
+    match format
+        .map(|s| s.trim_start_matches('.').to_ascii_lowercase())
+        .as_deref()
+    {
+        None | Some("png" | "webp" | "image/png" | "image/webp" | "auto") => Ok(()),
+        _ => Err(BuiltinToolError::InvalidArguments(
+            "Invalid arguments: unsupported format (use png or webp)".into(),
+        )),
     }
 }
 
@@ -145,11 +163,10 @@ pub(super) async fn exec_image_generate(
     // Privacy check MUST happen before any prompt enhancement or outbound HTTP request.
     enforce_cloud_image_allowed(ctx, "image generation")?;
 
-    let raw_prompt = arg_str(args, "prompt")
-        .ok_or_else(|| BuiltinToolError::Message("missing required argument `prompt`".into()))?;
-    let aspect_ratio = arg_str(args, "aspect_ratio");
-    let size = size_for_builtin_aspect(aspect_ratio)?;
-    let _requested_format = validate_format(arg_str(args, "format"))?;
+    let raw_prompt = image_prompt(args)?;
+    // One call always produces one image. Never forward model-supplied counts or quality.
+    let (size, aspect_ratio) = image_dimensions(args)?;
+    validate_format(arg_str(args, "format"))?;
 
     let image_model = ctx
         .config
@@ -159,7 +176,13 @@ pub(super) async fn exec_image_generate(
         .ok_or_else(missing_image_model_err)?;
     let resolved_model = resolve_model_id(&ctx.config.config, &image_model).to_string();
 
-    emit_image_progress(ctx, "image_generate", &resolved_model, 1, aspect_ratio);
+    emit_image_progress(
+        ctx,
+        "image_generate",
+        &resolved_model,
+        1,
+        Some(aspect_ratio),
+    );
 
     let (final_prompt, enhancer_cost, in_tok, cached_tok, out_tok) = enhance_prompt_safely(
         ctx,
@@ -170,7 +193,7 @@ pub(super) async fn exec_image_generate(
 
     let img = ctx
         .router
-        .generate_image(ImageRequest {
+        .generate_image_once(ImageRequest {
             prompt: final_prompt.clone(),
             model: Some(resolved_model),
             size: Some(size.to_string()),
@@ -505,8 +528,7 @@ pub(super) async fn exec_image_edit(
     // Privacy check MUST happen before any prompt enhancement or outbound HTTP request.
     enforce_cloud_image_allowed(ctx, "image editing")?;
 
-    let raw_prompt = arg_str(args, "prompt")
-        .ok_or_else(|| BuiltinToolError::Message("missing required argument `prompt`".into()))?;
+    let raw_prompt = image_prompt(args)?;
     let explicit_target = arg_str(args, "target_artifact_id");
 
     let image_model = ctx

@@ -1121,6 +1121,22 @@ impl Router {
     // --- images -------------------------------------------------------------
 
     pub async fn generate_image(&self, req: ImageRequest) -> Result<ImageResponse, RouterError> {
+        self.generate_image_with_policy(req, true).await
+    }
+
+    /// A failed image tool request may already have been billed.
+    pub(crate) async fn generate_image_once(
+        &self,
+        req: ImageRequest,
+    ) -> Result<ImageResponse, RouterError> {
+        self.generate_image_with_policy(req, false).await
+    }
+
+    async fn generate_image_with_policy(
+        &self,
+        req: ImageRequest,
+        retry: bool,
+    ) -> Result<ImageResponse, RouterError> {
         if self.is_local_only(req.local_only) {
             return Err(RouterError::LocalOnlyPolicyBlocked(
                 "Cloud image generation is blocked while Local-only privacy mode is active."
@@ -1148,6 +1164,7 @@ impl Router {
         let mut fell_back = tier == Tier::Fallback;
         let (model, mut out) = match self.image_once(&model, &req).await {
             Ok(out) => (model, out),
+            Err(err) if !retry => return Err(err),
             Err(err) => match self.fallback_for(&err, &model, fallback) {
                 Some(fb) => {
                     tracing::warn!(error = %crate::redact::redact(&err.to_string()), from = %crate::redact::redact(&model.to_string()), to = %crate::redact::redact(&fb.to_string()), "image generation failed; falling back");

@@ -52,6 +52,7 @@ pub struct Turn {
     filter: ChatRedactor,
     ttft: Option<u64>,
     visible: bool,
+    suppress_text: bool,
 }
 tokio::task_local! {static TURN:RefCell<Turn>;}
 fn ms(t: Instant) -> u64 {
@@ -69,7 +70,11 @@ impl Turn {
             if status == Status::WaitingApproval {
                 s.kind = Kind::AwaitingApproval;
             }
-            s.detail = detail.map(|d| redact(d).chars().take(90).collect());
+            let detail = detail
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+                .or_else(|| (status == Status::Error).then_some("Execution failed"));
+            s.detail = detail.map(|d| redact(d).chars().take(240).collect());
             self.events.emit(RuntimeEvent::ChatActivityStep(s));
         }
     }
@@ -122,6 +127,7 @@ pub async fn scope<T>(
         filter: ChatRedactor::default(),
         ttft: None,
         visible: false,
+        suppress_text: false,
     };
     turn.begin(Kind::Thinking, "Thinking", None);
     use crate::providers::stream::{SINK, Sink};
@@ -163,11 +169,23 @@ pub fn fallback() {
         s.begin(Kind::Thinking, "Switching to fallback model", None)
     });
 }
+/// Failed image turns must not publish an unverified success during synthesis.
+pub fn suppress_text(suppress: bool) {
+    update(|s| {
+        s.suppress_text = suppress;
+        if suppress {
+            s.filter = ChatRedactor::default();
+        }
+    });
+}
 pub fn delta(text: &str) {
     if text.is_empty() {
         return;
     }
     update(|s| {
+        if s.suppress_text {
+            return;
+        }
         s.ttft.get_or_insert_with(|| ms(s.start));
         if !s
             .steps

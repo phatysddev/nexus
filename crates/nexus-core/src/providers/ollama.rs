@@ -340,12 +340,7 @@ impl Router {
                     .as_str()
                     .ok_or_else(|| Self::invalid(model, "missing tool_calls[].function.name"))?
                     .to_string();
-                let args = match &tc["function"]["arguments"] {
-                    Value::Object(map) => Value::Object(map.clone()),
-                    Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| json!({})),
-                    other if !other.is_null() => other.clone(),
-                    _ => json!({}),
-                };
+                let args = super::stream::arguments(model, tc["function"].get("arguments"))?;
                 let id = tc["id"]
                     .as_str()
                     .map(str::to_string)

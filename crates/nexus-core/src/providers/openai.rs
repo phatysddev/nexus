@@ -262,9 +262,7 @@ impl Router {
                     .as_str()
                     .ok_or_else(|| Self::invalid(model, "missing tool_calls[].function.name"))?
                     .to_string();
-                let raw_args = tc["function"]["arguments"].as_str().unwrap_or("{}");
-                let args: Value = serde_json::from_str(raw_args)
-                    .map_err(|_| Self::invalid(model, "invalid tool arguments"))?;
+                let args = super::stream::arguments(model, tc["function"].get("arguments"))?;
                 parsed.push(ToolCall {
                     id,
                     name: fn_name,

@@ -44,6 +44,8 @@ const OLLAMA_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Error returned by built-in tool execution, distinguishing Local-only blocks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuiltinToolError {
+    /// Argument rejection before enhancement or any paid request.
+    InvalidArguments(String),
     LocalOnly(String),
     Message(String),
 }
@@ -51,7 +53,9 @@ pub enum BuiltinToolError {
 impl std::fmt::Display for BuiltinToolError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::LocalOnly(msg) | Self::Message(msg) => f.write_str(msg),
+            Self::InvalidArguments(msg) | Self::LocalOnly(msg) | Self::Message(msg) => {
+                f.write_str(msg)
+            }
         }
     }
 }
@@ -281,10 +285,11 @@ fn image_generate_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "prompt": { "type": "string" },
+            "prompt": { "type": "string", "description": "Required non-empty visual description. Include style and quality in this text." },
             "aspect_ratio": { "type": "string", "enum": ["1:1", "16:9", "4:3", "9:16"] },
             "format": { "type": "string", "enum": ["png", "webp"] }
         },
+        "additionalProperties": false,
         "required": ["prompt"]
     })
 }
@@ -293,9 +298,10 @@ fn image_edit_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "prompt": { "type": "string" },
+            "prompt": { "type": "string", "description": "Required non-empty visual description. Include style and quality in this text." },
             "target_artifact_id": { "type": "string" }
         },
+        "additionalProperties": false,
         "required": ["prompt"]
     })
 }
@@ -432,7 +438,7 @@ const BUILTIN_SPECS: &[BuiltinToolSpec] = &[
         name: "image_generate",
         label: "Generate Image",
         category: "Creative",
-        description: "Generate an image via configured routing.imageGen model.",
+        description: "Generate one image. Send prompt, optionally aspect_ratio and format. Omit size, count, quality and style. Only report success after receiving an artifactId.",
         input_schema: image_generate_schema,
         default_permission: ToolPermission::Allow,
         mutating: false,

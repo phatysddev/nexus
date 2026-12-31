@@ -450,6 +450,9 @@ impl Router {
         let mut total_cost_usd = 0.0_f64;
         let mut tool_calls_executed: u32 = 0;
         let mut image_tool_calls_executed: u32 = 0;
+        let mut image_failure: Option<String> = None;
+        let mut image_retry_turn = None;
+        let mut image_blocked = false;
         let mut last_generated_image: Option<crate::tools::BuiltinImageArtifact> = None;
         let mut traces: Vec<ToolCallTrace> = Vec::new();
         let mut citations_by_server: BTreeMap<String, SourceCitation> = BTreeMap::new();
@@ -539,6 +542,10 @@ impl Router {
             };
 
             let turn_out = match step_res {
+                // Preserve the original failure if synthesis itself is unavailable.
+                Err(_) if image_failure.is_some() && last_generated_image.is_none() => {
+                    ToolTurnOutcome::Text(String::new(), Usage::default())
+                }
                 Ok(out) => out,
                 Err(err)
                     if turn == 0
@@ -711,9 +718,25 @@ impl Router {
 
             limits.check_cost(total_cost_usd)?;
 
-            if let Some(text) = maybe_text {
+            // A failed image call gets one synthesis turn. Only a validation
+            // error can authorize another attempt, never a paid dispatch.
+            let failed = image_failure
+                .as_deref()
+                .filter(|_| last_generated_image.is_none());
+            let retry_requested = image_retry_turn == Some(turn)
+                && maybe_calls
+                    .as_ref()
+                    .is_some_and(|calls| calls.iter().any(|c| c.name == "builtin__image_generate"));
+            if maybe_text.is_some() || (failed.is_some() && !retry_requested) {
+                let text = if let Some(reason) = failed {
+                    format!("No image was created. {reason}")
+                } else {
+                    maybe_text.unwrap_or_default()
+                };
                 let citations: Vec<SourceCitation> = citations_by_server.into_values().collect();
-                let status_message = if let Some(note) = diagnostic_note {
+                let status_message = if failed.is_some() {
+                    Some("Image creation failed".into())
+                } else if let Some(note) = diagnostic_note {
                     Some(note)
                 } else if let Some(gmail_cit) = citations.iter().find(|c| c.server_id == "gmail") {
                     Some(format!(
@@ -772,6 +795,11 @@ impl Router {
                 limits.check_calls(tool_calls_executed)?;
 
                 let trace_index = traces.len();
+                let image_call = matches!(
+                    fn_name.as_str(),
+                    "builtin__image_generate" | "builtin__image_edit"
+                );
+                let mut validation_error = false;
                 if let Some((_, binding)) = binding_index
                     .get(&fn_name)
                     .and_then(|i| ordered_tools.get(*i))
@@ -783,8 +811,10 @@ impl Router {
                 let coding_name = fn_name
                     .strip_prefix(crate::tools::BUILTIN_FN_PREFIX)
                     .filter(|name| crate::tools::coding::is_coding_tool(name));
-                let tool_payload = if let Some(name) = coding_name {
-                    let (status, summary, payload) = if req.temporary || builtin_ctx.is_some_and(|ctx| ctx.temporary) {
+                let mut tool_payload = if let Some(name) = coding_name {
+                    let (status, summary, payload) = if req.temporary
+                        || builtin_ctx.is_some_and(|ctx| ctx.temporary)
+                    {
                         let msg = crate::tools::coding::TEMPORARY_BLOCK.to_string();
                         ("denied", msg.clone(), json!({
                             "error": "temporary_chat_blocked",
@@ -941,6 +971,21 @@ impl Router {
                                 "error": "temporary_chat_blocked",
                                 "message": format!("Tool `{}` is disabled during Temporary Chat. Disable Temporary Chat to save changes.", binding.tool_name)
                             })
+                        } else if is_image_tool
+                            && (image_blocked
+                                || image_retry_turn.is_some()
+                                    && (image_retry_turn != Some(turn)
+                                        || binding.tool_name != "image_generate"))
+                        {
+                            let reason = "Image retry blocked. Only one corrected generation request is allowed after an argument error.";
+                            traces.push(ToolCallTrace {
+                                server_id: binding.server_id.clone(),
+                                tool_name: binding.tool_name.clone(),
+                                status: "denied".into(),
+                                source_count: None,
+                                summary: reason.into(),
+                            });
+                            json!({"error":"retry_blocked","message":reason})
                         } else if is_image_tool && image_tool_calls_executed >= MAX_IMAGE_TOOL_CALLS_PER_TURN {
                             traces.push(ToolCallTrace {
                                 server_id: binding.server_id.clone(),
@@ -1092,11 +1137,20 @@ impl Router {
                                                 }
                                             }
                                             Err(crate::tools::BuiltinToolError::LocalOnly(msg)) => {
-                                                let safe_msg = crate::redact::redact(&msg).into_owned();
-                                                return Err(RouterError::LocalOnlyPolicyBlocked(safe_msg));
+                                                let safe_msg =
+                                                    crate::redact::redact(&msg).into_owned();
+                                                activity::finish(Status::Error, Some(&safe_msg));
+                                                return Err(RouterError::LocalOnlyPolicyBlocked(
+                                                    safe_msg,
+                                                ));
                                             }
-                                            Err(crate::tools::BuiltinToolError::Message(err)) => {
-                                                let msg = crate::redact::redact(&err).into_owned();
+                                            Err(err) => {
+                                                validation_error = matches!(
+                                                    err,
+                                                    crate::tools::BuiltinToolError::InvalidArguments(_)
+                                                );
+                                                let msg = crate::redact::redact(&err.to_string())
+                                                    .into_owned();
                                                 traces.push(ToolCallTrace {
                                                     server_id: binding.server_id.clone(),
                                                     tool_name: binding.tool_name.clone(),
@@ -1299,13 +1353,54 @@ impl Router {
                     Some("error" | "denied") | None => Status::Error,
                     _ => Status::Done,
                 };
-                let detail = trace.map(|t| {
-                    t.source_count.map_or_else(
-                        || t.summary.clone(),
-                        |n| format!("{n} source{}", if n == 1 { "" } else { "s" }),
-                    )
-                });
-                activity::finish(status, detail.as_deref());
+                if status == Status::Error {
+                    let reason = tool_payload["message"]
+                        .as_str()
+                        .or_else(|| tool_payload["error"].as_str())
+                        .or_else(|| tool_payload["content"].as_str())
+                        .or_else(|| tool_payload["content"][0]["text"].as_str())
+                        .or_else(|| trace.map(|t| t.summary.as_str()).filter(|s| *s != "Completed"))
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("Tool execution failed");
+                    let reason = crate::redact::redact(reason).into_owned();
+                    if let Some(t) = traces.get_mut(trace_index) {
+                        t.summary = reason.clone();
+                    }
+                    let retry = validation_error
+                        && fn_name == "builtin__image_generate"
+                        && image_tool_calls_executed == 1
+                        && tool_calls_executed < req.max_tool_calls;
+                    if image_call && tool_payload["error"] != "retry_blocked" {
+                        image_failure = Some(reason.clone());
+                        image_retry_turn = retry.then_some(turn + 1);
+                        image_blocked = !retry;
+                        activity::suppress_text(last_generated_image.is_none());
+                    }
+                    let instruction = if retry {
+                        "The tool FAILED and NO image was created. Retry once with corrected arguments or report the error. NEVER claim the image was generated."
+                    } else if image_call {
+                        "The tool FAILED and NO image was created by this call. Do not retry. Report the error and NEVER claim this image was generated."
+                    } else {
+                        "The tool FAILED. Report the error honestly. Do not claim success."
+                    };
+                    activity::finish(status, Some(&reason));
+                    tool_payload = json!({
+                        "ok": false, "status": "error", "error": reason,
+                        "artifact_created": false, "retryable": retry, "instruction": instruction
+                    });
+                } else {
+                    if image_call && last_generated_image.is_some() {
+                        activity::suppress_text(false);
+                        image_retry_turn = None;
+                    }
+                    let detail = trace.map(|t| {
+                        t.source_count.map_or_else(
+                            || t.summary.clone(),
+                            |n| format!("{n} source{}", if n == 1 { "" } else { "s" }),
+                        )
+                    });
+                    activity::finish(status, detail.as_deref());
+                }
                 if !fell_back && !fallback.is_empty() && !local_only && !activity::visible() {
                     receipts.push(json!({"tool":fn_name,"result":tool_payload}));
                 }
@@ -1327,16 +1422,17 @@ impl Router {
                         anthropic_tool_results.push(json!({
                             "type": "tool_result",
                             "tool_use_id": call_id,
+                            "is_error": status==Status::Error,
                             "content": tool_payload.to_string(),
                         }));
                     }
                     _ => {
-                        gemini_response_parts.push(json!({
-                            "functionResponse": {
-                                "name": fn_name,
-                                "response": { "result": tool_payload }
-                            }
-                        }));
+                        let mut response =
+                            json!({"name":fn_name,"response":{"result":tool_payload}});
+                        if !call_id.starts_with("gemini_call_") {
+                            response["id"] = json!(call_id);
+                        }
+                        gemini_response_parts.push(json!({"functionResponse":response}));
                     }
                 }
             }
@@ -2298,8 +2394,10 @@ impl NexusRuntime {
                 _ = token.cancelled() => Err(crate::NexusError::EmergencyStopped("Chat stopped".into())),
                 result = work => result,
             };
-            let status = if result.is_err() { Status::Error } else { Status::Done };
-            activity::finish(status, None);
+            match &result {
+                Ok(_) => activity::finish(Status::Done, None),
+                Err(err) => activity::finish(Status::Error, Some(&err.to_string())),
+            }
             result
         }).await
     }
@@ -2631,7 +2729,7 @@ impl NexusRuntime {
         }
         .map_err(|error| match error {
             crate::tools::BuiltinToolError::LocalOnly(message) => crate::NexusError::LocalOnlyPolicyBlocked(message),
-            crate::tools::BuiltinToolError::Message(message) => message.into(),
+            crate::tools::BuiltinToolError::Message(message) | crate::tools::BuiltinToolError::InvalidArguments(message) => message.into(),
         })?;
         let mut response = ChatOutput::default();
         if let Some(approval) = result.pending_approval {

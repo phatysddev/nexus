@@ -1833,3 +1833,158 @@ async fn fallback_synthesizes_after_tool_without_repeating_it() {
     assert!(body["messages"].to_string().contains("builtin__time_now"));
     assert!(out.steps.iter().any(|step|json!(step)["label"]=="Switching to fallback model"));
 }
+
+fn compass_call(args: Value) -> ResponseTemplate {
+    let tc = json!({"index":0,"id":"compass","function":{"name":"builtin__image_generate","arguments":args.to_string()}});
+    let event = json!({"choices":[{"delta":{"tool_calls":[tc]}}]});
+    ResponseTemplate::new(200)
+        .insert_header("content-type", "text/event-stream")
+        .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
+}
+
+fn compass_prompt() -> ChatInput {
+    ChatInput {
+        conversation_id: "compass".into(),
+        auto_route: Some(false),
+        messages: vec![ChatMessage::user("สร้างรูปไอคอนเข็มทิศสไตล์มินิมอล 1 ภาพ")],
+        ..Default::default()
+    }
+}
+
+async fn compass_turns(server: &MockServer, turns: Vec<ResponseTemplate>) {
+    for response in turns {
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(response)
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+}
+
+fn compass_text(text: &str) -> ResponseTemplate {
+    let event = json!({"choices":[{"delta":{"content":text}}]});
+    ResponseTemplate::new(200)
+        .insert_header("content-type", "text/event-stream")
+        .set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
+}
+
+#[tokio::test]
+async fn missing_prompt_is_honest_in_stream_history_and_retry_budget() {
+    for repeat in [false, true] {
+        let server = MockServer::start().await;
+        let events = Arc::new(IndexEvents::default());
+        let (_dir, rt) = setup_runtime_with_events(
+            &server,
+            Some("openai/gpt-image-2.5-sunburst"),
+            false,
+            events.clone(),
+        );
+        let mut turns = vec![compass_call(json!({"prompt":"  "}))];
+        if repeat {
+            turns.push(compass_call(json!({})));
+        }
+        turns.push(compass_text("FAKE SUCCESS"));
+        compass_turns(&server, turns).await;
+        let out = rt.chat(compass_prompt()).await.unwrap();
+        assert!(out.artifact_id.is_none());
+        assert!(
+            out.content
+                .contains("No image was created. Invalid arguments: missing prompt")
+        );
+        assert!(!out.content.contains("FAKE"));
+        assert!(
+            !events
+                .chat_log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s.contains("FAKE"))
+        );
+        let history = rt.get_chat_thread("compass".into()).unwrap().unwrap();
+        let saved = history.messages.last().unwrap();
+        assert_eq!(saved.content, out.content);
+        assert_eq!(saved.metadata["steps"], json!(out.steps));
+        assert_eq!(saved.metadata["steps"][1]["status"], "error");
+        assert_eq!(
+            saved.metadata["steps"][1]["detail"],
+            "Invalid arguments: missing prompt"
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), if repeat { 3 } else { 2 });
+        for (i, req) in requests.iter().enumerate().skip(1) {
+            assert_eq!(req.url.path(), "/chat/completions");
+            let body: Value = req.body_json().unwrap();
+            let tool = body["messages"].as_array().unwrap().last().unwrap();
+            let payload: Value = serde_json::from_str(tool["content"].as_str().unwrap()).unwrap();
+            assert_eq!(payload["ok"], false);
+            assert_eq!(payload["artifact_created"], false);
+            assert_eq!(payload["retryable"], i == 1);
+            assert_eq!(payload["error"], "Invalid arguments: missing prompt");
+        }
+    }
+}
+
+#[tokio::test]
+async fn corrected_compass_args_generate_exactly_one_image() {
+    let server = MockServer::start().await;
+    let (_dir, rt) = setup_runtime(&server, Some("openai/gpt-image-2.5-sunburst"), false);
+    compass_turns(&server,vec![compass_call(json!({"prompt":"compass","aspect_ratio":"unknown"})),
+        compass_call(json!({"image_prompt":"เข็มทิศ","aspectRatio":"square","count":"1","format":"image/png"})),
+        compass_text("Minimal compass"),compass_text("Created")]).await;
+    let png = base64::engine::general_purpose::STANDARD.encode(minimal_png(16, 16, false));
+    Mock::given(method("POST"))
+        .and(path("/images/generations"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":[{"b64_json":png}]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let out = rt.chat(compass_prompt()).await.unwrap();
+    assert!(out.artifact_id.is_some());
+    assert_eq!(out.content, "Created");
+    assert_eq!(out.tool_calls.len(), 2);
+    assert_eq!(out.tool_calls[0].status, "error");
+    assert_eq!(out.tool_calls[1].status, "ok");
+}
+
+#[tokio::test]
+async fn paid_failure_is_redacted_and_never_retried() {
+    let server = MockServer::start().await;
+    let (_dir, rt) = setup_runtime(&server, Some("openai/gpt-image-2.5-sunburst"), false);
+    compass_turns(
+        &server,
+        vec![
+            compass_call(json!({"prompt":"compass"})),
+            compass_text("Minimal compass"),
+            compass_call(json!({"prompt":"retry"})),
+        ],
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path("/images/generations"))
+        .respond_with(
+            ResponseTemplate::new(429).set_body_string("rate limited sk-testSecret012345"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let out = rt.chat(compass_prompt()).await.unwrap();
+    assert!(out.content.contains("429"));
+    assert!(!json!(out).to_string().contains("testSecret"));
+    assert!(out.artifact_id.is_none());
+    let steps = json!(out.steps);
+    assert_eq!(steps[1]["status"], "error");
+    assert!(steps[1]["detail"].as_str().unwrap().contains("429"));
+    let requests = server.received_requests().await.unwrap();
+    let last: Value = requests.last().unwrap().body_json().unwrap();
+    let payload: Value = serde_json::from_str(
+        last["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(payload["retryable"], false);
+    assert_eq!(payload["artifact_created"], false);
+    assert!(payload["error"].as_str().unwrap().contains("429"));
+}

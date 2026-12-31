@@ -138,7 +138,11 @@ export function useChatRequests({
         return;
       }
       const failure = redactSecrets(String(error)) || "Execution failed";
-      setActivity((current) => ({ ...run, streamingContent: stream.text, routingDecision: current?.routingDecision, failure }));
+      setActivity((current) => ({
+        ...run, streamingContent: stream.text, routingDecision: current?.routingDecision, failure,
+        steps: current?.steps?.map(step => step.status === "running"
+          ? { ...step, status: "error", detail: failure } : step),
+      }));
     } finally {
       dispose(stream);
       requestInFlight.current = false;

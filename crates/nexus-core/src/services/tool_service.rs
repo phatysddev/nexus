@@ -844,7 +844,10 @@ impl NexusRuntime {
                 let _ = approval;
                 Err(crate::NexusError::LocalOnlyPolicyBlocked(safe_err))
             }
-            Err(crate::tools::BuiltinToolError::Message(err)) => {
+            Err(
+                crate::tools::BuiltinToolError::Message(err)
+                | crate::tools::BuiltinToolError::InvalidArguments(err),
+            ) => {
                 let safe_err = redact(&err).into_owned();
                 let approval = {
                     let db = self.db.lock().unwrap_or_else(|e| e.into_inner());

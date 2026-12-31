@@ -163,23 +163,22 @@ impl Router {
             .as_array()
             .ok_or_else(|| Self::invalid(model, "missing content array"))?;
 
-        let tool_calls: Vec<ToolCall> = blocks
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, block)| {
-                if block["type"].as_str() != Some("tool_use") {
-                    return None;
-                }
-                let name = block["name"].as_str()?.to_string();
-                let id = block["id"]
-                    .as_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("anthropic_call_{idx}"));
-                let args = block.get("input").cloned().unwrap_or_else(|| json!({}));
-                Some(ToolCall { id, name, args })
-            })
-            .collect();
-
+        let mut tool_calls = Vec::new();
+        for (idx, block) in blocks.iter().enumerate() {
+            if block["type"] != "tool_use" {
+                continue;
+            }
+            let name = block["name"]
+                .as_str()
+                .ok_or_else(|| Self::invalid(model, "Missing Anthropic tool name"))?
+                .to_owned();
+            let id = block["id"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("anthropic_call_{idx}"));
+            let args = super::stream::arguments(model, block.get("input"))?;
+            tool_calls.push(ToolCall { id, name, args });
+        }
         if !tool_calls.is_empty() {
             return Ok(ToolTurnOutcome::ToolCalls {
                 assistant_msg: json!({

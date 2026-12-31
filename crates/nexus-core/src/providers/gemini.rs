@@ -512,20 +512,22 @@ impl Router {
         let parts = content_obj["parts"]
             .as_array()
             .ok_or_else(|| Self::invalid(model, "missing candidates[0].content.parts"))?;
-        let fn_calls: Vec<ToolCall> = parts
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, p)| {
-                let fc = p.get("functionCall")?;
-                let name = fc.get("name")?.as_str()?.to_string();
-                let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
-                Some(ToolCall {
-                    id: format!("gemini_call_{idx}"),
-                    name,
-                    args,
-                })
-            })
-            .collect();
+        let mut fn_calls = Vec::new();
+        for (idx, p) in parts.iter().enumerate() {
+            let Some(fc) = p.get("functionCall") else {
+                continue;
+            };
+            let name = fc["name"]
+                .as_str()
+                .ok_or_else(|| Self::invalid(model, "Missing Gemini function name"))?
+                .to_owned();
+            let args = super::stream::arguments(model, fc.get("args"))?;
+            let id = fc["id"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("gemini_call_{idx}"));
+            fn_calls.push(ToolCall { id, name, args });
+        }
         if !fn_calls.is_empty() {
             return Ok(ToolTurnOutcome::ToolCalls {
                 assistant_msg: content_obj.clone(),
