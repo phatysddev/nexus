@@ -93,6 +93,8 @@ pub struct ChatRequest {
     pub background: bool,
     /// Request-level local-only flag: blocks all cloud providers and routes exclusively to Ollama.
     pub local_only: bool,
+    /// Sanitized images attached to the latest user message for multimodal Vision input.
+    pub attached_images: Vec<ReferenceImageInput>,
 }
 
 impl ChatRequest {
@@ -103,6 +105,7 @@ impl ChatRequest {
             model: None,
             background: false,
             local_only: false,
+            attached_images: Vec::new(),
         }
     }
 }

@@ -289,6 +289,7 @@ pub async fn build_execution_plan(
                 model: None,
                 background: false,
                 local_only: false,
+                attached_images: Vec::new(),
             })
             .await
             && let Some(parsed) = parse_llm_plan(&resp.content)

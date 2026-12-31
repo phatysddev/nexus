@@ -585,8 +585,15 @@ impl Router {
             local_only,
         )?;
         let mut fell_back = tier == Tier::Fallback;
+        let has_images = !req.attached_images.is_empty();
         let (model, tier, (content, usage)) = match self
-            .chat_once_with_policy(&model, &req.messages, local_only, options)
+            .chat_once_with_policy(
+                &model,
+                &req.messages,
+                &req.attached_images,
+                local_only,
+                options,
+            )
             .await
         {
             Ok(out) => (model, tier, out),
@@ -599,12 +606,15 @@ impl Router {
                         )),
                     });
                 }
+                if has_images {
+                    return Err(err);
+                }
                 match self.fallback_for_policy(&err, &model, fallback, local_only) {
                     Some(fb) => {
                         tracing::warn!(error = %crate::redact::redact(&err.to_string()), from = %crate::redact::redact(&model.to_string()), to = %crate::redact::redact(&fb.to_string()), "chat failed; falling back");
                         fell_back = true;
                         let out = self
-                            .chat_once_with_policy(&fb, &req.messages, local_only, options)
+                            .chat_once_with_policy(&fb, &req.messages, &[], local_only, options)
                             .await?;
                         (fb, Tier::Fallback, out)
                     }
@@ -668,6 +678,7 @@ impl Router {
         let result = match model.provider.as_str() {
             "openai" => self.openai_inspect_images(model, messages, images).await,
             "gemini" => self.gemini_inspect_images(model, messages, images).await,
+            "anthropic" => self.anthropic_inspect_images(model, messages, images).await,
             other => return Err(RouterError::UnsupportedProvider(other.into())),
         };
         let (content, usage) = result.map_err(|error| match error {
@@ -718,6 +729,7 @@ impl Router {
             local_only,
         )?;
         let mut fell_back = tier == Tier::Fallback;
+        let has_images = !req.attached_images.is_empty();
         let mut emitted = false;
         let first = {
             let mut forward = |delta: &str| {
@@ -726,8 +738,14 @@ impl Router {
                     on_delta(delta);
                 }
             };
-            self.chat_stream_once_with_policy(&model, &req.messages, local_only, &mut forward)
-                .await
+            self.chat_stream_once_with_policy(
+                &model,
+                &req.messages,
+                &req.attached_images,
+                local_only,
+                &mut forward,
+            )
+            .await
         };
         let (model, tier, (content, usage)) = match first {
             Ok(out) => (model, tier, out),
@@ -740,7 +758,8 @@ impl Router {
                         )),
                     });
                 }
-                if !super::stream::visible(emitted)
+                if !has_images
+                    && !super::stream::visible(emitted)
                     && let Some(fb) = self.fallback_for_policy(&err, &model, fallback, local_only)
                 {
                     tracing::warn!(error = %crate::redact::redact(&err.to_string()), from = %crate::redact::redact(&model.to_string()), to = %crate::redact::redact(&fb.to_string()), "streaming chat failed before first delta; falling back");
@@ -752,7 +771,7 @@ impl Router {
                         }
                     };
                     let out = self
-                        .chat_stream_once_with_policy(&fb, &req.messages, local_only, &mut forward)
+                        .chat_stream_once_with_policy(&fb, &req.messages, &[], local_only, &mut forward)
                         .await?;
                     (fb, Tier::Fallback, out)
                 } else {
@@ -784,6 +803,7 @@ impl Router {
         &self,
         model: &ModelRef,
         messages: &[ChatMessage],
+        images: &[ReferenceImageInput],
         local_only: bool,
         on_delta: &mut impl FnMut(&str),
     ) -> Result<(String, Usage), RouterError> {
@@ -794,10 +814,22 @@ impl Router {
             )));
         }
         match model.provider.as_str() {
-            "openai" => self.openai_chat_stream(model, messages, on_delta).await,
-            "gemini" => self.gemini_chat_stream(model, messages, on_delta).await,
-            "anthropic" => self.anthropic_chat_stream(model, messages, on_delta).await,
-            "ollama" => self.ollama_chat_stream(model, messages, on_delta).await,
+            "openai" => {
+                self.openai_chat_stream_with_images(model, messages, images, on_delta)
+                    .await
+            }
+            "gemini" => {
+                self.gemini_chat_stream_with_images(model, messages, images, on_delta)
+                    .await
+            }
+            "anthropic" => {
+                self.anthropic_chat_stream_with_images(model, messages, images, on_delta)
+                    .await
+            }
+            "ollama" => {
+                self.ollama_chat_stream_with_images(model, messages, images, on_delta)
+                    .await
+            }
             other => Err(RouterError::UnsupportedProvider(other.to_string())),
         }
     }
@@ -806,6 +838,7 @@ impl Router {
         &self,
         model: &ModelRef,
         messages: &[ChatMessage],
+        images: &[ReferenceImageInput],
         local_only: bool,
         options: StructuredOptions,
     ) -> Result<(String, Usage), RouterError> {
@@ -816,20 +849,24 @@ impl Router {
             )));
         }
         match model.provider.as_str() {
-            "openai" if options.is_tuned() => {
-                self.openai_chat(model, messages, None, options).await
+            "openai" if !images.is_empty() || options.is_tuned() => {
+                self.openai_chat_with_images(model, messages, images, None, options)
+                    .await
             }
             "openai" => OpenAi(self).complete(model, messages).await,
-            "gemini" if options.is_tuned() => {
-                self.gemini_chat(model, messages, None, options).await
+            "gemini" if !images.is_empty() || options.is_tuned() => {
+                self.gemini_chat_with_images(model, messages, images, None, options)
+                    .await
             }
             "gemini" => Gemini(self).complete(model, messages).await,
-            "anthropic" if options.is_tuned() => {
-                self.anthropic_chat(model, messages, None, options).await
+            "anthropic" if !images.is_empty() || options.is_tuned() => {
+                self.anthropic_chat_with_images(model, messages, images, None, options)
+                    .await
             }
             "anthropic" => Anthropic(self).complete(model, messages).await,
-            "ollama" if options.is_tuned() => {
-                self.ollama_chat(model, messages, None, options).await
+            "ollama" if !images.is_empty() || options.is_tuned() => {
+                self.ollama_chat_with_images(model, messages, images, None, options)
+                    .await
             }
             "ollama" => Ollama(self).complete(model, messages).await,
             other => Err(RouterError::UnsupportedProvider(other.to_string())),

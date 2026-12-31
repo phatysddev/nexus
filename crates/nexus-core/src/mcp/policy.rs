@@ -85,7 +85,7 @@ pub(crate) fn is_read(server: &str, name: &str) -> bool {
             | ("google-sheets", "read_sheet")
             | (
                 "google-drive",
-                "search_files" | "read_file_metadata" | "export_text"
+                "search_files" | "list_folder" | "read_file_metadata" | "export_text"
             )
             | (
                 "google-calendar",

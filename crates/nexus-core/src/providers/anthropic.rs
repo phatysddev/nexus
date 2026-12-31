@@ -21,7 +21,52 @@ impl ChatProvider for Anthropic<'_> {
     }
 }
 
-fn split_system_and_messages(messages: &[ChatMessage]) -> (Option<String>, Vec<Value>) {
+pub(crate) fn build_anthropic_messages(
+    messages: &[ChatMessage],
+    images: &[ReferenceImageInput],
+) -> Vec<Value> {
+    use base64::Engine as _;
+    let non_system: Vec<&ChatMessage> = messages.iter().filter(|m| m.role != Role::System).collect();
+    let last_user_idx = if images.is_empty() {
+        None
+    } else {
+        non_system.iter().rposition(|m| m.role == Role::User)
+    };
+    non_system
+        .into_iter()
+        .enumerate()
+        .map(|(idx, m)| {
+            let role = if m.role == Role::Assistant {
+                "assistant"
+            } else {
+                "user"
+            };
+            if Some(idx) == last_user_idx {
+                let mut blocks = Vec::with_capacity(images.len() + 1);
+                for image in images {
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&image.bytes);
+                    blocks.push(json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": image.mime_type,
+                            "data": b64
+                        }
+                    }));
+                }
+                blocks.push(json!({ "type": "text", "text": m.content }));
+                json!({ "role": role, "content": blocks })
+            } else {
+                json!({ "role": role, "content": m.content })
+            }
+        })
+        .collect()
+}
+
+fn split_system_and_messages(
+    messages: &[ChatMessage],
+    images: &[ReferenceImageInput],
+) -> (Option<String>, Vec<Value>) {
     let system_parts: Vec<&str> = messages
         .iter()
         .filter(|m| m.role == Role::System)
@@ -29,18 +74,7 @@ fn split_system_and_messages(messages: &[ChatMessage]) -> (Option<String>, Vec<V
         .collect();
     let system = (!system_parts.is_empty()).then(|| system_parts.join("\n\n"));
 
-    let converted = messages
-        .iter()
-        .filter(|m| m.role != Role::System)
-        .map(|m| {
-            let role = if m.role == Role::Assistant {
-                "assistant"
-            } else {
-                "user"
-            };
-            json!({ "role": role, "content": m.content })
-        })
-        .collect();
+    let converted = build_anthropic_messages(messages, images);
     (system, converted)
 }
 
@@ -67,7 +101,19 @@ impl Router {
         schema: Option<&Value>,
         opts: StructuredOptions,
     ) -> Result<(String, Usage), RouterError> {
-        let (system, conv) = split_system_and_messages(messages);
+        self.anthropic_chat_with_images(model, messages, &[], schema, opts)
+            .await
+    }
+
+    pub(crate) async fn anthropic_chat_with_images(
+        &self,
+        model: &ModelRef,
+        messages: &[ChatMessage],
+        images: &[ReferenceImageInput],
+        schema: Option<&Value>,
+        opts: StructuredOptions,
+    ) -> Result<(String, Usage), RouterError> {
+        let (system, conv) = split_system_and_messages(messages, images);
         let mut body = json!({
             "model": model.model,
             "max_tokens": opts.max_tokens.unwrap_or(DEFAULT_ANTHROPIC_MAX_TOKENS),
@@ -99,14 +145,41 @@ impl Router {
         Ok((text, parse_anthropic_usage(&v["usage"])))
     }
 
+    pub(super) async fn anthropic_inspect_images(
+        &self,
+        model: &ModelRef,
+        messages: &[ChatMessage],
+        images: &[ReferenceImageInput],
+    ) -> Result<(String, Usage), RouterError> {
+        self.anthropic_chat_with_images(
+            model,
+            messages,
+            images,
+            None,
+            StructuredOptions::default(),
+        )
+        .await
+    }
+
     /// Streams SSE chunks from Anthropic `/v1/messages` (`stream: true`).
     pub async fn anthropic_chat_stream(
         &self,
         model: &ModelRef,
         messages: &[ChatMessage],
+        on_delta: impl FnMut(&str),
+    ) -> Result<(String, Usage), RouterError> {
+        self.anthropic_chat_stream_with_images(model, messages, &[], on_delta)
+            .await
+    }
+
+    pub(super) async fn anthropic_chat_stream_with_images(
+        &self,
+        model: &ModelRef,
+        messages: &[ChatMessage],
+        images: &[ReferenceImageInput],
         mut on_delta: impl FnMut(&str),
     ) -> Result<(String, Usage), RouterError> {
-        let (system, conv) = split_system_and_messages(messages);
+        let (system, conv) = split_system_and_messages(messages, images);
         let mut body = json!({
             "model": model.model,
             "max_tokens": DEFAULT_ANTHROPIC_MAX_TOKENS,
@@ -371,5 +444,30 @@ mod tests {
             }
             ToolTurnOutcome::Text(_, _) => panic!("expected tool_use"),
         }
+    }
+
+    #[test]
+    fn anthropic_multimodal_messages_attach_base64_image_block() {
+        let msgs = vec![
+            ChatMessage::system("sys"),
+            ChatMessage::user("first"),
+            ChatMessage::assistant("reply"),
+            ChatMessage::user("inspect"),
+        ];
+        let images = vec![ReferenceImageInput {
+            bytes: b"webp-bytes".to_vec(),
+            mime_type: "image/webp".into(),
+            filename: "shot.webp".into(),
+        }];
+        let built = build_anthropic_messages(&msgs, &images);
+        assert_eq!(built.len(), 3);
+        assert_eq!(built[0]["content"], "first");
+        let blocks = built[2]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "image");
+        assert_eq!(blocks[0]["source"]["type"], "base64");
+        assert_eq!(blocks[0]["source"]["media_type"], "image/webp");
+        assert!(blocks[0]["source"]["data"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(blocks[1], json!({ "type": "text", "text": "inspect" }));
     }
 }

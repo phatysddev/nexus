@@ -185,11 +185,35 @@ fn ollama_usage(v: &Value) -> Usage {
     }
 }
 
-fn ollama_chat_messages(messages: &[ChatMessage]) -> Vec<Value> {
+pub(crate) fn build_ollama_messages(
+    messages: &[ChatMessage],
+    images: &[ReferenceImageInput],
+) -> Vec<Value> {
+    use base64::Engine as _;
+    let last_user_idx = if images.is_empty() {
+        None
+    } else {
+        messages.iter().rposition(|m| m.role == Role::User)
+    };
     messages
         .iter()
-        .map(|m| json!({ "role": m.role, "content": m.content }))
+        .enumerate()
+        .map(|(idx, m)| {
+            let mut obj = json!({ "role": m.role, "content": m.content });
+            if Some(idx) == last_user_idx {
+                let encoded: Vec<String> = images
+                    .iter()
+                    .map(|image| base64::engine::general_purpose::STANDARD.encode(&image.bytes))
+                    .collect();
+                obj["images"] = json!(encoded);
+            }
+            obj
+        })
         .collect()
+}
+
+fn ollama_chat_messages(messages: &[ChatMessage], images: &[ReferenceImageInput]) -> Vec<Value> {
+    build_ollama_messages(messages, images)
 }
 
 impl Router {
@@ -252,10 +276,22 @@ impl Router {
         schema: Option<&Value>,
         opts: StructuredOptions,
     ) -> Result<(String, Usage), RouterError> {
+        self.ollama_chat_with_images(model, messages, &[], schema, opts)
+            .await
+    }
+
+    pub(crate) async fn ollama_chat_with_images(
+        &self,
+        model: &ModelRef,
+        messages: &[ChatMessage],
+        images: &[ReferenceImageInput],
+        schema: Option<&Value>,
+        opts: StructuredOptions,
+    ) -> Result<(String, Usage), RouterError> {
         self.ensure_ollama_enabled(model)?;
         let mut body = json!({
             "model": model.model,
-            "messages": ollama_chat_messages(messages),
+            "messages": ollama_chat_messages(messages, images),
             "stream": false,
         });
         if let Some(schema) = schema {
@@ -288,12 +324,23 @@ impl Router {
         &self,
         model: &ModelRef,
         messages: &[ChatMessage],
+        on_delta: impl FnMut(&str),
+    ) -> Result<(String, Usage), RouterError> {
+        self.ollama_chat_stream_with_images(model, messages, &[], on_delta)
+            .await
+    }
+
+    pub(super) async fn ollama_chat_stream_with_images(
+        &self,
+        model: &ModelRef,
+        messages: &[ChatMessage],
+        images: &[ReferenceImageInput],
         mut on_delta: impl FnMut(&str),
     ) -> Result<(String, Usage), RouterError> {
         self.ensure_ollama_enabled(model)?;
         let body = json!({
             "model": model.model,
-            "messages": ollama_chat_messages(messages),
+            "messages": ollama_chat_messages(messages, images),
             "stream": true,
         });
         let url = format!("{}/api/chat", self.base_url("ollama")?);
@@ -583,5 +630,33 @@ mod tests {
         let embed_model = ModelRef::parse("ollama/nomic-embed-text").unwrap();
         let vec = router.ollama_embed(&embed_model, "nexus brain").await.unwrap();
         assert_eq!(vec, vec![0.125, -0.5, 0.75]);
+    }
+
+    #[test]
+    fn ollama_multimodal_messages_attach_raw_base64_images_array() {
+        use base64::Engine as _;
+        let msgs = vec![
+            ChatMessage::system("sys"),
+            ChatMessage::user("first"),
+            ChatMessage::assistant("reply"),
+            ChatMessage::user("มีนะใน genai"),
+        ];
+        let raw = b"png-data-for-ollama".to_vec();
+        let images = vec![ReferenceImageInput {
+            bytes: raw.clone(),
+            mime_type: "image/png".into(),
+            filename: "shot.png".into(),
+        }];
+        let built = build_ollama_messages(&msgs, &images);
+        assert_eq!(built.len(), 4);
+        assert!(built[1].get("images").is_none());
+        let arr = built[3]["images"].as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        let encoded = arr[0].as_str().unwrap();
+        assert!(!encoded.starts_with("data:"));
+        assert_eq!(
+            encoded,
+            base64::engine::general_purpose::STANDARD.encode(&raw)
+        );
     }
 }

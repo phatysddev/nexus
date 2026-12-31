@@ -715,21 +715,32 @@ impl Database {
         thread_id: &str,
     ) -> Result<Vec<(String, Value)>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT message_id, metadata_json FROM chat_visual_context
-             WHERE thread_id = ?1 AND (
-                 json_type(metadata_json, '$.artifactId') = 'text'
-                 OR json_array_length(metadata_json, '$.variants') > 0
-                 OR (json_type(metadata_json, '$.artifactPath') = 'text'
-                     AND json_type(metadata_json, '$.imageMimeType') = 'text')
-             ) ORDER BY message_id DESC",
+            "SELECT c.message_id, c.metadata_json,
+                    CASE WHEN json_valid(m.metadata_json)
+                         THEN json_extract(m.metadata_json, '$.enhancedPrompt')
+                         ELSE NULL
+                    END AS enhanced_prompt
+             FROM chat_visual_context c
+             LEFT JOIN chat_messages m ON m.id = c.message_id
+             WHERE c.thread_id = ?1 AND (
+                 json_type(c.metadata_json, '$.artifactId') = 'text'
+                 OR json_array_length(c.metadata_json, '$.variants') > 0
+                 OR (json_type(c.metadata_json, '$.artifactPath') = 'text'
+                     AND json_type(c.metadata_json, '$.imageMimeType') = 'text')
+             ) ORDER BY c.message_id DESC",
         )?;
         let rows = stmt.query_map([thread_id], |row| {
             let id: i64 = row.get(0)?;
             let metadata: String = row.get(1)?;
-            Ok((
-                id.to_string(),
-                serde_json::from_str(&metadata).unwrap_or_default(),
-            ))
+            let enhanced: Option<String> = row.get(2)?;
+            let mut val: Value = serde_json::from_str(&metadata).unwrap_or_default();
+            if let Some(ep) = enhanced.filter(|s| !s.trim().is_empty())
+                && let Some(obj) = val.as_object_mut()
+                && obj.get("enhancedPrompt").and_then(Value::as_str).is_none()
+            {
+                obj.insert("enhancedPrompt".into(), Value::String(ep));
+            }
+            Ok((id.to_string(), val))
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }

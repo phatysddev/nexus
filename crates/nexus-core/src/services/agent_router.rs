@@ -194,9 +194,15 @@ impl RoutingDecision {
             });
             return;
         }
+        let llm_hint = output
+            .use_recent_artifact
+            .then_some(output.target_artifact_id.as_deref())
+            .flatten();
         if output.user_intent == UserIntent::EditExistingVisualAsset
             && let super::image_target::ImageTargetResolution::Resolved(target_id) =
-                super::image_target::resolve_edit_image_target(prompt, recent, None)
+                super::image_target::resolve_edit_image_target_with_llm_hint(
+                    prompt, recent, None, llm_hint,
+                )
         {
             self.use_recent_artifact = true;
             self.target_artifact_id = Some(target_id);
@@ -500,6 +506,7 @@ fn build_decision_input(
                 json!({
                     "artifact_id": bounded(&a.artifact_id, 120),
                     "agent_id": bounded(&a.agent_id, 120),
+                    "prompt_summary": bounded(&a.prompt_summary, 180),
                     "turns_ago": a.turns_ago,
                     "is_active_selection": a.is_active_selection,
                 })
@@ -589,14 +596,15 @@ fn build_decision_api_payload(
                         criteria.insert(
                             item.artifact_id.clone(),
                             json!(format!(
-                                "Recent artifact from {} ({} turns ago{})",
+                                "Recent artifact from {} ({} turns ago{}): {}",
                                 bounded(&item.agent_id, 80),
                                 item.turns_ago,
                                 if item.is_active_selection {
                                     ", active selection"
                                 } else {
                                     ""
-                                }
+                                },
+                                bounded(&item.prompt_summary, 120),
                             )),
                         );
                     }

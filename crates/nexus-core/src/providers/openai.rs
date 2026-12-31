@@ -60,6 +60,40 @@ fn apply_openai_options(body: &mut Value, model: &str, opts: StructuredOptions) 
     }
 }
 
+pub(crate) fn build_openai_messages(
+    messages: &[ChatMessage],
+    images: &[ReferenceImageInput],
+) -> Vec<Value> {
+    use base64::Engine as _;
+    let last_user_idx = if images.is_empty() {
+        None
+    } else {
+        messages.iter().rposition(|m| m.role == Role::User)
+    };
+    messages
+        .iter()
+        .enumerate()
+        .map(|(idx, m)| {
+            if Some(idx) == last_user_idx {
+                let mut parts = vec![json!({ "type": "text", "text": m.content })];
+                for image in images {
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&image.bytes);
+                    parts.push(json!({
+                        "type": "image_url",
+                        "image_url": {
+                            "url": format!("data:{};base64,{b64}", image.mime_type),
+                            "detail": "auto"
+                        }
+                    }));
+                }
+                json!({ "role": m.role, "content": parts })
+            } else {
+                json!({ "role": m.role, "content": m.content })
+            }
+        })
+        .collect()
+}
+
 impl Router {
     // --- OpenAI ----------------------------------------------------------------
 
@@ -74,7 +108,22 @@ impl Router {
         schema: Option<&Value>,
         opts: StructuredOptions,
     ) -> Result<(String, Usage), RouterError> {
-        let mut body = json!({ "model": model.model, "messages": messages });
+        self.openai_chat_with_images(model, messages, &[], schema, opts)
+            .await
+    }
+
+    pub(super) async fn openai_chat_with_images(
+        &self,
+        model: &ModelRef,
+        messages: &[ChatMessage],
+        images: &[ReferenceImageInput],
+        schema: Option<&Value>,
+        opts: StructuredOptions,
+    ) -> Result<(String, Usage), RouterError> {
+        let mut body = json!({
+            "model": model.model,
+            "messages": build_openai_messages(messages, images),
+        });
         if let Some(schema) = schema {
             body["response_format"] = json!({
                 "type": "json_schema",
@@ -140,11 +189,22 @@ impl Router {
         &self,
         model: &ModelRef,
         messages: &[ChatMessage],
+        on_delta: impl FnMut(&str),
+    ) -> Result<(String, Usage), RouterError> {
+        self.openai_chat_stream_with_images(model, messages, &[], on_delta)
+            .await
+    }
+
+    pub(super) async fn openai_chat_stream_with_images(
+        &self,
+        model: &ModelRef,
+        messages: &[ChatMessage],
+        images: &[ReferenceImageInput],
         mut on_delta: impl FnMut(&str),
     ) -> Result<(String, Usage), RouterError> {
         let body = json!({
             "model": model.model,
-            "messages": messages,
+            "messages": build_openai_messages(messages, images),
             "stream": true,
             "stream_options": { "include_usage": true },
         });
@@ -661,5 +721,30 @@ mod tests {
         let b2: Value = serde_json::from_slice(&reqs[1].body).unwrap();
         assert!(b1.get("reasoning_effort").is_none());
         assert_eq!(b2["reasoning_effort"], "none");
+    }
+
+    #[test]
+    fn openai_multimodal_messages_attach_images_to_last_user_turn() {
+        let msgs = vec![
+            ChatMessage::system("sys"),
+            ChatMessage::user("first"),
+            ChatMessage::assistant("reply"),
+            ChatMessage::user("check screenshot"),
+        ];
+        let images = vec![ReferenceImageInput {
+            bytes: b"png-bytes".to_vec(),
+            mime_type: "image/png".into(),
+            filename: "shot.png".into(),
+        }];
+        let built = build_openai_messages(&msgs, &images);
+        assert_eq!(built.len(), 4);
+        assert_eq!(built[1]["content"], "first");
+        let parts = built[3]["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0], json!({ "type": "text", "text": "check screenshot" }));
+        assert_eq!(parts[1]["type"], "image_url");
+        let url = parts[1]["image_url"]["url"].as_str().unwrap();
+        assert!(url.starts_with("data:image/png;base64,"));
+        assert_eq!(parts[1]["image_url"]["detail"], "auto");
     }
 }

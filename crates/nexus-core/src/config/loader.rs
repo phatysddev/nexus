@@ -640,6 +640,7 @@ fn default_config_jsonc() -> String {
       "synthetic": false,
       "permissions": {{
         "search_files": "allow",
+        "list_folder": "allow",
         "read_file_metadata": "allow",
         "export_text": "allow",
         "upload_file": "ask",

@@ -263,6 +263,9 @@ impl GoogleLiveClient {
             ("google-drive", "search_files") => {
                 self.drive_search_files(arguments, &mut dispatch).await
             }
+            ("google-drive", "list_folder") => {
+                self.drive_list_folder(arguments, &mut dispatch).await
+            }
             ("google-drive", "read_file_metadata") => {
                 self.drive_read_file_metadata(arguments, &mut dispatch)
                     .await
@@ -610,35 +613,17 @@ impl GoogleLiveClient {
     // Google Drive
     // -----------------------------------------------------------------------
 
-    async fn drive_search_files(
+    async fn drive_query_files(
         &self,
-        args: &Value,
+        drive_query: &str,
+        max_results: u64,
+        tool_name: &str,
         dispatch: &mut BeforeDispatch<'_>,
     ) -> Result<McpToolCallResult, McpError> {
-        let raw_query = args
-            .get("query")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
-        let max_results = args
-            .get("maxResults")
-            .and_then(Value::as_u64)
-            .unwrap_or(10)
-            .clamp(1, 50);
-
-        let drive_query = if raw_query.is_empty() {
-            "trashed = false".to_string()
-        } else if raw_query.contains("contains") || raw_query.contains('=') {
-            raw_query.to_string()
-        } else {
-            let escaped = raw_query.replace('\'', "\\'");
-            format!("name contains '{escaped}' and trashed = false")
-        };
-
         let url = format!(
-            "{}/files?q={}&pageSize={max_results}&fields=files(id,name,mimeType,modifiedTime,size,parents)",
+            "{}/files?q={}&pageSize={max_results}&supportsAllDrives=true&includeItemsFromAllDrives=true&fields=files(id,name,mimeType,modifiedTime,size,parents,trashed)",
             self.endpoints.drive_base,
-            percent_encode(&drive_query)
+            percent_encode(drive_query)
         );
         let resp = self
             .request_json(reqwest::Method::GET, &url, None, dispatch)
@@ -650,10 +635,14 @@ impl GoogleLiveClient {
             .unwrap_or_default()
             .into_iter()
             .map(|f| {
+                let mime_type = f.get("mimeType").and_then(Value::as_str).unwrap_or("");
+                let is_folder = mime_type == GOOGLE_DRIVE_FOLDER_MIME;
                 json!({
                     "fileId": f.get("id").cloned().unwrap_or(Value::Null),
                     "name": f.get("name").cloned().unwrap_or(Value::Null),
                     "mimeType": f.get("mimeType").cloned().unwrap_or(Value::Null),
+                    "isFolder": is_folder,
+                    "parents": f.get("parents").cloned().unwrap_or_else(|| json!([])),
                     "modifiedTime": f.get("modifiedTime").cloned().unwrap_or(Value::Null),
                     "sizeBytes": f.get("size").and_then(Value::as_str).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0),
                 })
@@ -662,10 +651,77 @@ impl GoogleLiveClient {
 
         let payload = json!({
             "synthetic": false,
+            "query": drive_query,
             "count": files.len(),
             "files": files
         });
-        Ok(ok_result("google-drive", "search_files", payload))
+        Ok(ok_result("google-drive", tool_name, payload))
+    }
+
+    async fn drive_search_files(
+        &self,
+        args: &Value,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<McpToolCallResult, McpError> {
+        let raw_query = args
+            .get("query")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let parent_id = args
+            .get("parentId")
+            .or_else(|| args.get("parent_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let mime_type = args
+            .get("mimeType")
+            .or_else(|| args.get("mime_type"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let max_results = args
+            .get("maxResults")
+            .or_else(|| args.get("max_results"))
+            .or_else(|| args.get("pageSize"))
+            .and_then(Value::as_u64)
+            .unwrap_or(50)
+            .clamp(1, 100);
+
+        let drive_query = build_drive_list_query(raw_query, parent_id, mime_type);
+        self.drive_query_files(&drive_query, max_results, "search_files", dispatch)
+            .await
+    }
+
+    async fn drive_list_folder(
+        &self,
+        args: &Value,
+        dispatch: &mut BeforeDispatch<'_>,
+    ) -> Result<McpToolCallResult, McpError> {
+        let folder_id = args
+            .get("folderId")
+            .or_else(|| args.get("folder_id"))
+            .or_else(|| args.get("parentId"))
+            .or_else(|| args.get("parent_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                McpError::InvalidConfig(
+                    "google-drive:list_folder requires `folderId` (the Drive folder's fileId, not display name)".into(),
+                )
+            })?;
+        let max_results = args
+            .get("maxResults")
+            .or_else(|| args.get("max_results"))
+            .or_else(|| args.get("pageSize"))
+            .and_then(Value::as_u64)
+            .unwrap_or(50)
+            .clamp(1, 100);
+
+        let drive_query = build_drive_list_query(None, Some(folder_id), None);
+        self.drive_query_files(&drive_query, max_results, "list_folder", dispatch)
+            .await
     }
 
     async fn drive_read_file_metadata(
@@ -675,18 +731,22 @@ impl GoogleLiveClient {
     ) -> Result<McpToolCallResult, McpError> {
         let file_id = required_str(args, "fileId", "google-drive", "read_file_metadata")?;
         let url = format!(
-            "{}/files/{}?fields=id,name,mimeType,modifiedTime,size,parents,webViewLink",
+            "{}/files/{}?supportsAllDrives=true&fields=id,name,mimeType,modifiedTime,size,parents,webViewLink",
             self.endpoints.drive_base,
             percent_encode(&file_id)
         );
         let f = self
             .request_json(reqwest::Method::GET, &url, None, dispatch)
             .await?;
+        let mime_type = f.get("mimeType").and_then(Value::as_str).unwrap_or("");
+        let is_folder = mime_type == GOOGLE_DRIVE_FOLDER_MIME;
         let payload = json!({
             "synthetic": false,
             "fileId": f.get("id").and_then(Value::as_str).unwrap_or(&file_id),
             "name": f.get("name").cloned().unwrap_or(Value::Null),
             "mimeType": f.get("mimeType").cloned().unwrap_or(Value::Null),
+            "isFolder": is_folder,
+            "parents": f.get("parents").cloned().unwrap_or_else(|| json!([])),
             "modifiedTime": f.get("modifiedTime").cloned().unwrap_or(Value::Null),
             "sizeBytes": f.get("size").and_then(Value::as_str).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0),
             "webViewLink": f.get("webViewLink").cloned().unwrap_or(Value::Null),
@@ -1528,6 +1588,66 @@ fn normalize_calendar_event(ev: &Value, calendar_id: &str) -> Value {
     })
 }
 
+const GOOGLE_DRIVE_FOLDER_MIME: &str = "application/vnd.google-apps.folder";
+
+fn is_drive_query_syntax(raw_lower: &str) -> bool {
+    [
+        "in parents",
+        "in owners",
+        "in readers",
+        "in writers",
+        "contains",
+        "!=",
+        "=",
+        "mimetype",
+        "trashed",
+        "fulltext",
+    ]
+    .iter()
+    .any(|kw| raw_lower.contains(kw))
+}
+
+fn escape_drive_literal(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
+/// Builds a Google Drive v3 `files.list` query string that:
+/// - Always excludes trashed items (`trashed = false`) unless `raw_query` explicitly mentions `trashed`.
+/// - Recognizes `'...' in parents` and other raw Drive query syntax without mis-wrapping in `name contains`.
+/// - Never excludes folders (`application/vnd.google-apps.folder`).
+pub(crate) fn build_drive_list_query(
+    raw_query: Option<&str>,
+    parent_id: Option<&str>,
+    mime_type: Option<&str>,
+) -> String {
+    let mut clauses = Vec::new();
+    let mut mentions_trashed = false;
+
+    if let Some(pid) = parent_id.map(str::trim).filter(|s| !s.is_empty()) {
+        clauses.push(format!("'{}' in parents", escape_drive_literal(pid)));
+    }
+    if let Some(mt) = mime_type.map(str::trim).filter(|s| !s.is_empty()) {
+        clauses.push(format!("mimeType = '{}'", escape_drive_literal(mt)));
+    }
+    if let Some(raw) = raw_query.map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = raw.to_ascii_lowercase();
+        mentions_trashed = lower.contains("trashed");
+        if is_drive_query_syntax(&lower) {
+            if clauses.is_empty() && mentions_trashed {
+                clauses.push(raw.to_string());
+            } else {
+                clauses.push(format!("({raw})"));
+            }
+        } else {
+            clauses.push(format!("name contains '{}'", escape_drive_literal(raw)));
+        }
+    }
+    if !mentions_trashed {
+        clauses.push("trashed = false".to_string());
+    }
+    clauses.join(" and ")
+}
+
 fn sheets_value_input_option(args: &Value) -> &'static str {
     if args.get("allowFormulas").and_then(Value::as_bool) == Some(true) {
         "USER_ENTERED"
@@ -2321,5 +2441,172 @@ mod tests {
             "{}",
             drive_res.message
         );
+    }
+
+    #[test]
+    fn drive_query_builder_enforces_not_trashed_and_preserves_in_parents_queries() {
+        assert_eq!(build_drive_list_query(None, None, None), "trashed = false");
+        assert_eq!(
+            build_drive_list_query(Some("genai"), None, None),
+            "name contains 'genai' and trashed = false"
+        );
+        assert_eq!(
+            build_drive_list_query(Some("name = 'genai'"), None, None),
+            "(name = 'genai') and trashed = false"
+        );
+        assert_eq!(
+            build_drive_list_query(Some("'fld_genai' in parents"), None, None),
+            "('fld_genai' in parents) and trashed = false"
+        );
+        assert_eq!(
+            build_drive_list_query(None, Some("fld_genai"), None),
+            "'fld_genai' in parents and trashed = false"
+        );
+        assert_eq!(
+            build_drive_list_query(Some("next"), Some("fld_genai"), Some(GOOGLE_DRIVE_FOLDER_MIME)),
+            "'fld_genai' in parents and mimeType = 'application/vnd.google-apps.folder' and name contains 'next' and trashed = false"
+        );
+        assert_eq!(
+            build_drive_list_query(Some("name = 'old' and trashed = true"), None, None),
+            "name = 'old' and trashed = true"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_drive_folder_lookup_ignores_trashed_and_lists_subfolders() {
+        let server = MockServer::start().await;
+        let uri = server.uri();
+
+        // 1. Folder lookup for "genai": requires trashed = false and AllDrives params.
+        Mock::given(method("GET"))
+            .and(path("/drive/v3/files"))
+            .and(query_param("q", "name contains 'genai' and trashed = false"))
+            .and(query_param("supportsAllDrives", "true"))
+            .and(query_param("includeItemsFromAllDrives", "true"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "files": [{
+                    "id": "fld_genai_live",
+                    "name": "genai",
+                    "mimeType": "application/vnd.google-apps.folder",
+                    "parents": ["root"],
+                    "modifiedTime": "2027-01-01T00:00:00Z",
+                    "trashed": false
+                }]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let three_subfolders = json!({
+            "files": [
+                {
+                    "id": "fld_1",
+                    "name": "next-mode-gguf",
+                    "mimeType": "application/vnd.google-apps.folder",
+                    "parents": ["fld_genai_live"],
+                    "modifiedTime": "2027-01-01T00:00:00Z",
+                    "trashed": false
+                },
+                {
+                    "id": "fld_2",
+                    "name": "next-drizzle-gguf",
+                    "mimeType": "application/vnd.google-apps.folder",
+                    "parents": ["fld_genai_live"],
+                    "modifiedTime": "2027-01-01T00:00:00Z",
+                    "trashed": false
+                },
+                {
+                    "id": "fld_3",
+                    "name": "next-mode",
+                    "mimeType": "application/vnd.google-apps.folder",
+                    "parents": ["fld_genai_live"],
+                    "modifiedTime": "2027-01-01T00:00:00Z",
+                    "trashed": false
+                }
+            ]
+        });
+
+        // 2. list_folder and search_files(parentId: ...) query '<id>' in parents and trashed = false.
+        Mock::given(method("GET"))
+            .and(path("/drive/v3/files"))
+            .and(query_param("q", "'fld_genai_live' in parents and trashed = false"))
+            .and(query_param("supportsAllDrives", "true"))
+            .and(query_param("includeItemsFromAllDrives", "true"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(three_subfolders.clone()))
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        // 3. Raw query "'fld_genai_live' in parents" is NOT wrapped in name contains.
+        Mock::given(method("GET"))
+            .and(path("/drive/v3/files"))
+            .and(query_param("q", "('fld_genai_live' in parents) and trashed = false"))
+            .and(query_param("supportsAllDrives", "true"))
+            .and(query_param("includeItemsFromAllDrives", "true"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(three_subfolders))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let dir = TempDir::new().unwrap();
+        let auth_path = dir.path().join("auth.json");
+        seed_valid_auth(&auth_path);
+        let auth = Arc::new(GoogleAuthManager::with_http_and_endpoints(
+            &auth_path,
+            test_http(),
+            GoogleOAuthEndpoints::default(),
+        ));
+        let live =
+            GoogleLiveClient::with_http_and_endpoints(auth.clone(), test_http(), live_endpoints(&uri))
+                .with_retry_base_delay(Duration::from_millis(1));
+        let mgr = McpManager::from_config(&live_config())
+            .with_google_auth(auth)
+            .with_google_live(live);
+
+        let found = mgr
+            .call_tool("google-drive", "search_files", json!({ "query": "genai" }))
+            .await
+            .unwrap()
+            .structured
+            .unwrap();
+        assert_eq!(found["count"], 1);
+        assert_eq!(found["files"][0]["fileId"], "fld_genai_live");
+        assert_eq!(found["files"][0]["isFolder"], true);
+        assert_eq!(found["files"][0]["parents"], json!(["root"]));
+
+        for (tool, args) in [
+            ("list_folder", json!({ "folderId": "fld_genai_live" })),
+            ("search_files", json!({ "parentId": "fld_genai_live" })),
+            (
+                "search_files",
+                json!({ "query": "'fld_genai_live' in parents" }),
+            ),
+        ] {
+            let children = mgr
+                .call_tool("google-drive", tool, args)
+                .await
+                .unwrap()
+                .structured
+                .unwrap();
+            assert_eq!(children["count"], 3, "{tool} returned {children}");
+            let names: Vec<&str> = children["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                names,
+                vec!["next-mode-gguf", "next-drizzle-gguf", "next-mode"]
+            );
+            assert!(
+                children["files"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|f| f["isFolder"] == true
+                        && f["mimeType"] == "application/vnd.google-apps.folder")
+            );
+        }
     }
 }

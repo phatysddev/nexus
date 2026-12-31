@@ -205,7 +205,7 @@ struct ImageTransferCapability {
     edited_from: Option<String>,
 }
 
-fn private_transfer_policy(config: &Config, agent: Option<&Agent>) -> ToolPermission {
+pub(super) fn private_transfer_policy(config: &Config, agent: Option<&Agent>) -> ToolPermission {
     let global = config
         .config
         .governance
@@ -225,7 +225,7 @@ pub(crate) fn image_scope_target(model: &str, base_url: &str) -> String {
     sha256_hex(json!([model, base_url]).to_string().as_bytes())
 }
 
-fn decode_base64_payload(raw: &str) -> Result<Vec<u8>, crate::NexusError> {
+pub(super) fn decode_base64_payload(raw: &str) -> Result<Vec<u8>, crate::NexusError> {
     let trimmed = raw.trim();
     let b64 = match trimmed.split_once(";base64,") {
         Some((_, rest)) => rest,
@@ -253,7 +253,7 @@ fn sanitize_slug(raw: &str) -> String {
     }
 }
 
-fn sanitize_filename(raw: &str, ext: &str) -> String {
+pub(super) fn sanitize_filename(raw: &str, ext: &str) -> String {
     let stem = Path::new(raw)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -1554,6 +1554,13 @@ impl NexusRuntime {
         {
             if let Some(inspection) = arguments.get("inspection") {
                 self.resume_inspection(&claim, inspection.clone(), stop_fence)
+                    .await
+                    .map(|response| {
+                        inspected = Some(response);
+                        None
+                    })
+            } else if let Some(vision_chat) = arguments.get("vision_chat") {
+                self.resume_vision_chat(&claim, vision_chat.clone(), stop_fence)
                     .await
                     .map(|response| {
                         inspected = Some(response);

@@ -783,13 +783,27 @@ pub(crate) fn synthetic_tools(server_id: &str, cfg: &McpServerConfig) -> Vec<Mcp
         "google-drive" => vec![
             (
                 "search_files",
-                "Search Google Drive files by filename or folder (read-only).",
+                "Search Google Drive files and folders (read-only). Filters out trashed items automatically. Returns fileId, name, mimeType, isFolder, parents, modifiedTime, and sizeBytes. To list children inside a folder, first resolve the folder's fileId here (check all matching non-trashed folders if multiple share the same name), then pass that fileId as parentId or call list_folder with folderId — NEVER pass the folder display name as parentId.",
                 json!({
                     "type": "object",
                     "properties": {
-                        "query": { "type": "string" },
-                        "maxResults": { "type": "integer", "default": 10 }
+                        "query": { "type": "string", "description": "Filename/folder name substring or raw Drive v3 query (e.g. \"name = 'genai'\" or \"'<folder_id>' in parents\")." },
+                        "parentId": { "type": "string", "description": "Exact Drive folder fileId (NOT display name) to list direct children (both subfolders and files)." },
+                        "mimeType": { "type": "string", "description": "Optional MIME filter, e.g. application/vnd.google-apps.folder." },
+                        "maxResults": { "type": "integer", "default": 50 }
                     }
+                }),
+            ),
+            (
+                "list_folder",
+                "List all direct children inside a Google Drive folder, including both subfolders (application/vnd.google-apps.folder) and regular files (read-only). Pass the folder's fileId obtained from search_files (NOT the folder display name).",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "folderId": { "type": "string", "description": "Exact Drive folder fileId (NOT display name)." },
+                        "maxResults": { "type": "integer", "default": 50 }
+                    },
+                    "required": ["folderId"]
                 }),
             ),
             (
@@ -1141,17 +1155,23 @@ fn call_synthetic_tool(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_ascii_lowercase();
+            let parent_id = arguments
+                .get("parentId")
+                .or_else(|| arguments.get("parent_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let max_results = arguments
                 .get("maxResults")
                 .and_then(Value::as_u64)
-                .unwrap_or(10) as usize;
+                .unwrap_or(50) as usize;
             let files: Vec<Value> = SYNTHETIC_DRIVE_FILES
                 .iter()
                 .filter(|f| {
-                    query.is_empty()
-                        || f.name.to_ascii_lowercase().contains(&query)
-                        || f.folder.to_ascii_lowercase().contains(&query)
-                        || f.text_content.to_ascii_lowercase().contains(&query)
+                    (parent_id.is_empty() || f.folder == parent_id)
+                        && (query.is_empty()
+                            || f.name.to_ascii_lowercase().contains(&query)
+                            || f.folder.to_ascii_lowercase().contains(&query)
+                            || f.text_content.to_ascii_lowercase().contains(&query))
                 })
                 .take(max_results)
                 .map(|f| {
@@ -1159,7 +1179,51 @@ fn call_synthetic_tool(
                         "fileId": f.id,
                         "name": f.name,
                         "mimeType": f.mime_type,
+                        "isFolder": f.mime_type == "application/vnd.google-apps.folder",
                         "folder": f.folder,
+                        "parents": [f.folder],
+                        "modifiedTime": f.modified_time,
+                        "sizeBytes": f.size_bytes
+                    })
+                })
+                .collect();
+            let payload = json!({
+                "synthetic": true,
+                "count": files.len(),
+                "files": files
+            });
+            Ok(McpToolCallResult {
+                server_id: server_id.to_string(),
+                tool_name: tool_name.to_string(),
+                is_error: false,
+                content: vec![json!({ "type": "text", "text": payload.to_string() })],
+                structured: Some(payload),
+            })
+        }
+        ("google-drive", "list_folder") => {
+            let folder_id = arguments
+                .get("folderId")
+                .or_else(|| arguments.get("folder_id"))
+                .or_else(|| arguments.get("parentId"))
+                .or_else(|| arguments.get("parent_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let max_results = arguments
+                .get("maxResults")
+                .and_then(Value::as_u64)
+                .unwrap_or(50) as usize;
+            let files: Vec<Value> = SYNTHETIC_DRIVE_FILES
+                .iter()
+                .filter(|f| f.folder == folder_id)
+                .take(max_results)
+                .map(|f| {
+                    json!({
+                        "fileId": f.id,
+                        "name": f.name,
+                        "mimeType": f.mime_type,
+                        "isFolder": f.mime_type == "application/vnd.google-apps.folder",
+                        "folder": f.folder,
+                        "parents": [f.folder],
                         "modifiedTime": f.modified_time,
                         "sizeBytes": f.size_bytes
                     })
@@ -2358,7 +2422,7 @@ mod tests {
         assert_eq!(
             drive.permission_summary,
             PermissionSummary {
-                allow: 3,
+                allow: 4,
                 ask: 3,
                 deny: 1
             }
@@ -2377,7 +2441,7 @@ mod tests {
 
         let test_drive = mgr.test_connection("google-drive").await;
         assert!(test_drive.ok);
-        assert_eq!(test_drive.tool_count, 7);
+        assert_eq!(test_drive.tool_count, 8);
 
         let test_cal = mgr.test_connection("google-calendar").await;
         assert!(test_cal.ok);

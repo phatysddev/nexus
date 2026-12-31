@@ -349,6 +349,12 @@ impl NexusConfig {
         for (id, cfg) in default_mcp_servers() {
             self.mcp_servers.entry(id).or_insert(cfg);
         }
+        if let Some(drive) = self.mcp_servers.get_mut("google-drive") {
+            drive
+                .permissions
+                .entry("list_folder".into())
+                .or_insert(ToolPermission::Allow);
+        }
         for (provider, cfg) in &self.providers {
             if let Some(cap) = cfg.monthly_budget_usd
                 && cap.is_finite()
@@ -1320,6 +1326,7 @@ pub fn default_mcp_servers() -> BTreeMap<String, McpServerConfig> {
     ]);
     let drive_permissions = BTreeMap::from([
         ("search_files".into(), ToolPermission::Allow),
+        ("list_folder".into(), ToolPermission::Allow),
         ("read_file_metadata".into(), ToolPermission::Allow),
         ("export_text".into(), ToolPermission::Allow),
         ("upload_file".into(), ToolPermission::Ask),

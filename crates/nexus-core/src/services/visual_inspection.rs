@@ -413,7 +413,7 @@ impl NexusRuntime {
         .await
     }
 
-    pub(super) fn take_temporary_inspection(&self, id: i64) -> Option<Value> {
+    pub(in crate::services) fn take_temporary_inspection(&self, id: i64) -> Option<Value> {
         let mut pending = self
             .temporary_inspections
             .lock()

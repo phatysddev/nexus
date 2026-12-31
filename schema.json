@@ -160,6 +160,7 @@
           "permissions": {
             "delete_file": "deny",
             "export_text": "allow",
+            "list_folder": "allow",
             "read_file_metadata": "allow",
             "search_files": "allow",
             "share_file": "ask",

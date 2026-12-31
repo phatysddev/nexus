@@ -259,6 +259,43 @@ impl ChatProvider for Gemini<'_> {
             .await
     }
 }
+pub(crate) fn build_gemini_contents(
+    messages: &[ChatMessage],
+    images: &[ReferenceImageInput],
+) -> Vec<Value> {
+    use base64::Engine as _;
+    let non_system: Vec<&ChatMessage> = messages.iter().filter(|m| m.role != Role::System).collect();
+    let last_user_idx = if images.is_empty() {
+        None
+    } else {
+        non_system.iter().rposition(|m| m.role == Role::User)
+    };
+    non_system
+        .into_iter()
+        .enumerate()
+        .map(|(idx, m)| {
+            let role = if m.role == Role::Assistant {
+                "model"
+            } else {
+                "user"
+            };
+            let mut parts = vec![json!({ "text": m.content })];
+            if Some(idx) == last_user_idx {
+                for image in images {
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&image.bytes);
+                    parts.push(json!({
+                        "inlineData": {
+                            "mimeType": image.mime_type,
+                            "data": b64
+                        }
+                    }));
+                }
+            }
+            json!({ "role": role, "parts": parts })
+        })
+        .collect()
+}
+
 impl Router {
     // --- Gemini -----------------------------------------------------------------
 
@@ -283,23 +320,19 @@ impl Router {
     }
 
     fn build_gemini_body(messages: &[ChatMessage]) -> Value {
+        Self::build_gemini_body_with_images(messages, &[])
+    }
+
+    fn build_gemini_body_with_images(
+        messages: &[ChatMessage],
+        images: &[ReferenceImageInput],
+    ) -> Value {
         let system: Vec<&str> = messages
             .iter()
             .filter(|m| m.role == Role::System)
             .map(|m| m.content.as_str())
             .collect();
-        let contents: Vec<Value> = messages
-            .iter()
-            .filter(|m| m.role != Role::System)
-            .map(|m| {
-                let role = if m.role == Role::Assistant {
-                    "model"
-                } else {
-                    "user"
-                };
-                json!({ "role": role, "parts": [{ "text": m.content }] })
-            })
-            .collect();
+        let contents = build_gemini_contents(messages, images);
         let mut body = json!({ "contents": contents });
         if !system.is_empty() {
             body["systemInstruction"] = json!({ "parts": [{ "text": system.join("\n\n") }] });
@@ -314,7 +347,19 @@ impl Router {
         schema: Option<&Value>,
         opts: StructuredOptions,
     ) -> Result<(String, Usage), RouterError> {
-        let mut body = Self::build_gemini_body(messages);
+        self.gemini_chat_with_images(model, messages, &[], schema, opts)
+            .await
+    }
+
+    pub(super) async fn gemini_chat_with_images(
+        &self,
+        model: &ModelRef,
+        messages: &[ChatMessage],
+        images: &[ReferenceImageInput],
+        schema: Option<&Value>,
+        opts: StructuredOptions,
+    ) -> Result<(String, Usage), RouterError> {
+        let mut body = Self::build_gemini_body_with_images(messages, images);
         let mut gen_cfg = serde_json::Map::new();
         if let Some(schema) = schema {
             gen_cfg.insert("responseMimeType".into(), json!("application/json"));
@@ -396,9 +441,20 @@ impl Router {
         &self,
         model: &ModelRef,
         messages: &[ChatMessage],
+        on_delta: impl FnMut(&str),
+    ) -> Result<(String, Usage), RouterError> {
+        self.gemini_chat_stream_with_images(model, messages, &[], on_delta)
+            .await
+    }
+
+    pub(super) async fn gemini_chat_stream_with_images(
+        &self,
+        model: &ModelRef,
+        messages: &[ChatMessage],
+        images: &[ReferenceImageInput],
         mut on_delta: impl FnMut(&str),
     ) -> Result<(String, Usage), RouterError> {
-        let body = Self::build_gemini_body(messages);
+        let body = Self::build_gemini_body_with_images(messages, images);
         let auth = self.gemini_auth()?;
         let resp = self
             .post_stream_headers(model, self.gemini_stream_url(model)?, &[auth], &body)
@@ -1029,5 +1085,28 @@ mod tests {
         assert_eq!(params["properties"]["free_obj"]["type"], "string");
         assert_eq!(params["properties"]["nullable_str"]["type"], "string");
         assert_eq!(params["properties"]["nullable_str"]["nullable"], true);
+    }
+
+    #[test]
+    fn gemini_multimodal_contents_attach_inline_data_to_last_user_turn() {
+        let msgs = vec![
+            ChatMessage::system("sys"),
+            ChatMessage::user("first"),
+            ChatMessage::assistant("reply"),
+            ChatMessage::user("inspect screenshot"),
+        ];
+        let images = vec![ReferenceImageInput {
+            bytes: b"jpeg-bytes".to_vec(),
+            mime_type: "image/jpeg".into(),
+            filename: "shot.jpg".into(),
+        }];
+        let built = build_gemini_contents(&msgs, &images);
+        assert_eq!(built.len(), 3);
+        assert_eq!(built[0]["parts"].as_array().unwrap().len(), 1);
+        let parts = built[2]["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["text"], "inspect screenshot");
+        assert_eq!(parts[1]["inlineData"]["mimeType"], "image/jpeg");
+        assert!(parts[1]["inlineData"]["data"].as_str().is_some_and(|s| !s.is_empty()));
     }
 }
