@@ -137,8 +137,30 @@ pub(crate) const IMAGE_TRANSFER_TOOL: &str = "transfer_reference_images";
 pub(crate) const IMAGE_TRANSFER_PROJECT: &str = "Generative Assets";
 pub(crate) const IMAGE_TRANSFER_ACTION: &str = "Cloud Image Transfer";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ImageTransferPurpose {
+    VisionAnalysis,
+    ImageEdit,
+}
+
+impl ImageTransferPurpose {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::VisionAnalysis => "vision_analysis",
+            Self::ImageEdit => "image_edit",
+        }
+    }
+}
+
+pub(crate) fn default_image_edit_purpose() -> ImageTransferPurpose {
+    ImageTransferPurpose::ImageEdit
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ImageTransferArgs {
+    #[serde(default = "default_image_edit_purpose")]
+    pub(crate) transfer_purpose: ImageTransferPurpose,
     #[serde(default)]
     pub(crate) edit: Option<ConversationalEdit>,
     #[serde(default)]
@@ -1419,6 +1441,7 @@ impl NexusRuntime {
             .collect();
         resume_input.reference_uploads.clear();
         let arguments = serde_json::to_value(ImageTransferArgs {
+            transfer_purpose: ImageTransferPurpose::ImageEdit,
             input: resume_input,
             edit: edit.cloned(),
             edited_from: edited_from.map(str::to_owned),
@@ -1436,6 +1459,7 @@ impl NexusRuntime {
             .known_image_cost(model_spec, count);
         let payload_json = serde_json::to_string_pretty(&json!({
             "kind": "cloud_image_transfer",
+            "transferPurpose": ImageTransferPurpose::ImageEdit.as_str(),
             "agentId": agent_name,
             "provider": provider,
             "model": model_spec,
@@ -1490,6 +1514,29 @@ impl NexusRuntime {
         Ok(rec)
     }
 
+    fn approval_thread_id(&self, approval_id: i64) -> Option<String> {
+        if let Some(thread) = self
+            .temporary_approval_threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(id, _)| *id == approval_id)
+            .map(|(_, thread)| thread.clone())
+        {
+            return Some(thread);
+        }
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.conn()
+            .query_row(
+                "SELECT m.thread_id FROM chat_approval_messages a
+                 JOIN chat_messages m ON m.id = a.message_id
+                 WHERE a.approval_id = ?1",
+                [approval_id],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+    }
+
     pub(crate) async fn resolve_cloud_image_transfer_approval(
         &self,
         id: i64,
@@ -1541,6 +1588,8 @@ impl NexusRuntime {
         };
 
         let mut inspected = None;
+        let mut resumed_steps: Vec<super::ChatActivityStepEvent> = Vec::new();
+        let request_id = format!("approval-{}", claim.record.id);
         let result = if decision == ApprovalDecision::Deny {
             self.take_temporary_inspection(id);
             Ok(None)
@@ -1553,25 +1602,133 @@ impl NexusRuntime {
         }) = claim.execution.take()
         {
             if let Some(inspection) = arguments.get("inspection") {
-                self.resume_inspection(&claim, inspection.clone(), stop_fence)
-                    .await
-                    .map(|response| {
-                        inspected = Some(response);
-                        None
-                    })
+                let resolved = if inspection.is_null() {
+                    self.take_temporary_inspection(claim.record.id)
+                        .ok_or("Temporary image inspection expired. Submit a new request.")
+                } else {
+                    Ok(inspection.clone())
+                };
+                match resolved {
+                    Ok(inspection_val) => {
+                        let thread_id = inspection_val
+                            .get("thread")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                            .map(str::to_owned)
+                            .or_else(|| self.approval_thread_id(claim.record.id))
+                            .unwrap_or_default();
+                        let temporary = inspection_val
+                            .get("temporary")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let (res, steps) = super::activity::scope_approval(
+                            request_id,
+                            thread_id,
+                            self.events.clone(),
+                            temporary,
+                            async {
+                                super::activity::step_done(
+                                    super::activity::Kind::ToolCall,
+                                    "Cloud Image Transfer approved",
+                                    None,
+                                    Some(IMAGE_TRANSFER_SERVER),
+                                );
+                                let res = self
+                                    .resume_inspection(&claim, inspection_val, stop_fence)
+                                    .await;
+                                match &res {
+                                    Ok(_) => super::activity::finish_flush(
+                                        super::activity::Status::Done,
+                                        None,
+                                    ),
+                                    Err(err) => super::activity::finish(
+                                        super::activity::Status::Error,
+                                        Some(&err.to_string()),
+                                    ),
+                                }
+                                (res, super::activity::snapshot())
+                            },
+                        )
+                        .await;
+                        resumed_steps = steps;
+                        res.map(|response| {
+                            inspected = Some(response);
+                            None
+                        })
+                    }
+                    Err(msg) => Err(msg.into()),
+                }
             } else if let Some(vision_chat) = arguments.get("vision_chat") {
-                self.resume_vision_chat(&claim, vision_chat.clone(), stop_fence)
-                    .await
-                    .map(|response| {
-                        inspected = Some(response);
-                        None
-                    })
+                let resolved = if vision_chat.is_null() {
+                    self.take_temporary_inspection(claim.record.id)
+                        .ok_or("Temporary image attachment approval expired. Submit a new request.")
+                } else {
+                    Ok(vision_chat.clone())
+                };
+                match resolved {
+                    Ok(vision_val) => {
+                        let thread_id = vision_val
+                            .get("conversation_id")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                            .map(str::to_owned)
+                            .or_else(|| self.approval_thread_id(claim.record.id))
+                            .unwrap_or_default();
+                        let temporary = vision_val
+                            .get("temporary")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let (res, steps) = super::activity::scope_approval(
+                            request_id,
+                            thread_id,
+                            self.events.clone(),
+                            temporary,
+                            async {
+                                super::activity::step_done(
+                                    super::activity::Kind::ToolCall,
+                                    "Cloud Image Transfer approved",
+                                    None,
+                                    Some(IMAGE_TRANSFER_SERVER),
+                                );
+                                let res = self
+                                    .resume_vision_chat(&claim, vision_val, stop_fence)
+                                    .await;
+                                match &res {
+                                    Ok(_) => super::activity::finish_flush(
+                                        super::activity::Status::Done,
+                                        None,
+                                    ),
+                                    Err(err) => super::activity::finish(
+                                        super::activity::Status::Error,
+                                        Some(&err.to_string()),
+                                    ),
+                                }
+                                (res, super::activity::snapshot())
+                            },
+                        )
+                        .await;
+                        resumed_steps = steps;
+                        res.map(|response| {
+                            inspected = Some(response);
+                            None
+                        })
+                    }
+                    Err(msg) => Err(msg.into()),
+                }
             } else {
                 match serde_json::from_value::<ImageTransferArgs>(arguments) {
                     Ok(mut args) => {
                         if args.edited_from.is_none() && args.edit.is_none() {
                             args.input.parent_artifact_id = None;
                         }
+                        let thread_id = args
+                            .input
+                            .conversation_id
+                            .clone()
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| self.approval_thread_id(claim.record.id))
+                            .unwrap_or_default();
+                        let temporary = args.input.temporary.unwrap_or(false);
                         let capability = ImageTransferCapability {
                             approval_id: claim.record.id,
                             agent_id: claim.record.agent_id.clone(),
@@ -1584,15 +1741,43 @@ impl NexusRuntime {
                             expected_generation: claim.stop_generation,
                             edited_from: args.edited_from,
                         };
-                        self.generate_variants(
-                            args.input,
-                            Some(capability),
-                            stop_fence,
-                            false,
-                            args.edit.as_ref(),
+                        let (res, steps) = super::activity::scope_approval(
+                            request_id,
+                            thread_id,
+                            self.events.clone(),
+                            temporary,
+                            async {
+                                super::activity::step_done(
+                                    super::activity::Kind::ToolCall,
+                                    "Cloud Image Transfer approved",
+                                    None,
+                                    Some(IMAGE_TRANSFER_SERVER),
+                                );
+                                let res = self
+                                    .generate_variants(
+                                        args.input,
+                                        Some(capability),
+                                        stop_fence,
+                                        false,
+                                        args.edit.as_ref(),
+                                    )
+                                    .await;
+                                match &res {
+                                    Ok(_) => super::activity::finish_flush(
+                                        super::activity::Status::Done,
+                                        None,
+                                    ),
+                                    Err(err) => super::activity::finish(
+                                        super::activity::Status::Error,
+                                        Some(&err.to_string()),
+                                    ),
+                                }
+                                (res, super::activity::snapshot())
+                            },
                         )
-                        .await
-                        .map(Some)
+                        .await;
+                        resumed_steps = steps;
+                        res.map(Some)
                     }
                     Err(_) => Err("Invalid image transfer execution arguments".into()),
                 }
@@ -1669,6 +1854,10 @@ impl NexusRuntime {
                 .collect();
             delivery
         });
+        let serialized_steps: Vec<Value> = resumed_steps
+            .iter()
+            .filter_map(|step| serde_json::to_value(step).ok())
+            .collect();
         let delivery = delivery.or_else(|| {
             inspected.as_ref().map(|response| {
                 let mut delivery = ApprovalDelivery::new(&approval, response.content.clone());
@@ -1676,6 +1865,11 @@ impl NexusRuntime {
                 delivery.execution_cost_usd = Some(response.cost_usd);
                 delivery
             })
+        }).map(|mut delivery| {
+            if !serialized_steps.is_empty() {
+                delivery.steps = serialized_steps;
+            }
+            delivery
         });
         let execution_outcome = match generated {
             Some(mut generated) => {

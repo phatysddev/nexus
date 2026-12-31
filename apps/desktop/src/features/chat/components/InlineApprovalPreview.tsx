@@ -6,6 +6,8 @@ import { CodingApprovalPreview, isCodingApproval } from "../../approvals/compone
 import { ChatDataTable } from "./ChatDataTable";
 import { toSafeImageSrc } from "./imageShowcaseUtils";
 
+export type ImageTransferPurpose = "vision_analysis" | "image_edit";
+
 export function isImageTransfer(approval: ApprovalRecord) {
   return approval.serverId === "cloud_image_transfer" && approval.toolName === "transfer_reference_images";
 }
@@ -20,15 +22,47 @@ function parseJson<T>(raw: string): Partial<T> {
 }
 
 type TransferPreview = {
+  transferPurpose?: string;
+  purpose?: string;
+  editedFrom?: string;
   exifStripped: boolean;
   variantCount?: number;
   estimatedCostUsd?: number;
   images: Array<{ id: string; filename: string; previewDataUrl?: string }>;
 };
 
+export function getImageTransferPurpose(approval: ApprovalRecord): ImageTransferPurpose | null {
+  if (!isImageTransfer(approval)) return null;
+  const payload = parseJson<TransferPreview>(approval.payloadJson);
+  if (payload.transferPurpose === "vision_analysis" || payload.transferPurpose === "image_edit") {
+    return payload.transferPurpose;
+  }
+  if (typeof payload.purpose === "string" && payload.purpose.trim().length > 0) {
+    return "vision_analysis";
+  }
+  if (payload.variantCount != null || typeof payload.editedFrom === "string") {
+    return "image_edit";
+  }
+  return null;
+}
+
+export function getImageTransferVariantCount(approval: ApprovalRecord): number {
+  const payload = parseJson<TransferPreview>(approval.payloadJson);
+  const raw = typeof payload.variantCount === "number" && Number.isFinite(payload.variantCount)
+    ? Math.trunc(payload.variantCount)
+    : 1;
+  return Math.max(1, Math.min(6, raw));
+}
+
 /** Calm one-line ask: verb + monospace target + optional count. */
 export function approvalAsk(approval: ApprovalRecord): { verb: string; target: string; count?: string } {
-  if (isImageTransfer(approval)) return { verb: "Send reference image to", target: redactSecrets(approval.destination) };
+  if (isImageTransfer(approval)) {
+    const purpose = getImageTransferPurpose(approval);
+    return {
+      verb: purpose === "vision_analysis" ? "Send image to" : "Send reference image to",
+      target: redactSecrets(approval.destination),
+    };
+  }
   if (approval.serverId === "worktree") {
     const diff = parseJson<WorktreeDiff>(approval.payloadJson);
     return { verb: "Apply changes to", target: redactSecrets(diff.branch ?? approval.destination) };
@@ -65,6 +99,7 @@ export function InlineApprovalPreview({ approval, pixelated }: { approval: Appro
 
   if (isImageTransfer(approval)) {
     const payload = parseJson<TransferPreview>(approval.payloadJson);
+    const purpose = getImageTransferPurpose(approval);
     const first = Array.isArray(payload.images) ? payload.images[0] : undefined;
     const src = toSafeImageSrc(first?.previewDataUrl);
     const imageSrc = src?.startsWith("data:image/") ? src : undefined;
@@ -75,8 +110,10 @@ export function InlineApprovalPreview({ approval, pixelated }: { approval: Appro
             className={`h-9 w-9 shrink-0 rounded-md object-contain ${pixelated ? "chat-image-pixelated" : ""}`} />
         )}
         <div className="min-w-0 space-y-0.5">
-          <Meta parts={["Cloud Image Transfer", risk,
-            payload.variantCount != null && `${payload.variantCount} ${payload.variantCount === 1 ? "variant" : "variants"}`,
+          <Meta parts={["Cloud Image Transfer",
+            purpose === "vision_analysis" && "Vision analysis",
+            risk,
+            purpose !== "vision_analysis" && payload.variantCount != null && `${payload.variantCount} ${payload.variantCount === 1 ? "variant" : "variants"}`,
             typeof payload.estimatedCostUsd === "number" && `est. ${formatUsd(payload.estimatedCostUsd)}`, payload.exifStripped && "EXIF stripped", shortId(first?.id)]} />
         </div>
       </div>

@@ -17,6 +17,8 @@ interface TransferImageMeta {
 }
 
 export interface CloudImageTransferPayload {
+  transferPurpose?: "vision_analysis" | "image_edit";
+  purpose?: string;
   agentId?: string;
   provider?: string;
   model?: string;
@@ -39,6 +41,9 @@ export function parseTransferPayload(raw: string): CloudImageTransferPayload {
 export function ImageTransferPreviewBody({ item }: { item: ApprovalRecord }) {
   const payload = parseTransferPayload(item.payloadJson);
   const images = Array.isArray(payload.images) ? payload.images : [];
+  const isVisionAnalysis =
+    payload.transferPurpose === "vision_analysis" ||
+    (payload.transferPurpose !== "image_edit" && payload.variantCount == null && Boolean(payload.purpose));
 
   return (
     <div className="space-y-3 text-xs">
@@ -49,14 +54,21 @@ export function ImageTransferPreviewBody({ item }: { item: ApprovalRecord }) {
             {redactSecrets(payload.model ?? item.destination)}
           </dd>
         </div>
-        <div className="flex items-center justify-between gap-2">
-          <dt className="text-muted">Variants</dt>
-          <dd className="font-mono tabular-nums text-primary">
-            {payload.variantCount ?? 1}
-            {typeof payload.estimatedCostUsd === "number" &&
-              ` · est. ${formatUsd(payload.estimatedCostUsd)}`}
-          </dd>
-        </div>
+        {isVisionAnalysis ? (
+          <div className="flex items-center justify-between gap-2">
+            <dt className="text-muted">Purpose</dt>
+            <dd className="text-primary">Vision analysis</dd>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between gap-2">
+            <dt className="text-muted">Variants</dt>
+            <dd className="font-mono tabular-nums text-primary">
+              {payload.variantCount ?? 1}
+              {typeof payload.estimatedCostUsd === "number" &&
+                ` · est. ${formatUsd(payload.estimatedCostUsd)}`}
+            </dd>
+          </div>
+        )}
         <div className="flex items-center justify-between gap-2">
           <dt className="text-muted">EXIF sanitization</dt>
           <dd>

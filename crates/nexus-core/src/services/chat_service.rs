@@ -4090,8 +4090,14 @@ struct PendingVisionImageRef {
     sha256: String,
 }
 
+fn default_vision_transfer_purpose() -> super::artifact_service::ImageTransferPurpose {
+    super::artifact_service::ImageTransferPurpose::VisionAnalysis
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PendingVisionChat {
+    #[serde(default = "default_vision_transfer_purpose")]
+    transfer_purpose: super::artifact_service::ImageTransferPurpose,
     conversation_id: String,
     temporary: bool,
     project_id: Option<String>,
@@ -4115,7 +4121,7 @@ impl NexusRuntime {
     ) -> Result<ChatOutput, crate::NexusError> {
         use super::artifact_service::{
             IMAGE_TRANSFER_ACTION, IMAGE_TRANSFER_PROJECT, IMAGE_TRANSFER_SERVER,
-            IMAGE_TRANSFER_TOOL, decode_base64_payload, image_scope_target,
+            IMAGE_TRANSFER_TOOL, ImageTransferPurpose, decode_base64_payload, image_scope_target,
             private_transfer_policy, sanitize_filename,
         };
         use super::image_sanitizer::validate_and_sanitize_image;
@@ -4157,6 +4163,7 @@ impl NexusRuntime {
             router.select_with_policy(tier, requested_model, fallback, false, local_only)?;
 
         if target_model.provider == "ollama" {
+            activity::analyzing_image(&target_model.to_string());
             let locked_input = ChatInput {
                 conversation_id: input.conversation_id.clone(),
                 messages: input.messages.clone(),
@@ -4277,6 +4284,7 @@ impl NexusRuntime {
             }
 
             let pending = PendingVisionChat {
+                transfer_purpose: ImageTransferPurpose::VisionAnalysis,
                 conversation_id: input.conversation_id.clone(),
                 temporary: input.temporary,
                 project_id: input.project_id.clone(),
@@ -4311,6 +4319,7 @@ impl NexusRuntime {
                         risk_level: RiskLevel::Medium,
                         payload_json: json!({
                             "kind": IMAGE_TRANSFER_SERVER,
+                            "transferPurpose": ImageTransferPurpose::VisionAnalysis.as_str(),
                             "purpose": format!("Inspect attached image(s) for: {}", short_prompt(prompt)),
                             "provider": target_model.provider,
                             "model": target_model.model,
@@ -4381,6 +4390,7 @@ impl NexusRuntime {
             }
         }
 
+        activity::analyzing_image(&destination);
         let locked_input = ChatInput {
             conversation_id: input.conversation_id.clone(),
             messages: input.messages.clone(),
@@ -4475,6 +4485,7 @@ impl NexusRuntime {
         } else {
             None
         };
+        activity::analyzing_image(&pending.destination);
         let chat_input = ChatInput {
             conversation_id: pending.conversation_id.clone(),
             messages: pending.messages.clone(),
@@ -5085,6 +5096,304 @@ mod tests {
             "{local_edit_err:?}"
         );
         assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[derive(Default)]
+    struct RecordingEvents {
+        steps: std::sync::Mutex<Vec<crate::services::activity::ChatActivityStepEvent>>,
+        deltas: std::sync::Mutex<Vec<(String, String, String)>>,
+    }
+
+    impl crate::scheduler::EventEmitter for RecordingEvents {
+        fn emit(&self, event: RuntimeEvent<'_>) {
+            match event {
+                RuntimeEvent::ChatActivityStep(step) => {
+                    self.steps.lock().unwrap().push(step.clone());
+                }
+                RuntimeEvent::ChatDelta(delta) => {
+                    self.deltas.lock().unwrap().push((
+                        delta.request_id.to_string(),
+                        delta.thread_id.to_string(),
+                        delta.delta.to_string(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        fn notify(&self, _title: &str, _body: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn resuming_vision_cloud_image_transfer_emits_analyzing_image_and_streams_deltas_without_generating_image() {
+        use crate::config::NexusPaths;
+        use crate::services::activity::{Kind, Status};
+        use crate::services::image_sanitizer::tests::minimal_png;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        paths.ensure_dirs().unwrap();
+        std::fs::write(
+            paths.config_file(),
+            json!({
+                "providers": {
+                    "openai": { "apiKey": "sk-test-vision-key", "baseUrl": server.uri() },
+                    "ollama": { "enabled": false, "baseUrl": "http://127.0.0.1:9" }
+                },
+                "models": {
+                    "primary": "openai/gpt-6-luna",
+                    "imageGen": "openai/mock-image"
+                },
+                "governance": {
+                    "actionMatrix": { "transferPrivateReferenceImages": "ask" }
+                },
+                "privacy": { "localOnlyRequests": false }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let events = Arc::new(RecordingEvents::default());
+        let rt = NexusRuntime::at(paths, events.clone()).unwrap();
+        let png_bytes = minimal_png(32, 32, true);
+        let data_url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png_bytes)
+        );
+
+        let paused = rt
+            .chat(ChatInput {
+                conversation_id: "vision-resume-stream-thread".into(),
+                messages: vec![ChatMessage::user(
+                    "ในภาพนี้มีข้อมูลสำคัญอะไรบ้าง ช่วยอ่านและสรุปเป็นข้อ ๆ ให้หน่อย",
+                )],
+                auto_route: Some(false),
+                reference_uploads: vec![AdHocReferenceUpload {
+                    filename: "screenshot.png".into(),
+                    data_base64: data_url,
+                }],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(paused.pending_approvals.len(), 1);
+        let approval = &paused.pending_approvals[0];
+        let payload: Value = serde_json::from_str(&approval.payload_json).unwrap();
+        assert_eq!(payload["transferPurpose"], "vision_analysis");
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        events.steps.lock().unwrap().clear();
+        events.deltas.lock().unwrap().clear();
+
+        let expected_text = "สรุปข้อมูลสำคัญ:\n- ข้อที่ 1: ทดสอบการอ่านภาพ\n- ข้อที่ 2: ไม่มี Image Skeleton";
+        let sse_body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"สรุปข้อมูลสำคัญ:\\n\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"- ข้อที่ 1: ทดสอบการอ่านภาพ\\n\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"- ข้อที่ 2: ไม่มี Image Skeleton\"}}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":20}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse_body),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let resumed = rt
+            .resolve_approval(approval.id, "approve_once".into())
+            .await
+            .unwrap();
+        assert!(resumed.executed);
+        assert_eq!(resumed.execution_outcome, expected_text);
+        server.verify().await;
+
+        let expected_req_id = format!("approval-{}", approval.id);
+        let steps = events.steps.lock().unwrap().clone();
+        assert!(
+            steps
+                .iter()
+                .all(|s| s.request_id() == expected_req_id
+                    && s.thread_id() == "vision-resume-stream-thread"),
+            "expected all resumed steps to carry request_id `{expected_req_id}` and thread_id: {steps:?}"
+        );
+        assert!(
+            steps
+                .iter()
+                .all(|s| s.kind() != Kind::GeneratingImage),
+            "vision_analysis resume must never emit GeneratingImage: {steps:?}"
+        );
+        assert!(
+            steps.iter().any(|s| {
+                s.label() == "Cloud Image Transfer approved" && s.status() == Status::Done
+            }),
+            "expected approved step: {steps:?}"
+        );
+        assert!(
+            steps.iter().any(|s| {
+                s.label() == "Analyzing image"
+                    && s.kind() == Kind::Thinking
+                    && s.detail() == Some("openai/gpt-6-luna")
+            }),
+            "expected Analyzing image step with model detail: {steps:?}"
+        );
+        assert!(
+            steps.iter().any(|s| {
+                s.label() == "Writing response" && s.kind() == Kind::Responding
+            }),
+            "expected Writing response step: {steps:?}"
+        );
+
+        let deltas = events.deltas.lock().unwrap().clone();
+        assert!(!deltas.is_empty(), "expected streamed chat:stream_delta events");
+        assert!(
+            deltas
+                .iter()
+                .all(|(req_id, thread_id, _)| req_id == &expected_req_id
+                    && thread_id == "vision-resume-stream-thread"),
+            "unexpected delta routing metadata: {deltas:?}"
+        );
+        let combined: String = deltas.iter().map(|(_, _, d)| d.as_str()).collect();
+        assert_eq!(combined, expected_text);
+    }
+
+    #[tokio::test]
+    async fn resuming_image_edit_cloud_image_transfer_emits_generating_image_step() {
+        use crate::config::NexusPaths;
+        use crate::services::activity::{Kind, Status};
+        use crate::services::image_sanitizer::tests::minimal_png;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        paths.ensure_dirs().unwrap();
+        std::fs::write(
+            paths.config_file(),
+            json!({
+                "providers": {
+                    "openai": { "apiKey": "sk-test-vision-key", "baseUrl": server.uri() },
+                    "ollama": { "enabled": false, "baseUrl": "http://127.0.0.1:9" }
+                },
+                "models": {
+                    "primary": "openai/gpt-6-luna",
+                    "imageGen": "openai/mock-image"
+                },
+                "governance": {
+                    "actionMatrix": { "transferPrivateReferenceImages": "ask" }
+                },
+                "privacy": { "localOnlyRequests": false }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let events = Arc::new(RecordingEvents::default());
+        let rt = NexusRuntime::at(paths, events.clone()).unwrap();
+        let png_bytes = minimal_png(32, 32, true);
+        let data_url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png_bytes)
+        );
+
+        let paused = rt
+            .chat(ChatInput {
+                conversation_id: "image-edit-resume-thread".into(),
+                messages: vec![ChatMessage::user("เปลี่ยนพื้นหลังภาพนี้เป็นสีดำ")],
+                auto_route: Some(false),
+                reference_uploads: vec![AdHocReferenceUpload {
+                    filename: "icon.png".into(),
+                    data_base64: data_url,
+                }],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let variants_run = paused
+            .variants_run
+            .as_ref()
+            .expect("image_edit upload should return variants_run");
+        assert_eq!(variants_run.pending_approvals.len(), 1);
+        let approval = &variants_run.pending_approvals[0];
+        let payload: Value = serde_json::from_str(&approval.payload_json).unwrap();
+        assert_eq!(payload["transferPurpose"], "image_edit");
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        events.steps.lock().unwrap().clear();
+        events.deltas.lock().unwrap().clear();
+
+        let edited_b64 = base64::engine::general_purpose::STANDARD.encode(minimal_png(32, 32, false));
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "content": "Change background to solid black" } }],
+                "usage": { "prompt_tokens": 10, "completion_tokens": 5 }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/images/edits"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{ "b64_json": edited_b64 }]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let resumed = rt
+            .resolve_approval(approval.id, "approve_once".into())
+            .await
+            .unwrap();
+        assert!(resumed.executed);
+        server.verify().await;
+
+        let expected_req_id = format!("approval-{}", approval.id);
+        let steps = events.steps.lock().unwrap().clone();
+        assert!(
+            steps
+                .iter()
+                .all(|s| s.request_id() == expected_req_id
+                    && s.thread_id() == "image-edit-resume-thread"),
+            "expected all resumed steps to carry request_id `{expected_req_id}` and thread_id: {steps:?}"
+        );
+        assert!(
+            steps.iter().any(|s| {
+                s.request_id() == expected_req_id
+                    && s.label() == "Cloud Image Transfer approved"
+                    && s.status() == Status::Done
+            }),
+            "expected approved step: {steps:?}"
+        );
+        assert!(
+            steps.iter().any(|s| {
+                s.request_id() == expected_req_id
+                    && s.kind() == Kind::GeneratingImage
+                    && s.status() == Status::Running
+            }),
+            "expected GeneratingImage Running step: {steps:?}"
+        );
+        assert!(
+            steps.iter().any(|s| {
+                s.request_id() == expected_req_id
+                    && s.kind() == Kind::GeneratingImage
+                    && s.status() == Status::Done
+            }),
+            "expected GeneratingImage Done step: {steps:?}"
+        );
+        assert!(
+            events.deltas.lock().unwrap().is_empty(),
+            "image_edit resume must not emit text chat:stream_delta events"
+        );
     }
 }
 

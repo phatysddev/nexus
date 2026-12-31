@@ -1,3 +1,4 @@
+import type { ChatActivityStepEvent } from "./chat";
 import type { ToolCallTrace } from "./mcp";
 export type RiskLevel = "high" | "medium";
 export type ApprovalStatus =
@@ -57,9 +58,11 @@ export interface ApprovalDelivery {
   durationMs?: number | null;
   executionCostUsd?: number | null;
   enhancedPrompt?: string | null;
+  steps?: ChatActivityStepEvent[];
   messagePatch?: {
     content?: string;
     toolCalls?: ToolCallTrace[];
+    steps?: ChatActivityStepEvent[];
     enhancedPrompt?: string | null;
     statusMessage?: string | null;
     model?: string;

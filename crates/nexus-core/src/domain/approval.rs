@@ -211,6 +211,8 @@ pub struct ApprovalDelivery {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_patch: Option<serde_json::Value>,
 }
@@ -248,6 +250,7 @@ impl ApprovalDelivery {
             duration_ms: None,
             model: None,
             execution_cost_usd: None,
+            steps: Vec::new(),
             message_patch: None,
         }
     }

@@ -42,6 +42,28 @@ pub struct ChatActivityStepEvent {
     duration_ms: Option<u64>,
 }
 
+#[cfg(test)]
+impl ChatActivityStepEvent {
+    pub(crate) fn request_id(&self) -> &str {
+        &self.request_id
+    }
+    pub(crate) fn thread_id(&self) -> &str {
+        &self.thread_id
+    }
+    pub(crate) fn kind(&self) -> Kind {
+        self.kind
+    }
+    pub(crate) fn status(&self) -> Status {
+        self.status
+    }
+    pub(crate) fn label(&self) -> &str {
+        &self.label
+    }
+    pub(crate) fn detail(&self) -> Option<&str> {
+        self.detail.as_deref()
+    }
+}
+
 pub struct Turn {
     request: String,
     thread: String,
@@ -70,18 +92,33 @@ impl Turn {
             if status == Status::WaitingApproval {
                 s.kind = Kind::AwaitingApproval;
             }
-            let detail = detail
+            let next_detail = detail
                 .map(str::trim)
                 .filter(|d| !d.is_empty())
                 .or_else(|| (status == Status::Error).then_some("Execution failed"));
-            s.detail = detail.map(|d| redact(d).chars().take(240).collect());
+            if let Some(d) = next_detail {
+                s.detail = Some(redact(d).chars().take(240).collect());
+            }
             self.events.emit(RuntimeEvent::ChatActivityStep(s));
         }
     }
     fn begin(&mut self, kind: Kind, label: &str, tool: Option<&str>) {
+        self.begin_with_detail(kind, label, None, tool);
+    }
+    fn begin_with_detail(
+        &mut self,
+        kind: Kind,
+        label: &str,
+        detail: Option<&str>,
+        tool: Option<&str>,
+    ) {
         self.finish(Status::Done, None);
         let index = self.steps.len() + 1;
         self.since = Instant::now();
+        let clean_detail = detail
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(|d| redact(d).chars().take(240).collect());
         let step = ChatActivityStepEvent {
             request_id: self.request.clone(),
             thread_id: self.thread.clone(),
@@ -91,7 +128,29 @@ impl Turn {
             status: Status::Running,
             label: redact(label).into_owned(),
             tool_name: tool.map(|t| redact(t).into_owned()),
-            detail: None,
+            detail: clean_detail,
+            duration_ms: None,
+        };
+        self.events.emit(RuntimeEvent::ChatActivityStep(&step));
+        self.steps.push(step);
+    }
+    fn step_done(&mut self, kind: Kind, label: &str, detail: Option<&str>, tool: Option<&str>) {
+        self.finish(Status::Done, None);
+        let index = self.steps.len() + 1;
+        let clean_detail = detail
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(|d| redact(d).chars().take(240).collect());
+        let step = ChatActivityStepEvent {
+            request_id: self.request.clone(),
+            thread_id: self.thread.clone(),
+            step_id: format!("{}-{index}", self.request),
+            index,
+            kind,
+            status: Status::Done,
+            label: redact(label).into_owned(),
+            tool_name: tool.map(|t| redact(t).into_owned()),
+            detail: clean_detail,
             duration_ms: None,
         };
         self.events.emit(RuntimeEvent::ChatActivityStep(&step));
@@ -116,6 +175,25 @@ pub async fn scope<T>(
     temporary: bool,
     f: impl Future<Output = T>,
 ) -> T {
+    scope_inner(request, thread, events, temporary, true, f).await
+}
+pub async fn scope_approval<T>(
+    request: String,
+    thread: String,
+    events: Arc<dyn EventEmitter>,
+    temporary: bool,
+    f: impl Future<Output = T>,
+) -> T {
+    scope_inner(request, thread, events, temporary, false, f).await
+}
+async fn scope_inner<T>(
+    request: String,
+    thread: String,
+    events: Arc<dyn EventEmitter>,
+    temporary: bool,
+    emit_initial_thinking: bool,
+    f: impl Future<Output = T>,
+) -> T {
     let start = Instant::now();
     let mut turn = Turn {
         request,
@@ -129,7 +207,9 @@ pub async fn scope<T>(
         visible: false,
         suppress_text: false,
     };
-    turn.begin(Kind::Thinking, "Thinking", None);
+    if emit_initial_thinking {
+        turn.begin(Kind::Thinking, "Thinking", None);
+    }
     use crate::providers::stream::{SINK, Sink};
     let sink = Sink {
         on_delta: delta,
@@ -235,6 +315,25 @@ pub fn image(edit: bool) {
 }
 pub fn finish(status: Status, detail: Option<&str>) {
     update(|s| s.finish(status, detail));
+}
+pub fn finish_flush(status: Status, detail: Option<&str>) {
+    update(|s| {
+        if status == Status::Done {
+            let tail = s.filter.finish();
+            s.send(&tail);
+        }
+        s.finish(status, detail);
+    });
+}
+pub fn step_done(kind: Kind, label: &str, detail: Option<&str>, tool: Option<&str>) {
+    update(|s| s.step_done(kind, label, detail, tool));
+}
+pub fn analyzing_image(model: &str) {
+    update(|s| s.begin_with_detail(Kind::Thinking, "Analyzing image", Some(model), Some("vision_analysis")));
+}
+pub fn snapshot() -> Vec<ChatActivityStepEvent> {
+    TURN.try_with(|turn| turn.borrow().steps.clone())
+        .unwrap_or_default()
 }
 pub fn variant_steps(waiting: bool) -> Vec<ChatActivityStepEvent> {
     TURN.try_with(|turn| {

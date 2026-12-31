@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::{
     IMAGE_TRANSFER_ACTION, IMAGE_TRANSFER_PROJECT, IMAGE_TRANSFER_SERVER, IMAGE_TRANSFER_TOOL,
-    image_scope_target, private_transfer_policy,
+    ImageTransferPurpose, image_scope_target, private_transfer_policy,
 };
 use crate::config::{Config, ToolPermission, resolve_model_id};
 use crate::domain::approval::{ApprovalStatus, NewApproval, RiskLevel};
@@ -27,8 +27,14 @@ const IMAGE_LIMIT: usize = 3;
 const IMAGE_BYTES: u64 = 4 * 1024 * 1024;
 const IMAGE_EDGE: u32 = 2048;
 
+fn vision_transfer_purpose() -> ImageTransferPurpose {
+    ImageTransferPurpose::VisionAnalysis
+}
+
 #[derive(Serialize, Deserialize)]
 struct Inspection {
+    #[serde(default = "vision_transfer_purpose")]
+    transfer_purpose: ImageTransferPurpose,
     thread: String,
     temporary: bool,
     project_id: Option<String>,
@@ -79,6 +85,7 @@ impl NexusRuntime {
         }
         let router = Router::without_redirects(&cfg, self.db.clone())?;
         let mut inspection = Inspection {
+            transfer_purpose: ImageTransferPurpose::VisionAnalysis,
             thread: input.conversation_id.clone(),
             temporary: input.temporary,
             project_id: input.project_id.clone(),
@@ -144,6 +151,7 @@ impl NexusRuntime {
                         risk_level: RiskLevel::Medium,
                         payload_json: json!({
                             "kind": IMAGE_TRANSFER_SERVER,
+                            "transferPurpose": ImageTransferPurpose::VisionAnalysis.as_str(),
                             "purpose": "Inspect recent images in this chat",
                             "provider": model.provider,
                             "model": model.model,
@@ -178,6 +186,7 @@ impl NexusRuntime {
             });
         }
         let has_scope = scope.is_some();
+        crate::services::activity::analyzing_image(&inspection.destination);
         let response = self
             .send_inspection(&router, &model, &inspection, &images, &fence, || {
                 self.check_inspection_policy(&model, &inspection, &cfg, &fence, has_scope)?;
@@ -192,6 +201,9 @@ impl NexusRuntime {
                 Ok(())
             })
             .await?;
+        if crate::services::activity::active() && !crate::services::activity::visible() {
+            crate::services::activity::delta(&response.content);
+        }
         Ok(ChatOutput {
             content: crate::redact::sanitize_brain_text(&response.content),
             model: response.model,
@@ -398,19 +410,25 @@ impl NexusRuntime {
                 "The approved images or EXIF settings changed. Submit a new request.".into(),
             );
         }
-        self.send_inspection(&router, &model, &inspection, &images, &fence, || {
-            self.check_inspection_policy(&model, &inspection, &cfg, &fence, true)?;
-            let db = self.db.lock().unwrap_or_else(|error| error.into_inner());
-            if !get_approval(&db, claim.record.id)?
-                .is_some_and(|record| record.status == ApprovalStatus::Executing)
-            {
-                return Err(RouterError::ImageTransferBlocked(
-                    "The image inspection approval is no longer executing.".into(),
-                ));
-            }
-            Ok(())
-        })
-        .await
+        crate::services::activity::analyzing_image(&inspection.destination);
+        let response = self
+            .send_inspection(&router, &model, &inspection, &images, &fence, || {
+                self.check_inspection_policy(&model, &inspection, &cfg, &fence, true)?;
+                let db = self.db.lock().unwrap_or_else(|error| error.into_inner());
+                if !get_approval(&db, claim.record.id)?
+                    .is_some_and(|record| record.status == ApprovalStatus::Executing)
+                {
+                    return Err(RouterError::ImageTransferBlocked(
+                        "The image inspection approval is no longer executing.".into(),
+                    ));
+                }
+                Ok(())
+            })
+            .await?;
+        if crate::services::activity::active() && !crate::services::activity::visible() {
+            crate::services::activity::delta(&response.content);
+        }
+        Ok(response)
     }
 
     pub(in crate::services) fn take_temporary_inspection(&self, id: i64) -> Option<Value> {

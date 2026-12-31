@@ -45,9 +45,12 @@ export function ChatActivityTimeline({ steps, live, pending, totalMs, hasArtifac
             : <span className={`size-1.5 rounded-full ${step.status === "waiting_approval" ? "bg-amber" : "bg-mint chat-pulse"}`} />}
         </span>
         <span className={step.status === "running" ? "text-primary" : ""}>{step.label}</span>
-        {step.detail && step.status !== "error" &&
-          <span className="max-w-[50%] truncate" title={step.detail}>{step.detail}</span>}
-        <Timer step={step} />
+        {step.detail && step.status !== "error" && (
+          <span className="max-w-[50%] truncate font-mono text-[11.5px]" title={step.detail}>
+            · {step.detail}
+          </span>
+        )}
+        {(step.status === "running" || step.durationMs != null) && <Timer step={step} />}
         {step.status === "error" && step.detail && (
           <span className="min-w-0 basis-full truncate pl-3.5 text-[12px] text-danger" title={step.detail}>
             {step.detail}

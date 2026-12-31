@@ -430,6 +430,39 @@ pub(crate) fn apply_approval_delivery(
             patch.insert("totalMs".into(), json!(duration));
         }
     }
+    if !delivery.steps.is_empty() || all_resolved {
+        let mut existing_steps = fields
+            .get("steps")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if all_resolved {
+            for step in &mut existing_steps {
+                if step.get("status").and_then(Value::as_str) == Some("waiting_approval") {
+                    step["status"] = json!("done");
+                }
+            }
+        }
+        if !delivery.steps.is_empty() {
+            let mut next_index = existing_steps.len() + 1;
+            for raw_step in &delivery.steps {
+                let mut step = raw_step.clone();
+                if let Some(obj) = step.as_object_mut() {
+                    obj.insert("index".into(), json!(next_index));
+                    let req = obj
+                        .get("requestId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("approval");
+                    obj.insert("stepId".into(), json!(format!("{req}-{next_index}")));
+                    next_index += 1;
+                }
+                existing_steps.push(step);
+            }
+        }
+        if !existing_steps.is_empty() {
+            patch.insert("steps".into(), Value::Array(existing_steps));
+        }
+    }
     let replace_pause = all_resolved
         && (content.is_empty()
             || content.starts_with("Execution paused for Governed Autonomy review.")

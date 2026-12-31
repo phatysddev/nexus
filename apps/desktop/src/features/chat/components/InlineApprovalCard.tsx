@@ -1,15 +1,30 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Check, ChevronRight, LoaderCircle, X } from "lucide-react";
 import { Select } from "../../../components/ui";
-import type { ApprovalDecision, ApprovalDelivery, ApprovalRecord, ScopedApprovalConfigInput, WorktreeStrategy } from "../../../types";
+import type {
+  ApprovalDecision,
+  ApprovalDelivery,
+  ApprovalRecord,
+  ScopedApprovalConfigInput,
+  WorktreeStrategy,
+} from "../../../types";
 import { redactSecrets } from "../../../lib/redact";
 import { ScopedApprovalModal } from "../../approvals/components/ScopedApprovalModal";
 import { resolveApproval } from "../api";
 import type { UiMessage } from "../chat";
 import type { ChatModel } from "../hooks/useChat";
+import { useApprovalResumeStream, type ResumeActivityStep } from "../hooks/useApprovalResumeStream";
+import { ChatActivityTimeline } from "./ChatActivityTimeline";
 import { ChatImageSkeleton } from "./ChatImageSkeleton";
+import { ChatMarkdown } from "./ChatMarkdown";
 import { isCodingApproval } from "../../approvals/components/CodingApprovalPreview";
-import { approvalAsk, InlineApprovalPreview, isImageTransfer } from "./InlineApprovalPreview";
+import {
+  approvalAsk,
+  getImageTransferPurpose,
+  getImageTransferVariantCount,
+  InlineApprovalPreview,
+  isImageTransfer,
+} from "./InlineApprovalPreview";
 
 const buttonClass = "inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-50";
 const excludedFromScope = /delete_project_files|delete project files|filesystem:delete|delete_file|send_email|delete_email|git_push|git:push|git push/i;
@@ -53,14 +68,31 @@ function InlineApprovalCard({ approval, model, message }: { approval: ApprovalRe
   const [error, setError] = useState<string>();
   const [strategy, setStrategy] = useState<WorktreeStrategy>("apply_patch");
   const inFlight = useRef(false);
-  const image = isImageTransfer(approval);
+  const startedAtRef = useRef<number>(0);
+  const transferPurpose = getImageTransferPurpose(approval);
+  const isVisionAnalysis = transferPurpose === "vision_analysis";
+  const isBuiltinImageAction =
+    approval.serverId === "builtin" &&
+    (approval.toolName === "image_generate" || approval.toolName === "image_edit");
+  const isImageProducingAction = transferPurpose === "image_edit" || isBuiltinImageAction;
   const worktree = approval.serverId === "worktree";
   const allowScoped = !worktree && approval.serverId !== "builtin" && !excludedFromScope.test(`${approval.serverId} ${approval.toolName} ${approval.actionLabel}`);
   const disabled = busy || approval.status === "executing";
+  const {
+    steps: liveSteps,
+    streamingContent,
+    reset: resetStream,
+  } = useApprovalResumeStream(
+    approval.id,
+    model.conversationId,
+    isImageTransfer(approval) || isBuiltinImageAction,
+  );
 
   async function decide(decision: ApprovalDecision, choice?: WorktreeStrategy, config?: ScopedApprovalConfigInput | null) {
     if (inFlight.current) return;
     inFlight.current = true;
+    startedAtRef.current = performance.now();
+    resetStream();
     setExecuting(decision);
     setScoped(false);
     setError(undefined);
@@ -68,6 +100,7 @@ function InlineApprovalCard({ approval, model, message }: { approval: ApprovalRe
       const result = await resolveApproval(approval.id, decision, choice, config);
       if (result.delivery) model.applyApproval(result.delivery);
     } catch (failure) {
+      resetStream();
       setError(redactSecrets(String(failure)));
     } finally {
       inFlight.current = false;
@@ -77,6 +110,40 @@ function InlineApprovalCard({ approval, model, message }: { approval: ApprovalRe
 
   const ask = approvalAsk(approval);
   const target = <span className="font-mono text-[12px] text-[var(--text-primary)]">{ask.target}</span>;
+  const latestStep = liveSteps[liveSteps.length - 1];
+  const showImageSkeleton =
+    disabled &&
+    executing !== "deny" &&
+    !isVisionAnalysis &&
+    (latestStep?.kind === "generating_image"
+      ? latestStep.status === "running"
+      : isImageProducingAction);
+  const visionTimelineSteps = useMemo<ResumeActivityStep[]>(() => {
+    if (liveSteps.length > 0) return liveSteps;
+    const reqId = `approval-${approval.id}`;
+    return [
+      {
+        requestId: reqId,
+        threadId: model.conversationId,
+        stepId: `${reqId}-1`,
+        index: 1,
+        kind: "tool_call",
+        status: "done",
+        label: "Cloud Image Transfer approved",
+      },
+      {
+        requestId: reqId,
+        threadId: model.conversationId,
+        stepId: `${reqId}-2`,
+        index: 2,
+        kind: "thinking",
+        status: "running",
+        label: "Analyzing image",
+        detail: redactSecrets(approval.destination),
+        startedAt: startedAtRef.current || undefined,
+      },
+    ];
+  }, [approval.destination, approval.id, disabled, liveSteps, model.conversationId]);
 
   return (
     <>
@@ -125,9 +192,25 @@ function InlineApprovalCard({ approval, model, message }: { approval: ApprovalRe
         )}
         {error && <p role="alert" className="text-[11.5px] text-[var(--status-danger)]">{error}</p>}
       </section>
-      {disabled && image && message.routingDecision?.userIntent !== "inspect_visual_assets" && executing !== "deny" && (
-        <div className="my-2" aria-label={message.routingDecision?.useRecentArtifact ? "Editing image" : "Generating image"}>
-          <ChatImageSkeleton count={1} />
+      {disabled && executing !== "deny" && isVisionAnalysis && (
+        <div className="my-2 space-y-2">
+          <ChatActivityTimeline steps={visionTimelineSteps} live hasArtifact={false} pending={false} />
+          {streamingContent && (
+            <div className={latestStep?.kind === "responding" && latestStep.status === "running" ? "chat-writing" : ""}>
+              <ChatMarkdown content={streamingContent} />
+            </div>
+          )}
+        </div>
+      )}
+      {showImageSkeleton && (
+        <div
+          className="my-2 space-y-2"
+          aria-label={transferPurpose === "image_edit" ? "Editing image" : "Generating image"}
+        >
+          {liveSteps.length > 0 && (
+            <ChatActivityTimeline steps={liveSteps} live hasArtifact={false} pending={false} />
+          )}
+          <ChatImageSkeleton count={getImageTransferVariantCount(approval)} />
         </div>
       )}
       {scoped && <ScopedApprovalModal model={{ activeItem: approval, resolving: busy, handleDecision: decide }} onClose={() => setScoped(false)} />}

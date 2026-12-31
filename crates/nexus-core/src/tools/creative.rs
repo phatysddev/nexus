@@ -16,7 +16,8 @@ use crate::redact::redact;
 use crate::scheduler::{RuntimeEvent, record_activity};
 use crate::services::artifact_service::{
     ConversationalEdit, GenerateVariantsInput, IMAGE_TRANSFER_ACTION, IMAGE_TRANSFER_PROJECT,
-    IMAGE_TRANSFER_SERVER, IMAGE_TRANSFER_TOOL, ImageTransferArgs, image_scope_target,
+    IMAGE_TRANSFER_SERVER, IMAGE_TRANSFER_TOOL, ImageTransferArgs, ImageTransferPurpose,
+    image_scope_target,
 };
 use crate::services::chat_service::{
     ChatToolProgressEvent, GENERAL_CHAT_AGENT_ID, short_prompt,
@@ -443,6 +444,7 @@ fn queue_image_edit_approval(
     };
 
     let arguments = serde_json::to_value(ImageTransferArgs {
+        transfer_purpose: ImageTransferPurpose::ImageEdit,
         edit: Some(ConversationalEdit {
             source_name: source_name.to_string(),
         }),
@@ -464,6 +466,7 @@ fn queue_image_edit_approval(
     };
     let payload_json = serde_json::to_string_pretty(&json!({
         "kind": "cloud_image_transfer",
+        "transferPurpose": ImageTransferPurpose::ImageEdit.as_str(),
         "agentId": GENERAL_CHAT_AGENT_ID,
         "provider": provider,
         "model": model_spec,
