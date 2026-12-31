@@ -342,24 +342,6 @@ pub(crate) fn entries(root: &Path, dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(result)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn atomic_and_contained() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("nested/file");
-        write(d.path(), &p, "ok").unwrap();
-        assert_eq!(text(d.path(), &p).unwrap(), "ok");
-        assert!(write(d.path(), &d.path().join("../bad"), "no").is_err());
-        #[cfg(unix)]
-        {
-            fs::hard_link(&p, d.path().join("alias")).unwrap();
-            assert!(open(d.path(), &p).is_err());
-        }
-    }
-}
-
 /// Post-order unlink. A link is a leaf, including Windows directory junctions.
 pub(crate) fn clear(root: &Path, keep: Option<&str>) -> io::Result<(usize, usize, u64)> {
     if check(root, root)?.is_none() {
@@ -410,6 +392,24 @@ pub(crate) fn clear(root: &Path, keep: Option<&str>) -> io::Result<(usize, usize
         }
     }
     Ok((top, count, bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn atomic_and_contained() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("nested/file");
+        write(d.path(), &p, "ok").unwrap();
+        assert_eq!(text(d.path(), &p).unwrap(), "ok");
+        assert!(write(d.path(), &d.path().join("../bad"), "no").is_err());
+        #[cfg(unix)]
+        {
+            fs::hard_link(&p, d.path().join("alias")).unwrap();
+            assert!(open(d.path(), &p).is_err());
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

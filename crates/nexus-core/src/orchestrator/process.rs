@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use tokio::process::{Child, ChildStderr, ChildStdout, Command};
 
@@ -171,6 +173,7 @@ fn current_process_pgid() -> libc::pid_t {
 pub struct ProcessHandle {
     run_id: String,
     pid: u32,
+    #[cfg(not(windows))]
     graceful_shutdown: Duration,
     terminated: AtomicBool,
     reaped: AtomicBool,
@@ -441,6 +444,9 @@ impl ManagedProcess {
         registry: Option<Arc<ProcessRegistry>>,
     ) -> std::io::Result<Self> {
         let run_id = run_id.into();
+        // Windows terminates the Job Object immediately.
+        #[cfg(windows)]
+        let _ = graceful_shutdown;
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -471,8 +477,7 @@ impl ManagedProcess {
         let job = {
             let assigned = match child.raw_handle() {
                 Some(raw) => win_job::WinJobHandle::create_and_assign(raw),
-                None => Err(std::io::Error::new(
-                    std::io::ErrorKind::Other,
+                None => Err(std::io::Error::other(
                     "spawned Windows child process handle unavailable for Job Object supervision",
                 )),
             };
@@ -484,6 +489,7 @@ impl ManagedProcess {
         let handle = Arc::new(ProcessHandle {
             run_id: run_id.clone(),
             pid,
+            #[cfg(not(windows))]
             graceful_shutdown,
             terminated: AtomicBool::new(false),
             reaped: AtomicBool::new(false),
@@ -575,6 +581,7 @@ impl Drop for ManagedProcess {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use tokio::io::AsyncBufReadExt;
 
     #[cfg(unix)]

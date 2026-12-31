@@ -1,6 +1,6 @@
 use std::{fs, path::Path, process::Command, sync::Arc};
 
-use serde_json::{Value, json};
+use serde_json::json;
 use tempfile::TempDir;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -8,7 +8,6 @@ use wiremock::{
 };
 
 use crate::{
-    NexusError,
     approvals::ApprovalStatus,
     config::{NexusConfig, NexusPaths, ProviderConfig},
     domain::{
@@ -421,7 +420,7 @@ async fn project_scoped_full_access_strips_env_blocks_auth_json_redacts_and_enfo
         .await
         .unwrap_err();
         assert!(
-            matches!(err, NexusError::LocalOnlyPolicyBlocked(_)),
+            matches!(err, crate::NexusError::LocalOnlyPolicyBlocked(_)),
             "expected LocalOnlyPolicyBlocked for {program}, got {err}"
         );
     }
@@ -467,5 +466,5 @@ async fn project_scoped_full_access_strips_env_blocks_auth_json_redacts_and_enfo
         .unwrap();
     assert!(audit_count >= 1);
 
-    let _ : Value = out;
+    let _: serde_json::Value = out;
 }

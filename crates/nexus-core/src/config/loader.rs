@@ -12,6 +12,7 @@
 use crate::storage::safe_fs;
 use std::collections::BTreeMap;
 use std::fmt;
+#[cfg(any(unix, test))]
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
