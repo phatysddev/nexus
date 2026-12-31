@@ -220,7 +220,7 @@ pub fn pick_open_file_blocking(kind: SelectionKind) -> Result<Option<PathBuf>, S
         };
         let script = format!(
             "Add-Type -AssemblyName System.Windows.Forms; \
-             $d = New-Object System.Windows.Forms.OpenFileDialog; \
+             $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '{prompt}'; \
              $d.Filter = '{filter}'; \
              if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.FileName }}"
         );
