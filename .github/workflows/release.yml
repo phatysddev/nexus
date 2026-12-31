@@ -47,7 +47,7 @@ jobs:
           test "$GITHUB_REF_NAME" = "v$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
           test "$GITHUB_REF_NAME" = "v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].version' | sort -u)"
           if [[ "$ALLOW_UNSIGNED" != true && "$UPDATER_READY" != true ]]; then
-            echo "::error::Missing Tauri signing key"
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is required for release builds"
             exit 1
           fi
           if [[ "$ALLOW_UNSIGNED" != true && "$APPLE_READY" != true ]]; then
