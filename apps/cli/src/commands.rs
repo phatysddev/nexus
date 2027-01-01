@@ -31,22 +31,21 @@ pub async fn dispatch(
     as_json: bool,
 ) -> Result<(), String> {
     match command {
-        Command::Status => run_status(runtime, as_json).await,
+        Command::Status => Box::pin(run_status(runtime, as_json)).await,
         Command::Budget => run_budget(runtime, as_json),
-        Command::Chat(args) => run_chat(runtime, args, as_json).await,
+        Command::Chat(args) => Box::pin(run_chat(runtime, args, as_json)).await,
         Command::Brain(args) => match args.command {
             BrainCommand::Search {
                 query,
                 scope,
                 top_k,
-            } => run_brain_search(runtime, query, scope, top_k, as_json).await,
-            BrainCommand::Reindex => run_brain_reindex(runtime, as_json).await,
+            } => Box::pin(run_brain_search(runtime, query, scope, top_k, as_json)).await,
+            BrainCommand::Reindex => Box::pin(run_brain_reindex(runtime, as_json)).await,
         },
         Command::Agents(args) => match args.command {
             AgentsCommand::List => run_agents_list(runtime, as_json),
             AgentsCommand::Reindex { local_only } => {
-                let report = runtime
-                    .reindex_agents(local_only)
+                let report = Box::pin(runtime.reindex_agents(local_only))
                     .await
                     .map_err(|e| e.to_string())?;
                 if as_json {
@@ -60,8 +59,7 @@ pub async fn dispatch(
                 }
             }
             AgentsCommand::Route { prompt, local_only } => {
-                let decision = runtime
-                    .preview_agent_route(&prompt, local_only)
+                let decision = Box::pin(runtime.preview_agent_route(&prompt, local_only))
                     .await
                     .map_err(|e| e.to_string())?;
                 if as_json {
@@ -103,7 +101,9 @@ pub async fn dispatch(
                     Ok(())
                 }
             }
-            AgentsCommand::Detect { verbose } => run_agents_detect(runtime, verbose, as_json).await,
+            AgentsCommand::Detect { verbose } => {
+                Box::pin(run_agents_detect(runtime, verbose, as_json)).await
+            }
         },
         Command::Approvals(args) => match args.command {
             ApprovalsCommand::List { status, origin } => {
@@ -122,9 +122,11 @@ pub async fn dispatch(
                     expires_at,
                     ..Default::default()
                 });
-                run_approvals_approve(runtime, id, strategy, scope, as_json).await
+                Box::pin(run_approvals_approve(runtime, id, strategy, scope, as_json)).await
             }
-            ApprovalsCommand::Deny { id } => run_approvals_deny(runtime, id, as_json).await,
+            ApprovalsCommand::Deny { id } => {
+                Box::pin(run_approvals_deny(runtime, id, as_json)).await
+            }
             ApprovalsCommand::Scopes(scopes) => match scopes.command {
                 ScopesCommand::List { all } => run_scopes_list(runtime, all, as_json),
                 ScopesCommand::Revoke { id } => run_scopes_revoke(runtime, id, as_json),
@@ -136,17 +138,26 @@ pub async fn dispatch(
                 client_id,
                 client_secret,
                 no_browser,
-            } => run_auth_google(runtime, client_id, client_secret, no_browser, as_json).await,
+            } => {
+                Box::pin(run_auth_google(
+                    runtime,
+                    client_id,
+                    client_secret,
+                    no_browser,
+                    as_json,
+                ))
+                .await
+            }
             AuthCommand::Status => run_auth_status(runtime, as_json),
-            AuthCommand::Revoke => run_auth_revoke(runtime, as_json).await,
+            AuthCommand::Revoke => Box::pin(run_auth_revoke(runtime, as_json)).await,
         },
-        Command::Stop => run_stop(runtime, as_json).await,
+        Command::Stop => Box::pin(run_stop(runtime, as_json)).await,
         Command::Doctor => unreachable!("handled prior to runtime initialization"),
-        Command::Serve(args) => run_serve(runtime, args, as_json).await,
+        Command::Serve(args) => Box::pin(run_serve(runtime, args, as_json)).await,
         Command::Sandbox(args) => match args.command {
-            SandboxCommand::Check => run_sandbox_check(runtime, as_json).await,
+            SandboxCommand::Check => Box::pin(run_sandbox_check(runtime, as_json)).await,
         },
-        Command::Generate(args) => run_generate(runtime, args, as_json).await,
+        Command::Generate(args) => Box::pin(run_generate(runtime, args, as_json)).await,
         Command::Audit(args) => match args.command {
             AuditCommand::List {
                 agent,
@@ -166,7 +177,7 @@ pub async fn dispatch(
             BackupCommand::Create { out } => run_backup_create(runtime, out, as_json),
             BackupCommand::List => run_backup_list(runtime, as_json),
             BackupCommand::Restore { archive_path, yes } => {
-                run_backup_restore(runtime, archive_path, yes, as_json).await
+                Box::pin(run_backup_restore(runtime, archive_path, yes, as_json)).await
             }
         },
         Command::Export(args) => run_export(runtime, args, as_json),

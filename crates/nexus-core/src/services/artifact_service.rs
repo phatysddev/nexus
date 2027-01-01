@@ -1770,21 +1770,24 @@ impl NexusRuntime {
                             .get("temporary")
                             .and_then(Value::as_bool)
                             .unwrap_or(false);
-                        let (res, steps) = super::activity::scope_approval(
+                        let (res, steps) = Box::pin(super::activity::scope_approval(
                             request_id,
                             thread_id,
                             self.events.clone(),
                             temporary,
-                            async {
+                            Box::pin(async {
                                 super::activity::step_done(
                                     super::activity::Kind::ToolCall,
                                     "Cloud Image Transfer approved",
                                     None,
                                     Some(IMAGE_TRANSFER_SERVER),
                                 );
-                                let res = self
-                                    .resume_inspection(&claim, inspection_val, stop_fence)
-                                    .await;
+                                let res = Box::pin(self.resume_inspection(
+                                    &claim,
+                                    inspection_val,
+                                    stop_fence,
+                                ))
+                                .await;
                                 match &res {
                                     Ok(_) => super::activity::finish_flush(
                                         super::activity::Status::Done,
@@ -1796,8 +1799,8 @@ impl NexusRuntime {
                                     ),
                                 }
                                 (res, super::activity::snapshot())
-                            },
-                        )
+                            }),
+                        ))
                         .await;
                         resumed_steps = steps;
                         res.map(|response| {
@@ -1827,21 +1830,22 @@ impl NexusRuntime {
                             .get("temporary")
                             .and_then(Value::as_bool)
                             .unwrap_or(false);
-                        let (res, steps) = super::activity::scope_approval(
+                        let (res, steps) = Box::pin(super::activity::scope_approval(
                             request_id,
                             thread_id,
                             self.events.clone(),
                             temporary,
-                            async {
+                            Box::pin(async {
                                 super::activity::step_done(
                                     super::activity::Kind::ToolCall,
                                     "Cloud Image Transfer approved",
                                     None,
                                     Some(IMAGE_TRANSFER_SERVER),
                                 );
-                                let res = self
-                                    .resume_vision_chat(&claim, vision_val, stop_fence)
-                                    .await;
+                                let res = Box::pin(
+                                    self.resume_vision_chat(&claim, vision_val, stop_fence),
+                                )
+                                .await;
                                 match &res {
                                     Ok(_) => super::activity::finish_flush(
                                         super::activity::Status::Done,
@@ -1853,8 +1857,8 @@ impl NexusRuntime {
                                     ),
                                 }
                                 (res, super::activity::snapshot())
-                            },
-                        )
+                            }),
+                        ))
                         .await;
                         resumed_steps = steps;
                         res.map(|response| {
@@ -1890,27 +1894,26 @@ impl NexusRuntime {
                             expected_generation: claim.stop_generation,
                             edited_from: args.edited_from,
                         };
-                        let (res, steps) = super::activity::scope_approval(
+                        let (res, steps) = Box::pin(super::activity::scope_approval(
                             request_id,
                             thread_id,
                             self.events.clone(),
                             temporary,
-                            async {
+                            Box::pin(async {
                                 super::activity::step_done(
                                     super::activity::Kind::ToolCall,
                                     "Cloud Image Transfer approved",
                                     None,
                                     Some(IMAGE_TRANSFER_SERVER),
                                 );
-                                let res = self
-                                    .generate_variants(
-                                        args.input,
-                                        Some(capability),
-                                        stop_fence,
-                                        false,
-                                        args.edit.as_ref(),
-                                    )
-                                    .await;
+                                let res = Box::pin(self.generate_variants(
+                                    args.input,
+                                    Some(capability),
+                                    stop_fence,
+                                    false,
+                                    args.edit.as_ref(),
+                                ))
+                                .await;
                                 match &res {
                                     Ok(_) => super::activity::finish_flush(
                                         super::activity::Status::Done,
@@ -1922,8 +1925,8 @@ impl NexusRuntime {
                                     ),
                                 }
                                 (res, super::activity::snapshot())
-                            },
-                        )
+                            }),
+                        ))
                         .await;
                         resumed_steps = steps;
                         res.map(Some)

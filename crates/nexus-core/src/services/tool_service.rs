@@ -282,8 +282,7 @@ impl NexusRuntime {
         id: i64,
         decision: String,
     ) -> Result<ApprovalResolutionResult, crate::NexusError> {
-        self.resolve_approval_with_options(id, decision, None, None)
-            .await
+        Box::pin(self.resolve_approval_with_options(id, decision, None, None)).await
     }
 
     pub async fn resolve_approval_with_strategy(
@@ -292,8 +291,7 @@ impl NexusRuntime {
         decision: String,
         strategy: Option<crate::orchestrator::worktree::Strategy>,
     ) -> Result<ApprovalResolutionResult, crate::NexusError> {
-        self.resolve_approval_with_options(id, decision, strategy, None)
-            .await
+        Box::pin(self.resolve_approval_with_options(id, decision, strategy, None)).await
     }
 
     pub async fn resolve_approval_with_options(
@@ -317,58 +315,64 @@ impl NexusRuntime {
             approval.origin,
             approval.source_label.clone(),
         );
-        let attempted = crate::governance::origin::scope(origin_ctx, async {
-            if approval.server_id == "worktree" && approval.tool_name == "git_diff" {
-                let _guard = self.tree_lock.lock().await;
-                self.resolve_tree(id, parsed, strategy).await
-            } else if approval.server_id == "cloud_image_transfer"
-                && approval.tool_name == "transfer_reference_images"
-            {
-                self.resolve_cloud_image_transfer_approval(id, parsed, scoped_config.as_ref())
+        let attempted = Box::pin(crate::governance::origin::scope(
+            origin_ctx,
+            Box::pin(async {
+                if approval.server_id == "worktree" && approval.tool_name == "git_diff" {
+                    let _guard = self.tree_lock.lock().await;
+                    Box::pin(self.resolve_tree(id, parsed, strategy)).await
+                } else if approval.server_id == "cloud_image_transfer"
+                    && approval.tool_name == "transfer_reference_images"
+                {
+                    Box::pin(self.resolve_cloud_image_transfer_approval(
+                        id,
+                        parsed,
+                        scoped_config.as_ref(),
+                    ))
                     .await
-            } else if approval.server_id == crate::tools::BUILTIN_SERVER_ID {
-                if crate::tools::coding::is_coding_tool(&approval.tool_name) {
-                    self.resolve_coding_approval(id, parsed).await
+                } else if approval.server_id == crate::tools::BUILTIN_SERVER_ID {
+                    if crate::tools::coding::is_coding_tool(&approval.tool_name) {
+                        Box::pin(self.resolve_coding_approval(id, parsed)).await
+                    } else {
+                        Box::pin(self.resolve_builtin_approval(id, parsed, scoped_config.as_ref()))
+                            .await
+                    }
                 } else {
-                    self.resolve_builtin_approval(id, parsed, scoped_config.as_ref())
-                        .await
-                }
-            } else {
-                let (agents, _) = AgentRegistry::load_dir(&self.config.paths.agents_dir())?;
-                let agent_denies = agents.get(&approval.agent_id).is_ok_and(|agent| {
-                    let key = format!("{}:{}", approval.server_id, approval.tool_name);
-                    agent
-                        .meta
-                        .tool_permissions
-                        .get(&key)
-                        .or_else(|| agent.meta.tool_permissions.get(&approval.tool_name))
-                        == Some(&ToolPermission::Deny)
-                });
-                // Approval execution needs a fresh policy snapshot and must fail closed on load errors.
-                let mcp = if parsed == ApprovalDecision::Deny {
-                    self.mcp()
-                } else {
-                    let cfg = crate::config::Config::load(self.config.paths.clone())?;
-                    std::sync::Arc::new(
-                        McpManager::with_raw_servers(
-                            &cfg.config,
-                            load_raw_mcp_servers(&cfg.paths.config_file())?,
+                    let (agents, _) = AgentRegistry::load_dir(&self.config.paths.agents_dir())?;
+                    let agent_denies = agents.get(&approval.agent_id).is_ok_and(|agent| {
+                        let key = format!("{}:{}", approval.server_id, approval.tool_name);
+                        agent
+                            .meta
+                            .tool_permissions
+                            .get(&key)
+                            .or_else(|| agent.meta.tool_permissions.get(&approval.tool_name))
+                            == Some(&ToolPermission::Deny)
+                    });
+                    // Approval execution needs a fresh policy snapshot and must fail closed on load errors.
+                    let mcp = if parsed == ApprovalDecision::Deny {
+                        self.mcp()
+                    } else {
+                        let cfg = crate::config::Config::load(self.config.paths.clone())?;
+                        std::sync::Arc::new(
+                            McpManager::with_raw_servers(
+                                &cfg.config,
+                                load_raw_mcp_servers(&cfg.paths.config_file())?,
+                            )
+                            .with_google_auth(self.google_auth.clone()),
                         )
-                        .with_google_auth(self.google_auth.clone()),
-                    )
-                };
-                self.gate
-                    .resolve_with_options(
+                    };
+                    Box::pin(self.gate.resolve_with_options(
                         &mcp,
                         id,
                         parsed,
                         scoped_config.as_ref(),
                         agent_denies,
                         Some(&self.stop_controller),
-                    )
+                    ))
                     .await
-            }
-        })
+                }
+            }),
+        ))
         .await;
         let mut res = match attempted {
             Ok(result) => result,
@@ -1204,5 +1208,33 @@ mod tests {
             McpServerMode::Mock
         );
         assert!(!after["google-calendar"].enabled);
+    }
+
+    #[test]
+    fn resolve_approval_futures_stay_small_for_windows_stack() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        let rt = NexusRuntime::at(paths, Arc::new(Events)).unwrap();
+
+        let fut_basic = rt.resolve_approval(1, "deny".into());
+        let fut_strategy = rt.resolve_approval_with_strategy(1, "deny".into(), None);
+        let fut_options = rt.resolve_approval_with_options(1, "deny".into(), None, None);
+
+        let max_bytes = 16 * 1024;
+        assert!(
+            std::mem::size_of_val(&fut_basic) < max_bytes,
+            "resolve_approval future too large: {} bytes",
+            std::mem::size_of_val(&fut_basic)
+        );
+        assert!(
+            std::mem::size_of_val(&fut_strategy) < max_bytes,
+            "resolve_approval_with_strategy future too large: {} bytes",
+            std::mem::size_of_val(&fut_strategy)
+        );
+        assert!(
+            std::mem::size_of_val(&fut_options) < max_bytes,
+            "resolve_approval_with_options future too large: {} bytes",
+            std::mem::size_of_val(&fut_options)
+        );
     }
 }

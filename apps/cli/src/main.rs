@@ -45,7 +45,7 @@ async fn main() -> ExitCode {
         }
     };
 
-    match commands::dispatch(&runtime, parsed.command, parsed.json).await {
+    match Box::pin(commands::dispatch(&runtime, parsed.command, parsed.json)).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprint_redacted(&err);

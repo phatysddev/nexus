@@ -2655,7 +2655,7 @@ impl NexusRuntime {
         if input.continue_from_message_id.is_none() {
             return Err("A resumed chat request must identify the stopped message".into());
         }
-        self.chat_request(input, request).await
+        Box::pin(self.chat_request(input, request)).await
     }
 
     pub async fn chat_variants(
