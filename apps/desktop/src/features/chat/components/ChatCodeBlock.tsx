@@ -30,8 +30,9 @@ export function ChatCodeBlock({ code, language }: { code: string; language?: str
 
   const normalizedLang = normalizeLanguage(language);
   const displayLang = normalizedLang ?? "text";
-  const isDiff = displayLang === "diff";
-  const canHighlight = !isDiff && isHighlightableLanguage(normalizedLang);
+  const allowHighlight = code.length <= 16_384 && !code.split("\n").some(line => line.length > 2048);
+  const isDiff = allowHighlight && displayLang === "diff";
+  const canHighlight = allowHighlight && !isDiff && isHighlightableLanguage(normalizedLang);
 
   const tokens = useMemo(
     () => (canHighlight ? tokenizeCode(code, normalizedLang) : null),
@@ -60,7 +61,7 @@ export function ChatCodeBlock({ code, language }: { code: string; language?: str
   }
 
   return (
-    <div className="my-3.5 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-recessed)]">
+    <div className="my-3.5 min-w-0 max-w-full overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-recessed)]">
       <div className="flex h-8 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/45 px-3">
         <span className="select-none font-mono text-[0.6875rem] text-[var(--text-muted)]">
           {displayLang}
@@ -107,7 +108,7 @@ export function ChatCodeBlock({ code, language }: { code: string; language?: str
         aria-label={isDiff ? "Unified diff" : `${displayLang} code block`}
         className={`px-4 py-3.5 font-mono text-[0.78125rem] leading-[1.65] tabular-nums ${
           wrapped
-            ? "overflow-x-hidden whitespace-pre-wrap break-words"
+            ? "overflow-x-hidden whitespace-pre-wrap wrap-anywhere"
             : "overflow-x-auto whitespace-pre"
         }`}
       >

@@ -1741,6 +1741,7 @@ pub(super) fn build_assistant_metadata(
             "needsProject": out.needs_project,
             "editSourceChoices": out.edit_source_choices,
             "steps":out.steps,
+            "completionStatus": out.completion_status,
             "ttftMs": out.ttft_ms,
             "totalMs": out.total_ms,
         })),
@@ -1783,6 +1784,7 @@ pub struct ChatInput {
     #[serde(alias = "threadId")]
     pub conversation_id: String,
     pub messages: Vec<ChatMessage>,
+    pub continue_from_message_id: Option<String>,
     pub tier: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
@@ -1808,11 +1810,31 @@ pub struct ChatDeltaEvent<'a> {
     pub request_id: &'a str,
     pub thread_id: &'a str,
     pub delta: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CompletionStatus {
+    Stopped,
+    Completed,
+}
+
+#[derive(Clone)]
+pub(super) struct ChatCapture {
+    pub(super) target: Option<PersistedChatMessage>,
+    source_prompt: String,
+    project_id: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatOutput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completion_status: Option<CompletionStatus>,
     pub steps: Vec<super::ChatActivityStepEvent>,
     pub content: String,
     pub model: String,
@@ -2041,6 +2063,15 @@ impl NexusRuntime {
             self.hydrate_message_artifacts(&mut d.messages);
         }
         Ok(detail)
+    }
+
+    pub fn save_chat_thread_draft(
+        &self,
+        thread_id: String,
+        draft_text: Option<String>,
+    ) -> Result<(), crate::NexusError> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(db.save_chat_thread_draft(&thread_id, draft_text.as_deref())?)
     }
 
     pub fn delete_chat_thread(&self, thread_id: String) -> Result<bool, crate::NexusError> {
@@ -2456,14 +2487,34 @@ impl NexusRuntime {
             input.conversation_id = new_thread_id();
         }
         let request = request.unwrap_or_else(new_thread_id);
-        self.interactive_request(
+        let thread = input.conversation_id.clone();
+        let temporary = input.temporary;
+        self.interactive_request_with_stop(
             request,
-            input.conversation_id.clone(),
-            input.temporary,
+            thread.clone(),
+            temporary,
             Box::pin(crate::governance::origin::scope(
                 crate::governance::origin::ApprovalContext::chat_inline(),
                 Box::pin(self.chat_interactive(input)),
             )),
+            || {
+                let Some((capture, response)) = activity::stopped_chat() else {
+                    let persisted = !temporary
+                        && self
+                            .db
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get_chat_thread_summary(&thread)?
+                            .is_some();
+                    return Ok(ChatOutput {
+                        thread_id: persisted.then_some(thread.clone()),
+                        completion_status: Some(CompletionStatus::Stopped),
+                        status_message: Some("Stopped".into()),
+                        ..Default::default()
+                    });
+                };
+                self.finish_chat_capture(&thread, temporary, capture, response)
+            },
         )
         .await
     }
@@ -2493,12 +2544,26 @@ impl NexusRuntime {
         temporary: bool,
         work: impl Future<Output = Result<T, crate::NexusError>>,
     ) -> Result<T, crate::NexusError> {
+        self.interactive_request_with_stop(request, thread, temporary, work, || {
+            Err(crate::NexusError::EmergencyStopped("Chat stopped".into()))
+        })
+        .await
+    }
+
+    async fn interactive_request_with_stop<T>(
+        &self,
+        request: String,
+        thread: String,
+        temporary: bool,
+        work: impl Future<Output = Result<T, crate::NexusError>>,
+        on_stop: impl FnOnce() -> Result<T, crate::NexusError>,
+    ) -> Result<T, crate::NexusError> {
         let key = (request, thread);
         let token = self.stop_controller.fence().token.child_token();
         {
             let mut tokens = self.chat_tokens.lock().unwrap_or_else(|e| e.into_inner());
-            if tokens.contains_key(&key) {
-                return Err("Duplicate chat request".into());
+            if tokens.keys().any(|(_, thread)| thread == &key.1) {
+                return Err("This chat thread already has an active request".into());
             }
             tokens.insert(key.clone(), token.clone());
         }
@@ -2513,8 +2578,13 @@ impl NexusRuntime {
         activity::scope(key.0, key.1, self.events.clone(), temporary, async {
             let result = tokio::select! {
                 biased;
-                _ = token.cancelled() => Err(crate::NexusError::EmergencyStopped("Chat stopped".into())),
-                result = work => result,
+                _ = token.cancelled() => None,
+                result = work => Some(result),
+            };
+            let result = match result {
+                Some(Ok(value)) if !activity::limit_reached() => Ok(value),
+                Some(Err(error)) if !activity::limit_reached() && !token.is_cancelled() => Err(error),
+                _ => on_stop(),
             };
             match &result {
                 Ok(_) => activity::finish(Status::Done, None),
@@ -2577,7 +2647,7 @@ impl NexusRuntime {
                     }
                     (None, Some(_)) => {
                         return Err(
-                            "Cannot bind an existing general chat thread to a project.".into(),
+                            "Cannot bind an existing general chat thread to a project.".into()
                         );
                     }
                     (None, None) => None,
@@ -2604,6 +2674,17 @@ impl NexusRuntime {
         };
         input.project_id = active_project.as_ref().map(|p| p.id.clone());
 
+        if let Some(id) = input.continue_from_message_id.clone() {
+            return Box::pin(self.continue_chat(&mut input, &id, active_project.as_ref())).await;
+        }
+
+        if input.temporary {
+            self.temporary_stopped_messages
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|message| message.thread_id != input.conversation_id);
+        }
+
         let explicit_agent_id = input
             .agent_name
             .as_deref()
@@ -2626,6 +2707,23 @@ impl NexusRuntime {
         }
         if !input.temporary && (!prompt.trim().is_empty() || !persisted_user_attachments.is_empty())
         {
+            // A host may send only the new prompt. Preserve the preceding stopped
+            // answer in provider context even if it was absent from the client history.
+            let previous = self.db.lock().unwrap_or_else(|e| e.into_inner())
+                .latest_stopped_chat_message(&input.conversation_id)?;
+            if let Some(previous) = previous
+                && let Some(index) = input.messages.iter().rposition(|message| message.role == Role::User)
+                && !input.messages[..index].last().is_some_and(|message| {
+                    message.role == Role::Assistant && message.content == previous.content
+                })
+            {
+                input.messages.insert(index, ChatMessage::assistant(previous.content));
+                if index == 0
+                    && let Some(prompt) = previous.metadata["sourcePrompt"].as_str()
+                {
+                    input.messages.insert(index, ChatMessage::user(prompt));
+                }
+            }
             let user_meta = serde_json::to_value(UserMessageMetadata {
                 agent: explicit_agent_id.map(str::to_owned),
                 attachments: persisted_user_attachments.clone(),
@@ -2638,9 +2736,10 @@ impl NexusRuntime {
                     .first()
                     .map(|att| att.filename.as_str())
             };
-            self.persist_chat_message(
-                false,
-                NewChatMessage {
+            self.db
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .append_chat_message(&NewChatMessage {
                     thread_id: &input.conversation_id,
                     role: "user",
                     content: &prompt,
@@ -2650,8 +2749,7 @@ impl NexusRuntime {
                     title_hint,
                     project_id: active_project.as_ref().map(|p| p.id.as_str()),
                     now: now_unix(),
-                },
-            );
+                })?;
         }
         let brain_search_enabled_via_tool = cfg.config.chat.enable_builtin_tools
             && cfg
@@ -2795,12 +2893,20 @@ impl NexusRuntime {
                 })
             }
         } else {
+            activity::capture_chat(ChatCapture {
+                target: None,
+                source_prompt: prompt.clone(),
+                project_id: input.project_id.clone(),
+            });
             tokio::select! {
                 biased;
                 _ = fence.token.cancelled() => Err(crate::NexusError::EmergencyStopped("Chat stopped".into())),
                 result = Box::pin(self.general_chat(&input, prefetched_brain, &recent, active_project.as_ref())) => result,
             }
         };
+        if activity::limit_reached() {
+            return Err("Chat response limit reached".into());
+        }
         if !input.temporary {
             self.record_chat_routing(&input, &decision, &result);
         }
@@ -2812,8 +2918,12 @@ impl NexusRuntime {
         result.and_then(|mut response| {
             let inspection = decision.user_intent == Some(super::UserIntent::InspectVisualAssets);
             response.routing_decision = Some(decision);
+            response.completion_status = Some(CompletionStatus::Completed);
             response.total_ms = Some(total_ms);
             activity::complete(&mut response);
+            if activity::limit_reached() {
+                return Err("Chat response limit reached".into());
+            }
             let meta = build_assistant_metadata(&prompt, &response)?;
             if !input.temporary && !hydrated_user_attachments.is_empty() {
                 response.user_attachments = hydrated_user_attachments;
@@ -3150,6 +3260,172 @@ impl NexusRuntime {
         })
     }
 
+    async fn continue_chat(
+        &self,
+        input: &mut ChatInput,
+        id: &str,
+        project: Option<&crate::domain::project::Project>,
+    ) -> Result<ChatOutput, crate::NexusError> {
+        let target = if input.temporary {
+            let target = self
+                .temporary_stopped_messages
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .find(|message| message.thread_id == input.conversation_id && message.id == id)
+                .cloned()
+                .ok_or("No stopped response to continue in this Temporary Chat")?;
+            let last = input
+                .messages
+                .last_mut()
+                .filter(|message| message.role == Role::Assistant)
+                .ok_or("Missing in-memory history for the stopped response")?;
+            last.content.clone_from(&target.content);
+            target
+        } else {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let detail = db
+                .get_chat_thread(&input.conversation_id)?
+                .ok_or("Chat thread not found")?;
+            let target = detail
+                .messages
+                .last()
+                .filter(|message| {
+                    message.id == id
+                        && message.role == "assistant"
+                        && message.metadata["completionStatus"] == "stopped"
+                })
+                .cloned()
+                .ok_or("Only the latest stopped response in this thread can be continued")?;
+            input.messages = detail
+                .messages
+                .into_iter()
+                .filter_map(|message| match message.role.as_str() {
+                    "user" => Some(ChatMessage::user(message.content)),
+                    "assistant" => Some(ChatMessage::assistant(message.content)),
+                    _ => None,
+                })
+                .collect();
+            target
+        };
+        input.model = target.metadata["model"]
+            .as_str()
+            .map(str::to_owned)
+            .or(input.model.take());
+        let prompt = target.metadata["sourcePrompt"]
+            .as_str()
+            .or_else(|| {
+                input
+                    .messages
+                    .iter()
+                    .rfind(|message| message.role == Role::User)
+                    .map(|message| message.content.as_str())
+            })
+            .unwrap_or_default()
+            .to_owned();
+        let capture = ChatCapture {
+            target: Some(target),
+            source_prompt: prompt,
+            project_id: input.project_id.clone(),
+        };
+        // Keep this instruction in provider context only.
+        input.messages.push(ChatMessage::user(
+            "Continue your immediately preceding response from its exact cutoff. Emit only the continuation, including any necessary spacing or line breaks. Do not repeat the existing text or introduce the continuation.",
+        ));
+        activity::capture_chat(capture.clone());
+        let mut response = self
+            .general_chat(input, Some(Default::default()), &[], project)
+            .await?;
+        if activity::limit_reached() {
+            return Err("Chat response limit reached".into());
+        }
+        activity::complete(&mut response);
+        if activity::limit_reached() {
+            return Err("Chat response limit reached".into());
+        }
+        response.completion_status = Some(CompletionStatus::Completed);
+        self.finish_chat_capture(&input.conversation_id, input.temporary, capture, response)
+    }
+
+    fn finish_chat_capture(
+        &self,
+        thread: &str,
+        temporary: bool,
+        capture: ChatCapture,
+        mut response: ChatOutput,
+    ) -> Result<ChatOutput, crate::NexusError> {
+        if let Some(target) = &capture.target {
+            response.content.insert_str(0, &target.content);
+            response.content = crate::redact::redact(&response.content).into_owned();
+            if response.model.is_empty() {
+                response.model = target.metadata["model"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+            }
+            response.message_id = Some(target.id.clone());
+            if let Ok(mut previous_steps) = serde_json::from_value::<
+                Vec<super::ChatActivityStepEvent>,
+            >(target.metadata["steps"].clone())
+            {
+                previous_steps.append(&mut response.steps);
+                response.steps = previous_steps;
+            }
+        }
+        let metadata = build_assistant_metadata(&capture.source_prompt, &response)?;
+        if temporary {
+            let mut stopped = self
+                .temporary_stopped_messages
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            stopped.retain(|message| message.thread_id != thread);
+            if response.completion_status == Some(CompletionStatus::Stopped)
+                && !response.content.trim().is_empty()
+            {
+                let id = response
+                    .message_id
+                    .get_or_insert_with(new_thread_id)
+                    .clone();
+                stopped.push_back(PersistedChatMessage {
+                    id,
+                    thread_id: thread.into(),
+                    role: "assistant".into(),
+                    content: response.content.clone(),
+                    metadata: crate::storage::chat_repo::redact_json_value(&metadata),
+                    created_at: now_unix(),
+                });
+                if stopped.len() > 8 {
+                    stopped.pop_front();
+                }
+            }
+        } else {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let now = now_unix();
+            if let Some(target) = &capture.target {
+                if !db.update_stopped_chat_message(target, &response.content, &metadata, now)? {
+                    return Err("Stopped response changed while continuing".into());
+                }
+            } else if !response.content.trim().is_empty() {
+                response.message_id = Some(
+                    db.append_chat_message(&NewChatMessage {
+                        thread_id: thread,
+                        role: "assistant",
+                        content: &response.content,
+                        metadata: &metadata,
+                        agent_id: None,
+                        model_id: Some(&response.model),
+                        title_hint: Some(&capture.source_prompt),
+                        project_id: capture.project_id.as_deref(),
+                        now,
+                    })?
+                    .id,
+                );
+            }
+            response.thread_id = Some(thread.into());
+        }
+        Ok(response)
+    }
+
     async fn general_chat(
         &self,
         input: &ChatInput,
@@ -3180,7 +3456,8 @@ impl NexusRuntime {
         } else {
             Arc::new(Router::without_redirects(&cfg, self.db.clone())?)
         };
-        let use_builtins = cfg.config.chat.enable_builtin_tools || active_project.is_some();
+        let use_builtins = input.continue_from_message_id.is_none()
+            && (cfg.config.chat.enable_builtin_tools || active_project.is_some());
         let brain_search_via_tool = use_builtins
             && cfg
                 .config
@@ -3375,6 +3652,7 @@ impl NexusRuntime {
                 brain_sources.into_iter().chain(resp.brain_sources),
                 brain_citations.into_iter().chain(resp.brain_citations),
             );
+            activity::check_final_size(&resp.content);
             let img = resp.generated_image;
 
             return Ok(ChatOutput {
@@ -3428,6 +3706,7 @@ impl NexusRuntime {
         req.attached_images = attached_images.to_vec();
 
         let resp = router.chat_stream(req, activity::delta).await?;
+        activity::check_final_size(&resp.content);
         Ok(ChatOutput {
             content: resp.content,
             model: resp.model,
@@ -4289,6 +4568,7 @@ impl NexusRuntime {
             let locked_input = ChatInput {
                 conversation_id: input.conversation_id.clone(),
                 messages: input.messages.clone(),
+                continue_from_message_id: None,
                 tier: input.tier.clone(),
                 model: Some(target_model.to_string()),
                 temporary: input.temporary,
@@ -4516,6 +4796,7 @@ impl NexusRuntime {
         let locked_input = ChatInput {
             conversation_id: input.conversation_id.clone(),
             messages: input.messages.clone(),
+            continue_from_message_id: None,
             tier: input.tier.clone(),
             model: Some(destination),
             temporary: input.temporary,
@@ -4611,6 +4892,7 @@ impl NexusRuntime {
         let chat_input = ChatInput {
             conversation_id: pending.conversation_id.clone(),
             messages: pending.messages.clone(),
+            continue_from_message_id: None,
             tier: pending.tier.clone(),
             model: Some(pending.destination.clone()),
             temporary: pending.temporary,

@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Check } from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -11,6 +12,7 @@ import {
   ChatTableHeaderCell,
   ChatTableRow,
 } from "./ChatDataTable";
+import { streamingMarkdownBlocks } from "./streamingMarkdown";
 import { extractTableFromHast, type HastNode } from "./tableUtils";
 
 const REMARK_PLUGINS = [remarkGfm];
@@ -41,7 +43,7 @@ function extractCodeBlock(preNode?: HastNode): { code: string; language?: string
 
 const MARKDOWN_COMPONENTS: Components = {
   p({ children }) {
-    return <p className="leading-[1.72] text-inherit">{children}</p>;
+    return <p className="min-w-0 wrap-anywhere leading-[1.72] text-inherit">{children}</p>;
   },
   h1({ children }) {
     return (
@@ -112,8 +114,8 @@ const MARKDOWN_COMPONENTS: Components = {
       <li
         className={
           isTaskItem
-            ? "relative pl-6 leading-[1.72] [&>p]:my-0"
-            : "leading-[1.72] [&>p]:my-0 [&>p+p]:mt-2"
+            ? "relative min-w-0 wrap-anywhere pl-6 leading-[1.72] [&>p]:my-0"
+            : "min-w-0 wrap-anywhere leading-[1.72] [&>p]:my-0 [&>p+p]:mt-2"
         }
       >
         {children}
@@ -158,7 +160,7 @@ const MARKDOWN_COMPONENTS: Components = {
   },
   code({ children }) {
     return (
-      <code className="mx-[1px] rounded-[5px] border border-[var(--border-subtle)] bg-[var(--surface-recessed)] px-1.5 py-[1px] font-mono text-[0.78125rem] text-[var(--text-primary)]">
+      <code className="mx-[1px] wrap-anywhere rounded-[5px] border border-[var(--border-subtle)] bg-[var(--surface-recessed)] px-1.5 py-[1px] font-mono text-[0.78125rem] text-[var(--text-primary)]">
         {children}
       </code>
     );
@@ -188,7 +190,7 @@ const MARKDOWN_COMPONENTS: Components = {
             void openExternalUrl(href).catch(() => {});
           }
         }}
-        className="text-[var(--accent-mint)] underline decoration-[var(--accent-mint)]/45 underline-offset-[3px] transition-colors hover:decoration-[var(--accent-mint)]"
+        className="wrap-anywhere text-[var(--accent-mint)] underline decoration-[var(--accent-mint)]/45 underline-offset-[3px] transition-colors hover:decoration-[var(--accent-mint)]"
       >
         {children}
       </a>
@@ -196,6 +198,9 @@ const MARKDOWN_COMPONENTS: Components = {
   },
   table({ node, children }) {
     const meta = extractTableFromHast(node as HastNode | undefined);
+    if (meta.headers.length > 100 || meta.headers.length * meta.rows.length > 2000) {
+      return <ChatCodeBlock code={[meta.headers, ...meta.rows].map(row => row.join(" | ")).join("\n")} />;
+    }
     return <ChatDataTable meta={meta}>{children}</ChatDataTable>;
   },
   thead: ChatTableHead,
@@ -205,12 +210,35 @@ const MARKDOWN_COMPONENTS: Components = {
   td: ChatTableCell,
 };
 
-export function ChatMarkdown({ content }: { content: string }) {
+const MarkdownBlock = memo(function MarkdownBlock({
+  content, plain = false,
+}: { content: string; plain?: boolean }) {
+  if (!plain && content.length > 8192 && !/^ {0,3}(?:`{3,}|~{3,})/m.test(content)) {
+    for (const token of content.matchAll(/\S+/g)) {
+      if (token[0].length > 8192) {
+        plain = true;
+        break;
+      }
+    }
+  }
+  if (plain) return <p className="min-w-0 whitespace-pre-wrap wrap-anywhere">{content}</p>;
+  return (
+    <Markdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>
+      {content}
+    </Markdown>
+  );
+});
+
+export const ChatMarkdown = memo(function ChatMarkdown({
+  content, streaming = false,
+}: { content: string; streaming?: boolean }) {
+  const blocks = streaming ? streamingMarkdownBlocks(content) : [content];
   return (
     <div className="chat-markdown min-w-0 space-y-3 text-[0.875rem] leading-[1.72] text-[var(--text-primary)] wrap-anywhere">
-      <Markdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>
-        {content}
-      </Markdown>
+      {blocks.map((block, index) => (
+        <MarkdownBlock key={index} content={block}
+          plain={streaming && index === blocks.length - 1 && block.length > 8192} />
+      ))}
     </div>
   );
-}
+});

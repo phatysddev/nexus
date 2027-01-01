@@ -123,7 +123,7 @@ interface RuntimeEvents {
   "brain:index_updated": BrainIndexSyncReport;
   "chat:agent_routed": { requestId: string; threadId: string; conversationId: string; routingDecision: RoutingDecision };
   "chat:activity_step": ChatActivityStepEvent;
-  "chat:stream_delta": { requestId: string; threadId: string; delta: string };
+  "chat:stream_delta": { requestId: string; threadId: string; delta: string; messageId?: string };
   "chat:tool_progress": ChatToolProgressEvent;
   "job:completed": JobRunRecord;
   "task:updated": TaskRecord;
@@ -214,6 +214,7 @@ interface Commands {
     { projectId?: string | null; title?: string | null }
   >;
   get_chat_thread: Command<ChatThreadDetail | null, { threadId: string }>;
+  save_chat_thread_draft: Command<void, { threadId: string; draftText: string | null }>;
   delete_chat_thread: Command<boolean, { threadId: string }>;
   run_generative_agent: Command<AgentRunOutput, { input: RunGenerativeAgentInput }>;
   generate_asset_variants: Command<
@@ -579,6 +580,10 @@ export async function createChatThread(params?: {
 
 export async function getChatThread(threadId: string): Promise<ChatThreadDetail | null> {
   return invoke("get_chat_thread", { threadId });
+}
+
+export function saveChatThreadDraft(threadId: string, draftText: string | null) {
+  return invoke("save_chat_thread_draft", { threadId, draftText });
 }
 
 export async function deleteChatThread(threadId: string): Promise<boolean> {

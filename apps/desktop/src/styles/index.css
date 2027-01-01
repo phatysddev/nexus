@@ -152,7 +152,7 @@
 :root:not([data-reduce-motion="true"]) .chat-writing .chat-markdown > :last-child::after {
   animation: chat-pulse 1.2s ease-in-out infinite;
 }
-:root:not([data-reduce-motion="true"]) .chat-writing .chat-markdown > :last-child::after {
+.chat-writing .chat-markdown > :last-child::after {
   content: "";
   display: inline-block;
   margin-inline-start: 0.18em;

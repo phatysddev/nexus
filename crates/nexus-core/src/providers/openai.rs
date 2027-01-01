@@ -130,7 +130,11 @@ impl Router {
                 "json_schema": {"name": "agent_routing", "strict": true, "schema": schema}
             });
         }
-        apply_openai_options(&mut body, &model.model, opts);
+        apply_openai_options(
+            &mut body,
+            &model.model,
+            self.completion_options(opts, schema.is_some()),
+        );
         self.openai_text_response(model, body).await
     }
 
@@ -145,6 +149,14 @@ impl Router {
             base64::engine::general_purpose::STANDARD.encode(&image.bytes)
         };
         let mut body = json!({ "model": model.model, "messages": messages });
+        apply_openai_options(
+            &mut body,
+            &model.model,
+            StructuredOptions {
+                max_tokens: Some(self.max_output_tokens()),
+                ..Default::default()
+            },
+        );
         let message = body["messages"]
             .as_array_mut()
             .and_then(|items| items.last_mut())
@@ -202,13 +214,21 @@ impl Router {
         images: &[ReferenceImageInput],
         mut on_delta: impl FnMut(&str),
     ) -> Result<(String, Usage), RouterError> {
-        let body = json!({
+        let mut body = json!({
             "model": model.model,
             "messages": build_openai_messages(messages, images),
             "stream": true,
             "stream_options": { "include_usage": true },
         });
         let url = format!("{}/chat/completions", self.base_url("openai")?);
+        apply_openai_options(
+            &mut body,
+            &model.model,
+            StructuredOptions {
+                max_tokens: Some(self.max_output_tokens()),
+                ..Default::default()
+            },
+        );
         let auth = self.openai_auth()?;
         let resp = self.post_stream_headers(model, url, &[auth], &body).await?;
 
@@ -273,6 +293,14 @@ impl Router {
             "model": model.model,
             "messages": messages,
         });
+        apply_openai_options(
+            &mut body,
+            &model.model,
+            StructuredOptions {
+                max_tokens: Some(self.max_output_tokens()),
+                ..Default::default()
+            },
+        );
         if !tools.is_empty() {
             body["tools"] = Value::Array(tools.to_vec());
             if model.model.to_ascii_lowercase().starts_with("gpt-6") {

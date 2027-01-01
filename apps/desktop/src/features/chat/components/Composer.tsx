@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { ArrowUp, Square, Plus, X } from "lucide-react";
+import { ArrowUp, Play, Square, Plus, X } from "lucide-react";
 import type { ChatModel } from "../hooks/useChat";
 
 export function Composer({
@@ -23,6 +23,8 @@ export function Composer({
     : [];
   const hasVariantRef = attachedImages.some((img) => img.variantReference);
   const canSend = Boolean(draft.trim()) || (attachedImages.length > 0 && !hasVariantRef);
+
+  const canResume = !sending && !draft.trim() && attachedImages.length === 0 && Boolean(model.resumableMessage);
 
   useLayoutEffect(() => {
     const input = textareaRef.current;
@@ -138,10 +140,12 @@ export function Composer({
           }}
           disabled={sending} placeholder={placeholder}
           className="my-auto max-h-40 min-w-0 flex-1 resize-none bg-transparent py-1 text-[13px] leading-5 text-primary placeholder:text-muted focus:outline-none disabled:opacity-60" />
-          <button type="button" onClick={sending ? model.stop : () => void submitPrompt(draft)} disabled={!sending && !canSend}
-            aria-label={sending ? "Stop" : "Send message"}
-            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-all duration-150 ease-tactile disabled:cursor-not-allowed ${sending || canSend ? "bg-mint text-mint-text shadow-[0_0_12px_var(--accent-mint-glow)] hover:brightness-105 active:scale-95" : "border border-border-subtle bg-surface-recessed text-muted"}`}>
-            {sending ? <Square size={13} fill="currentColor" strokeWidth={1.75} /> : <ArrowUp className="h-4 w-4" strokeWidth={1.75} />}
+          <button type="button" onClick={sending ? model.stop : canResume ? () => void model.resume() : () => void submitPrompt(draft)}
+            disabled={!sending && !canSend && !canResume}
+            title={canResume ? "Continue from stopped response" : undefined}
+            aria-label={sending ? "Stop" : canResume ? "Continue response" : "Send message"}
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-all duration-150 ease-tactile disabled:cursor-not-allowed ${sending || canSend || canResume ? "bg-mint text-mint-text shadow-[0_0_12px_var(--accent-mint-glow)] hover:brightness-105 active:scale-95" : "border border-border-subtle bg-surface-recessed text-muted"}`}>
+            {sending ? <Square size={13} fill="currentColor" strokeWidth={1.75} /> : canResume ? <Play size={15} strokeWidth={1.75} /> : <ArrowUp className="h-4 w-4" strokeWidth={1.75} />}
           </button>
         </div>
       </div>

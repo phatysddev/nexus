@@ -550,6 +550,25 @@ impl Router {
 
     // --- chat ---------------------------------------------------------------
 
+    pub(super) fn max_output_tokens(&self) -> u32 {
+        self.config.chat.max_output_tokens.clamp(1, 16384)
+    }
+
+    pub(super) fn completion_options(
+        &self,
+        options: StructuredOptions,
+        structured: bool,
+    ) -> StructuredOptions {
+        // Structured routing has a compatibility retry that strips optional tuning.
+        let max_tokens = options
+            .max_tokens
+            .or_else(|| (!structured).then(|| self.max_output_tokens()));
+        StructuredOptions {
+            max_tokens: max_tokens.map(|value| value.clamp(1, 16384)),
+            ..options
+        }
+    }
+
     pub async fn chat(&self, req: ChatRequest) -> Result<ChatResponse, RouterError> {
         self.chat_with_options(req, StructuredOptions::default())
             .await
@@ -1472,6 +1491,7 @@ impl Router {
                 body: clean(&text, limit),
             });
         }
+        super::stream::model_started(model);
         Ok(resp)
     }
 

@@ -118,6 +118,7 @@ pub fn run() {
             commands::list_chat_threads,
             commands::create_chat_thread,
             commands::get_chat_thread,
+            commands::save_chat_thread_draft,
             commands::delete_chat_thread,
             commands::run_generative_agent,
             commands::generate_asset_variants,

@@ -129,6 +129,8 @@ export function persistedMessageToUiMessage(msg: PersistedChatMessage): UiMessag
     costUsd: asNumber(meta.costUsd),
     fellBack: asBoolean(meta.fellBack),
     statusMessage: asNullableString(meta.statusMessage),
+    completionStatus: meta.completionStatus === "stopped" || meta.completionStatus === "completed"
+      ? meta.completionStatus : undefined,
     toolCalls: asArray<ToolCallTrace>(meta.toolCalls),
     citations: asArray<SourceCitation>(meta.citations),
     citationItems: asArray<CitationDetailItem>(meta.citationItems),

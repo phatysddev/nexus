@@ -522,6 +522,13 @@ impl Database {
             }
             tx.pragma_update(None, "user_version", 19)?;
         }
+        if version < 20 {
+            let columns = table_columns(&tx, "chat_threads")?;
+            if !columns.is_empty() && !columns.contains("draft_text") {
+                tx.execute_batch("ALTER TABLE chat_threads ADD COLUMN draft_text TEXT;")?;
+            }
+            tx.pragma_update(None, "user_version", 20)?;
+        }
         tx.commit()?;
         Ok(Self {
             conn,
@@ -1221,7 +1228,7 @@ mod tests {
             .conn()
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 19);
+        assert_eq!(version, 20);
 
         let project = db.get_project("alpha").unwrap().unwrap();
         assert_eq!(project.permission_mode, ProjectPermissionMode::Ask);
@@ -1269,7 +1276,7 @@ mod tests {
             .conn()
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 19);
+        assert_eq!(version, 20);
 
         let chunk_count: i64 = db
             .conn()

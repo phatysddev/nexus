@@ -9,6 +9,8 @@ pub(crate) struct Sink {
     pub on_delta: fn(&str),
     pub on_fallback: fn(),
     pub visible: fn() -> bool,
+    pub model_started: fn(&ModelRef),
+    pub limit_reached: fn() -> bool,
 }
 tokio::task_local! {pub(crate) static SINK:Sink;}
 pub(super) fn streaming() -> bool {
@@ -19,6 +21,15 @@ pub(super) fn fallback() {
 }
 pub(super) fn visible(raw: bool) -> bool {
     SINK.try_with(|s| (s.visible)()).unwrap_or(raw)
+}
+
+pub(super) fn model_started(model: &ModelRef) {
+    let _ = SINK.try_with(|sink| (sink.model_started)(model));
+}
+
+pub(super) fn limit_reached() -> bool {
+    SINK.try_with(|sink| (sink.limit_reached)())
+        .unwrap_or(false)
 }
 
 /// Only complete JSON objects may reach the tool dispatcher. A missing field is
@@ -404,6 +415,9 @@ pub(super) async fn read(
                 return Ok(v);
             }
             frames.push(model, v, &mut emit)?;
+            if limit_reached() {
+                return Err(Router::invalid(model, "chat response limit reached"));
+            }
         }
         pending.drain(..start);
         if chunk.is_none() {
@@ -458,6 +472,9 @@ impl Router {
                     forward(text);
                 }
             }
+        }
+        if limit_reached() {
+            return Err(Router::invalid(model, "chat response limit reached"));
         }
         Ok(result)
     }

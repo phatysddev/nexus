@@ -296,6 +296,7 @@ export function useChat({
     selectedModel: catalogSelection, setSelectedModel, sending, setError,
     error, copiedId, messageScrollRef, activeAgent, enabledAgents, headerImageModel,
     modelChoices, submitPrompt, handleKeyDown, autoRoute, setAutoRoute,
+    resumableMessage: session.resumableMessage, resume: session.resume,
     detached, pauseFollow, onMessageScroll, followBottom,
     stop: session.stop, activity, clearActivity, projects, agents,
     threads, threadsLoading, refreshThreads, conversationId, activeThreadTitle,

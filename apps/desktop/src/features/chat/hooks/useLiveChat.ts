@@ -8,7 +8,10 @@ interface Stream {
   text: string;
   shown: number;
   frame: number;
+  timer: number;
+  messageId?: string;
   stopped: boolean;
+  dispatched: boolean;
 }
 
 export function useLiveChat(thread: string, setError: (message: string) => void) {
@@ -17,6 +20,7 @@ export function useLiveChat(thread: string, setError: (message: string) => void)
 
   function dispose(stream: Stream) {
     cancelAnimationFrame(stream.frame);
+    window.clearTimeout(stream.timer);
     if (active.current === stream) active.current = null;
   }
 
@@ -24,6 +28,7 @@ export function useLiveChat(thread: string, setError: (message: string) => void)
     const stream = active.current;
     if (!stream || stream.stopped) return;
     stream.stopped = true;
+    if (!stream.dispatched) return;
     void stopChat(stream.id, stream.thread).catch(error => {
       stream.stopped = false;
       if (active.current === stream) setError(String(error));
@@ -42,10 +47,11 @@ export function useLiveChat(thread: string, setError: (message: string) => void)
     }
     function draw(s: Stream) {
       s.frame = 0;
+      s.timer = 0;
       if (s !== active.current) return;
       const remaining = s.text.length - s.shown;
       let end = s.shown + Math.max(12, Math.ceil(remaining / 3));
-      if (document.documentElement.dataset.reduceMotion === "true" || remaining < 24) end = s.text.length;
+      if (s.text.length > 8192 || document.documentElement.dataset.reduceMotion === "true" || remaining < 24) end = s.text.length;
       if (end < s.text.length) {
         const boundary = s.text.slice(end, end + 12).search(/\s/);
         if (boundary >= 0) end += boundary + 1;
@@ -63,10 +69,16 @@ export function useLiveChat(thread: string, setError: (message: string) => void)
       }),
       subscribe("chat:stream_delta", e => {
         const s = match(e);
-        if (!s) return;
+        if (!s || e.messageId !== s.messageId) return;
         s.text += e.delta;
-        if (document.documentElement.dataset.reduceMotion === "true") draw(s);
-        else if (!s.frame) s.frame = requestAnimationFrame(() => draw(s));
+        if (s.frame || s.timer) return;
+        if (s.text.length > 8192) {
+          s.timer = window.setTimeout(() => draw(s), Math.min(120, 50 + s.text.length / 1024));
+        } else if (document.documentElement.dataset.reduceMotion === "true") {
+          draw(s);
+        } else {
+          s.frame = requestAnimationFrame(() => draw(s));
+        }
       }),
       subscribe("chat:activity_step", e => {
         const s = match(e);
@@ -91,7 +103,7 @@ export function useLiveChat(thread: string, setError: (message: string) => void)
       const stream = active.current;
       if (stream) {
         dispose(stream);
-        if (!stream.stopped) void stopChat(stream.id, stream.thread).catch(() => {});
+        if (!stream.stopped && stream.dispatched) void stopChat(stream.id, stream.thread).catch(() => {});
       }
     };
   }, [thread]);

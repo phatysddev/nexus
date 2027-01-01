@@ -1193,6 +1193,7 @@ pub fn update_auto_routing_in_file(
         .unwrap_or_default();
     let chat = serde_json::to_value(ChatConfig {
         auto_routing: settings.clone(),
+        max_output_tokens: existing_chat.max_output_tokens,
         session_idle_reset_hours: existing_chat.session_idle_reset_hours,
         enable_builtin_tools: existing_chat.enable_builtin_tools,
         enable_coding_tools: existing_chat.enable_coding_tools,

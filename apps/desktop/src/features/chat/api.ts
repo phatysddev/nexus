@@ -16,6 +16,7 @@ export {
   resolveApproval,
   revealArtifact,
   saveArtifactAs,
+  saveChatThreadDraft,
   sendChat, stopChat,
   subscribe,
   updateBuiltinToolsSettings,

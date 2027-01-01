@@ -43,7 +43,11 @@ export interface UserMessageAttachment {
   imageDataUrl?: string | null;
 }
 
+export type ChatCompletionStatus = "stopped" | "completed";
+
 export interface ChatOutput {
+  messageId?: string;
+  completionStatus?: ChatCompletionStatus;
   steps?: ChatActivityStepEvent[];
   content: string;
   model: string;
@@ -93,6 +97,7 @@ export interface ChatThreadSummary {
   lastModelId: string | null;
   isArchived: boolean;
   projectId?: string | null;
+  draftText?: string | null;
 }
 
 export interface PersistedChatMessage {
@@ -201,6 +206,7 @@ export interface RunGenerativeAgentInput {
 }
 
 export interface ChatInput {
+  continueFromMessageId?: string;
   conversationId: string;
   messages: ChatMessage[];
   tier?: string;

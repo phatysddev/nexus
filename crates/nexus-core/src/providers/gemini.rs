@@ -365,7 +365,7 @@ impl Router {
             gen_cfg.insert("responseMimeType".into(), json!("application/json"));
             gen_cfg.insert("responseJsonSchema".into(), schema.clone());
         }
-        if let Some(max_tokens) = opts.max_tokens {
+        if let Some(max_tokens) = self.completion_options(opts, schema.is_some()).max_tokens {
             gen_cfg.insert("maxOutputTokens".into(), json!(max_tokens));
         }
         if let Some(temp) = opts.temperature {
@@ -392,6 +392,7 @@ impl Router {
             base64::engine::general_purpose::STANDARD.encode(&image.bytes)
         };
         let mut body = Self::build_gemini_body(messages);
+        body["generationConfig"] = json!({"maxOutputTokens": self.max_output_tokens()});
         let parts = body["contents"]
             .as_array_mut()
             .and_then(|items| items.last_mut())
@@ -454,7 +455,8 @@ impl Router {
         images: &[ReferenceImageInput],
         mut on_delta: impl FnMut(&str),
     ) -> Result<(String, Usage), RouterError> {
-        let body = Self::build_gemini_body_with_images(messages, images);
+        let mut body = Self::build_gemini_body_with_images(messages, images);
+        body["generationConfig"] = json!({"maxOutputTokens": self.max_output_tokens()});
         let auth = self.gemini_auth()?;
         let resp = self
             .post_stream_headers(model, self.gemini_stream_url(model)?, &[auth], &body)
@@ -540,8 +542,9 @@ impl Router {
                 .collect();
             body["tools"] = json!([{ "functionDeclarations": sanitized_decls }]);
         }
+        body["generationConfig"] = json!({ "maxOutputTokens": self.max_output_tokens() });
         if let Some(temp) = temperature {
-            body["generationConfig"] = json!({ "temperature": temp });
+            body["generationConfig"]["temperature"] = json!(temp);
         }
         let v = self
             .tool_response(

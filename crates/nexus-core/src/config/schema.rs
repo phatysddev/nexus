@@ -108,6 +108,9 @@ fn builtin_tool_policy_schema(generator: &mut schemars::SchemaGenerator) -> sche
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct ChatConfig {
     pub auto_routing: AutoRoutingConfig,
+    /// Maximum output tokens for each provider completion.
+    #[schemars(range(min = 1, max = 16384))]
+    pub max_output_tokens: u32,
     /// Hours of inactivity after which a fresh chat session starts (`0` disables auto-reset; non-zero clamped `1..=720`).
     #[serde(default = "default_session_idle_reset_hours")]
     #[schemars(range(min = 0, max = 720))]
@@ -128,6 +131,7 @@ impl Default for ChatConfig {
     fn default() -> Self {
         Self {
             auto_routing: AutoRoutingConfig::default(),
+            max_output_tokens: 8192,
             session_idle_reset_hours: DEFAULT_CHAT_SESSION_IDLE_RESET_HOURS,
             enable_builtin_tools: true,
             enable_coding_tools: false,

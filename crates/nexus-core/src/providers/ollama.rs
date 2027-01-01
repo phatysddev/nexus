@@ -304,7 +304,7 @@ impl Router {
         if let Some(temp) = opts.temperature {
             options.insert("temperature".into(), json!(temp));
         }
-        if let Some(max_tokens) = opts.max_tokens {
+        if let Some(max_tokens) = self.completion_options(opts, schema.is_some()).max_tokens {
             options.insert("num_predict".into(), json!(max_tokens));
         }
         if !options.is_empty() {
@@ -342,6 +342,7 @@ impl Router {
             "model": model.model,
             "messages": ollama_chat_messages(messages, images),
             "stream": true,
+            "options": { "num_predict": self.max_output_tokens() },
         });
         let url = format!("{}/api/chat", self.base_url("ollama")?);
         let resp = self.post_stream_headers(model, url, &[], &body).await?;
@@ -371,8 +372,9 @@ impl Router {
         if !tools.is_empty() {
             body["tools"] = Value::Array(tools.to_vec());
         }
+        body["options"] = json!({ "num_predict": self.max_output_tokens() });
         if let Some(temp) = temperature {
-            body["options"] = json!({ "temperature": temp });
+            body["options"]["temperature"] = json!(temp);
         }
         let url = format!("{}/api/chat", self.base_url("ollama")?);
         let v = self.tool_response(model, url, &[], &body).await?;

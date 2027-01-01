@@ -82,6 +82,7 @@ export interface UiMessage {
   costUsd?: number;
   fellBack?: boolean;
   statusMessage?: string | null;
+  completionStatus?: import("../../types/chat").ChatCompletionStatus;
   toolCalls?: ToolCallTrace[];
   citations?: SourceCitation[];
   citationItems?: CitationDetailItem[];
@@ -108,6 +109,8 @@ export interface ChatRunActivity {
   toolProgress?: ChatToolProgressEvent;
   steps?: (ChatActivityStepEvent & { startedAt?: number })[];
   streamingContent?: string;
+  continuationMessageId?: string;
+  stopNotice?: string;
   failure?: string;
 }
 

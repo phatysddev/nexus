@@ -47,10 +47,19 @@ pub fn get_chat_thread(
 }
 
 #[tauri::command]
-pub fn delete_chat_thread(
+pub fn save_chat_thread_draft(
     state: State<'_, AppState>,
     thread_id: String,
-) -> Result<bool, String> {
+    draft_text: Option<String>,
+) -> Result<(), String> {
+    state
+        .0
+        .save_chat_thread_draft(thread_id, draft_text)
+        .map_err(ipc_error)
+}
+
+#[tauri::command]
+pub fn delete_chat_thread(state: State<'_, AppState>, thread_id: String) -> Result<bool, String> {
     state.0.delete_chat_thread(thread_id).map_err(ipc_error)
 }
 

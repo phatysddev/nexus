@@ -105,7 +105,7 @@ export function ChatTableHeaderCell({ children }: { children?: ReactNode }) {
   return (
     <th
       scope="col"
-      className={`whitespace-nowrap px-2.5 py-2 text-[0.6875rem] font-medium uppercase tracking-[0.06em] text-[var(--text-muted)] first:pl-0 last:pr-0 ${ALIGN_CLASS[align]}`}
+      className={`max-w-[24rem] wrap-anywhere px-2.5 py-2 text-[0.6875rem] font-medium uppercase tracking-[0.06em] text-[var(--text-muted)] first:pl-0 last:pr-0 ${ALIGN_CLASS[align]}`}
     >
       {collapseHomePathsInNode(children)}
     </th>
@@ -117,12 +117,12 @@ export function ChatTableCell({ children }: { children?: ReactNode }) {
   const colIdx = useContext(CellIndexContext);
   const col = meta.columns[colIdx];
   const align = col?.align ?? "left";
-  const numericClass = col?.numeric ? "font-mono tabular-nums whitespace-nowrap" : "";
+  const numericClass = col?.numeric ? "font-mono tabular-nums" : "";
   const widthClass = col?.wide ? "min-w-[140px] max-w-[320px]" : "";
 
   return (
     <td
-      className={`px-2.5 py-2.5 align-top text-[var(--text-primary)] first:pl-0 last:pr-0 [&_code]:py-0 [&_code]:text-[0.75rem] ${ALIGN_CLASS[align]} ${numericClass} ${widthClass}`}
+      className={`max-w-[24rem] wrap-anywhere px-2.5 py-2.5 align-top text-[var(--text-primary)] first:pl-0 last:pr-0 [&_code]:py-0 [&_code]:text-[0.75rem] ${ALIGN_CLASS[align]} ${numericClass} ${widthClass}`}
     >
       {collapseHomePathsInNode(children)}
     </td>
@@ -190,7 +190,7 @@ export function ChatDataTable(props: ChatDataTableProps) {
 
   return (
     <TableMetaContext.Provider value={meta}>
-      <div className="group relative my-4">
+      <div className="group relative my-4 min-w-0 max-w-full">
         <div
           role="group"
           aria-label="Table copy actions"
@@ -217,7 +217,7 @@ export function ChatDataTable(props: ChatDataTableProps) {
           </span>
         </div>
 
-        <div className="-mx-1 overflow-x-auto px-1">
+        <div className="-mx-1 min-w-0 overflow-x-auto px-1">
           <table className="chat-data-table w-full border-collapse text-left text-[0.8125rem] leading-[1.55]">
             {props.caption && <caption className="sr-only">{props.caption}</caption>}
             {"meta" in props && props.meta ? (

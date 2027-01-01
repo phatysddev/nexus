@@ -22,6 +22,7 @@ import { newId, type AttachedImage, type ChatRunActivity, type UiMessage } from 
 import { persistedMessageToUiMessage } from "../chatPersistence";
 import { useChatIdleRollover } from "../hooks/useChatIdleRollover";
 import { useChatApprovals } from "../hooks/useChatApprovals";
+import { useChatDraft } from "../hooks/useChatDraft";
 import { useChatRequests } from "../hooks/useChatRequests";
 
 const DEFAULT_IDLE_RESET_HOURS = 24;
@@ -35,7 +36,9 @@ export interface ChatSessionContextValue {
   applyApproval: ReturnType<typeof useChatApprovals>;
   selectActiveArtifact: (messageId: string, artifactId: string) => void;
   draftInput: string;
-  setDraftInput: Dispatch<SetStateAction<string>>;
+  setDraftInput: (text: string) => void;
+  resumableMessage: UiMessage | null;
+  resume: () => Promise<void>;
   pendingAttachments: AttachedImage[];
   setPendingAttachments: Dispatch<SetStateAction<AttachedImage[]>>;
   attachmentGeneration: React.MutableRefObject<number>;
@@ -107,9 +110,10 @@ export function ChatSessionProvider({
   const [sessionIdleResetHours, setSessionIdleResetHours] = useState(DEFAULT_IDLE_RESET_HOURS);
   const [imageSelection, setImageSelection] = useState<{ threadId: string; messageId: string; artifactId: string }>();
   const [messages, setMessages] = useState<UiMessage[]>([]);
-  const [draftInput, setDraftInput] = useState("");
   const [pendingAttachments, setPendingAttachments] = useState<AttachedImage[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const { draft: draftInput, editDraft: setDraftInput, enterThread, bindDraftThread, clearDraftForSend, flush: flushDraft } = useChatDraft(setError);
+  const sessionLoad = useRef(0);
   const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
   const [selectedModel, setSelectedModel] = useState("");
   const [autoRoute, setAutoRoute] = useState(defaultAutoRoute);
@@ -175,13 +179,15 @@ export function ChatSessionProvider({
     setIdleReferenceMs(null);
     setMessages([]);
     setImageSelection(undefined);
-    setDraftInput("");
+    sessionLoad.current += 1;
+    enterThread(null);
     setPendingAttachments([]);
     setError(null);
     setExpiredPreviousThread(keepExpired);
-  }, [revokeAllBlobUrls]);
+  }, [enterThread, revokeAllBlobUrls]);
 
   const handleTurnStarted = useCallback(() => {
+    sessionLoad.current += 1;
     if (!temporaryMode) {
       setExpiredPreviousThread(null);
       setIdleReferenceMs(Date.now());
@@ -191,11 +197,14 @@ export function ChatSessionProvider({
   const handleTurnCompleted = useCallback(
     (persistedThreadId?: string | null) => {
       if (temporaryMode) return;
-      if (persistedThreadId) setActiveThreadId(persistedThreadId);
+      if (persistedThreadId) {
+        setActiveThreadId(persistedThreadId);
+        bindDraftThread(persistedThreadId);
+      }
       setIdleReferenceMs(Date.now());
       void refreshThreads();
     },
-    [refreshThreads, temporaryMode],
+    [bindDraftThread, refreshThreads, temporaryMode],
   );
 
   const recentAssistantTurns = messages.filter(({ role }) => role === "assistant").slice(-4);
@@ -209,14 +218,15 @@ export function ChatSessionProvider({
 
   const applyApproval = useChatApprovals(activeThreadId, messages, setMessages, handleTurnCompleted, onApprovalSync);
 
-  const { sending: isStreaming, stop, activity, clearActivity, submitPrompt, handleGenerateMoreVariants } =
+  const { sending: isStreaming, stop, activity, clearActivity, submitPrompt, handleGenerateMoreVariants, resumableMessage, resume } =
     useChatRequests({
       conversationId: activeThreadId,
       projectId: scopedProjectId,
       activeArtifactId,
       messages,
       setMessages,
-      setDraft: setDraftInput,
+      clearDraftForSend,
+      restoreDraft: setDraftInput,
       attachedImages: pendingAttachments,
       setAttachedImages: setPendingAttachments,
       revokeBlobUrl,
@@ -233,19 +243,23 @@ export function ChatSessionProvider({
 
   useEffect(() => {
     if (!inTauri || !preferencesReady || hydratedRef.current) return;
-    hydratedRef.current = true;
     let cancelled = false;
+    const load = sessionLoad.current;
     void refreshThreads();
     if (defaultTemporaryChat) {
+      hydratedRef.current = true;
       setTemporaryMode(true);
       return;
     }
     void resolveActiveChatSession(projectId ?? null)
       .then((res) => {
         if (cancelled) return;
+        hydratedRef.current = true;
+        if (load !== sessionLoad.current) return;
         setSessionIdleResetHours(res.sessionIdleResetHours);
         if (res.status === "resumed" && res.thread) {
           setActiveThreadId(res.thread.id);
+          enterThread(res.thread.id, res.thread.draftText ?? "");
           setActiveThreadTitle(res.thread.title);
           setIdleReferenceMs(res.thread.lastActivityAt * 1000);
           setMessages(res.messages.map(persistedMessageToUiMessage));
@@ -258,7 +272,7 @@ export function ChatSessionProvider({
     return () => {
       cancelled = true;
     };
-  }, [defaultTemporaryChat, inTauri, preferencesReady, projectId, refreshThreads, resetCanvas]);
+  }, [defaultTemporaryChat, inTauri, preferencesReady, projectId, refreshThreads, resetCanvas, enterThread]);
 
   useChatIdleRollover({
     activeRoute,
@@ -303,9 +317,11 @@ export function ChatSessionProvider({
   const selectThread = useCallback(
     async (threadId: string) => {
       if (isStreaming || !inTauri) return;
+      const load = ++sessionLoad.current;
       try {
+        await flushDraft();
         const detail = await getChatThread(threadId);
-        if (!detail) return;
+        if (!detail || load !== sessionLoad.current) return;
         attachmentGeneration.current += 1;
         revokeAllBlobUrls();
         clearActivity();
@@ -313,16 +329,16 @@ export function ChatSessionProvider({
         setActiveThreadTitle(detail.thread.title);
         setIdleReferenceMs(Date.now());
         setMessages(detail.messages.map(persistedMessageToUiMessage));
-        setDraftInput("");
+        enterThread(detail.thread.id, detail.thread.draftText ?? "");
         setPendingAttachments([]);
         setError(null);
         setExpiredPreviousThread(null);
         if (temporaryMode) setTemporaryMode(false);
       } catch (err) {
-        setError(String(err));
+        if (load === sessionLoad.current) setError(String(err));
       }
     },
-    [clearActivity, inTauri, isStreaming, revokeAllBlobUrls, temporaryMode],
+    [clearActivity, enterThread, flushDraft, inTauri, isStreaming, revokeAllBlobUrls, temporaryMode],
   );
 
   const deleteThread = useCallback(
@@ -357,7 +373,7 @@ export function ChatSessionProvider({
         autoRoute, setAutoRoute, temporaryMode, toggleTemporaryMode,
         expiredPreviousThread, threads, threadsLoading,
         refreshThreads, startNewConversation, selectThread, deleteThread,
-        submitPrompt, handleGenerateMoreVariants,
+        submitPrompt, handleGenerateMoreVariants, resumableMessage, resume,
       }}
     >
       {children}

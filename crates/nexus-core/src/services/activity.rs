@@ -75,6 +75,11 @@ pub struct Turn {
     ttft: Option<u64>,
     visible: bool,
     suppress_text: bool,
+    capture: Option<super::chat_service::ChatCapture>,
+    raw_output: String,
+    safe_output: String,
+    limit_reached: bool,
+    model: String,
 }
 tokio::task_local! {static TURN:RefCell<Turn>;}
 fn ms(t: Instant) -> u64 {
@@ -160,11 +165,30 @@ impl Turn {
         if text.is_empty() {
             return;
         }
+        let text = if self.capture.is_some() {
+            let remaining = MAX_CHAT_BYTES - self.safe_output.len();
+            if text.len() > remaining {
+                self.limit_reached = true;
+            }
+            let text = &text[..text.floor_char_boundary(remaining.min(text.len()))];
+            self.safe_output.push_str(text);
+            text
+        } else {
+            text
+        };
+        if text.is_empty() {
+            return;
+        }
         self.visible = true;
         self.events.emit(RuntimeEvent::ChatDelta(ChatDeltaEvent {
             request_id: &self.request,
             thread_id: &self.thread,
             delta: text,
+            message_id: self
+                .capture
+                .as_ref()
+                .and_then(|capture| capture.target.as_ref())
+                .map(|target| target.id.as_str()),
         }));
     }
 }
@@ -206,6 +230,11 @@ async fn scope_inner<T>(
         ttft: None,
         visible: false,
         suppress_text: false,
+        capture: None,
+        raw_output: String::new(),
+        safe_output: String::new(),
+        limit_reached: false,
+        model: String::new(),
     };
     if emit_initial_thinking {
         turn.begin(Kind::Thinking, "Thinking", None);
@@ -215,6 +244,8 @@ async fn scope_inner<T>(
         on_delta: delta,
         on_fallback: fallback,
         visible,
+        model_started: stream_model,
+        limit_reached,
     };
     let work = crate::storage::usage_repo::EPHEMERAL.scope(temporary, f);
     TURN.scope(RefCell::new(turn), SINK.scope(sink, work)).await
@@ -258,6 +289,76 @@ pub fn suppress_text(suppress: bool) {
         }
     });
 }
+pub(super) fn capture_chat(capture: super::chat_service::ChatCapture) {
+    update(|turn| turn.capture = Some(capture));
+}
+
+fn stream_model(model: &crate::providers::ModelRef) {
+    update(|turn| {
+        if turn.capture.is_some() {
+            turn.model = redact(&model.to_string()).into_owned();
+        }
+    });
+}
+
+pub(super) fn limit_reached() -> bool {
+    TURN.try_with(|turn| turn.borrow().limit_reached)
+        .unwrap_or(false)
+}
+
+pub(super) fn stopped_chat() -> Option<(super::chat_service::ChatCapture, super::ChatOutput)> {
+    TURN.try_with(|turn| {
+        let mut turn = turn.borrow_mut();
+        let capture = turn.capture.take()?;
+        if turn.safe_output.trim().is_empty() && capture.target.is_none() && !turn.limit_reached {
+            return None;
+        }
+        let notice = if turn.limit_reached {
+            "Stopped automatically: response size or repetition limit reached"
+        } else {
+            "Stopped"
+        };
+        turn.finish(Status::Done, None);
+        let out = super::ChatOutput {
+            content: std::mem::take(&mut turn.safe_output),
+            model: turn.model.clone(),
+            steps: turn.steps.clone(),
+            ttft_ms: turn.ttft,
+            total_ms: Some(ms(turn.start)),
+            status_message: Some(notice.into()),
+            completion_status: Some(super::chat_service::CompletionStatus::Stopped),
+            ..Default::default()
+        };
+        Some((capture, out))
+    })
+    .ok()
+    .flatten()
+}
+
+pub(super) const MAX_CHAT_BYTES: usize = 120_000;
+const SAMPLE_BYTES: usize = 256;
+
+fn repeats_at_sample(bytes: &[u8]) -> bool {
+    // Test short periods at fixed byte offsets, independent of HTTP chunk boundaries.
+    // The consecutive blocks must match byte-for-byte, including UTF-8.
+    (1..=512.min(bytes.len() / 24)).any(|length| {
+        // Short runs such as Markdown separators must not trigger the guard.
+        let span = length * 24.max(1024usize.div_ceil(length));
+        if span > bytes.len() {
+            return false;
+        }
+        let blocks = bytes[bytes.len() - span..].rchunks_exact(length);
+        let last = &bytes[bytes.len() - length..];
+        blocks.skip(1).all(|block| block == last)
+    })
+}
+
+pub(super) fn check_final_size(text: &str) {
+    if text.len() > MAX_CHAT_BYTES && !visible() && !limit_reached() {
+        delta(text);
+    }
+}
+
 pub fn delta(text: &str) {
     if text.is_empty() {
         return;
@@ -274,7 +375,25 @@ pub fn delta(text: &str) {
         {
             s.begin(Kind::Responding, "Writing response", None);
         }
-        let safe = s.filter.push(text);
+        let mut end = text.len();
+        if s.capture.is_some() {
+            if s.limit_reached {
+                return;
+            }
+            let previous = s.raw_output.len();
+            end = text.floor_char_boundary(end.min(MAX_CHAT_BYTES - previous));
+            s.raw_output.push_str(&text[..end]);
+            let first_sample = (previous / SAMPLE_BYTES + 1) * SAMPLE_BYTES;
+            for sample in (first_sample..=s.raw_output.len()).step_by(SAMPLE_BYTES) {
+                if repeats_at_sample(&s.raw_output.as_bytes()[..sample]) {
+                    end = text.floor_char_boundary(sample - previous);
+                    s.limit_reached = true;
+                    break;
+                }
+            }
+            s.limit_reached |= end < text.len() || s.raw_output.len() == MAX_CHAT_BYTES;
+        }
+        let safe = s.filter.push(&text[..end]);
         s.send(&safe);
     });
 }
@@ -394,7 +513,14 @@ mod tests {
                 }
                 RuntimeEvent::ChatDelta(delta) => {
                     self.1.notify_one();
-                    format!("{}:{}:{}", delta.request_id, delta.thread_id, delta.delta)
+                    if let Some(message) = delta.message_id {
+                        format!(
+                            "{}:{}:{message}:{}",
+                            delta.request_id, delta.thread_id, delta.delta
+                        )
+                    } else {
+                        format!("{}:{}:{}", delta.request_id, delta.thread_id, delta.delta)
+                    }
                 }
                 _ => return,
             };
@@ -437,11 +563,15 @@ mod tests {
         assert_eq!(log.last().unwrap(), "Responding:Error");
     }
 
-    #[tokio::test]
-    async fn cancellation_closes_sse_without_waiting_for_eof() {
+    async fn chat_fixture(
+        tools: bool,
+    ) -> (
+        tempfile::TempDir,
+        tokio::net::TcpListener,
+        Arc<Events>,
+        NexusRuntime,
+    ) {
         use crate::config::{NexusConfig, NexusPaths, ProviderConfig};
-        use crate::services::ChatInput;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut cfg = NexusConfig::default();
         cfg.providers.insert(
@@ -453,45 +583,246 @@ mod tests {
             },
         );
         cfg.models.primary = Some("openai/gpt-4o-mini".into());
-        cfg.chat.enable_builtin_tools = true;
+        cfg.chat.enable_builtin_tools = tools;
         let dir = tempfile::tempdir().unwrap();
         let paths = NexusPaths::from_root(dir.path());
         std::fs::write(paths.config_file(), serde_json::to_vec(&cfg).unwrap()).unwrap();
         let events = Arc::new(Events::default());
         let rt = NexusRuntime::at(paths, events.clone()).unwrap();
-        let server = async {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buffer = [0; 8192];
-            assert!(sock.read(&mut buffer).await.unwrap() > 0);
-            sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"partial sk-test\"}}]}\n\n").await.unwrap();
-            while let Ok(n) = sock.read(&mut buffer).await {
-                if n == 0 {
-                    break;
-                }
+        (dir, listener, events, rt)
+    }
+
+    async fn serve_sse(
+        listener: &tokio::net::TcpListener,
+        text: &str,
+        done: bool,
+    ) -> serde_json::Value {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = BufReader::new(socket);
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
             }
-        };
-        let stop = async {
-            events.1.notified().await;
-            rt.stop_chat("r".into(), "t".into());
-        };
-        let chat = rt.chat_request(
-            ChatInput {
-                conversation_id: "t".into(),
-                auto_route: Some(false),
-                messages: vec![crate::providers::ChatMessage::user("hello")],
-                ..Default::default()
-            },
-            Some("r".into()),
-        );
-        let (_, _, out) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            tokio::join!(server, stop, chat)
-        })
-        .await
-        .unwrap();
-        assert!(matches!(out, Err(crate::NexusError::EmergencyStopped(_))));
-        assert!(events.0.lock().unwrap().iter().any(|e| e == "r:t:partial "));
-        let thread = rt.get_chat_thread("t".into()).unwrap().unwrap();
-        assert_eq!(thread.messages.len(), 1);
-        assert_eq!(thread.messages[0].role, "user");
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let mut body = vec![0; length];
+        socket.read_exact(&mut body).await.unwrap();
+        let request = serde_json::from_slice(&body).unwrap();
+        let data = serde_json::json!({"choices":[{"delta":{"content":text}}]});
+        socket.write_all(
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {data}\n\n").as_bytes(),
+        ).await.unwrap();
+        if done {
+            socket.write_all(b"data: [DONE]\n\n").await.unwrap();
+        } else {
+            assert_eq!(socket.read(&mut [0; 1]).await.unwrap(), 0);
+        }
+        request
+    }
+
+    fn chat_input(temporary: bool) -> crate::services::ChatInput {
+        crate::services::ChatInput {
+            conversation_id: "t".into(),
+            auto_route: Some(false),
+            messages: vec![crate::providers::ChatMessage::user("hello")],
+            temporary,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_and_continuation_conserve_the_message_and_respect_temporary_chat() {
+        use crate::providers::ChatMessage;
+        use crate::services::chat_service::CompletionStatus;
+
+        for temporary in [false, true] {
+            let (_dir, listener, events, rt) = chat_fixture(true).await;
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                let stop = async {
+                    events.1.notified().await;
+                    rt.stop_chat("r".into(), "t".into());
+                };
+                let (request, (), out) = tokio::join!(
+                    serve_sse(&listener, "partial sk-test", false),
+                    stop,
+                    rt.chat_request(chat_input(temporary), Some("r".into())),
+                );
+                assert_eq!(request["max_tokens"], 8192);
+                let stopped = out.unwrap();
+                assert_eq!(stopped.completion_status, Some(CompletionStatus::Stopped));
+                assert_eq!(stopped.content, "partial ");
+                let id = stopped.message_id.unwrap();
+                let saved = rt.get_chat_thread("t".into()).unwrap();
+                if temporary {
+                    assert!(saved.is_none());
+                } else {
+                    let thread = saved.unwrap();
+                    assert_eq!(thread.messages.len(), 2);
+                    assert_eq!(thread.messages[1].id, id);
+                    assert_eq!(thread.messages[1].content, "partial ");
+                    assert_eq!(thread.messages[1].metadata["completionStatus"], "stopped");
+                    assert_eq!(thread.messages[1].metadata["model"], "openai/gpt-4o-mini");
+                    assert_eq!(thread.messages[1].metadata["sourcePrompt"], "hello");
+                    assert!(
+                        !thread.messages[1].metadata["steps"]
+                            .as_array()
+                            .unwrap()
+                            .is_empty()
+                    );
+                    let last_activity = crate::storage::sqlite::now_unix() - 30;
+                    rt.db.lock().unwrap().conn().execute(
+                        "UPDATE chat_threads SET last_activity_at = ?1 WHERE id = 't'",
+                        [last_activity],
+                    ).unwrap();
+                    rt.save_chat_thread_draft("t".into(), Some("unsent follow-up".into()))
+                        .unwrap();
+                    let resumed = rt
+                        .resolve_active_chat_session(None)
+                        .unwrap()
+                        .thread
+                        .unwrap();
+                    assert_eq!(resumed.draft_text.as_deref(), Some("unsent follow-up"));
+                    assert_eq!(resumed.last_activity_at, last_activity);
+                    assert_eq!(resumed.updated_at, thread.thread.updated_at);
+                }
+                let mut resume = chat_input(temporary);
+                resume.continue_from_message_id = Some(id.clone());
+                if temporary {
+                    resume.messages.push(ChatMessage::assistant("partial "));
+                } else {
+                    resume.messages.clear();
+                }
+                let stop_again = async {
+                    events.1.notified().await;
+                    rt.stop_chat("again".into(), "t".into());
+                };
+                let (request, (), out) = tokio::join!(
+                    serve_sse(&listener, "more ", false),
+                    stop_again,
+                    rt.chat_request(resume, Some("again".into())),
+                );
+                let stopped_again = out.unwrap();
+                assert_eq!(stopped_again.message_id.as_deref(), Some(id.as_str()));
+                assert_eq!(stopped_again.content, "partial more ");
+                assert_eq!(stopped_again.completion_status, Some(CompletionStatus::Stopped));
+                let context = request["messages"].as_array().unwrap();
+                assert!(
+                    context.iter().any(|message| message["role"] == "assistant"
+                        && message["content"] == "partial ")
+                );
+                assert!(
+                    context.last().unwrap()["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("exact cutoff")
+                );
+                let mut resume = chat_input(temporary);
+                resume.continue_from_message_id = Some(id.clone());
+                if temporary {
+                    resume.messages.push(ChatMessage::assistant(&stopped_again.content));
+                } else {
+                    resume.messages.clear();
+                }
+                let (_, out) = tokio::join!(
+                    serve_sse(&listener, "continued.", true),
+                    rt.chat_request(resume, Some("next".into())),
+                );
+                let completed = out.unwrap();
+                assert_eq!(completed.message_id.as_deref(), Some(id.as_str()));
+                assert_eq!(completed.content, "partial more continued.");
+                assert_eq!(
+                    completed.completion_status,
+                    Some(CompletionStatus::Completed)
+                );
+                assert!(
+                    events
+                        .0
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|entry| entry == &format!("next:t:{id}:continued."))
+                );
+                if temporary {
+                    rt.save_chat_thread_draft("t".into(), Some("in memory only".into()))
+                        .unwrap();
+                    let db = rt.db.lock().unwrap();
+                    assert_eq!(db.chat_thread_count().unwrap(), 0);
+                    assert_eq!(db.chat_message_count().unwrap(), 0);
+                } else {
+                    let thread = rt.get_chat_thread("t".into()).unwrap().unwrap();
+                    assert_eq!(thread.messages.len(), 2);
+                    assert_eq!(thread.messages[1].id, id);
+                    assert_eq!(thread.messages[1].metadata["completionStatus"], "completed");
+                    assert_eq!(
+                        thread.thread.draft_text.as_deref(),
+                        Some("unsent follow-up")
+                    );
+                    let (_, reply) = tokio::join!(
+                        serve_sse(&listener, "A new answer.", true),
+                        rt.chat(chat_input(false)),
+                    );
+                    reply.unwrap();
+                    assert!(
+                        rt.get_chat_thread("t".into())
+                            .unwrap()
+                            .unwrap()
+                            .thread
+                            .draft_text
+                            .is_none()
+                    );
+                }
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn runaway_stream_size_and_repetition_close_upstream_and_save_a_notice() {
+        use crate::services::chat_service::CompletionStatus;
+
+        // Generate deterministic, nonperiodic UTF-8 so only the byte cap trips.
+        let mut state = 1234u32;
+        let oversized: String = (0..60_000)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                char::from_u32(0x0e01 + (state >> 24) % 30).unwrap()
+            })
+            .collect();
+        let repeated = "a repeating line of output\n".repeat(250);
+        for (text, expected_bytes) in [(&oversized, Some(MAX_CHAT_BYTES)), (&repeated, None)] {
+            let (_dir, listener, _events, rt) = chat_fixture(false).await;
+            let (_, out) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                tokio::join!(
+                    serve_sse(&listener, text, false),
+                    rt.chat(chat_input(false))
+                )
+            })
+            .await
+            .unwrap();
+            let stopped = out.unwrap();
+            assert_eq!(stopped.completion_status, Some(CompletionStatus::Stopped));
+            assert_eq!(
+                stopped.status_message.as_deref(),
+                Some("Stopped automatically: response size or repetition limit reached")
+            );
+            if let Some(expected) = expected_bytes {
+                assert_eq!(stopped.content.len(), expected);
+            } else {
+                assert!(stopped.content.len() < text.len());
+            }
+            let thread = rt.get_chat_thread("t".into()).unwrap().unwrap();
+            assert_eq!(thread.messages[1].content, stopped.content);
+            assert_eq!(
+                thread.messages[1].metadata["statusMessage"],
+                stopped.status_message.unwrap()
+            );
+        }
     }
 }

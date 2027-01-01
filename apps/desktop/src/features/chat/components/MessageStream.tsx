@@ -120,7 +120,9 @@ export function MessageStream({
   emptyState?: ReactNode;
 }) {
   const { activity, agents, clearActivity, messageScrollRef, chatExpandSummaryByDefault, messages, sending, submitPrompt } = model;
-  const turns = activity ? [...messages, activity] : messages;
+  const turns = activity
+    ? [...messages.filter(message => message.id !== activity.continuationMessageId), activity]
+    : messages;
   if (turns.length === 0 && !sending) {
     const expiredThread = !model.temporaryChat ? model.expiredPreviousThread : null;
     return (
@@ -144,10 +146,10 @@ export function MessageStream({
   }
 
   return (
-    <div className="relative flex min-h-0 flex-1">
+    <div className="relative flex min-h-0 min-w-0 flex-1">
     <div onWheel={e => { if (e.deltaY < 0 && e.currentTarget.scrollTop > 0) model.pauseFollow(); }}
-      onScroll={model.onMessageScroll} ref={messageScrollRef} className="relative min-h-0 flex-1 overflow-y-auto overscroll-y-none px-6 py-6">
-      <div className="mx-auto max-w-3xl space-y-6">
+      onScroll={model.onMessageScroll} ref={messageScrollRef} className="relative min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-y-none px-6 py-6">
+      <div className="mx-auto min-w-0 max-w-3xl space-y-6">
         {turns.map((turn, index) => {
           const message = "role" in turn ? turn : undefined;
           const currentActivity = "startedAt" in turn ? turn : undefined;
@@ -176,7 +178,7 @@ export function MessageStream({
             : (agent?.aspectRatio ?? agent?.variantDefaults?.aspect_ratio));
 
           return (
-            <div key={turn.id}>
+            <div key={currentActivity?.continuationMessageId ?? turn.id} className="min-w-0">
               {showTime ? <div className="mb-5"><TimelineTime timestamp={timestamp} /></div> : null}
               {message?.role === "user" ? (
                 <UserMessageBubble model={model} message={message} />
@@ -197,18 +199,20 @@ export function MessageStream({
                   showSourceReferences={model.showSourceReferences !== false && agent?.includeSourceReferences !== false}
                   onOpenKnowledge={model.onOpenKnowledge}
                 >
-                  <ChatActivityTimeline steps={turn.steps} live={!!currentActivity && !failure}
+                  <ChatActivityTimeline steps={turn.steps} live={sending && !!currentActivity && !failure}
                     hasArtifact={Boolean(message?.artifactId || message?.imageDataUrl || message?.variants?.length)}
                     pending={!!message?.pendingApprovals?.length} totalMs={message?.totalMs} />
-                  {message?.statusMessage === "Stopped" && <span className="text-xs text-muted">Stopped</span>}
+
                   {showImageSkeleton && <ChatImageSkeleton count={expectedCount} aspectRatio={expectedAspectRatio} />}
                   {message ? (
                     <AssistantBody model={model} message={message} />
                   ) : currentActivity?.streamingContent ? (
-                    <div className={latest?.kind === "responding" && latest.status === "running" ? "chat-writing" : ""}>
-                      <ChatMarkdown content={currentActivity.streamingContent} />
+                    <div className={sending && (currentActivity.continuationMessageId || (latest?.kind === "responding" && latest.status === "running")) ? "chat-writing" : ""}>
+                      <ChatMarkdown content={currentActivity.streamingContent} streaming={sending} />
                     </div>
                   ) : undefined}
+                  {(message?.completionStatus === "stopped" || message?.statusMessage === "Stopped" || currentActivity?.stopNotice) &&
+                    <p className="mt-2 text-xs text-muted">{currentActivity?.stopNotice ?? message?.statusMessage ?? "Stopped"}</p>}
                 </AgentOutputFrame>
               )}
             </div>

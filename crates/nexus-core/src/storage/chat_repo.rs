@@ -211,6 +211,7 @@ fn map_thread_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatThreadSummary
         last_model_id: row.get(7)?,
         is_archived: archived != 0,
         project_id: row.get(9)?,
+        draft_text: row.get(10)?,
     })
 }
 
@@ -592,7 +593,8 @@ impl Database {
                  last_activity_at = ?4,
                  message_count = message_count + 1,
                  last_agent_id = COALESCE(?5, last_agent_id),
-                 last_model_id = COALESCE(?6, last_model_id)
+                 last_model_id = COALESCE(?6, last_model_id),
+                 draft_text = CASE WHEN ?7 = 'user' THEN NULL ELSE draft_text END
              WHERE id = ?1",
             params![
                 msg.thread_id,
@@ -600,7 +602,8 @@ impl Database {
                 derived_user_title,
                 msg.now,
                 agent_id,
-                model_id
+                model_id,
+                msg.role
             ],
         )?;
 
@@ -623,6 +626,52 @@ impl Database {
             metadata: clean_metadata,
             created_at: msg.now,
         })
+    }
+
+    pub fn save_chat_thread_draft(&self, thread_id: &str, draft: Option<&str>) -> Result<()> {
+        let draft = draft.filter(|text| !text.trim().is_empty()).map(redact);
+        self.conn.execute(
+            "UPDATE chat_threads SET draft_text = ?2 WHERE id = ?1 AND is_archived = 0",
+            params![thread_id, draft],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn update_stopped_chat_message(
+        &self,
+        previous: &PersistedChatMessage,
+        content: &str,
+        metadata: &Value,
+        now: i64,
+    ) -> Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut merged = previous.metadata.clone();
+        if let (Some(old), Some(new)) = (merged.as_object_mut(), metadata.as_object()) {
+            old.extend(new.clone());
+        }
+        let updated = tx.execute(
+            "UPDATE chat_messages SET content = ?4, metadata_json = ?5
+             WHERE thread_id = ?1 AND id = ?2 AND content = ?3 AND role = 'assistant'
+               AND json_extract(metadata_json, '$.completionStatus') = 'stopped'
+               AND id = (SELECT MAX(id) FROM chat_messages WHERE thread_id = ?1)",
+            params![
+                previous.thread_id,
+                previous.id,
+                previous.content,
+                redact(content),
+                redact_json_value(&merged).to_string()
+            ],
+        )?;
+        if updated != 0 {
+            tx.execute(
+                "UPDATE chat_threads SET updated_at = MAX(updated_at, ?2),
+                    last_activity_at = MAX(last_activity_at, ?2)
+                 WHERE id = ?1",
+                params![previous.thread_id, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(updated != 0)
     }
 
     /// Explicitly creates an empty chat thread scoped to an optional project.
@@ -651,7 +700,7 @@ impl Database {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id
+                "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id, draft_text
                  FROM chat_threads
                  WHERE id = ?1",
                 [thread_id],
@@ -669,7 +718,7 @@ impl Database {
             Ok(self
                 .conn
                 .query_row(
-                    "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id
+                    "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id, draft_text
                      FROM chat_threads
                      WHERE is_archived = 0 AND message_count > 0 AND project_id = ?1
                      ORDER BY last_activity_at DESC, updated_at DESC, rowid DESC
@@ -682,7 +731,7 @@ impl Database {
             Ok(self
                 .conn
                 .query_row(
-                    "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id
+                    "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id, draft_text
                      FROM chat_threads
                      WHERE is_archived = 0 AND message_count > 0 AND project_id IS NULL
                      ORDER BY last_activity_at DESC, updated_at DESC, rowid DESC
@@ -692,6 +741,21 @@ impl Database {
                 )
                 .optional()?)
         }
+    }
+
+    pub(crate) fn latest_stopped_chat_message(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<PersistedChatMessage>> {
+        Ok(self.conn.query_row(
+            "SELECT id, thread_id, role, content, metadata_json, created_at
+             FROM chat_messages
+             WHERE id = (SELECT MAX(id) FROM chat_messages WHERE thread_id = ?1)
+               AND role = 'assistant'
+               AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.completionStatus') END = 'stopped'",
+            [thread_id],
+            map_message_row,
+        ).optional()?)
     }
 
     fn load_chat_messages(&self, thread_id: &str) -> Result<Vec<PersistedChatMessage>> {
@@ -846,7 +910,7 @@ impl Database {
             (Some(pid), Some(q)) => {
                 let pattern = format!("%{}%", escape_like_pattern(&q.to_lowercase()));
                 let mut stmt = self.conn.prepare(
-                    "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id
+                    "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id, NULL
                      FROM chat_threads
                      WHERE is_archived = 0 AND message_count > 0 AND project_id = ?1 AND LOWER(title) LIKE ?2 ESCAPE '\\'
                      ORDER BY last_activity_at DESC, updated_at DESC, rowid DESC
@@ -857,7 +921,7 @@ impl Database {
             }
             (Some(pid), None) => {
                 let mut stmt = self.conn.prepare(
-                    "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id
+                    "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id, NULL
                      FROM chat_threads
                      WHERE is_archived = 0 AND message_count > 0 AND project_id = ?1
                      ORDER BY last_activity_at DESC, updated_at DESC, rowid DESC
@@ -869,7 +933,7 @@ impl Database {
             (None, Some(q)) => {
                 let pattern = format!("%{}%", escape_like_pattern(&q.to_lowercase()));
                 let mut stmt = self.conn.prepare(
-                    "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id
+                    "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id, NULL
                      FROM chat_threads
                      WHERE is_archived = 0 AND message_count > 0 AND project_id IS NULL AND LOWER(title) LIKE ?1 ESCAPE '\\'
                      ORDER BY last_activity_at DESC, updated_at DESC, rowid DESC
@@ -880,7 +944,7 @@ impl Database {
             }
             (None, None) => {
                 let mut stmt = self.conn.prepare(
-                    "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id
+                    "SELECT id, title, created_at, updated_at, last_activity_at, message_count, last_agent_id, last_model_id, is_archived, project_id, NULL
                      FROM chat_threads
                      WHERE is_archived = 0 AND message_count > 0 AND project_id IS NULL
                      ORDER BY last_activity_at DESC, updated_at DESC, rowid DESC

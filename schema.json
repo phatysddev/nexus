@@ -75,6 +75,7 @@
         },
         "enableBuiltinTools": true,
         "enableCodingTools": false,
+        "maxOutputTokens": 8192,
         "sessionIdleResetHours": 24
       }
     },
@@ -631,6 +632,14 @@
           "description": "Expose approval-only project writes and command inspection in General Chat.",
           "type": "boolean",
           "default": false
+        },
+        "maxOutputTokens": {
+          "description": "Maximum output tokens for each provider completion.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 8192,
+          "maximum": 16384,
+          "minimum": 1
         },
         "sessionIdleResetHours": {
           "description": "Hours of inactivity after which a fresh chat session starts (`0` disables auto-reset; non-zero clamped `1..=720`).",

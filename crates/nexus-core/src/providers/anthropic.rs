@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 use super::{router::StructuredOptions, *};
 
 pub(crate) const ANTHROPIC_VERSION: &str = "2023-06-01";
-const DEFAULT_ANTHROPIC_MAX_TOKENS: u32 = 4096;
 
 pub(super) struct Anthropic<'a>(pub &'a Router);
 
@@ -116,7 +115,7 @@ impl Router {
         let (system, conv) = split_system_and_messages(messages, images);
         let mut body = json!({
             "model": model.model,
-            "max_tokens": opts.max_tokens.unwrap_or(DEFAULT_ANTHROPIC_MAX_TOKENS),
+            "max_tokens": opts.max_tokens.unwrap_or(self.max_output_tokens()).clamp(1, 16384),
             "messages": conv,
         });
         if let Some(temp) = opts.temperature {
@@ -182,7 +181,7 @@ impl Router {
         let (system, conv) = split_system_and_messages(messages, images);
         let mut body = json!({
             "model": model.model,
-            "max_tokens": DEFAULT_ANTHROPIC_MAX_TOKENS,
+            "max_tokens": self.max_output_tokens(),
             "messages": conv,
             "stream": true,
         });
@@ -216,7 +215,7 @@ impl Router {
     ) -> Result<ToolTurnOutcome, RouterError> {
         let mut body = json!({
             "model": model.model,
-            "max_tokens": DEFAULT_ANTHROPIC_MAX_TOKENS,
+            "max_tokens": self.max_output_tokens(),
             "messages": messages,
         });
         if !system.is_empty() {

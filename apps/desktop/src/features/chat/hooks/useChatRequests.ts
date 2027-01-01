@@ -12,7 +12,8 @@ interface ChatRequests {
   activeArtifactId?: string;
   messages: UiMessage[];
   setMessages: Dispatch<SetStateAction<UiMessage[]>>;
-  setDraft: (value: string) => void;
+  clearDraftForSend: () => Promise<void> | null;
+  restoreDraft: (value: string) => void;
   attachedImages: AttachedImage[];
   setAttachedImages: (images: AttachedImage[]) => void;
   revokeBlobUrl: (url?: string | null) => void;
@@ -29,6 +30,7 @@ interface ChatRequests {
 
 type TurnResponse = Omit<UiMessage, "id" | "role" | "sourcePrompt" | "createdAt"> & {
   persistedThreadId?: string | null;
+  persistedMessageId?: string;
   userAttachments?: UserMessageAttachment[];
 };
 
@@ -67,6 +69,8 @@ function chatResponse(result: ChatOutput): TurnResponse {
     needsProject: result.needsProject,
     editSourceChoices: result.editSourceChoices,
     content: result.content,
+    completionStatus: result.completionStatus,
+    persistedMessageId: result.messageId,
     model: variantsRun ? undefined : result.model || goalResult?.plan.modelUsed,
     tier: result.tier || undefined,
     requestedTier: result.requestedTier || undefined,
@@ -102,7 +106,7 @@ function chatResponse(result: ChatOutput): TurnResponse {
 }
 
 export function useChatRequests({
-  conversationId, projectId, activeArtifactId, messages, setMessages, setDraft, attachedImages, setAttachedImages,
+  conversationId, projectId, activeArtifactId, messages, setMessages, clearDraftForSend, restoreDraft, attachedImages, setAttachedImages,
   revokeBlobUrl, selectedAgent, selectedModel, autoRoute, temporaryChat, localOnlyActive, setError, onAfterSend,
   onTurnStarted, onTurnCompleted,
 }: ChatRequests) {
@@ -119,17 +123,40 @@ export function useChatRequests({
       userMessageId: string;
       optimisticAttachments?: UiUserAttachment[];
       optimisticBlobUrls: string[];
+      pendingDraftSave: Promise<void> | null;
+      restoreComposer: () => void;
     },
+    continuation?: UiMessage,
   ) {
-    const run = { id: newId(), startedAt: performance.now(), kind, requestedAgent };
-    const stream = active.current = { id: run.id, thread: conversationId, text: "", shown: 0, frame: 0, stopped: false };
+    const run = {
+      id: newId(), startedAt: performance.now(), kind, requestedAgent,
+      continuationMessageId: continuation?.id,
+      streamingContent: continuation?.content,
+    };
+    const prefix = continuation?.content ?? "";
+    const stream: NonNullable<typeof active.current> = {
+      id: run.id, thread: conversationId, text: prefix, shown: prefix.length,
+      frame: 0, timer: 0, stopped: false, dispatched: false, messageId: continuation?.id,
+    };
+    active.current = stream;
     requestInFlight.current = true;
     setSending(true);
     setActivity(run);
     setError(null);
     onTurnStarted?.();
     try {
-      const { persistedThreadId, userAttachments, ...response } = await request(run.id);
+      if (reconcile?.pendingDraftSave) {
+        await reconcile.pendingDraftSave;
+        if (active.current !== stream) return;
+        if (stream.stopped) {
+          setMessages(previous => previous.filter(message => message.id !== reconcile.userMessageId));
+          reconcile.restoreComposer();
+          setActivity(null);
+          return;
+        }
+      }
+      stream.dispatched = true;
+      const { persistedThreadId, persistedMessageId, userAttachments, ...response } = await request(run.id);
       if (active.current !== stream) return;
       const shouldReconcile =
         !temporaryChat &&
@@ -170,19 +197,30 @@ export function useChatRequests({
                 : msg,
             )
           : previous;
+        if (continuation) {
+          return updated.map(message => message.id === continuation.id
+            ? { ...message, ...response } : message);
+        }
+        if (response.completionStatus === "stopped" && !response.content.trim()) return updated;
         return [...updated, {
-          ...response, id: run.id, role: "assistant",
+          ...response, id: persistedMessageId ?? run.id, role: "assistant",
           sourcePrompt: prompt, createdAt: Date.now(),
         }];
       });
-      setActivity(null);
+      const stopNotice = response.completionStatus === "stopped" && !response.content.trim() &&
+        response.statusMessage !== "Stopped" ? response.statusMessage : undefined;
+      setActivity(stopNotice ? { ...run, stopNotice } : null);
       onTurnCompleted?.(persistedThreadId);
-      void onAfterSend().catch(error => setError(redactSecrets(String(error))));
+      void onAfterSend().catch(error => {
+        if (active.current === stream) setError(redactSecrets(String(error)));
+      });
     } catch (error) {
       if (active.current !== stream) return;
       if (stream.stopped || /emergency[_ -]stop|chat stopped/i.test(String(error))) {
-        setMessages(prev => [...prev, { id: run.id, role: "assistant", content: stream.text,
-          statusMessage: "Stopped", createdAt: Date.now() }]);
+        if (!continuation && stream.text.trim()) {
+          setMessages(prev => [...prev, { id: run.id, role: "assistant", content: stream.text,
+            statusMessage: "Stopped", createdAt: Date.now() }]);
+        }
         setActivity(null);
         onTurnCompleted?.();
         return;
@@ -248,7 +286,7 @@ export function useChatRequests({
     const optimisticBlobUrls = currentAttachments
       .map((img) => img.previewUrl)
       .filter((url): url is string => Boolean(url && url.startsWith("blob:")));
-    setDraft("");
+    const pendingDraftSave = clearDraftForSend();
     if (!options) setAttachedImages([]);
     setMessages((previous) => [...previous, {
       id: userMessageId,
@@ -301,8 +339,31 @@ export function useChatRequests({
           referenceUploads: currentAttachments.map(({ filename, dataUrl }) => ({ filename, dataBase64: dataUrl })),
         }, id));
       },
-      { userMessageId, optimisticAttachments, optimisticBlobUrls },
+      {
+        userMessageId, optimisticAttachments, optimisticBlobUrls, pendingDraftSave,
+        restoreComposer: () => {
+          restoreDraft(rawPrompt);
+          if (!options) setAttachedImages(currentAttachments);
+        },
+      },
     );
   }
-  return { sending, stop, activity, clearActivity: () => setActivity(null), submitPrompt, handleGenerateMoreVariants };
+  const last = messages[messages.length - 1];
+  const resumableMessage = !sending && last?.role === "assistant" && last.completionStatus === "stopped"
+    ? last : null;
+  async function resume() {
+    if (!resumableMessage || requestInFlight.current || !isTauriRuntime() || attachedImages.length) return;
+    await runTurn(resumableMessage.sourcePrompt ?? "", "reply", undefined, async (id) =>
+      chatResponse(await sendChat({
+        conversationId,
+        continueFromMessageId: resumableMessage.id,
+        messages: temporaryChat ? messages.map(({ role, content }) => ({ role, content })) : [],
+        model: resumableMessage.model,
+        temporary: temporaryChat,
+        localOnly: localOnlyActive,
+        projectId,
+      }, id)), undefined, resumableMessage);
+  }
+
+  return { sending, resumableMessage, resume, stop, activity, clearActivity: () => setActivity(null), submitPrompt, handleGenerateMoreVariants };
 }
