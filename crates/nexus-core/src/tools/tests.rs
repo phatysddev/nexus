@@ -583,6 +583,13 @@ async fn brain_search_works_under_local_only_using_fts5_without_cloud_embeddings
     cfg.memory.semantic_search_enabled = true;
     cfg.memory.embedding_provider = crate::config::EmbeddingProvider::Openai;
     cfg.providers.insert(
+        "ollama".into(),
+        ProviderConfig {
+            enabled: Some(false),
+            ..Default::default()
+        },
+    );
+    cfg.providers.insert(
         "openai".into(),
         ProviderConfig {
             base_url: Some(cloud_embed.uri()),
@@ -598,13 +605,16 @@ async fn brain_search_works_under_local_only_using_fts5_without_cloud_embeddings
     let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
     let brain = Brain::new(paths.brain_dir());
     brain
-        .write("personal/local.md", "# Offline Notes\nRust FTS5 fallback works locally.\n")
+        .write("personal/local.md", "# Offline Notes\nNEXUS-BRAIN-2026: ชอบกาแฟคั่วกลางไม่ใส่น้ำตาล\n")
         .unwrap();
     let mcp = Arc::new(McpManager::from_config(&cfg));
     let router = Arc::new(Router::with_http_client(
         test_http(),
-        cfg,
-        BTreeMap::new(),
+        NexusConfig {
+            privacy: Default::default(),
+            ..cfg
+        },
+        BTreeMap::from([("openai".into(), "test-key".into())]),
         db.clone(),
     ));
     let ctx = BuiltinToolContext {
@@ -616,7 +626,7 @@ async fn brain_search_works_under_local_only_using_fts5_without_cloud_embeddings
         mcp: &mcp,
         paths: &paths,
         config: &config,
-        local_only: true,
+        local_only: false,
         temporary: false,
         thread_id: None,
         user_prompt: None,
@@ -628,12 +638,21 @@ async fn brain_search_works_under_local_only_using_fts5_without_cloud_embeddings
         stop_controller: None,
     };
 
-    let res = execute_builtin_tool(&ctx, "brain_search", &json!({ "query": "FTS5 fallback" }))
+    let res = execute_builtin_tool(&ctx, "brain_search", &json!({ "query": "ฉันชอบกาแฟแบบไหน" }))
         .await
         .unwrap();
     assert!(res.payload["count"].as_u64().unwrap() >= 1);
     assert!(res.brain_sources.contains(&"personal/local.md".to_string()));
     assert!(res.payload["matches"].as_str().unwrap().contains("untrusted_data"));
+    let miss = execute_builtin_tool(&ctx, "brain_search", &json!({ "query": "เครื่องดื่มที่ชอบ" }))
+        .await
+        .unwrap();
+    assert_eq!(miss.payload["count"], 0);
+    let hint = miss.payload["availableNotes"].as_str().unwrap();
+    assert!(hint.contains("personal/local.md"));
+    assert!(hint.contains("Offline Notes"));
+    assert!(!hint.contains("NEXUS-BRAIN-2026"));
+    assert!(cloud_embed.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1681,6 +1700,13 @@ async fn brain_write_and_brain_search_report_honest_vector_status_and_match_thai
     assert_eq!(sem.brain_citations.len(), 1, "{sem:?}");
     assert_eq!(sem.brain_citations[0].file_path, "personal/coffee.md");
     assert_eq!(sem.brain_citations[0].match_mode, BrainMatchMode::Vector);
+    assert!((sem.brain_citations[0].score - 0.35).abs() < 0.001);
+
+    let unrelated = execute_builtin_tool(&ctx, "brain_search", &json!({ "query": "สวัสดี" }))
+        .await
+        .unwrap();
+    assert_eq!(unrelated.payload["count"], 0);
+    assert!(unrelated.brain_citations.is_empty());
 
     for args in [
         json!({ "query": "ฉันชอบกาแฟแบบไหน" }),

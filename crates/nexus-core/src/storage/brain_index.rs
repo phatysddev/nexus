@@ -18,12 +18,15 @@ use crate::domain::brain::{
     BrainIndexStatus, BrainIndexSyncReport, BrainMatchMode, BrainScope, BrainSearchHit,
 };
 use crate::providers::Router;
-use crate::redact::{redact, sanitize_brain_text};
+use crate::redact::sanitize_brain_text;
 use crate::storage::brain_store::Brain;
 use crate::storage::sqlite::{Database, DbError, now_unix};
 
 const RRF_K: f32 = 60.0;
+// Short, ambiguous queries without lexical evidence need stronger similarity.
 const MIN_VECTOR_COSINE_SIM: f32 = 0.28;
+const MIN_SHORT_QUERY_COSINE_SIM: f32 = 0.40;
+const EMBEDDING_RETRY_SECS: i64 = 60;
 const MAX_UNSEGMENTED_TRIGRAMS: usize = 32;
 
 static SEARCH_TOKEN: LazyLock<Option<regex::Regex>> = LazyLock::new(|| {
@@ -618,13 +621,13 @@ pub fn get_brain_index_status(
     watcher_running: bool,
 ) -> Result<BrainIndexStatus, DbError> {
     let conn = db.conn();
-    let indexed_files: i64 = conn.query_row("SELECT COUNT(*) FROM brain_files", [], |r| r.get(0))?;
+    let indexed_files: i64 =
+        conn.query_row("SELECT COUNT(*) FROM brain_files", [], |r| r.get(0))?;
     let indexed_chunks: i64 =
         conn.query_row("SELECT COUNT(*) FROM brain_chunks", [], |r| r.get(0))?;
     let vec_exists = table_exists(conn, "brain_chunks_vec")?;
     let vector_chunks: i64 = if vec_exists {
-        conn.query_row("SELECT COUNT(*) FROM brain_chunks_vec", [], |r| r.get(0))
-            .unwrap_or(0)
+        conn.query_row("SELECT COUNT(*) FROM brain_chunks_vec", [], |r| r.get(0))?
     } else {
         0
     };
@@ -652,10 +655,12 @@ pub fn get_brain_index_status(
         || config.memory.embedding_provider == EmbeddingProvider::Disabled
     {
         ("Disabled (FTS5)".to_string(), None)
-    } else if indexed_chunks > 0 && vector_chunks == 0 {
+    } else if vector_chunks == 0 {
         (
             "FTS5 fallback".to_string(),
-            stored_reason.or_else(|| Some("No embedding vectors generated".to_string())),
+            stored_reason.or_else(|| {
+                (indexed_chunks > 0).then(|| "No embedding vectors generated".to_string())
+            }),
         )
     } else if indexed_chunks > 0 && vector_chunks < indexed_chunks {
         let suffix = stored_reason
@@ -670,16 +675,11 @@ pub fn get_brain_index_status(
                 "{vector_chunks}/{indexed_chunks} chunks embedded{suffix}"
             )),
         )
-    } else if vector_chunks > 0 {
+    } else {
         (
             stored_source
                 .filter(|s| s != "FTS5 fallback" && s != "Disabled (FTS5)")
                 .unwrap_or_else(provider_label),
-            None,
-        )
-    } else {
-        (
-            stored_source.unwrap_or_else(|| "FTS5 fallback".to_string()),
             None,
         )
     };
@@ -753,6 +753,9 @@ struct SyncDbSnapshot {
     meta_source: Option<String>,
     vec_exists: bool,
     vec_count: usize,
+    chunk_count: usize,
+    embedding_policy: Option<String>,
+    last_synced_at: Option<i64>,
 }
 
 fn load_sync_snapshot(db: &Arc<Mutex<Database>>) -> Result<SyncDbSnapshot, DbError> {
@@ -772,12 +775,16 @@ fn load_sync_snapshot(db: &Arc<Mutex<Database>>) -> Result<SyncDbSnapshot, DbErr
     let vec_count = if vec_exists {
         conn.query_row("SELECT COUNT(*) FROM brain_chunks_vec", [], |r| {
             r.get::<_, i64>(0)
-        })
-        .unwrap_or(0)
+        })?
         .max(0) as usize
     } else {
         0
     };
+    let chunk_count = conn.query_row("SELECT COUNT(*) FROM brain_chunks", [], |r| {
+        r.get::<_, i64>(0)
+    })?;
+    let embedding_policy = read_meta(conn, "embedding_policy")?;
+    let last_synced_at = read_meta(conn, "last_synced_at")?.and_then(|v| v.parse().ok());
     Ok(SyncDbSnapshot {
         existing,
         meta_model,
@@ -785,6 +792,9 @@ fn load_sync_snapshot(db: &Arc<Mutex<Database>>) -> Result<SyncDbSnapshot, DbErr
         meta_source,
         vec_exists,
         vec_count,
+        chunk_count: chunk_count.max(0) as usize,
+        embedding_policy,
+        last_synced_at,
     })
 }
 
@@ -849,6 +859,7 @@ async fn sync_brain_index_inner(
 ) -> Result<BrainIndexSyncReport, NexusError> {
     // An older watcher scan must not commit after a sync triggered by a write.
     let _sync = brain.index_sync.lock().await;
+    let local_only = local_only || config.privacy.is_local_only_enforced();
     let disk_files = collect_disk_brain_files(brain)?;
     let files_scanned = disk_files.len();
     let disk_paths: HashSet<String> = disk_files.iter().map(|f| f.file_path.clone()).collect();
@@ -877,28 +888,30 @@ async fn sync_brain_index_inner(
     let embeddings_enabled = config.memory.semantic_search_enabled
         && config.memory.embedding_provider != EmbeddingProvider::Disabled;
 
-    let explicit_model_pref = config
-        .memory
-        .embedding_model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    // Check if an explicit config change invalidates the currently stored model.
-    let explicit_model_changed = if !embeddings_enabled {
-        snapshot.meta_dim.is_some()
-    } else if let Some(pref) = explicit_model_pref {
-        snapshot
-            .meta_model
+    let embedding_policy = format!(
+        "{}:{}:{}:{}",
+        embeddings_enabled,
+        config.memory.embedding_provider.as_str(),
+        config
+            .memory
+            .embedding_model
             .as_deref()
-            .map(|m| m != pref && !m.ends_with(&format!("/{pref}")))
-            .unwrap_or(false)
-    } else {
-        false
-    };
+            .unwrap_or_default()
+            .trim(),
+        config.privacy.is_local_only_enforced(),
+    );
+    // Adopt the current settings on legacy indexes and retry notes that were
+    // indexed while the embedding model was unavailable.
+    let policy_changed = snapshot.embedding_policy.as_deref() != Some(&embedding_policy);
+    let retry_missing = embeddings_enabled
+        && snapshot.vec_count < snapshot.chunk_count
+        && snapshot
+            .last_synced_at
+            .is_none_or(|last| now_unix().saturating_sub(last) >= EMBEDDING_RETRY_SECS)
+        && router.resolve_embedding_target(local_only).is_some();
+    let rebuild_files = force_rebuild || policy_changed || retry_missing;
 
-    let needs_any_update = force_rebuild
-        || explicit_model_changed
+    let needs_any_update = rebuild_files
         || !removed_paths.is_empty()
         || disk_files.iter().any(|f| {
             snapshot
@@ -925,8 +938,7 @@ async fn sync_brain_index_inner(
     let mut files_to_update: Vec<DiskBrainFile> = Vec::new();
     let mut files_skipped = 0usize;
     for file in &disk_files {
-        let unchanged = !force_rebuild
-            && !explicit_model_changed
+        let unchanged = !rebuild_files
             && snapshot
                 .existing
                 .get(&file.file_path)
@@ -948,7 +960,7 @@ async fn sync_brain_index_inner(
     } else {
         "Disabled (FTS5)".to_string()
     };
-    let preferred_model = (!force_rebuild && !explicit_model_changed)
+    let preferred_model = (!force_rebuild && !policy_changed)
         .then_some(snapshot.meta_model.as_deref())
         .flatten();
     let mut observed_model: Option<String> = None;
@@ -975,7 +987,12 @@ async fn sync_brain_index_inner(
                     )
                     .await;
                 match out_opt {
-                    Some(out) => {
+                    Some(out)
+                        if observed_model
+                            .as_ref()
+                            .is_none_or(|model| *model == out.model)
+                            && observed_dim.is_none_or(|dim| dim == out.vector.len()) =>
+                    {
                         active_provider_label = active_source_label(&out.provider).to_string();
                         observed_model = Some(out.model.clone());
                         observed_dim = Some(out.vector.len());
@@ -983,6 +1000,11 @@ async fn sync_brain_index_inner(
                         file_dim = Some(out.vector.len());
                         total_chunks_embedded += 1;
                         Some(out.vector)
+                    }
+                    Some(_) => {
+                        last_embed_reason =
+                            Some("Embedding model or dimensions changed during sync".into());
+                        None
                     }
                     None => {
                         if let Some(reason) = reason_opt {
@@ -1035,6 +1057,7 @@ async fn sync_brain_index_inner(
     );
 
     let mut vector_rebuilt = force_rebuild
+        || (policy_changed && snapshot.vec_exists)
         || dim_mismatch
         || model_mismatch
         || (!embeddings_enabled && snapshot.vec_exists);
@@ -1060,7 +1083,12 @@ async fn sync_brain_index_inner(
                     .embed_text_with_reason(&chunk.content, observed_model.as_deref(), local_only)
                     .await;
                 let embedding = match out_opt {
-                    Some(out) => {
+                    Some(out)
+                        if observed_model
+                            .as_ref()
+                            .is_none_or(|model| *model == out.model)
+                            && observed_dim.is_none_or(|dim| dim == out.vector.len()) =>
+                    {
                         active_provider_label = active_source_label(&out.provider).to_string();
                         observed_model = Some(out.model.clone());
                         observed_dim = Some(out.vector.len());
@@ -1068,6 +1096,11 @@ async fn sync_brain_index_inner(
                         file_dim = Some(out.vector.len());
                         total_chunks_embedded += 1;
                         Some(out.vector)
+                    }
+                    Some(_) => {
+                        last_embed_reason =
+                            Some("Embedding model or dimensions changed during sync".into());
+                        None
                     }
                     None => {
                         if let Some(reason) = reason_opt {
@@ -1103,7 +1136,8 @@ async fn sync_brain_index_inner(
         let conn = guard.conn();
         let tx = conn.unchecked_transaction()?;
 
-        if force_rebuild || dim_mismatch || model_mismatch || !embeddings_enabled {
+        if force_rebuild || policy_changed || dim_mismatch || model_mismatch || !embeddings_enabled
+        {
             drop_vec_table(&tx)?;
             if force_rebuild {
                 tx.execute("DELETE FROM brain_chunks", [])?;
@@ -1189,14 +1223,15 @@ async fn sync_brain_index_inner(
         }
 
         write_meta(&tx, "last_synced_at", &now.to_string())?;
+        write_meta(&tx, "embedding_policy", &embedding_policy)?;
         if let Some(dim) = observed_dim {
             write_meta(&tx, "embedding_dim", &dim.to_string())?;
-        } else if !embeddings_enabled || force_rebuild {
+        } else if !embeddings_enabled || force_rebuild || policy_changed {
             delete_meta(&tx, "embedding_dim")?;
         }
         if let Some(ref model) = observed_model {
             write_meta(&tx, "embedding_model", model)?;
-        } else if !embeddings_enabled || force_rebuild {
+        } else if !embeddings_enabled || force_rebuild || policy_changed {
             delete_meta(&tx, "embedding_model")?;
         }
         write_meta(&tx, "active_source", &active_provider_label)?;
@@ -1310,7 +1345,9 @@ pub async fn search_brain_with_contents(
         .count()
         == 2
     {
-        query_tokens.retain(|word, exact| *exact || word.chars().count() >= 4);
+        query_tokens.retain(|word, exact| {
+            *exact || has_unsegmented_script(word) || word.chars().count() >= 4
+        });
     }
     let Some(fts_query) = brain_fts_query(&query_tokens) else {
         return Ok(Vec::new());
@@ -1326,19 +1363,20 @@ pub async fn search_brain_with_contents(
         .filter(|s| !s.is_empty())
         .map(|s| s.iter().copied().collect());
 
-    let (vec_ready, expected_dim, stored_model) = {
+    let (expected_dim, stored_model) = {
         let guard = db.lock().unwrap_or_else(|e| e.into_inner());
         let conn = guard.conn();
-        let has_vec = table_exists(conn, "brain_chunks_vec")?;
+        let has_vec = table_exists(conn, "brain_chunks_vec")?
+            && conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM brain_chunks_vec)", [], |r| r.get(0))
+                .map_err(DbError::from)?;
         let dim = read_meta(conn, "embedding_dim")?.and_then(|d| d.parse::<usize>().ok());
         let model = read_meta(conn, "embedding_model")?.filter(|s| !s.is_empty());
-        (has_vec && dim.is_some(), dim, model)
+        if has_vec { (dim, model) } else { (None, None) }
     };
 
     let in_scope = |row: &ChunkRow| scope_filter.as_ref().is_none_or(|s| s.contains(&row.scope));
 
-    // Check lexical evidence first so short queries without a match can
-    // avoid an embedding request.
     let (mut fts_hits, mut rows_by_id) = (|| -> Result<_, DbError> {
         let guard = db.lock().unwrap_or_else(|e| e.into_inner());
         let conn = guard.conn();
@@ -1430,62 +1468,44 @@ pub async fn search_brain_with_contents(
         let hits: Vec<_> = hit_scores.into_iter().collect();
         Ok((hits, rows))
     })()?;
-    if exact_query && fts_hits.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let semantic_allowed = config.memory.semantic_search_enabled
-        && config.memory.embedding_provider != EmbeddingProvider::Disabled
-        && vec_ready;
-    let cached_query_vec = if semantic_allowed {
-        stored_model
-            .as_deref()
-            .and_then(|m| router.cached_embedding_for(m, trimmed, local_only_override))
-            .filter(|v| Some(v.len()) == expected_dim)
-    } else {
-        None
-    };
-
-    let skip_remote_embed = fts_hits.is_empty() && short_query;
-    let query_embedding = if let Some(vec) = cached_query_vec {
-        Some(vec)
-    } else if !skip_remote_embed && semantic_allowed {
-        match router
-            .embed_query_text(trimmed, stored_model.as_deref(), local_only_override)
+    let local_only =
+        router.is_local_only(local_only_override || config.privacy.is_local_only_enforced());
+    let semantic_model = stored_model.as_deref().filter(|model| {
+        config.memory.semantic_search_enabled
+            && config.memory.embedding_provider != EmbeddingProvider::Disabled
+            && expected_dim.is_some()
+            && (!local_only || model.starts_with("ollama/"))
+    });
+    let query_embedding = if let Some(model) = semantic_model {
+        router
+            .embed_brain_query(trimmed, model, local_only)
             .await
-        {
-            Ok(Some(out)) if Some(out.vector.len()) == expected_dim => Some(out.vector),
-            Ok(Some(out)) => {
-                tracing::warn!(
-                    query_dim = out.vector.len(),
-                    index_dim = ?expected_dim,
-                    "query embedding dimension does not match index; falling back to FTS5"
-                );
-                None
-            }
-            Ok(None) => None,
-            Err(err) => {
-                tracing::warn!(
-                    error = %redact(&err.to_string()),
-                    "query embedding failed; falling back to FTS5"
-                );
-                None
-            }
-        }
+            .filter(|vec| Some(vec.len()) == expected_dim)
     } else {
         None
     };
 
     let mut vec_hits = Vec::new();
     if let Some(qvec) = query_embedding {
-        let min_cosine = config.memory.min_score.max(if skip_remote_embed {
-            0.75
-        } else {
-            MIN_VECTOR_COSINE_SIM
-        });
+        let min_cosine = config
+            .memory
+            .min_score
+            .max(if short_query && fts_hits.is_empty() {
+                MIN_SHORT_QUERY_COSINE_SIM
+            } else {
+                MIN_VECTOR_COSINE_SIM
+            });
         (|| -> Result<(), DbError> {
             let guard = db.lock().unwrap_or_else(|e| e.into_inner());
             let conn = guard.conn();
+            // The watcher may replace the index while the request is in flight.
+            if !table_exists(conn, "brain_chunks_vec")?
+                || read_meta(conn, "embedding_model")? != stored_model
+                || read_meta(conn, "embedding_dim")?.and_then(|dim| dim.parse().ok())
+                    != expected_dim
+            {
+                return Ok(());
+            }
             let blob = embedding_to_le_bytes(&qvec);
             let mut stmt = conn.prepare(
                 "SELECT chunk_id, distance
@@ -1495,14 +1515,10 @@ pub async fn search_brain_with_contents(
             let rows = stmt.query_map(params![blob, candidate_limit as i64], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, f32>(1)?))
             })?;
-            let exact_ids: HashSet<_> = fts_hits.iter().map(|(id, _)| *id).collect();
             for row in rows {
                 let (id, distance) = row?;
                 let cosine = 1.0 - distance;
-                if cosine.is_finite()
-                    && cosine >= min_cosine
-                    && (!exact_query || exact_ids.contains(&id))
-                {
+                if cosine.is_finite() && cosine >= min_cosine {
                     vec_hits.push((id, cosine.min(1.0)));
                 }
             }
@@ -1510,7 +1526,24 @@ pub async fn search_brain_with_contents(
             rows_by_id.extend(fetch_chunk_rows(conn, &ids)?);
             Ok(())
         })()?;
-        vec_hits.retain(|(id, _)| rows_by_id.get(id).is_some_and(in_scope));
+        vec_hits.retain(|(id, _)| {
+            rows_by_id
+                .get(id)
+                .filter(|row| in_scope(row))
+                .is_some_and(|row| {
+                    if !exact_query {
+                        return true;
+                    }
+                    let heading = row.heading.to_lowercase();
+                    let content = row.content.to_lowercase();
+                    let tokens: HashSet<_> = search_tokens(&heading)
+                        .chain(search_tokens(&content))
+                        .collect();
+                    query_tokens
+                        .iter()
+                        .all(|(token, exact)| !exact || tokens.contains(token.as_str()))
+                })
+        });
     }
 
     // Weight reciprocal ranks by their underlying evidence. Rank affects
@@ -1628,7 +1661,50 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn brain_search_skips_uncached_short_greeting_and_rejects_weak_cosine() {
+    async fn spaceless_thai_and_cjk_search_without_embeddings() {
+        let dir = tempfile::tempdir().unwrap();
+        let brain = Brain::new(dir.path().join("brain"));
+        brain
+            .write(
+                "personal/coffee.md",
+                "# Preferences\nNEXUS-BRAIN-2026: ชอบกาแฟคั่วกลางไม่ใส่น้ำตาล",
+            )
+            .unwrap();
+        brain
+            .write("personal/tea.md", "# Tea\n我喜欢无糖绿茶。")
+            .unwrap();
+        let mut cfg = NexusConfig::default();
+        cfg.memory.embedding_provider = EmbeddingProvider::Disabled;
+        let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+        let router =
+            Router::with_http_client(test_http(), cfg.clone(), BTreeMap::new(), db.clone());
+        let indexed = reindex_all_brain(&brain, &db, &router, &cfg, false)
+            .await
+            .unwrap();
+        assert_eq!(indexed.status.vector_chunks, 0);
+
+        for (query, path) in [
+            ("กาแฟ", "personal/coffee.md"),
+            ("ฉันชอบกาแฟแบบไหน", "personal/coffee.md"),
+            ("绿茶", "personal/tea.md"),
+        ] {
+            let hits = search_brain(&db, &router, &cfg, query, None, None, false)
+                .await
+                .unwrap();
+            assert_eq!(hits.len(), 1, "{query}: {hits:?}");
+            assert_eq!(hits[0].file_path, path);
+            assert_eq!(hits[0].match_mode, BrainMatchMode::Keyword);
+        }
+        for query in ["เครื่องดื่มที่ชอบ", "สวัสดี"] {
+            let hits = search_brain(&db, &router, &cfg, query, None, None, false)
+                .await
+                .unwrap();
+            assert!(hits.is_empty(), "{query}: {hits:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn brain_search_rejects_weak_cosine_with_and_without_cached_query() {
         clear_embedding_cache();
         let dir = tempfile::tempdir().unwrap();
         let brain = Brain::new(dir.path().join("brain"));
@@ -1677,20 +1753,30 @@ mod tests {
         assert!(greeting_hits.is_empty(), "{greeting_hits:?}");
         assert_eq!(
             server.received_requests().await.unwrap().len(),
-            calls_before
+            calls_before + 1
         );
 
         // Low cosine is rejected even with a warm query-embedding cache.
-        router.embed_query_text("สวัสดี", None, false).await.unwrap();
         let cached_greeting = search_brain(&db, &router, &cfg, "สวัสดี", None, Some(5), false)
             .await
             .unwrap();
         assert!(cached_greeting.is_empty(), "{cached_greeting:?}");
 
-        let art_hits = search_brain(&db, &router, &cfg, "pixel art palette", None, Some(5), false)
-            .await
-            .unwrap();
-        assert!(!art_hits.is_empty(), "expected matching game-art-bible.md chunks");
+        let art_hits = search_brain(
+            &db,
+            &router,
+            &cfg,
+            "pixel art palette",
+            None,
+            Some(5),
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(
+            !art_hits.is_empty(),
+            "expected matching game-art-bible.md chunks"
+        );
         assert!(
             art_hits
                 .iter()
@@ -1757,6 +1843,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn incremental_sync_backfills_unchanged_notes_after_embedding_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let brain = Brain::new(dir.path().join("brain"));
+        brain.write("personal/coffee.md", "ชอบกาแฟคั่วกลาง").unwrap();
+        let server = MockServer::start().await;
+        let cfg = openai_embed_config(&server.uri());
+        let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+        let keys = BTreeMap::from([("openai".into(), "test-key".into())]);
+        let router = Router::with_http_client(test_http(), cfg.clone(), keys, db.clone());
+
+        let first = sync_brain_index(&brain, &db, &router, &cfg, true)
+            .await
+            .unwrap();
+        assert_eq!(first.status.indexed_chunks, 1);
+        assert_eq!(first.status.vector_chunks, 0);
+        assert_eq!(first.status.active_source, "FTS5 fallback");
+
+        // Age the retry timestamp without sleeping.
+        {
+            let guard = db.lock().unwrap();
+            let retry_at = (now_unix() - EMBEDDING_RETRY_SECS).to_string();
+            write_meta(guard.conn(), "last_synced_at", &retry_at).unwrap();
+        }
+        Mock::given(method("POST"))
+            .and(path("/embeddings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{ "embedding": [1.0, 0.0, 0.0] }],
+                "usage": { "prompt_tokens": 5 }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let recovered = sync_brain_index(&brain, &db, &router, &cfg, true)
+            .await
+            .unwrap();
+        assert_eq!(recovered.files_updated, 1);
+        assert_eq!(recovered.status.vector_chunks, 1);
+        assert_eq!(recovered.status.active_source, "OpenAI");
+        assert!(recovered.status.fallback_reason.is_none());
+    }
+
+    #[tokio::test]
     async fn embedding_lru_cache_avoids_duplicate_http_calls() {
         clear_embedding_cache();
         let server = MockServer::start().await;
@@ -1775,19 +1904,16 @@ mod tests {
         let keys = std::collections::BTreeMap::from([("openai".into(), "test-key".into())]);
         let router = Router::with_http_client(test_http(), cfg, keys, db);
 
+        let model = "openai/text-embedding-3-small";
         let first = router
-            .embed_query_text("cached pixel palette query", None, false)
+            .embed_brain_query("cached pixel palette query", model, false)
             .await
-            .unwrap()
             .unwrap();
         let second = router
-            .embed_query_text("  cached   pixel palette query ", None, false)
+            .embed_brain_query("  cached   pixel palette query ", model, false)
             .await
-            .unwrap()
             .unwrap();
-        assert_eq!(first.vector, second.vector);
-        assert_eq!(second.input_tokens, 0);
-        assert_eq!(second.cost_usd, 0.0);
+        assert_eq!(first, second);
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 }

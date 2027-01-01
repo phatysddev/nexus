@@ -357,15 +357,23 @@ impl Router {
             });
         }
 
+        let validate = |vector: &[f32]| {
+            if vector.iter().all(|value| value.is_finite())
+                && vector.iter().any(|value| *value != 0.0)
+            {
+                Ok(())
+            } else {
+                Err(Self::invalid(
+                    &target.model,
+                    "invalid cosine embedding vector",
+                ))
+            }
+        };
+
         match target.provider.as_str() {
             "ollama" => {
                 let vector = self.ollama_embed(&target.model, text).await?;
-                if vector.is_empty() {
-                    return Err(Self::invalid(
-                        &target.model,
-                        "empty embedding vector in Ollama response",
-                    ));
-                }
+                validate(&vector)?;
                 if use_cache {
                     cache_embedding(&base_url, &model_id, text, &vector);
                 }
@@ -380,6 +388,7 @@ impl Router {
             }
             "openai" => {
                 let (vector, input_tokens) = self.openai_embed(&target.model, text).await?;
+                validate(&vector)?;
                 if use_cache {
                     cache_embedding(&base_url, &model_id, text, &vector);
                 }
@@ -407,6 +416,7 @@ impl Router {
             }
             "gemini" => {
                 let (vector, input_tokens) = self.gemini_embed(&target.model, text).await?;
+                validate(&vector)?;
                 if use_cache {
                     cache_embedding(&base_url, &model_id, text, &vector);
                 }
@@ -653,7 +663,7 @@ impl Router {
         local_only_override: bool,
     ) -> Result<Option<EmbeddingOutput>, RouterError> {
         let (out, _reason) = self
-            .embed_text_inner(text, preferred_model, local_only_override, false)
+            .embed_text_inner(text, preferred_model, local_only_override)
             .await;
         Ok(out)
     }
@@ -666,22 +676,41 @@ impl Router {
         preferred_model: Option<&str>,
         local_only_override: bool,
     ) -> (Option<EmbeddingOutput>, Option<String>) {
-        self.embed_text_inner(text, preferred_model, local_only_override, false)
+        self.embed_text_inner(text, preferred_model, local_only_override)
             .await
     }
 
-    /// Generates a query embedding backed by the bounded 128-entry LRU cache scoped
-    /// to `(provider base_url, model, normalized_query)`.
-    pub(crate) async fn embed_query_text(
+    /// Embed Brain queries in the same vector space as the stored chunks.
+    pub(crate) async fn embed_brain_query(
         &self,
         text: &str,
-        preferred_model: Option<&str>,
+        model: &str,
         local_only_override: bool,
-    ) -> Result<Option<EmbeddingOutput>, RouterError> {
-        let (out, _reason) = self
-            .embed_text_inner(text, preferred_model, local_only_override, true)
-            .await;
-        Ok(out)
+    ) -> Option<Vec<f32>> {
+        let local_only = self.is_local_only(local_only_override);
+        let model = ModelRef::parse(model).ok()?;
+        let ready = match model.provider.as_str() {
+            "ollama" => self.ollama_is_enabled(),
+            "openai" | "gemini" => !local_only && self.cloud_provider_ready(&model.provider),
+            _ => false,
+        };
+        if !ready {
+            return None;
+        }
+        let target = EmbeddingTarget {
+            provider: model.provider.clone(),
+            model,
+        };
+        match self.embed_once(&target, text, local_only, true, true).await {
+            Ok(out) => Some(out.vector),
+            Err(err) => {
+                tracing::warn!(
+                    error = %redact(&err.to_string()),
+                    "query embedding unavailable; using FTS5"
+                );
+                None
+            }
+        }
     }
 
     async fn embed_text_inner(
@@ -689,7 +718,6 @@ impl Router {
         text: &str,
         preferred_model: Option<&str>,
         local_only_override: bool,
-        use_cache: bool,
     ) -> (Option<EmbeddingOutput>, Option<String>) {
         if text.trim().is_empty() {
             return (None, None);
@@ -714,7 +742,7 @@ impl Router {
         let mut last_error: Option<String> = None;
         for target in candidates {
             match self
-                .embed_once(&target, text, local_only, true, use_cache)
+                .embed_once(&target, text, local_only, true, false)
                 .await
             {
                 Ok(out) => return (Some(out), None),

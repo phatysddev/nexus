@@ -235,7 +235,8 @@ impl NexusRuntime {
         let mut sources = BTreeSet::new();
         let mut citations = Vec::new();
 
-        if cfg.config.memory.semantic_search_enabled
+        // General Chat can use keyword retrieval even when vectors are disabled.
+        if (agent_brain_enabled.is_none() || cfg.config.memory.semantic_search_enabled)
             && !query.trim().is_empty()
             && (agent_brain_enabled.is_some()
                 || self.ensure_brain_indexed(local_only).await.is_ok())

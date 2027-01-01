@@ -320,7 +320,7 @@ const BUILTIN_SPECS: &[BuiltinToolSpec] = &[
         name: "brain_search",
         label: "Brain Search",
         category: "Personal Brain",
-        description: "Search Personal Brain Markdown notes (hybrid/FTS5).",
+        description: "Search Personal Brain Markdown notes. On zero matches for a personal fact or preference, inspect relevant notes from availableNotes with brain_read before answering.",
         input_schema: brain_search_schema,
         default_permission: ToolPermission::Allow,
         mutating: false,
@@ -692,15 +692,45 @@ async fn exec_brain_search(
         "brain_search",
         &serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".into()),
     );
+    let mut payload = json!({
+        "query": sanitize_brain_text(query),
+        "count": count,
+        "localOnly": ctx.local_only,
+        "matches": wrapped_matches,
+    });
+    if count == 0
+        && let Ok(mut docs) = ctx.brain.list()
+    {
+        docs.sort_by_key(|doc| doc.scope != BrainScope::Personal);
+        let notes: Vec<_> = docs
+            .into_iter()
+            .filter(|doc| {
+                scopes
+                    .as_ref()
+                    .is_none_or(|scopes| scopes.contains(&doc.scope))
+            })
+            .take(20)
+            .map(|doc| {
+                json!({
+                    "path": sanitize_brain_text(&doc.path),
+                    "title": sanitize_brain_text(&doc.title),
+                })
+            })
+            .collect();
+        if !notes.is_empty() {
+            payload["availableNotes"] = json!(wrap_untrusted_context(
+                "brain_search",
+                &json!(notes).to_string()
+            ));
+        }
+    }
     Ok(BuiltinToolOutput {
-        payload: json!({
-            "query": sanitize_brain_text(query),
-            "count": count,
-            "localOnly": ctx.local_only,
-            "matches": wrapped_matches,
-        }),
+        payload,
         source_count: Some(source_set.len()),
-        summary: format!("Matched {count} chunk(s) across {} file(s)", source_set.len()),
+        summary: format!(
+            "Matched {count} chunk(s) across {} file(s)",
+            source_set.len()
+        ),
         brain_sources: source_set.into_iter().collect(),
         brain_citations,
         ..Default::default()
