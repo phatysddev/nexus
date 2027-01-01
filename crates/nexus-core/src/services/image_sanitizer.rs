@@ -68,7 +68,10 @@ pub fn validate_and_sanitize_image(
 
 /// Resolves `relative_path` strictly inside `base_dir`, denying traversal (`..`),
 /// absolute paths, and symlink escapes.
-pub fn resolve_safe_asset_path(base_dir: &Path, relative_path: &str) -> Result<PathBuf, NexusError> {
+pub fn resolve_safe_asset_path(
+    base_dir: &Path,
+    relative_path: &str,
+) -> Result<PathBuf, NexusError> {
     let trimmed = relative_path.trim();
     if trimmed.is_empty() {
         return Err("Asset path cannot be empty.".into());
@@ -136,10 +139,7 @@ fn sanitize_png(raw: &[u8], strip_exif: bool) -> Result<(Vec<u8>, u32, u32, bool
             saw_ihdr = true;
         }
 
-        let is_meta = matches!(
-            chunk_type,
-            b"eXIf" | b"tEXt" | b"zTXt" | b"iTXt" | b"tIME"
-        );
+        let is_meta = matches!(chunk_type, b"eXIf" | b"tEXt" | b"zTXt" | b"iTXt" | b"tIME");
         if strip_exif && is_meta {
             stripped_any = true;
         } else {
@@ -243,7 +243,8 @@ fn sanitize_webp(raw: &[u8], strip_exif: bool) -> Result<(Vec<u8>, u32, u32, boo
 
     while pos + 8 <= raw.len() {
         let fourcc = [raw[pos], raw[pos + 1], raw[pos + 2], raw[pos + 3]];
-        let size = u32::from_le_bytes([raw[pos + 4], raw[pos + 5], raw[pos + 6], raw[pos + 7]]) as usize;
+        let size =
+            u32::from_le_bytes([raw[pos + 4], raw[pos + 5], raw[pos + 6], raw[pos + 7]]) as usize;
         let payload_start = pos + 8;
         let payload_end = payload_start
             .checked_add(size)
@@ -256,10 +257,11 @@ fn sanitize_webp(raw: &[u8], strip_exif: bool) -> Result<(Vec<u8>, u32, u32, boo
         pos = payload_start + padded;
 
         match &fourcc {
-            b"VP8 " if payload.len() >= 10
-                && payload[3] == 0x9D
-                && payload[4] == 0x01
-                && payload[5] == 0x2A =>
+            b"VP8 "
+                if payload.len() >= 10
+                    && payload[3] == 0x9D
+                    && payload[4] == 0x01
+                    && payload[5] == 0x2A =>
             {
                 width = (u16::from_le_bytes([payload[6], payload[7]]) & 0x3FFF) as u32;
                 height = (u16::from_le_bytes([payload[8], payload[9]]) & 0x3FFF) as u32;
@@ -335,7 +337,10 @@ pub(crate) mod tests {
             out.extend_from_slice(&make_chunk(b"eXIf", b"GPS-LAT-LON-SECRET"));
             out.extend_from_slice(&make_chunk(b"tEXt", b"Software\0CameraSecret"));
         }
-        out.extend_from_slice(&make_chunk(b"IDAT", b"\x78\x9c\x63\x00\x00\x00\x02\x00\x01"));
+        out.extend_from_slice(&make_chunk(
+            b"IDAT",
+            b"\x78\x9c\x63\x00\x00\x00\x02\x00\x01",
+        ));
         out.extend_from_slice(&make_chunk(b"IEND", b""));
         out
     }
@@ -383,7 +388,12 @@ pub(crate) mod tests {
         assert_eq!(cleaned_jpg.mime_type, "image/jpeg");
         assert_eq!((cleaned_jpg.width, cleaned_jpg.height), (320, 240));
         assert!(cleaned_jpg.exif_stripped);
-        assert!(!cleaned_jpg.bytes.windows(15).any(|w| w == b"GPS_COORDS_SECR"));
+        assert!(
+            !cleaned_jpg
+                .bytes
+                .windows(15)
+                .any(|w| w == b"GPS_COORDS_SECR")
+        );
     }
 
     #[test]

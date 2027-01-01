@@ -19,9 +19,7 @@ use tokio::sync::Mutex;
 
 use crate::NexusError;
 use crate::config::{AuthStore, GoogleOAuthTokens, NexusConfig, ToolPermission};
-use crate::domain::mcp::{
-    GoogleAuthStatus, StartGoogleOAuthInput, StartGoogleOAuthResponse,
-};
+use crate::domain::mcp::{GoogleAuthStatus, StartGoogleOAuthInput, StartGoogleOAuthResponse};
 use crate::redact::redact;
 use crate::storage::sqlite::now_unix;
 
@@ -74,7 +72,11 @@ fn resolve_oauth_client(
     env_id: Option<&str>,
     env_secret: Option<&str>,
 ) -> Option<(String, Option<String>)> {
-    let clean = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let clean = |v: Option<&str>| {
+        v.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
     let explicit_id = clean(input_id);
     let saved_id = clean(existing_id);
     let fallback_id = clean(env_id);
@@ -87,7 +89,11 @@ fn resolve_oauth_client(
     let explicit_secret = clean(input_secret);
     let client_secret = if explicit_secret.is_some() {
         explicit_secret
-    } else if input_secret.is_some() && explicit_id.is_some() && explicit_id != saved_id && explicit_id != fallback_id {
+    } else if input_secret.is_some()
+        && explicit_id.is_some()
+        && explicit_id != saved_id
+        && explicit_id != fallback_id
+    {
         None
     } else if explicit_id.is_some() && explicit_id != saved_id && explicit_id == fallback_id {
         clean(env_secret)
@@ -229,12 +235,8 @@ fn requires_oauth(server: &crate::config::McpServerConfig) -> bool {
             }),
         }
 }
-const GOOGLE_WORKSPACE_SERVER_IDS: [&str; 4] = [
-    "gmail",
-    "google-sheets",
-    "google-drive",
-    "google-calendar",
-];
+const GOOGLE_WORKSPACE_SERVER_IDS: [&str; 4] =
+    ["gmail", "google-sheets", "google-drive", "google-calendar"];
 
 fn include_server(server: &crate::config::McpServerConfig, has_explicit_oauth: bool) -> bool {
     if has_explicit_oauth {
@@ -257,12 +259,9 @@ pub fn scopes_for_config(config: &NexusConfig) -> Vec<String> {
     // is already configured for live OAuth. On a fresh profile where all enabled
     // Google servers start in `mock`, request least-privilege scopes for all
     // enabled Google Workspace servers so one Connect flow works immediately.
-    let has_explicit_oauth = GOOGLE_WORKSPACE_SERVER_IDS.iter().any(|id| {
-        config
-            .mcp_servers
-            .get(*id)
-            .is_some_and(requires_oauth)
-    });
+    let has_explicit_oauth = GOOGLE_WORKSPACE_SERVER_IDS
+        .iter()
+        .any(|id| config.mcp_servers.get(*id).is_some_and(requires_oauth));
 
     if let Some(gmail) = config.mcp_servers.get("gmail")
         && include_server(gmail, has_explicit_oauth)
@@ -467,7 +466,9 @@ impl PendingOAuthFlow {
                     false,
                 )
                 .await;
-                return Err(NexusError::Message(format!("Google OAuth failed: {safe_msg}")));
+                return Err(NexusError::Message(format!(
+                    "Google OAuth failed: {safe_msg}"
+                )));
             }
 
             let returned_state = params.get("state").map(String::as_str).unwrap_or("");
@@ -1227,9 +1228,7 @@ mod tests {
         assert!(
             default_scopes.contains(&"https://www.googleapis.com/auth/drive.readonly".to_string())
         );
-        assert!(
-            default_scopes.contains(&"https://www.googleapis.com/auth/drive.file".to_string())
-        );
+        assert!(default_scopes.contains(&"https://www.googleapis.com/auth/drive.file".to_string()));
         assert!(
             default_scopes.contains(&"https://www.googleapis.com/auth/calendar.events".to_string())
         );
@@ -1294,16 +1293,8 @@ mod tests {
             sheets.permissions.insert(t.into(), ToolPermission::Deny);
         }
         let restricted = scopes_for_config(&cfg);
-        assert!(
-            !restricted
-                .iter()
-                .any(|s| s.ends_with("/gmail.compose"))
-        );
-        assert!(
-            !restricted
-                .iter()
-                .any(|s| s.ends_with("/drive.file"))
-        );
+        assert!(!restricted.iter().any(|s| s.ends_with("/gmail.compose")));
+        assert!(!restricted.iter().any(|s| s.ends_with("/drive.file")));
         assert!(
             restricted
                 .iter()
@@ -1362,7 +1353,10 @@ mod tests {
             Some(("env-id".into(), Some("env-sec".into())))
         );
         // Missing everywhere returns None.
-        assert_eq!(resolve_oauth_client(None, None, None, None, None, None), None);
+        assert_eq!(
+            resolve_oauth_client(None, None, None, None, None, None),
+            None
+        );
     }
 
     #[tokio::test]
@@ -1452,7 +1446,10 @@ mod tests {
             .unwrap()
             .with_timeout(Duration::from_secs(5));
 
-        assert!(flow.authorization_url().contains("code_challenge_method=S256"));
+        assert!(
+            flow.authorization_url()
+                .contains("code_challenge_method=S256")
+        );
         let callback_url = format!(
             "{}?code=auth-code-999&state={}",
             flow.redirect_uri(),
@@ -1473,7 +1470,10 @@ mod tests {
         let loaded = AuthStore::load(&auth_path).unwrap();
         let oauth = loaded.google_oauth().unwrap();
         assert_eq!(oauth.access_token, "ya29.freshAccessToken123");
-        assert_eq!(oauth.refresh_token.as_deref(), Some("1//0gFreshRefreshToken456"));
+        assert_eq!(
+            oauth.refresh_token.as_deref(),
+            Some("1//0gFreshRefreshToken456")
+        );
 
         #[cfg(unix)]
         {
@@ -1528,7 +1528,9 @@ mod tests {
         let mut handles = Vec::new();
         for _ in 0..10 {
             let m = mgr.clone();
-            handles.push(tokio::spawn(async move { m.get_valid_access_token().await }));
+            handles.push(tokio::spawn(
+                async move { m.get_valid_access_token().await },
+            ));
         }
         for h in handles {
             let token = h.await.unwrap().unwrap();

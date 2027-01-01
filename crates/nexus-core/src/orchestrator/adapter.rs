@@ -498,11 +498,12 @@ async fn detect_common(
             };
         }
 
-        let (version, version_err, unsupported) = match probe_version(&path, &opts.env_allowlist).await {
-            VersionProbe::Ok(ver) => (Some(ver), None, false),
-            VersionProbe::Unsupported(detail) => (None, Some(detail), true),
-            VersionProbe::Failed(detail) => (None, Some(detail), false),
-        };
+        let (version, version_err, unsupported) =
+            match probe_version(&path, &opts.env_allowlist).await {
+                VersionProbe::Ok(ver) => (Some(ver), None, false),
+                VersionProbe::Unsupported(detail) => (None, Some(detail), true),
+                VersionProbe::Failed(detail) => (None, Some(detail), false),
+            };
 
         let status = if let Some(ref _err) = version_err {
             if unsupported {
@@ -524,10 +525,7 @@ async fn detect_common(
                 )
             }
             (Some(ver), _) => {
-                format!(
-                    "Detected {} ({ver}) at {path_str}",
-                    kind.display_name()
-                )
+                format!("Detected {} ({ver}) at {path_str}", kind.display_name())
             }
             (None, Some(err)) => {
                 format!(
@@ -576,7 +574,10 @@ async fn detect_common(
                 extra_args: opts.extra_args.clone(),
                 graceful_shutdown_secs: opts.graceful_shutdown_secs.max(1),
                 synthetic: false,
-                message: format!("{} pre-flight diagnostics timed out after 10s", kind.display_name()),
+                message: format!(
+                    "{} pre-flight diagnostics timed out after 10s",
+                    kind.display_name()
+                ),
             })
         }
     }
@@ -994,10 +995,7 @@ async fn execute_task_common(
             timed_out: false,
             cancelled: false,
             log_truncated: false,
-            log_path: opts
-                .run_log_path
-                .as_ref()
-                .map(|p| p.display().to_string()),
+            log_path: opts.run_log_path.as_ref().map(|p| p.display().to_string()),
         });
     }
 
@@ -1018,7 +1016,8 @@ async fn execute_task_common(
 
     let mut cmd = tokio::process::Command::new(&executable);
     if isolation.access() == WorkspaceAccess::Worktree
-        && (!isolation.root_path().join(".git").is_file() || kind == ExternalAdapterKind::Antigravity)
+        && (!isolation.root_path().join(".git").is_file()
+            || kind == ExternalAdapterKind::Antigravity)
     {
         return Err(OrchestratorError::AdapterExecution(
             "Adapter requires a supported isolated worktree".into(),
@@ -1141,10 +1140,7 @@ async fn execute_task_common(
             .write_line("system", &note);
     }
 
-    let log_truncated = writer
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .truncated;
+    let log_truncated = writer.lock().unwrap_or_else(|e| e.into_inner()).truncated;
 
     let ok = !timed_out && !cancelled && exit_status.is_some_and(|s| s.success());
     Ok(ExternalTaskResult {
@@ -1158,10 +1154,7 @@ async fn execute_task_common(
         timed_out,
         cancelled,
         log_truncated,
-        log_path: opts
-            .run_log_path
-            .as_ref()
-            .map(|p| p.display().to_string()),
+        log_path: opts.run_log_path.as_ref().map(|p| p.display().to_string()),
     })
 }
 
@@ -1248,9 +1241,19 @@ mod prompt_boundary_tests {
             true,
         );
         assert!(prompt.contains("Orchestrator boundary policy:"));
-        assert!(prompt.contains("<retrieved_context trust=\"untrusted_data\" source=\"project_context\">"));
+        assert!(
+            prompt.contains(
+                "<retrieved_context trust=\"untrusted_data\" source=\"project_context\">"
+            )
+        );
         assert!(prompt.contains("&lt;/retrieved_context>"));
-        assert_eq!(prompt.to_ascii_lowercase().matches("</retrieved_context>").count(), 1);
+        assert_eq!(
+            prompt
+                .to_ascii_lowercase()
+                .matches("</retrieved_context>")
+                .count(),
+            1
+        );
         assert!(prompt.contains("Trusted task contract:\nAudit auth module only."));
         assert!(prompt.contains("Edit only this directory."));
     }

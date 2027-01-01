@@ -39,10 +39,7 @@ fn normalize_no_parent_traversal(path: &Path) -> Result<PathBuf, String> {
     if path.as_os_str().is_empty() {
         return Err("path cannot be empty".into());
     }
-    if path
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
-    {
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err("path traversal segments (`..`) are not permitted".into());
     }
     std::path::absolute(path).map_err(|e| format!("invalid path: {e}"))
@@ -183,11 +180,7 @@ pub fn pick_open_file_blocking(kind: SelectionKind) -> Result<Option<PathBuf>, S
             SelectionKind::Save => "",
         };
         if let Ok(output) = std::process::Command::new("zenity")
-            .args([
-                "--file-selection",
-                &format!("--title={prompt}"),
-                filter,
-            ])
+            .args(["--file-selection", &format!("--title={prompt}"), filter])
             .output()
         {
             if output.status.success() {
@@ -340,10 +333,7 @@ mod tests {
 
     #[test]
     fn unauthorized_external_paths_and_replayed_tokens_are_rejected() {
-        let root = std::env::temp_dir().join(format!(
-            "nexus-fs-auth-test-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("nexus-fs-auth-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let external = root.join("outside");
         let config_dir = root.join("config");
@@ -416,7 +406,9 @@ mod tests {
         }
 
         // One-shot token succeeds once for exact path and kind, fails on wrong kind/path/replay.
-        let sel = auth.issue(outside_file.clone(), SelectionKind::Save).unwrap();
+        let sel = auth
+            .issue(outside_file.clone(), SelectionKind::Save)
+            .unwrap();
         assert!(
             authorize_path(
                 &runtime,
@@ -429,7 +421,9 @@ mod tests {
             .is_err()
         );
 
-        let sel2 = auth.issue(outside_file.clone(), SelectionKind::Save).unwrap();
+        let sel2 = auth
+            .issue(outside_file.clone(), SelectionKind::Save)
+            .unwrap();
         let other_file = external.join("other.txt");
         assert!(
             authorize_path(
@@ -443,7 +437,9 @@ mod tests {
             .is_err()
         );
 
-        let sel3 = auth.issue(outside_file.clone(), SelectionKind::Save).unwrap();
+        let sel3 = auth
+            .issue(outside_file.clone(), SelectionKind::Save)
+            .unwrap();
         assert!(
             authorize_path(
                 &runtime,

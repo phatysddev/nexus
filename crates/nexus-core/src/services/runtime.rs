@@ -400,17 +400,21 @@ mod tests {
 
         let runs = reopened.get_task_logs("goal-crash-1".into()).unwrap();
         assert_eq!(runs[0].status, TaskStatus::Failed);
-        assert!(runs[0]
-            .log_lines
-            .iter()
-            .any(|l| l == "Interrupted by runtime restart"));
+        assert!(
+            runs[0]
+                .log_lines
+                .iter()
+                .any(|l| l == "Interrupted by runtime restart")
+        );
 
         let trees = reopened.list_worktrees().unwrap();
         assert_eq!(trees[0].status, "orphaned");
 
         let rt_logs = reopened.get_runtime_logs(Some("WARN".into())).unwrap();
-        assert!(rt_logs
-            .iter()
-            .any(|l| l.message.contains("Recovered 1 interrupted run(s)")));
+        assert!(
+            rt_logs
+                .iter()
+                .any(|l| l.message.contains("Recovered 1 interrupted run(s)"))
+        );
     }
 }

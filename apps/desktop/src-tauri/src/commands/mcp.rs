@@ -75,8 +75,5 @@ pub fn set_plugin_mode(
     server_id: String,
     mode: McpServerMode,
 ) -> Result<McpServerSummary, String> {
-    state
-        .0
-        .set_plugin_mode(server_id, mode)
-        .map_err(ipc_error)
+    state.0.set_plugin_mode(server_id, mode).map_err(ipc_error)
 }

@@ -279,9 +279,7 @@ impl GoogleLiveClient {
             ("google-drive", "update_file") => {
                 self.drive_update_file(arguments, &mut dispatch).await
             }
-            ("google-drive", "share_file") => {
-                self.drive_share_file(arguments, &mut dispatch).await
-            }
+            ("google-drive", "share_file") => self.drive_share_file(arguments, &mut dispatch).await,
             ("google-calendar", "list_events") => {
                 self.calendar_list_events(arguments, &mut dispatch).await
             }
@@ -773,14 +771,8 @@ impl GoogleLiveClient {
         let meta = self
             .request_json(reqwest::Method::GET, &meta_url, None, dispatch)
             .await?;
-        let source_mime = meta
-            .get("mimeType")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let name = meta
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or(&file_id);
+        let source_mime = meta.get("mimeType").and_then(Value::as_str).unwrap_or("");
+        let name = meta.get("name").and_then(Value::as_str).unwrap_or(&file_id);
 
         let text_url = if source_mime.starts_with("application/vnd.google-apps.") {
             format!(
@@ -821,12 +813,9 @@ impl GoogleLiveClient {
         dispatch: &mut BeforeDispatch<'_>,
     ) -> Result<McpToolCallResult, McpError> {
         let name = required_str(args, "name", "google-drive", "upload_file")?;
-        let content = args
-            .get("content")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                McpError::InvalidConfig("google-drive:upload_file requires `content` string".into())
-            })?;
+        let content = args.get("content").and_then(Value::as_str).ok_or_else(|| {
+            McpError::InvalidConfig("google-drive:upload_file requires `content` string".into())
+        })?;
         let mime_type = args
             .get("mimeType")
             .and_then(Value::as_str)
@@ -861,7 +850,10 @@ impl GoogleLiveClient {
             )
             .await?;
         let parsed: Value = serde_json::from_str(&resp).map_err(|e| {
-            McpError::Protocol(format!("invalid Drive upload JSON: {}", redact(&e.to_string())))
+            McpError::Protocol(format!(
+                "invalid Drive upload JSON: {}",
+                redact(&e.to_string())
+            ))
         })?;
         let payload = json!({
             "synthetic": false,
@@ -1115,12 +1107,12 @@ impl GoogleLiveClient {
         let parsed_date = NaiveDate::parse_from_str(&date_str, "%Y-%m-%d").map_err(|_| {
             McpError::InvalidConfig(format!("invalid date `{date_str}`; expected YYYY-MM-DD"))
         })?;
-        let start_dt = Utc.from_utc_datetime(&parsed_date.and_time(
-            NaiveTime::from_hms_opt(9, 0, 0).unwrap_or(NaiveTime::MIN),
-        ));
-        let end_dt = Utc.from_utc_datetime(&parsed_date.and_time(
-            NaiveTime::from_hms_opt(18, 0, 0).unwrap_or(NaiveTime::MIN),
-        ));
+        let start_dt = Utc.from_utc_datetime(
+            &parsed_date.and_time(NaiveTime::from_hms_opt(9, 0, 0).unwrap_or(NaiveTime::MIN)),
+        );
+        let end_dt = Utc.from_utc_datetime(
+            &parsed_date.and_time(NaiveTime::from_hms_opt(18, 0, 0).unwrap_or(NaiveTime::MIN)),
+        );
 
         let url = format!("{}/freeBusy", self.endpoints.calendar_base);
         let req_body = json!({
@@ -1132,18 +1124,18 @@ impl GoogleLiveClient {
             .request_json(reqwest::Method::POST, &url, Some(req_body), dispatch)
             .await?;
 
-        let mut busy_windows: Vec<(DateTime<FixedOffset>, DateTime<FixedOffset>)> = resp
-            ["calendars"][calendar_id]["busy"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|b| {
-                let s = DateTime::parse_from_rfc3339(b.get("start")?.as_str()?).ok()?;
-                let e = DateTime::parse_from_rfc3339(b.get("end")?.as_str()?).ok()?;
-                (e > s).then_some((s, e))
-            })
-            .collect();
+        let mut busy_windows: Vec<(DateTime<FixedOffset>, DateTime<FixedOffset>)> =
+            resp["calendars"][calendar_id]["busy"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|b| {
+                    let s = DateTime::parse_from_rfc3339(b.get("start")?.as_str()?).ok()?;
+                    let e = DateTime::parse_from_rfc3339(b.get("end")?.as_str()?).ok()?;
+                    (e > s).then_some((s, e))
+                })
+                .collect();
         busy_windows.sort_by_key(|(s, _)| *s);
 
         let min_dur = chrono::Duration::minutes(duration_mins);
@@ -1381,9 +1373,7 @@ impl GoogleLiveClient {
         loop {
             let mut req = self.http.request(method.clone(), url).bearer_auth(&token);
             if !body.is_empty() {
-                req = req
-                    .header("Content-Type", content_type)
-                    .body(body.clone());
+                req = req.header("Content-Type", content_type).body(body.clone());
             }
 
             let request = req
@@ -1550,9 +1540,7 @@ fn extract_gmail_body(payload: &Value) -> Option<String> {
             }
         }
     }
-    payload["body"]["data"]
-        .as_str()
-        .and_then(decode_gmail_b64)
+    payload["body"]["data"].as_str().and_then(decode_gmail_b64)
 }
 
 fn normalize_calendar_event(ev: &Value, calendar_id: &str) -> Value {
@@ -1742,8 +1730,8 @@ mod tests {
             .mount(&server)
             .await;
 
-        let b64_body = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(b"Netflix receipt: 419.00 THB");
+        let b64_body =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b"Netflix receipt: 419.00 THB");
         Mock::given(method("GET"))
             .and(path("/gmail/v1/users/me/messages/m_101"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -1810,8 +1798,12 @@ mod tests {
             )
             .with_retry_base_delay(Duration::from_millis(1)),
         );
-        let live = GoogleLiveClient::with_http_and_endpoints(auth.clone(), test_http(), live_endpoints(&uri))
-            .with_retry_base_delay(Duration::from_millis(1));
+        let live = GoogleLiveClient::with_http_and_endpoints(
+            auth.clone(),
+            test_http(),
+            live_endpoints(&uri),
+        )
+        .with_retry_base_delay(Duration::from_millis(1));
         let mgr = McpManager::from_config(&live_config())
             .with_google_auth(auth)
             .with_google_live(live);
@@ -1849,7 +1841,10 @@ mod tests {
             )
             .await
             .unwrap();
-        let slots = slots_res.structured.unwrap()["slots"].as_array().unwrap().clone();
+        let slots = slots_res.structured.unwrap()["slots"]
+            .as_array()
+            .unwrap()
+            .clone();
         assert_eq!(slots.len(), 2);
     }
 
@@ -1898,8 +1893,12 @@ mod tests {
             test_http(),
             GoogleOAuthEndpoints::default(),
         ));
-        let live = GoogleLiveClient::with_http_and_endpoints(auth.clone(), test_http(), live_endpoints(&uri))
-            .with_retry_base_delay(Duration::from_millis(1));
+        let live = GoogleLiveClient::with_http_and_endpoints(
+            auth.clone(),
+            test_http(),
+            live_endpoints(&uri),
+        )
+        .with_retry_base_delay(Duration::from_millis(1));
         let mgr = McpManager::from_config(&live_config())
             .with_google_auth(auth)
             .with_google_live(live);
@@ -1998,7 +1997,10 @@ mod tests {
                 .contains("already resolved or executing")
         );
         assert!(res.executed);
-        assert_eq!(res.tool_result.unwrap().structured.unwrap()["updatedRows"], 1);
+        assert_eq!(
+            res.tool_result.unwrap().structured.unwrap()["updatedRows"],
+            1
+        );
 
         let cal_approval = {
             let guard = db.lock().unwrap();
@@ -2030,14 +2032,10 @@ mod tests {
             .unwrap()
         };
 
-        let cal_res = resolve_and_execute_approval(
-            &db,
-            &mgr,
-            cal_approval.id,
-            ApprovalDecision::ApproveOnce,
-        )
-        .await
-        .unwrap();
+        let cal_res =
+            resolve_and_execute_approval(&db, &mgr, cal_approval.id, ApprovalDecision::ApproveOnce)
+                .await
+                .unwrap();
         assert!(cal_res.executed);
         assert_eq!(
             cal_res.tool_result.unwrap().structured.unwrap()["eventId"],
@@ -2081,8 +2079,12 @@ mod tests {
             )
             .with_retry_base_delay(Duration::from_millis(1)),
         );
-        let live = GoogleLiveClient::with_http_and_endpoints(auth.clone(), test_http(), live_endpoints(&uri))
-            .with_retry_base_delay(Duration::from_millis(1));
+        let live = GoogleLiveClient::with_http_and_endpoints(
+            auth.clone(),
+            test_http(),
+            live_endpoints(&uri),
+        )
+        .with_retry_base_delay(Duration::from_millis(1));
         let mgr = McpManager::from_config(&live_config())
             .with_google_auth(auth.clone())
             .with_google_live(live);
@@ -2152,8 +2154,9 @@ mod tests {
             test_http(),
             GoogleOAuthEndpoints::default(),
         ));
-        let live = GoogleLiveClient::with_http_and_endpoints(auth, test_http(), live_endpoints(&uri))
-            .with_retry_base_delay(Duration::from_millis(1));
+        let live =
+            GoogleLiveClient::with_http_and_endpoints(auth, test_http(), live_endpoints(&uri))
+                .with_retry_base_delay(Duration::from_millis(1));
         let append_res = live
             .call_tool_with_dispatch(
                 "google-sheets",
@@ -2167,10 +2170,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(
-            append_res.structured.unwrap()["valueInputOption"],
-            "RAW"
-        );
+        assert_eq!(append_res.structured.unwrap()["valueInputOption"], "RAW");
 
         let update_res = live
             .call_tool_with_dispatch(
@@ -2185,10 +2185,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(
-            update_res.structured.unwrap()["valueInputOption"],
-            "RAW"
-        );
+        assert_eq!(update_res.structured.unwrap()["valueInputOption"], "RAW");
 
         let opt_in_res = live
             .call_tool_with_dispatch(
@@ -2419,9 +2416,12 @@ mod tests {
             test_http(),
             GoogleOAuthEndpoints::default(),
         ));
-        let live =
-            GoogleLiveClient::with_http_and_endpoints(auth.clone(), test_http(), live_endpoints(&uri))
-                .with_retry_base_delay(Duration::from_millis(1));
+        let live = GoogleLiveClient::with_http_and_endpoints(
+            auth.clone(),
+            test_http(),
+            live_endpoints(&uri),
+        )
+        .with_retry_base_delay(Duration::from_millis(1));
         let mgr = McpManager::from_config(&live_config())
             .with_google_auth(auth)
             .with_google_live(live);
@@ -2437,7 +2437,9 @@ mod tests {
         let drive_res = mgr.test_connection("google-drive").await;
         assert!(!drive_res.ok);
         assert!(
-            drive_res.message.contains("Enable the Gmail, Sheets, Drive, and Calendar APIs"),
+            drive_res
+                .message
+                .contains("Enable the Gmail, Sheets, Drive, and Calendar APIs"),
             "{}",
             drive_res.message
         );
@@ -2463,7 +2465,11 @@ mod tests {
             "'fld_genai' in parents and trashed = false"
         );
         assert_eq!(
-            build_drive_list_query(Some("next"), Some("fld_genai"), Some(GOOGLE_DRIVE_FOLDER_MIME)),
+            build_drive_list_query(
+                Some("next"),
+                Some("fld_genai"),
+                Some(GOOGLE_DRIVE_FOLDER_MIME)
+            ),
             "'fld_genai' in parents and mimeType = 'application/vnd.google-apps.folder' and name contains 'next' and trashed = false"
         );
         assert_eq!(
@@ -2480,7 +2486,10 @@ mod tests {
         // 1. Folder lookup for "genai": requires trashed = false and AllDrives params.
         Mock::given(method("GET"))
             .and(path("/drive/v3/files"))
-            .and(query_param("q", "name contains 'genai' and trashed = false"))
+            .and(query_param(
+                "q",
+                "name contains 'genai' and trashed = false",
+            ))
             .and(query_param("supportsAllDrives", "true"))
             .and(query_param("includeItemsFromAllDrives", "true"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -2529,7 +2538,10 @@ mod tests {
         // 2. list_folder and search_files(parentId: ...) query '<id>' in parents and trashed = false.
         Mock::given(method("GET"))
             .and(path("/drive/v3/files"))
-            .and(query_param("q", "'fld_genai_live' in parents and trashed = false"))
+            .and(query_param(
+                "q",
+                "'fld_genai_live' in parents and trashed = false",
+            ))
             .and(query_param("supportsAllDrives", "true"))
             .and(query_param("includeItemsFromAllDrives", "true"))
             .respond_with(ResponseTemplate::new(200).set_body_json(three_subfolders.clone()))
@@ -2540,7 +2552,10 @@ mod tests {
         // 3. Raw query "'fld_genai_live' in parents" is NOT wrapped in name contains.
         Mock::given(method("GET"))
             .and(path("/drive/v3/files"))
-            .and(query_param("q", "('fld_genai_live' in parents) and trashed = false"))
+            .and(query_param(
+                "q",
+                "('fld_genai_live' in parents) and trashed = false",
+            ))
             .and(query_param("supportsAllDrives", "true"))
             .and(query_param("includeItemsFromAllDrives", "true"))
             .respond_with(ResponseTemplate::new(200).set_body_json(three_subfolders))
@@ -2556,9 +2571,12 @@ mod tests {
             test_http(),
             GoogleOAuthEndpoints::default(),
         ));
-        let live =
-            GoogleLiveClient::with_http_and_endpoints(auth.clone(), test_http(), live_endpoints(&uri))
-                .with_retry_base_delay(Duration::from_millis(1));
+        let live = GoogleLiveClient::with_http_and_endpoints(
+            auth.clone(),
+            test_http(),
+            live_endpoints(&uri),
+        )
+        .with_retry_base_delay(Duration::from_millis(1));
         let mgr = McpManager::from_config(&live_config())
             .with_google_auth(auth)
             .with_google_live(live);

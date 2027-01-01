@@ -335,7 +335,11 @@ You are **Pixel Gen Style**, a pixel-art prompt engineer for a game studio.
 
         fs::write(agents_dir.join("broken.md"), "no frontmatter").unwrap();
         fs::write(agents_dir.join("notes.txt"), "ignored").unwrap();
-        fs::write(agents_dir.join("helper.md"), "---\ntier: triage\n---\nHelp.").unwrap();
+        fs::write(
+            agents_dir.join("helper.md"),
+            "---\ntier: triage\n---\nHelp.",
+        )
+        .unwrap();
         let (reg, errors) = AgentRegistry::load_dir(&agents_dir).unwrap();
         assert_eq!(reg.len(), 1);
         assert_eq!(errors.len(), 1);

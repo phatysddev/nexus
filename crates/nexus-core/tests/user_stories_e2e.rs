@@ -135,7 +135,10 @@ async fn story3_pixel_gen_style_enhances_generates_saves_artifact_and_logs_budge
     assert_eq!(output.agent, "pixel-gen-style");
     assert!(output.enhanced_prompt.is_some());
     let artifact = output.artifact_path.as_deref().unwrap();
-    assert!(Path::new(artifact).is_file(), "artifact should exist on disk");
+    assert!(
+        Path::new(artifact).is_file(),
+        "artifact should exist on disk"
+    );
     assert!(output.cost_usd > 0.0);
 
     let budget = runtime.get_budget_status().unwrap();

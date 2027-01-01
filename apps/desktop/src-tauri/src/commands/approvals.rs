@@ -9,7 +9,10 @@ pub fn list_approvals(
         Some(raw) => nexus_core::domain::approval::ApprovalOrigin::parse_filter(&raw)?,
         None => None,
     };
-    state.0.list_approvals_filtered(status, origin).map_err(ipc_error)
+    state
+        .0
+        .list_approvals_filtered(status, origin)
+        .map_err(ipc_error)
 }
 #[tauri::command]
 pub fn get_pending_autonomous_count(state: State<'_, AppState>) -> Result<usize, String> {

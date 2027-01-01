@@ -130,11 +130,7 @@ pub(crate) fn check_terminate_job_result(
     rc: i32,
     os_error: impl FnOnce() -> std::io::Error,
 ) -> std::io::Result<()> {
-    if rc == 0 {
-        Err(os_error())
-    } else {
-        Ok(())
-    }
+    if rc == 0 { Err(os_error()) } else { Ok(()) }
 }
 
 /// Fail-closed guard for Windows Job Object creation/assignment: if supervision
@@ -381,10 +377,7 @@ impl ProcessRegistry {
     }
 
     pub fn active_count(&self) -> usize {
-        self.handles
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .len()
+        self.handles.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     pub fn stop_run(&self, run_id: &str) -> bool {
@@ -537,7 +530,9 @@ impl ManagedProcess {
         res
     }
 
-    pub async fn terminate_and_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+    pub async fn terminate_and_wait(
+        &mut self,
+    ) -> std::io::Result<Option<std::process::ExitStatus>> {
         let _ = self.handle.terminate_async().await;
         let waited = tokio::time::timeout(Duration::from_secs(2), self.child.wait()).await;
         let status = match waited {
@@ -720,7 +715,11 @@ mod tests {
         assert!(!is_safe_target_pgid(-1, self_pgid));
         assert!(!is_safe_target_pgid(-42, self_pgid));
         assert!(!is_safe_target_pgid(self_pgid, self_pgid));
-        let safe_candidate = if self_pgid == 999_999 { 999_998 } else { 999_999 };
+        let safe_candidate = if self_pgid == 999_999 {
+            999_998
+        } else {
+            999_999
+        };
         assert!(is_safe_target_pgid(safe_candidate, self_pgid));
 
         for unsafe_pgid in [0, 1, -1, self_pgid] {
@@ -732,8 +731,14 @@ mod tests {
                 reaped: AtomicBool::new(false),
                 pgid: unsafe_pgid,
             };
-            assert!(!handle.send_signal(libc::SIGTERM), "must refuse pgid={unsafe_pgid}");
-            assert!(!handle.is_group_alive(), "must refuse probe pgid={unsafe_pgid}");
+            assert!(
+                !handle.send_signal(libc::SIGTERM),
+                "must refuse pgid={unsafe_pgid}"
+            );
+            assert!(
+                !handle.is_group_alive(),
+                "must refuse probe pgid={unsafe_pgid}"
+            );
         }
     }
 

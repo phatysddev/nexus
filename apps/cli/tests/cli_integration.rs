@@ -25,7 +25,8 @@ async fn agents_route_json_reports_scores_and_winner_without_running_agent() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let server = MockServer::start().await;
-    Mock::given(method("POST")).and(path("/api/chat"))
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
         .and(body_partial_json(json!({"model": "test-decision"})))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "message": { "content": json!({
@@ -35,17 +36,28 @@ async fn agents_route_json_reports_scores_and_winner_without_running_agent() {
                 "selected_agent_id": "agent-2", "no_match_reason": null,
             }).to_string() }
         })))
-        .expect(2).mount(&server).await;
+        .expect(2)
+        .mount(&server)
+        .await;
     let dir = tempfile::tempdir().unwrap();
     let paths = NexusPaths::from_root(dir.path());
     std::fs::create_dir_all(paths.agents_dir()).unwrap();
     for (id, enabled) in [
-        ("agent-1", true), ("agent-2", true),
-        (nexus_core::agents::PIXEL_GEN_STYLE, false), (nexus_core::agents::MY_SUBSCRIPTION, false),
+        ("agent-1", true),
+        ("agent-2", true),
+        (nexus_core::agents::PIXEL_GEN_STYLE, false),
+        (nexus_core::agents::MY_SUBSCRIPTION, false),
     ] {
-        let tags = if enabled { "\nrouting_tags: [routing]" } else { "" };
-        std::fs::write(paths.agents_dir().join(format!("{id}.md")),
-            format!("---\nenabled: {enabled}{tags}\n---\nAgent instructions")).unwrap();
+        let tags = if enabled {
+            "\nrouting_tags: [routing]"
+        } else {
+            ""
+        };
+        std::fs::write(
+            paths.agents_dir().join(format!("{id}.md")),
+            format!("---\nenabled: {enabled}{tags}\n---\nAgent instructions"),
+        )
+        .unwrap();
     }
     std::fs::write(paths.config_file(), json!({
         "providers": {"ollama": {"enabled": true, "baseUrl": server.uri()}},
@@ -54,10 +66,18 @@ async fn agents_route_json_reports_scores_and_winner_without_running_agent() {
     }).to_string()).unwrap();
     let (json_output, human_output) = tokio::task::spawn_blocking(move || {
         (
-            run_nexus(dir.path(), &["agents", "route", "Test routing", "--local-only", "--json"]),
-            run_nexus(dir.path(), &["agents", "route", "Test routing", "--local-only"]),
+            run_nexus(
+                dir.path(),
+                &["agents", "route", "Test routing", "--local-only", "--json"],
+            ),
+            run_nexus(
+                dir.path(),
+                &["agents", "route", "Test routing", "--local-only"],
+            ),
         )
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     let (ok, stdout, stderr) = json_output;
     assert!(ok, "stderr: {stderr}");
     let response: Value = serde_json::from_str(&stdout).unwrap();
@@ -69,8 +89,14 @@ async fn agents_route_json_reports_scores_and_winner_without_running_agent() {
     assert!((response["scores"][0]["score"].as_f64().unwrap() - 0.8).abs() < 0.000001);
     let (ok, stdout, stderr) = human_output;
     assert!(ok, "stderr: {stderr}");
-    assert!(stdout.contains("general_chat: 0.25 | agent-2: 0.80"), "{stdout}");
-    assert!(stdout.contains("intent: execute_tool_workflow → agent-2"), "{stdout}");
+    assert!(
+        stdout.contains("general_chat: 0.25 | agent-2: 0.80"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("intent: execute_tool_workflow → agent-2"),
+        "{stdout}"
+    );
     let requests = server.received_requests().await.unwrap();
     let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!(body["format"]["properties"]["scores"]["type"], "array");
@@ -121,14 +147,7 @@ fn cli_status_budget_brain_agents_and_stop_work_headlessly() {
     let (ok, stdout, stderr) = run_nexus(
         root,
         &[
-            "brain",
-            "search",
-            "NEXUS",
-            "--scope",
-            "personal",
-            "--top-k",
-            "5",
-            "--json",
+            "brain", "search", "NEXUS", "--scope", "personal", "--top-k", "5", "--json",
         ],
     );
     assert!(ok, "stderr: {stderr}");
@@ -140,7 +159,10 @@ fn cli_status_budget_brain_agents_and_stop_work_headlessly() {
     assert!(ok, "stderr: {stderr}");
     let agents_json: Value = serde_json::from_str(&stdout).unwrap();
     let agents = agents_json["agents"].as_array().unwrap();
-    assert!(agents.is_empty(), "expected 0 seeded agents, got: {agents:?}");
+    assert!(
+        agents.is_empty(),
+        "expected 0 seeded agents, got: {agents:?}"
+    );
 
     // 5. approvals list --json (empty)
     let (ok, stdout, stderr) = run_nexus(root, &["approvals", "list", "--json"]);
@@ -251,7 +273,10 @@ fn cli_auth_status_and_revoke_redact_tokens_and_clear_google_oauth() {
     assert!(!stdout.contains("GOCSPX-cliSecretValue123"));
     let auth_json: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(auth_json["googleAuth"]["connected"], true);
-    assert_eq!(auth_json["googleAuth"]["accountEmail"], "cli-user@gmail.com");
+    assert_eq!(
+        auth_json["googleAuth"]["accountEmail"],
+        "cli-user@gmail.com"
+    );
 
     let (ok, stdout, stderr) = run_nexus(root, &["auth", "revoke", "--json"]);
     assert!(ok, "stderr: {stderr}");
@@ -292,7 +317,10 @@ fn cli_doctor_json_reports_checks_and_exits_nonzero_on_failure() {
     assert!(ok, "stderr: {stderr}");
 
     let (ok, stdout, stderr) = run_nexus(root, &["doctor", "--json"]);
-    assert!(ok, "expected exit 0 for healthy config, stderr: {stderr}, stdout: {stdout}");
+    assert!(
+        ok,
+        "expected exit 0 for healthy config, stderr: {stderr}, stdout: {stdout}"
+    );
     let report: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(report["failed"], 0);
     let checks = report["checks"].as_array().unwrap();
@@ -380,9 +408,14 @@ fn cli_serve_refuses_non_loopback_without_tls_and_never_prints_raw_nxr_token() {
     let root = dir.path();
 
     // S-18: Non-loopback bind without TLS or explicit proxy flags fails closed immediately.
-    let (ok_bad, stdout_bad, stderr_bad) =
-        run_nexus(root, &["serve", "--host", "0.0.0.0", "--port", "0", "--json"]);
-    assert!(!ok_bad, "expected non-loopback serve to fail closed: {stdout_bad}");
+    let (ok_bad, stdout_bad, stderr_bad) = run_nexus(
+        root,
+        &["serve", "--host", "0.0.0.0", "--port", "0", "--json"],
+    );
+    assert!(
+        !ok_bad,
+        "expected non-loopback serve to fail closed: {stdout_bad}"
+    );
     assert!(
         stderr_bad.contains("Refusing to bind plaintext HTTP")
             || stdout_bad.contains("Refusing to bind plaintext HTTP"),

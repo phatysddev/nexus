@@ -54,21 +54,23 @@ impl NexusRuntime {
         let weak = std::sync::Arc::downgrade(self);
         let root = self.brain.root().to_path_buf();
         let running_flag = self.brain_watcher_running.clone();
-        let handle = BrainWatcherHandle::start(root, BRAIN_WATCHER_DEBOUNCE, running_flag, move || {
-            let runtime = weak.upgrade();
-            async move {
-                if let Some(rt) = runtime
-                    && let Err(err) = rt.sync_brain_index().await
-                {
-                    tracing::warn!(error = %redact(&err.to_string()), "brain watcher sync failed");
+        let handle = BrainWatcherHandle::start(
+            root,
+            BRAIN_WATCHER_DEBOUNCE,
+            running_flag,
+            move || {
+                let runtime = weak.upgrade();
+                async move {
+                    if let Some(rt) = runtime
+                        && let Err(err) = rt.sync_brain_index().await
+                    {
+                        tracing::warn!(error = %redact(&err.to_string()), "brain watcher sync failed");
+                    }
                 }
-            }
-        })?;
+            },
+        )?;
 
-        *self
-            .brain_watcher
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(handle);
+        *self.brain_watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
         Ok(())
     }
 
@@ -87,8 +89,7 @@ impl NexusRuntime {
         let router = self.router();
         let watcher_running = self.brain_watcher_running.load(Ordering::Relaxed);
         let report =
-            reindex_all_brain(&self.brain, &self.db, &router, &cfg.config, watcher_running)
-                .await?;
+            reindex_all_brain(&self.brain, &self.db, &router, &cfg.config, watcher_running).await?;
         self.events.emit(RuntimeEvent::BrainIndexUpdated(&report));
         Ok(report)
     }
@@ -203,8 +204,14 @@ impl NexusRuntime {
             let router = self.router();
             let running = self.brain_watcher_running.load(Ordering::Relaxed);
             let report = sync_brain_index_with_privacy(
-                &self.brain, &self.db, &router, &cfg.config, running, local_only,
-            ).await?;
+                &self.brain,
+                &self.db,
+                &router,
+                &cfg.config,
+                running,
+                local_only,
+            )
+            .await?;
             self.events.emit(RuntimeEvent::BrainIndexUpdated(&report));
         }
         Ok(())

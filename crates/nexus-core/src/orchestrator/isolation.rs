@@ -98,12 +98,10 @@ impl WorkspaceIsolation {
             root: self.root_path.clone(),
         };
         let normalized = normalize_lexical(&joined);
-        safe_fs::relative_within(&self.root_path, &normalized)
-            .map_err(|_| outside_workspace())?;
+        safe_fs::relative_within(&self.root_path, &normalized).map_err(|_| outside_workspace())?;
 
         let resolved = safe_fs::canonicalize_allow_missing(&normalized)?;
-        safe_fs::relative_within(&self.root_path, &resolved)
-            .map_err(|_| outside_workspace())?;
+        safe_fs::relative_within(&self.root_path, &resolved).map_err(|_| outside_workspace())?;
         Ok(resolved)
     }
 

@@ -3,7 +3,10 @@ use crate::redact::redact;
 use serde_json::json;
 
 pub(crate) fn is_gemini_decision_model(model: &str) -> bool {
-    model.trim().to_ascii_lowercase().starts_with("gemini-decision")
+    model
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("gemini-decision")
 }
 
 /// Converts a JSON Schema object into the strict OpenAPI 3.0 `Schema` subset
@@ -21,7 +24,10 @@ fn sanitize_gemini_schema_node(schema: &Value, is_root: bool) -> Value {
         };
     };
     let mut out = serde_json::Map::new();
-    let mut nullable = map.get("nullable").and_then(Value::as_bool).unwrap_or(false);
+    let mut nullable = map
+        .get("nullable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     // Preserve supported scalar/metadata fields directly (stripping `default`, `example`, `examples`, etc.).
     for key in [
@@ -128,7 +134,10 @@ fn sanitize_gemini_schema_node(schema: &Value, is_root: bool) -> Value {
         .and_then(|arr| arr.first())
         .filter(|v| v.is_object())
     {
-        out.insert("items".into(), sanitize_gemini_schema_node(first_item, false));
+        out.insert(
+            "items".into(),
+            sanitize_gemini_schema_node(first_item, false),
+        );
     }
 
     // Handle `anyOf` (or fallback `oneOf`), collapsing `{"type": "null"}` into `nullable: true`.
@@ -169,12 +178,15 @@ fn sanitize_gemini_schema_node(schema: &Value, is_root: bool) -> Value {
 
     // Guarantee every `array` schema has a valid `items` object with `type` or non-empty `anyOf`.
     if out.get("type").and_then(Value::as_str) == Some("array") {
-        let has_valid_items = out.get("items").and_then(Value::as_object).is_some_and(|m| {
-            m.get("type").and_then(Value::as_str).is_some()
-                || m.get("anyOf")
-                    .and_then(Value::as_array)
-                    .is_some_and(|a| !a.is_empty())
-        });
+        let has_valid_items = out
+            .get("items")
+            .and_then(Value::as_object)
+            .is_some_and(|m| {
+                m.get("type").and_then(Value::as_str).is_some()
+                    || m.get("anyOf")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty())
+            });
         if !has_valid_items {
             if let Some(items_obj) = out.get_mut("items").and_then(Value::as_object_mut) {
                 items_obj.insert("type".into(), json!("string"));
@@ -264,7 +276,8 @@ pub(crate) fn build_gemini_contents(
     images: &[ReferenceImageInput],
 ) -> Vec<Value> {
     use base64::Engine as _;
-    let non_system: Vec<&ChatMessage> = messages.iter().filter(|m| m.role != Role::System).collect();
+    let non_system: Vec<&ChatMessage> =
+        messages.iter().filter(|m| m.role != Role::System).collect();
     let last_user_idx = if images.is_empty() {
         None
     } else {
@@ -755,7 +768,10 @@ impl Router {
             .or_else(|| v["embeddings"][0]["values"].as_array())
             .ok_or_else(|| Self::invalid(model, "missing embedding.values in Gemini response"))?;
         if arr.is_empty() {
-            return Err(Self::invalid(model, "empty embedding vector in Gemini response"));
+            return Err(Self::invalid(
+                model,
+                "empty embedding vector in Gemini response",
+            ));
         }
         let vec = arr
             .iter()
@@ -969,19 +985,31 @@ mod tests {
             "example",
             "examples",
         ] {
-            assert!(!contains_key(&out, forbidden), "leaked `{forbidden}` in {out}");
+            assert!(
+                !contains_key(&out, forbidden),
+                "leaked `{forbidden}` in {out}"
+            );
         }
         assert_eq!(out["type"], "object");
         assert_eq!(out["required"], json!(["program"]));
-        assert_eq!(out["properties"]["program"]["enum"], json!(["wc", "head", "tail", "git"]));
+        assert_eq!(
+            out["properties"]["program"]["enum"],
+            json!(["wc", "head", "tail", "git"])
+        );
         assert_eq!(out["properties"]["args"]["maxItems"], 32);
         assert_eq!(out["properties"]["args"]["items"]["type"], "string");
         assert_eq!(out["properties"]["args"]["items"]["nullable"], true);
         assert_eq!(out["properties"]["timeout_secs"]["minimum"], 1);
         assert_eq!(out["properties"]["timeout_secs"]["maximum"], 60);
         assert_eq!(out["properties"]["nested"]["nullable"], true);
-        assert_eq!(out["properties"]["nested"]["anyOf"][0]["properties"]["flag"]["enum"], json!(["true"]));
-        assert_eq!(out["properties"]["nested"]["anyOf"][0]["required"], json!(["flag"]));
+        assert_eq!(
+            out["properties"]["nested"]["anyOf"][0]["properties"]["flag"]["enum"],
+            json!(["true"])
+        );
+        assert_eq!(
+            out["properties"]["nested"]["anyOf"][0]["required"],
+            json!(["flag"])
+        );
     }
 
     #[tokio::test]
@@ -1066,7 +1094,13 @@ mod tests {
 
         let model = ModelRef::parse("gemini/gemini-2.5-flash").unwrap();
         router
-            .gemini_tool_turn(&model, &[], &[json!({"role": "user", "parts": [{"text": "hi"}]})], &raw_decls, None)
+            .gemini_tool_turn(
+                &model,
+                &[],
+                &[json!({"role": "user", "parts": [{"text": "hi"}]})],
+                &raw_decls,
+                None,
+            )
             .await
             .unwrap();
 
@@ -1079,12 +1113,30 @@ mod tests {
         let params = &decls[0]["parameters"];
         assert_valid_gemini_schema(params, "third_party__matrix.parameters");
         assert_eq!(params["properties"]["bare_1d"]["items"]["type"], "string");
-        assert_eq!(params["properties"]["empty_items"]["items"]["type"], "string");
-        assert_eq!(params["properties"]["matrix_2d"]["items"]["items"]["type"], "string");
-        assert_eq!(params["properties"]["cube_3d"]["items"]["items"]["items"]["type"], "string");
-        assert_eq!(params["properties"]["tuple_items"]["items"]["type"], "integer");
-        assert_eq!(params["properties"]["prefix_items"]["items"]["type"], "number");
-        assert_eq!(params["properties"]["prefix_items"]["items"]["nullable"], true);
+        assert_eq!(
+            params["properties"]["empty_items"]["items"]["type"],
+            "string"
+        );
+        assert_eq!(
+            params["properties"]["matrix_2d"]["items"]["items"]["type"],
+            "string"
+        );
+        assert_eq!(
+            params["properties"]["cube_3d"]["items"]["items"]["items"]["type"],
+            "string"
+        );
+        assert_eq!(
+            params["properties"]["tuple_items"]["items"]["type"],
+            "integer"
+        );
+        assert_eq!(
+            params["properties"]["prefix_items"]["items"]["type"],
+            "number"
+        );
+        assert_eq!(
+            params["properties"]["prefix_items"]["items"]["nullable"],
+            true
+        );
         assert_eq!(params["properties"]["free_obj"]["type"], "string");
         assert_eq!(params["properties"]["nullable_str"]["type"], "string");
         assert_eq!(params["properties"]["nullable_str"]["nullable"], true);
@@ -1110,6 +1162,10 @@ mod tests {
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0]["text"], "inspect screenshot");
         assert_eq!(parts[1]["inlineData"]["mimeType"], "image/jpeg");
-        assert!(parts[1]["inlineData"]["data"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(
+            parts[1]["inlineData"]["data"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
     }
 }

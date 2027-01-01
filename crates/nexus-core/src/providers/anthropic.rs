@@ -25,7 +25,8 @@ pub(crate) fn build_anthropic_messages(
     images: &[ReferenceImageInput],
 ) -> Vec<Value> {
     use base64::Engine as _;
-    let non_system: Vec<&ChatMessage> = messages.iter().filter(|m| m.role != Role::System).collect();
+    let non_system: Vec<&ChatMessage> =
+        messages.iter().filter(|m| m.role != Role::System).collect();
     let last_user_idx = if images.is_empty() {
         None
     } else {
@@ -150,14 +151,8 @@ impl Router {
         messages: &[ChatMessage],
         images: &[ReferenceImageInput],
     ) -> Result<(String, Usage), RouterError> {
-        self.anthropic_chat_with_images(
-            model,
-            messages,
-            images,
-            None,
-            StructuredOptions::default(),
-        )
-        .await
+        self.anthropic_chat_with_images(model, messages, images, None, StructuredOptions::default())
+            .await
     }
 
     /// Streams SSE chunks from Anthropic `/v1/messages` (`stream: true`).
@@ -466,7 +461,11 @@ mod tests {
         assert_eq!(blocks[0]["type"], "image");
         assert_eq!(blocks[0]["source"]["type"], "base64");
         assert_eq!(blocks[0]["source"]["media_type"], "image/webp");
-        assert!(blocks[0]["source"]["data"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(
+            blocks[0]["source"]["data"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
         assert_eq!(blocks[1], json!({ "type": "text", "text": "inspect" }));
     }
 }

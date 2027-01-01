@@ -444,11 +444,20 @@ impl NexusRuntime {
 
         // There is no pre-dispatch approval payload for an external executable.
         // Fail closed instead of launching an unattended process under Manual.
-        if !synthetic && plan.sub_tasks.iter().any(|task| {
-            let level = reg.get(&task.agent_id).ok().and_then(|agent| agent.meta.autonomy);
-            cfg.config.governance.autonomy_level.for_agent(level) == crate::config::AutonomyLevel::Manual
-        }) {
-            return Err("Manual autonomy blocks external process dispatch without a launch approval.".into());
+        if !synthetic
+            && plan.sub_tasks.iter().any(|task| {
+                let level = reg
+                    .get(&task.agent_id)
+                    .ok()
+                    .and_then(|agent| agent.meta.autonomy);
+                cfg.config.governance.autonomy_level.for_agent(level)
+                    == crate::config::AutonomyLevel::Manual
+            })
+        {
+            return Err(
+                "Manual autonomy blocks external process dispatch without a launch approval."
+                    .into(),
+            );
         }
         let task_id = new_task_id("goal");
         let run_id = format!("{task_id}-run-1");
@@ -789,20 +798,28 @@ mod tests {
         let runtime =
             NexusRuntime::at(NexusPaths::from_root(dir.path()), Arc::new(TestEvents)).unwrap();
         let task = runtime
-            .create_task(serde_json::from_value(serde_json::json!({
-                "title": "Deletion fixture",
-                "goalPrompt": "Local checklist"
-            })).unwrap())
+            .create_task(
+                serde_json::from_value(serde_json::json!({
+                    "title": "Deletion fixture",
+                    "goalPrompt": "Local checklist"
+                }))
+                .unwrap(),
+            )
             .unwrap();
         runtime.active_task_cancels.lock().unwrap().insert(
             task.id.clone(),
-            (Arc::new(AtomicBool::new(false)), runtime.stop_controller.child_token()),
+            (
+                Arc::new(AtomicBool::new(false)),
+                runtime.stop_controller.child_token(),
+            ),
         );
         assert!(runtime.delete_task(task.id.clone()).is_err());
         assert_eq!(runtime.list_tasks().unwrap().len(), 1);
 
         runtime.active_task_cancels.lock().unwrap().remove(&task.id);
-        runtime.move_task_status(task.id.clone(), "in_progress".into(), None).unwrap();
+        runtime
+            .move_task_status(task.id.clone(), "in_progress".into(), None)
+            .unwrap();
         runtime.delete_task(task.id).unwrap();
         assert!(runtime.list_tasks().unwrap().is_empty());
     }

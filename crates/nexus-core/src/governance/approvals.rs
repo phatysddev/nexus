@@ -310,10 +310,7 @@ pub fn build_approval_payload(server_id: &str, tool_name: &str, args: &Value) ->
             if let Some(path) = args.get("path").and_then(Value::as_str) {
                 rows.push(json!(["Path", crate::redact::collapse_home_path(path)]));
             }
-            let mode = args
-                .get("mode")
-                .and_then(Value::as_str)
-                .unwrap_or("create");
+            let mode = args.get("mode").and_then(Value::as_str).unwrap_or("create");
             rows.push(json!(["Mode", mode]));
             let scope = args
                 .get("scope")
@@ -1045,7 +1042,10 @@ mod tests {
         assert!(!cal_payload.contains("ya29.secret"));
         assert!(!cal_payload.contains("sk-secret"));
         let cal_json: Value = serde_json::from_str(&cal_payload).unwrap();
-        assert_eq!(cal_json["previewRows"][0], json!(["Title", "v0.4 Release Review"]));
+        assert_eq!(
+            cal_json["previewRows"][0],
+            json!(["Title", "v0.4 Release Review"])
+        );
         assert_eq!(
             cal_json["previewRows"][3],
             json!(["Attendees", "alex@nexus.local, maya@nexus.local"])
@@ -1076,8 +1076,14 @@ mod tests {
         );
         assert!(!drv_payload.contains("AIzaSySecret"));
         let drv_json: Value = serde_json::from_str(&drv_payload).unwrap();
-        assert_eq!(drv_json["previewRows"][0], json!(["File Name", "release-notes.md"]));
-        assert_eq!(drv_json["previewRows"][1], json!(["Destination", "NEXUS/Releases"]));
+        assert_eq!(
+            drv_json["previewRows"][0],
+            json!(["File Name", "release-notes.md"])
+        );
+        assert_eq!(
+            drv_json["previewRows"][1],
+            json!(["Destination", "NEXUS/Releases"])
+        );
 
         let db = Mutex::new(Database::open_in_memory().unwrap());
         let created = {
@@ -1110,9 +1116,10 @@ mod tests {
             srv.synthetic = true;
         }
         let mcp = McpManager::from_config(&cfg);
-        let res = resolve_and_execute_approval(&db, &mcp, created.id, ApprovalDecision::ApproveOnce)
-            .await
-            .unwrap();
+        let res =
+            resolve_and_execute_approval(&db, &mcp, created.id, ApprovalDecision::ApproveOnce)
+                .await
+                .unwrap();
         assert!(res.executed);
         assert_eq!(
             res.tool_result.unwrap().structured.unwrap()["status"],

@@ -351,9 +351,8 @@ async fn post_emergency_stop(
                 updated_tasks.push(updated);
             }
         }
-        let detail = format!(
-            "Bridge Emergency Stop triggered: cancelled {cancelled_tasks} task(s)."
-        );
+        let detail =
+            format!("Bridge Emergency Stop triggered: cancelled {cancelled_tasks} task(s).");
         let _ = record_activity(
             &db,
             "emergency_stop",
@@ -396,7 +395,8 @@ pub fn write_bridge_info(config_dir: &FsPath, addr: &str, token: &str) {
     bytes.push(b'\n');
     // Atomic 0600 writer: exclusive temp file (O_CREAT|O_EXCL, mode 0o600 on Unix) + fsync + atomic rename.
     // Replaces any pre-existing loosely-permissioned file with a strict 0600 inode.
-    if let Err(err) = safe_fs::mkdir(config_dir).and_then(|()| safe_fs::write(config_dir, &path, &bytes))
+    if let Err(err) =
+        safe_fs::mkdir(config_dir).and_then(|()| safe_fs::write(config_dir, &path, &bytes))
     {
         tracing::warn!(
             path = %redact(&path.display().to_string()),
@@ -540,7 +540,10 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(handle.addr.ip(), std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+        assert_eq!(
+            handle.addr.ip(),
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+        );
         let base = format!("http://{}", handle.addr);
         let client = reqwest::Client::new();
 
@@ -584,11 +587,9 @@ mod tests {
             .unwrap();
         assert_eq!(ok_artifact.status().as_u16(), 200);
 
-        let approvals = crate::governance::approvals::list_approvals(
-            &db.lock().unwrap(),
-            Some("pending"),
-        )
-        .unwrap();
+        let approvals =
+            crate::governance::approvals::list_approvals(&db.lock().unwrap(), Some("pending"))
+                .unwrap();
         assert_eq!(approvals.len(), 1);
         assert_eq!(approvals[0].risk_level, RiskLevel::High);
 
@@ -636,7 +637,10 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o644
+            );
         }
 
         write_bridge_info(dir.path(), "127.0.0.1:41234", "nxb_testtoken1234567890");
@@ -647,15 +651,27 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
     }
 
     #[test]
     fn constant_time_bearer_eq_matches_exact_only() {
-        assert!(super::super::constant_time_bearer_eq("nxb_abc123", "nxb_abc123"));
-        assert!(!super::super::constant_time_bearer_eq("nxb_abc123", "nxb_abc124"));
-        assert!(!super::super::constant_time_bearer_eq("nxb_abc123", "nxb_abc1234"));
+        assert!(super::super::constant_time_bearer_eq(
+            "nxb_abc123",
+            "nxb_abc123"
+        ));
+        assert!(!super::super::constant_time_bearer_eq(
+            "nxb_abc123",
+            "nxb_abc124"
+        ));
+        assert!(!super::super::constant_time_bearer_eq(
+            "nxb_abc123",
+            "nxb_abc1234"
+        ));
         assert!(!super::super::constant_time_bearer_eq("", ""));
         assert!(!super::super::constant_time_bearer_eq("abc", ""));
     }

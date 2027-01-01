@@ -217,7 +217,11 @@ export function useChatRequests({
     } catch (error) {
       if (active.current !== stream) return;
       if (stream.stopped || /emergency[_ -]stop|chat stopped/i.test(String(error))) {
-        if (!continuation && stream.text.trim()) {
+        if (continuation) {
+          setMessages(prev => prev.map(message => message.id === continuation.id
+            ? { ...message, content: stream.text, completionStatus: "stopped", statusMessage: "Stopped" }
+            : message));
+        } else if (stream.text.trim()) {
           setMessages(prev => [...prev, { id: run.id, role: "assistant", content: stream.text,
             statusMessage: "Stopped", createdAt: Date.now() }]);
         }

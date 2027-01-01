@@ -24,8 +24,15 @@ impl NexusRuntime {
             .into_iter()
             .find(|t| t.run_id == run && t.status == "active")
             .ok_or("Managed worktree unavailable")?;
-        self.finish_worktree(&tree.manager, run, agent, &tree.project_id, failed, generation)
-            .await?;
+        self.finish_worktree(
+            &tree.manager,
+            run,
+            agent,
+            &tree.project_id,
+            failed,
+            generation,
+        )
+        .await?;
         Ok(())
     }
     pub(crate) async fn worker_spec(
@@ -56,7 +63,13 @@ impl NexusRuntime {
                     && a.execution_runtime == Some(ExecutionRuntime::DockerSandbox)
             })
             .ok_or_else(unavailable)?;
-        if cfg.config.governance.autonomy_level.for_agent(agent.autonomy) == crate::config::AutonomyLevel::Manual {
+        if cfg
+            .config
+            .governance
+            .autonomy_level
+            .for_agent(agent.autonomy)
+            == crate::config::AutonomyLevel::Manual
+        {
             return Err("Manual autonomy blocks unattended worker launches.".into());
         }
         let project = self

@@ -21,10 +21,10 @@ use crate::orchestrator::sandbox::{ContainerEngineStatus, detect_container_engin
 use crate::redact::mask_key_prefix;
 use crate::scheduler::{RuntimeEvent, record_activity};
 use crate::storage::backup::{
-    BackupInfo, BackupInspection, ExportPersonalDataResult, RestoreResult,
-    create_verified_backup, export_personal_data as run_export_personal_data,
-    inspect_backup as run_inspect_backup, list_backups as run_list_backups, prune_old_backups,
-    resolve_backups_dir, restore_backup as run_restore_backup,
+    BackupInfo, BackupInspection, ExportPersonalDataResult, RestoreResult, create_verified_backup,
+    export_personal_data as run_export_personal_data, inspect_backup as run_inspect_backup,
+    list_backups as run_list_backups, prune_old_backups, resolve_backups_dir,
+    restore_backup as run_restore_backup,
 };
 use crate::storage::cleanup::{
     DELETE_ALL_CONFIRM_PHRASE, DeleteLocalDataResult,
@@ -142,7 +142,9 @@ fn summarize_remote_server(
 }
 
 impl NexusRuntime {
-    pub async fn start_bridge(self: &std::sync::Arc<Self>) -> Result<Option<String>, crate::NexusError> {
+    pub async fn start_bridge(
+        self: &std::sync::Arc<Self>,
+    ) -> Result<Option<String>, crate::NexusError> {
         let cfg = self.current_config();
         if !cfg.runtime.bridge_enabled {
             if let Some(old) = self.bridge.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -192,7 +194,9 @@ impl NexusRuntime {
         Ok(Some(addr_str))
     }
 
-    pub async fn restart_bridge(self: &std::sync::Arc<Self>) -> Result<RuntimeStatus, crate::NexusError> {
+    pub async fn restart_bridge(
+        self: &std::sync::Arc<Self>,
+    ) -> Result<RuntimeStatus, crate::NexusError> {
         let _ = self.reload();
         let _ = self.start_bridge().await?;
         self.get_runtime_status()
@@ -266,8 +270,9 @@ impl NexusRuntime {
             flags.clear();
         }
 
-        let (killed_processes, stop_generation) =
-            self.stop_controller.trigger_emergency_stop_with_generation();
+        let (killed_processes, stop_generation) = self
+            .stop_controller
+            .trigger_emergency_stop_with_generation();
         let now = now_unix();
         let mut cancelled_tasks = 0usize;
         let mut updated_tasks = Vec::new();
@@ -634,7 +639,11 @@ impl NexusRuntime {
         dest_path: Option<String>,
     ) -> Result<ExportPersonalDataResult, crate::NexusError> {
         let backup_cfg = self.reload().config.backup;
-        let target = match dest_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let target = match dest_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             Some(p) => std::path::PathBuf::from(p),
             None => {
                 let dir = resolve_backups_dir(&self.config.paths, &backup_cfg);
@@ -717,10 +726,7 @@ impl NexusRuntime {
         normalized.memory_limit_mb = normalized.memory_limit_mb.clamp(256, 65536);
         normalized.cpu_limit = normalized.cpu_limit.clamp(0.25, 32.0);
 
-        let cfg = update_sandbox_settings_in_file(
-            &self.config.paths.config_file(),
-            &normalized,
-        )?;
+        let cfg = update_sandbox_settings_in_file(&self.config.paths.config_file(), &normalized)?;
         let _ = self.refresh();
         self.push_runtime_log(
             "INFO",
@@ -937,12 +943,14 @@ mod tests {
         let paths = NexusPaths::from_root(dir.path());
         let runtime = NexusRuntime::at(paths.clone(), Arc::new(CaptureStop::default())).unwrap();
         assert_eq!(runtime.get_profile(), ProfileConfig::default());
-        let saved = runtime.update_profile(ProfileConfig {
-            display_name: "  NEXUS Tester  ".into(),
-            workspace_subtitle: "Verification Workspace".into(),
-            timezone: "Asia/Bangkok".into(),
-            display_currency: " thb ".into(),
-        }).unwrap();
+        let saved = runtime
+            .update_profile(ProfileConfig {
+                display_name: "  NEXUS Tester  ".into(),
+                workspace_subtitle: "Verification Workspace".into(),
+                timezone: "Asia/Bangkok".into(),
+                display_currency: " thb ".into(),
+            })
+            .unwrap();
         assert_eq!(saved.display_name, "NEXUS Tester");
         assert_eq!(saved.display_currency, "THB");
         drop(runtime);
@@ -1003,7 +1011,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn emergency_stop_fences_approvals_reconciles_sqlite_and_stops_local_and_remote_registries() {
+    async fn emergency_stop_fences_approvals_reconciles_sqlite_and_stops_local_and_remote_registries()
+     {
         let dir = tempfile::tempdir().unwrap();
         let paths = NexusPaths::from_root(dir.path());
         let runtime = Arc::new(NexusRuntime::at(paths, Arc::new(CaptureStop::default())).unwrap());

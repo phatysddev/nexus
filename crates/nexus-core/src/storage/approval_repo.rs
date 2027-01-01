@@ -167,9 +167,15 @@ pub fn list_approvals_by_origin(
     status_filter: Option<&str>,
     origin: Option<ApprovalOrigin>,
 ) -> Result<Vec<ApprovalRecord>, DbError> {
-    let (status_clause, order) = match status_filter.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+    let (status_clause, order) = match status_filter
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
         Some("pending") => ("status = 'pending'", "created_at DESC, id DESC"),
-        Some("history") => ("status != 'pending'", "COALESCE(resolved_at, created_at) DESC, id DESC"),
+        Some("history") => (
+            "status != 'pending'",
+            "COALESCE(resolved_at, created_at) DESC, id DESC",
+        ),
         _ => ("1 = 1", "created_at DESC, id DESC"),
     };
     let sql = format!(

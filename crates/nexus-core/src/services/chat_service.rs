@@ -1,9 +1,9 @@
 use super::activity::{self, Status};
+use super::raster_prompt::{IMAGE_PROMPT_FORMAT, enhancement_request, select_raster_prompt};
 use super::{
     AdHocReferenceUpload, AgentRoutedEvent, GenerateVariantsInput, GenerateVariantsOutput,
     RoutingDecision, RoutingSource,
 };
-use super::raster_prompt::{IMAGE_PROMPT_FORMAT, enhancement_request, select_raster_prompt};
 use super::{NexusRuntime, err_str};
 use crate::domain::brain::BrainCitation;
 use crate::domain::chat::{
@@ -149,8 +149,15 @@ impl Router {
         stop: &StopSignal,
         stop_generation: u64,
     ) -> Result<AgenticChatResponse, RouterError> {
-        self.chat_with_builtins_in_generation(req, mcp, None, max_duration_mins, stop, stop_generation)
-            .await
+        self.chat_with_builtins_in_generation(
+            req,
+            mcp,
+            None,
+            max_duration_mins,
+            stop,
+            stop_generation,
+        )
+        .await
     }
 
     pub(crate) async fn chat_with_builtins_in_generation(
@@ -245,21 +252,35 @@ impl Router {
         let mut ordered_tools: Vec<(String, ToolBinding)> = Vec::new();
         let mut binding_index: BTreeMap<String, usize> = BTreeMap::new();
 
-        if req.enable_builtin_tools && let Some(ctx) = builtin_ctx {
+        if req.enable_builtin_tools
+            && let Some(ctx) = builtin_ctx
+        {
             let scoped_project = ctx.scoped_project.as_ref();
             let temporary = req.temporary || ctx.temporary;
             let include_coding = scoped_project.is_some()
                 || (req.agent_id.as_deref() == Some(GENERAL_CHAT_AGENT_ID)
                     && ctx.config.config.chat.enable_coding_tools);
-            let coding_specs = crate::tools::coding::SPECS.iter().filter(|_| include_coding);
-            for spec in crate::tools::builtin_tool_specs().iter().chain(coding_specs) {
+            let coding_specs = crate::tools::coding::SPECS
+                .iter()
+                .filter(|_| include_coding);
+            for spec in crate::tools::builtin_tool_specs()
+                .iter()
+                .chain(coding_specs)
+            {
                 let is_coding = crate::tools::coding::is_coding_tool(spec.name);
                 let effective = if is_coding && let Some(project) = scoped_project {
-                    if crate::tools::coding::check_scoped_not_denied(&ctx.config.config.chat, spec.name).is_err() {
+                    if crate::tools::coding::check_scoped_not_denied(
+                        &ctx.config.config.chat,
+                        spec.name,
+                    )
+                    .is_err()
+                    {
                         ToolPermission::Deny
                     } else {
                         match project.permission_mode {
-                            crate::domain::project::ProjectPermissionMode::Ask => ToolPermission::Ask,
+                            crate::domain::project::ProjectPermissionMode::Ask => {
+                                ToolPermission::Ask
+                            }
                             crate::domain::project::ProjectPermissionMode::AutoWorkspace
                             | crate::domain::project::ProjectPermissionMode::FullAccess => {
                                 ToolPermission::Allow
@@ -275,7 +296,11 @@ impl Router {
                 };
                 let agent_override = req
                     .tool_permissions
-                    .get(&format!("{}:{}", crate::tools::BUILTIN_SERVER_ID, spec.name))
+                    .get(&format!(
+                        "{}:{}",
+                        crate::tools::BUILTIN_SERVER_ID,
+                        spec.name
+                    ))
                     .or_else(|| req.tool_permissions.get(spec.name))
                     .copied();
                 let permission = match (effective, agent_override) {
@@ -287,8 +312,14 @@ impl Router {
                     }
                     _ => ToolPermission::Allow,
                 };
-                let permission = ctx.config.config.governance.builtin_policy(spec.name, permission);
-                let permission = mcp.autonomy.permission(permission, spec.mutating || is_coding);
+                let permission = ctx
+                    .config
+                    .config
+                    .governance
+                    .builtin_policy(spec.name, permission);
+                let permission = mcp
+                    .autonomy
+                    .permission(permission, spec.mutating || is_coding);
                 if permission == ToolPermission::Deny {
                     continue;
                 }
@@ -297,7 +328,8 @@ impl Router {
                 }
                 let (description, input_schema) = if spec.name == crate::tools::coding::SHELL_RUN
                     && scoped_project.is_some_and(|p| {
-                        p.permission_mode == crate::domain::project::ProjectPermissionMode::FullAccess
+                        p.permission_mode
+                            == crate::domain::project::ProjectPermissionMode::FullAccess
                     }) {
                     (
                         "Execute a local command inside this project directory. Credentials are stripped, auth.json is blocked, and output is redacted.".to_string(),
@@ -372,12 +404,14 @@ impl Router {
             }
         }
         for (fn_name, binding) in mcp_bindings {
-            if fn_name.strip_prefix(crate::tools::BUILTIN_FN_PREFIX)
+            if fn_name
+                .strip_prefix(crate::tools::BUILTIN_FN_PREFIX)
                 .is_some_and(crate::tools::coding::is_coding_tool)
             {
                 continue;
             }
-            if let std::collections::btree_map::Entry::Vacant(entry) = binding_index.entry(fn_name) {
+            if let std::collections::btree_map::Entry::Vacant(entry) = binding_index.entry(fn_name)
+            {
                 let idx = ordered_tools.len();
                 ordered_tools.push((entry.key().clone(), binding));
                 entry.insert(idx);
@@ -575,8 +609,13 @@ impl Router {
                     );
                     match active_model.provider.as_str() {
                         "openai" => {
-                            self.openai_tool_turn(&active_model, &openai_messages, &[], req.temperature)
-                                .await?
+                            self.openai_tool_turn(
+                                &active_model,
+                                &openai_messages,
+                                &[],
+                                req.temperature,
+                            )
+                            .await?
                         }
                         "gemini" => {
                             self.gemini_tool_turn(
@@ -599,8 +638,13 @@ impl Router {
                             .await?
                         }
                         "ollama" => {
-                            self.ollama_tool_turn(&active_model, &ollama_messages, &[], req.temperature)
-                                .await?
+                            self.ollama_tool_turn(
+                                &active_model,
+                                &ollama_messages,
+                                &[],
+                                req.temperature,
+                            )
+                            .await?
                         }
                         other => return Err(RouterError::UnsupportedProvider(other.to_string())),
                     }
@@ -830,11 +874,17 @@ impl Router {
                         || builtin_ctx.is_some_and(|ctx| ctx.temporary)
                     {
                         let msg = crate::tools::coding::TEMPORARY_BLOCK.to_string();
-                        ("denied", msg.clone(), json!({
-                            "error": "temporary_chat_blocked",
-                            "message": msg,
-                        }))
-                    } else if let Some(binding) = binding_index.get(&fn_name).and_then(|idx| ordered_tools.get(*idx))
+                        (
+                            "denied",
+                            msg.clone(),
+                            json!({
+                                "error": "temporary_chat_blocked",
+                                "message": msg,
+                            }),
+                        )
+                    } else if let Some(binding) = binding_index
+                        .get(&fn_name)
+                        .and_then(|idx| ordered_tools.get(*idx))
                         && let Some(ctx) = builtin_ctx
                     {
                         if let Some(project) = ctx.scoped_project.as_ref() {
@@ -858,27 +908,40 @@ impl Router {
                                         local_only,
                                     ) {
                                         Ok(approval) => {
-                                            let summary = format!("Paused — queued Approval #{}", approval.id);
+                                            let summary = format!(
+                                                "Paused — queued Approval #{}",
+                                                approval.id
+                                            );
                                             pending_approvals_created.push(approval);
-                                            ("approval_required", summary, json!({
-                                                "error": "approval_required",
-                                                "message": "This coding action requires Approve once before execution."
-                                            }))
+                                            (
+                                                "approval_required",
+                                                summary,
+                                                json!({
+                                                    "error": "approval_required",
+                                                    "message": "This coding action requires Approve once before execution."
+                                                }),
+                                            )
                                         }
                                         Err(err) => {
                                             let summary = err.to_string();
-                                            ("denied", summary.clone(), json!({
-                                                "error": "coding_action_blocked",
-                                                "message": summary,
-                                            }))
+                                            (
+                                                "denied",
+                                                summary.clone(),
+                                                json!({
+                                                    "error": "coding_action_blocked",
+                                                    "message": summary,
+                                                }),
+                                            )
                                         }
                                     }
                                 }
                                 crate::domain::project::ProjectPermissionMode::AutoWorkspace
                                 | crate::domain::project::ProjectPermissionMode::FullAccess => {
                                     let exec_res = if let Err(err) =
-                                        crate::tools::coding::check_scoped_not_denied(&ctx.config.config.chat, name)
-                                    {
+                                        crate::tools::coding::check_scoped_not_denied(
+                                            &ctx.config.config.chat,
+                                            name,
+                                        ) {
                                         Err(err)
                                     } else if name == crate::tools::coding::PROJECT_WRITE {
                                         crate::tools::coding::execute_write_direct(
@@ -914,11 +977,16 @@ impl Router {
                                             return Err(RouterError::Stopped);
                                         }
                                         Err(err) => {
-                                            let summary = crate::redact::redact(&err.to_string()).into_owned();
-                                            ("denied", summary.clone(), json!({
-                                                "error": "coding_action_blocked",
-                                                "message": summary,
-                                            }))
+                                            let summary = crate::redact::redact(&err.to_string())
+                                                .into_owned();
+                                            (
+                                                "denied",
+                                                summary.clone(),
+                                                json!({
+                                                    "error": "coding_action_blocked",
+                                                    "message": summary,
+                                                }),
+                                            )
                                         }
                                     }
                                 }
@@ -934,28 +1002,41 @@ impl Router {
                                 local_only,
                             ) {
                                 Ok(approval) => {
-                                    let summary = format!("Paused — queued Approval #{}", approval.id);
+                                    let summary =
+                                        format!("Paused — queued Approval #{}", approval.id);
                                     pending_approvals_created.push(approval);
-                                    ("approval_required", summary, json!({
-                                        "error": "approval_required",
-                                        "message": "This coding action requires Approve once before execution."
-                                    }))
+                                    (
+                                        "approval_required",
+                                        summary,
+                                        json!({
+                                            "error": "approval_required",
+                                            "message": "This coding action requires Approve once before execution."
+                                        }),
+                                    )
                                 }
                                 Err(err) => {
                                     let summary = err.to_string();
-                                    ("denied", summary.clone(), json!({
-                                        "error": "coding_action_blocked",
-                                        "message": summary,
-                                    }))
+                                    (
+                                        "denied",
+                                        summary.clone(),
+                                        json!({
+                                            "error": "coding_action_blocked",
+                                            "message": summary,
+                                        }),
+                                    )
                                 }
                             }
                         }
                     } else {
                         let summary = "This coding tool is disabled or denied. Check Coding tools and Local Tools in settings.".to_string();
-                        ("denied", summary.clone(), json!({
-                            "error": "coding_action_blocked",
-                            "message": summary,
-                        }))
+                        (
+                            "denied",
+                            summary.clone(),
+                            json!({
+                                "error": "coding_action_blocked",
+                                "message": summary,
+                            }),
+                        )
                     };
                     traces.push(ToolCallTrace {
                         server_id: crate::tools::BUILTIN_SERVER_ID.into(),
@@ -969,10 +1050,8 @@ impl Router {
                     binding_index.get(&fn_name).map(|&idx| &ordered_tools[idx])
                 {
                     if binding.is_builtin {
-                        let is_image_tool = matches!(
-                            binding.tool_name.as_str(),
-                            "image_generate" | "image_edit"
-                        );
+                        let is_image_tool =
+                            matches!(binding.tool_name.as_str(), "image_generate" | "image_edit");
                         if req.temporary && binding.mutating {
                             traces.push(ToolCallTrace {
                                 server_id: binding.server_id.clone(),
@@ -1000,13 +1079,17 @@ impl Router {
                                 summary: reason.into(),
                             });
                             json!({"error":"retry_blocked","message":reason})
-                        } else if is_image_tool && image_tool_calls_executed >= MAX_IMAGE_TOOL_CALLS_PER_TURN {
+                        } else if is_image_tool
+                            && image_tool_calls_executed >= MAX_IMAGE_TOOL_CALLS_PER_TURN
+                        {
                             traces.push(ToolCallTrace {
                                 server_id: binding.server_id.clone(),
                                 tool_name: binding.tool_name.clone(),
                                 status: "denied".into(),
                                 source_count: None,
-                                summary: format!("Image call cap reached ({MAX_IMAGE_TOOL_CALLS_PER_TURN}/turn)"),
+                                summary: format!(
+                                    "Image call cap reached ({MAX_IMAGE_TOOL_CALLS_PER_TURN}/turn)"
+                                ),
                             });
                             json!({
                                 "error": "image_call_limit_exceeded",
@@ -1016,9 +1099,10 @@ impl Router {
                             if is_image_tool {
                                 image_tool_calls_executed += 1;
                             }
-                            let dispatch_directly_for_image_edit =
-                                binding.tool_name == "image_edit" && binding.permission == ToolPermission::Ask
-                                    && mcp.autonomy != crate::config::AutonomyLevel::Manual;
+                            let dispatch_directly_for_image_edit = binding.tool_name
+                                == "image_edit"
+                                && binding.permission == ToolPermission::Ask
+                                && mcp.autonomy != crate::config::AutonomyLevel::Manual;
                             match (binding.permission, dispatch_directly_for_image_edit) {
                                 (ToolPermission::Deny, _) => {
                                     traces.push(ToolCallTrace {
@@ -1048,7 +1132,8 @@ impl Router {
                                     let approval = queue_builtin_approval_in_generation(
                                         &self.db(),
                                         NewApproval {
-                                            origin: crate::domain::approval::ApprovalOrigin::ChatInline,
+                                            origin:
+                                                crate::domain::approval::ApprovalOrigin::ChatInline,
                                             source_label: None,
                                             run_id: run_id.clone(),
                                             agent_id: agent_id.clone(),
@@ -1110,17 +1195,23 @@ impl Router {
                                                         server_id: binding.server_id.clone(),
                                                         tool_name: binding.tool_name.clone(),
                                                         status: "selection_required".into(),
-                                                        source_count: Some(out.edit_source_choices.len()),
+                                                        source_count: Some(
+                                                            out.edit_source_choices.len(),
+                                                        ),
                                                         summary: out.summary,
                                                     });
-                                                    edit_source_choices_requested = out.edit_source_choices;
+                                                    edit_source_choices_requested =
+                                                        out.edit_source_choices;
                                                     out.payload
                                                 } else {
                                                     if let Some(img) = out.generated_image {
                                                         total_cost_usd += img.cost_usd;
-                                                        total_usage.input_tokens += img.input_tokens;
-                                                        total_usage.cached_tokens += img.cached_tokens;
-                                                        total_usage.output_tokens += img.output_tokens;
+                                                        total_usage.input_tokens +=
+                                                            img.input_tokens;
+                                                        total_usage.cached_tokens +=
+                                                            img.cached_tokens;
+                                                        total_usage.output_tokens +=
+                                                            img.output_tokens;
                                                         last_generated_image = Some(img);
                                                     }
                                                     if binding.mutating {
@@ -1183,45 +1274,142 @@ impl Router {
                         }
                     } else {
                         match binding.permission {
-                        ToolPermission::Deny => {
-                            traces.push(ToolCallTrace {
-                                server_id: binding.server_id.clone(),
-                                tool_name: binding.tool_name.clone(),
-                                status: "denied".into(),
-                                source_count: None,
-                                summary: "Blocked by deny policy".into(),
-                            });
-                            json!({
-                                "error": "permission_denied",
-                                "message": format!("Tool `{}` on `{}` is denied by policy.", binding.tool_name, binding.server_id)
-                            })
-                        }
-                        ToolPermission::Ask => {
-                            let (action_label, destination, risk_level) = classify_tool_approval(
-                                &binding.server_id,
-                                &binding.tool_name,
-                                &args,
-                            );
-                            let scoped_call = if mcp.autonomy.allows_scopes() { mcp.authorize_scoped(
-                                &self.db(),
-                                crate::governance::scoped::ScopedEvalRequest {
-                                    agent_id: &agent_id,
-                                    project_id: req.project_id.as_deref(),
-                                    server_id: &binding.server_id,
-                                    tool_name: &binding.tool_name,
-                                    action_label: &action_label,
-                                    destination: &destination,
-                                    risk_level,
-                                    effective_policy: ToolPermission::Ask,
-                                    local_only,
-                                    is_cloud_action: mcp.is_cloud_action(&binding.server_id),
-                                    run_id: Some(&run_id),
-                                },
-                                &args,
-                            )? } else { None };
-                            if let Some(call) = scoped_call {
-                                let rule_id = call.rule_id().to_string();
-                                match mcp.call_scoped_tool(call, &self.db).await {
+                            ToolPermission::Deny => {
+                                traces.push(ToolCallTrace {
+                                    server_id: binding.server_id.clone(),
+                                    tool_name: binding.tool_name.clone(),
+                                    status: "denied".into(),
+                                    source_count: None,
+                                    summary: "Blocked by deny policy".into(),
+                                });
+                                json!({
+                                    "error": "permission_denied",
+                                    "message": format!("Tool `{}` on `{}` is denied by policy.", binding.tool_name, binding.server_id)
+                                })
+                            }
+                            ToolPermission::Ask => {
+                                let (action_label, destination, risk_level) =
+                                    classify_tool_approval(
+                                        &binding.server_id,
+                                        &binding.tool_name,
+                                        &args,
+                                    );
+                                let scoped_call = if mcp.autonomy.allows_scopes() {
+                                    mcp.authorize_scoped(
+                                        &self.db(),
+                                        crate::governance::scoped::ScopedEvalRequest {
+                                            agent_id: &agent_id,
+                                            project_id: req.project_id.as_deref(),
+                                            server_id: &binding.server_id,
+                                            tool_name: &binding.tool_name,
+                                            action_label: &action_label,
+                                            destination: &destination,
+                                            risk_level,
+                                            effective_policy: ToolPermission::Ask,
+                                            local_only,
+                                            is_cloud_action: mcp
+                                                .is_cloud_action(&binding.server_id),
+                                            run_id: Some(&run_id),
+                                        },
+                                        &args,
+                                    )?
+                                } else {
+                                    None
+                                };
+                                if let Some(call) = scoped_call {
+                                    let rule_id = call.rule_id().to_string();
+                                    match mcp.call_scoped_tool(call, &self.db).await {
+                                        Ok(res) => {
+                                            let count = res
+                                                .structured
+                                                .as_ref()
+                                                .and_then(|s| s.get("count"))
+                                                .and_then(Value::as_u64)
+                                                .map(|n| n as usize);
+                                            traces.push(ToolCallTrace {
+                                                server_id: binding.server_id.clone(),
+                                                tool_name: binding.tool_name.clone(),
+                                                status: if res.is_error {
+                                                    "error".into()
+                                                } else {
+                                                    "approved_scoped".into()
+                                                },
+                                                source_count: count,
+                                                summary: format!(
+                                                    "Auto-approved by scoped rule {}",
+                                                    rule_id
+                                                ),
+                                            });
+                                            res.structured.unwrap_or_else(
+                                                || json!({ "content": res.content }),
+                                            )
+                                        }
+                                        Err(err) => {
+                                            let msg = err_str(err);
+                                            traces.push(ToolCallTrace {
+                                                server_id: binding.server_id.clone(),
+                                                tool_name: binding.tool_name.clone(),
+                                                status: "error".into(),
+                                                source_count: None,
+                                                summary: msg.clone(),
+                                            });
+                                            json!({ "error": "tool_execution_failed", "message": msg })
+                                        }
+                                    }
+                                } else {
+                                    let payload_json = build_approval_payload(
+                                        &binding.server_id,
+                                        &binding.tool_name,
+                                        &args,
+                                    );
+                                    let approval = ApprovalGate::queue_in_generation(
+                                        &self.db(),
+                                        NewApproval {
+                                            origin:
+                                                crate::domain::approval::ApprovalOrigin::ChatInline,
+                                            source_label: None,
+                                            run_id: run_id.clone(),
+                                            agent_id: agent_id.clone(),
+                                            project_name: project_name.clone(),
+                                            server_id: binding.server_id.clone(),
+                                            tool_name: binding.tool_name.clone(),
+                                            action_label: action_label.clone(),
+                                            destination: destination.clone(),
+                                            risk_level,
+                                            payload_json,
+                                        },
+                                        args,
+                                        req.project_id.clone(),
+                                        local_only,
+                                        stop_generation,
+                                    )?;
+                                    traces.push(ToolCallTrace {
+                                        server_id: binding.server_id.clone(),
+                                        tool_name: binding.tool_name.clone(),
+                                        status: "approval_required".into(),
+                                        source_count: None,
+                                        summary: format!(
+                                            "Paused — queued Approval #{}",
+                                            approval.id
+                                        ),
+                                    });
+                                    pending_approvals_created.push(approval);
+                                    json!({
+                                        "error": "approval_required",
+                                        "message": format!("Tool `{}` on `{}` requires user approval before execution.", binding.tool_name, binding.server_id)
+                                    })
+                                }
+                            }
+                            ToolPermission::Allow => {
+                                match mcp
+                                    .call_tool_with_privacy(
+                                        &binding.server_id,
+                                        &binding.tool_name,
+                                        args,
+                                        local_only,
+                                    )
+                                    .await
+                                {
                                     Ok(res) => {
                                         let count = res
                                             .structured
@@ -1229,19 +1417,30 @@ impl Router {
                                             .and_then(|s| s.get("count"))
                                             .and_then(Value::as_u64)
                                             .map(|n| n as usize);
+                                        if let Some(c) = count {
+                                            let label = if binding.server_id == "gmail" {
+                                                "Gmail receipts".to_string()
+                                            } else {
+                                                binding.server_id.clone()
+                                            };
+                                            citations_by_server.insert(
+                                                binding.server_id.clone(),
+                                                SourceCitation {
+                                                    label,
+                                                    count: c,
+                                                    server_id: binding.server_id.clone(),
+                                                },
+                                            );
+                                        }
                                         traces.push(ToolCallTrace {
                                             server_id: binding.server_id.clone(),
                                             tool_name: binding.tool_name.clone(),
-                                            status: if res.is_error {
-                                                "error".into()
-                                            } else {
-                                                "approved_scoped".into()
-                                            },
+                                            status: if res.is_error { "error" } else { "ok" }
+                                                .into(),
                                             source_count: count,
-                                            summary: format!(
-                                                "Auto-approved by scoped rule {}",
-                                                rule_id
-                                            ),
+                                            summary: count
+                                                .map(|c| format!("Returned {c} record(s)"))
+                                                .unwrap_or_else(|| "Completed".into()),
                                         });
                                         res.structured
                                             .unwrap_or_else(|| json!({ "content": res.content }))
@@ -1258,104 +1457,8 @@ impl Router {
                                         json!({ "error": "tool_execution_failed", "message": msg })
                                     }
                                 }
-                            } else {
-                                let payload_json = build_approval_payload(
-                                    &binding.server_id,
-                                    &binding.tool_name,
-                                    &args,
-                                );
-                                let approval = ApprovalGate::queue_in_generation(
-                                    &self.db(),
-                                    NewApproval {
-                                        origin: crate::domain::approval::ApprovalOrigin::ChatInline,
-                                        source_label: None,
-                                        run_id: run_id.clone(),
-                                        agent_id: agent_id.clone(),
-                                        project_name: project_name.clone(),
-                                        server_id: binding.server_id.clone(),
-                                        tool_name: binding.tool_name.clone(),
-                                        action_label: action_label.clone(),
-                                        destination: destination.clone(),
-                                        risk_level,
-                                        payload_json,
-                                    },
-                                    args,
-                                    req.project_id.clone(),
-                                    local_only,
-                                    stop_generation,
-                                )?;
-                                traces.push(ToolCallTrace {
-                                    server_id: binding.server_id.clone(),
-                                    tool_name: binding.tool_name.clone(),
-                                    status: "approval_required".into(),
-                                    source_count: None,
-                                    summary: format!("Paused — queued Approval #{}", approval.id),
-                                });
-                                pending_approvals_created.push(approval);
-                                json!({
-                                    "error": "approval_required",
-                                    "message": format!("Tool `{}` on `{}` requires user approval before execution.", binding.tool_name, binding.server_id)
-                                })
                             }
                         }
-                        ToolPermission::Allow => {
-                            match mcp
-                                .call_tool_with_privacy(
-                                    &binding.server_id,
-                                    &binding.tool_name,
-                                    args,
-                                    local_only,
-                                )
-                                .await
-                            {
-                                Ok(res) => {
-                                    let count = res
-                                        .structured
-                                        .as_ref()
-                                        .and_then(|s| s.get("count"))
-                                        .and_then(Value::as_u64)
-                                        .map(|n| n as usize);
-                                    if let Some(c) = count {
-                                        let label = if binding.server_id == "gmail" {
-                                            "Gmail receipts".to_string()
-                                        } else {
-                                            binding.server_id.clone()
-                                        };
-                                        citations_by_server.insert(
-                                            binding.server_id.clone(),
-                                            SourceCitation {
-                                                label,
-                                                count: c,
-                                                server_id: binding.server_id.clone(),
-                                            },
-                                        );
-                                    }
-                                    traces.push(ToolCallTrace {
-                                        server_id: binding.server_id.clone(),
-                                        tool_name: binding.tool_name.clone(),
-                                        status: if res.is_error { "error" } else { "ok" }.into(),
-                                        source_count: count,
-                                        summary: count
-                                            .map(|c| format!("Returned {c} record(s)"))
-                                            .unwrap_or_else(|| "Completed".into()),
-                                    });
-                                    res.structured
-                                        .unwrap_or_else(|| json!({ "content": res.content }))
-                                }
-                                Err(err) => {
-                                    let msg = err_str(err);
-                                    traces.push(ToolCallTrace {
-                                        server_id: binding.server_id.clone(),
-                                        tool_name: binding.tool_name.clone(),
-                                        status: "error".into(),
-                                        source_count: None,
-                                        summary: msg.clone(),
-                                    });
-                                    json!({ "error": "tool_execution_failed", "message": msg })
-                                }
-                            }
-                        }
-                    }
                     }
                 } else {
                     json!({ "error": "unknown_tool", "message": format!("Unknown tool `{fn_name}`") })
@@ -1373,7 +1476,11 @@ impl Router {
                         .or_else(|| tool_payload["error"].as_str())
                         .or_else(|| tool_payload["content"].as_str())
                         .or_else(|| tool_payload["content"][0]["text"].as_str())
-                        .or_else(|| trace.map(|t| t.summary.as_str()).filter(|s| *s != "Completed"))
+                        .or_else(|| {
+                            trace
+                                .map(|t| t.summary.as_str())
+                                .filter(|s| *s != "Completed")
+                        })
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or("Tool execution failed");
                     let reason = crate::redact::redact(reason).into_owned();
@@ -1415,7 +1522,12 @@ impl Router {
                     });
                     activity::finish(status, detail.as_deref());
                 }
-                if allow_fallback && !fell_back && !fallback.is_empty() && !local_only && !activity::visible() {
+                if allow_fallback
+                    && !fell_back
+                    && !fallback.is_empty()
+                    && !local_only
+                    && !activity::visible()
+                {
                     receipts.push(json!({"tool":fn_name,"result":tool_payload}));
                 }
                 match active_model.provider.as_str() {
@@ -1609,7 +1721,9 @@ fn infer_image_mime(path: &std::path::Path, explicit: Option<&str>) -> &'static 
     }
 }
 
-pub(super) fn strip_variant_data_urls(variants: &[crate::services::VariantArtifactOutput]) -> Vec<Value> {
+pub(super) fn strip_variant_data_urls(
+    variants: &[crate::services::VariantArtifactOutput],
+) -> Vec<Value> {
     variants
         .iter()
         .map(|v| {
@@ -2106,7 +2220,11 @@ impl NexusRuntime {
                         let Some(att_obj) = att.as_object_mut() else {
                             continue;
                         };
-                        if att_obj.get("imageDataUrl").and_then(Value::as_str).is_some() {
+                        if att_obj
+                            .get("imageDataUrl")
+                            .and_then(Value::as_str)
+                            .is_some()
+                        {
                             continue;
                         }
                         let Some(path_str) = att_obj.get("path").and_then(Value::as_str) else {
@@ -2194,7 +2312,11 @@ impl NexusRuntime {
     ) -> Result<PersistedUserUpload, crate::NexusError> {
         let safe_name =
             super::artifact_service::sanitize_filename(filename_hint, sanitized.extension);
-        let artifact_id = format!("art_att_{}_{:08x}_{index}", now_unix(), rand::random::<u32>());
+        let artifact_id = format!(
+            "art_att_{}_{:08x}_{index}",
+            now_unix(),
+            rand::random::<u32>()
+        );
         let artifacts_dir = self.artifacts_dir();
         let attachments_dir = artifacts_dir.join("attachments");
         safe_fs::mkdir(&artifacts_dir)?;
@@ -2392,7 +2514,10 @@ impl NexusRuntime {
             .map(|item| {
                 (
                     item.artifact_id.clone(),
-                    (item.parent_artifact_id.clone(), item.lineage_prompts.clone()),
+                    (
+                        item.parent_artifact_id.clone(),
+                        item.lineage_prompts.clone(),
+                    ),
                 )
             })
             .collect();
@@ -2585,7 +2710,11 @@ impl NexusRuntime {
         struct Registration<'a>(&'a NexusRuntime, (String, String));
         impl Drop for Registration<'_> {
             fn drop(&mut self) {
-                self.0.chat_tokens.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.1);
+                self.0
+                    .chat_tokens
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&self.1);
             }
         }
         let _registration = Registration(self, key.clone());
@@ -2597,7 +2726,9 @@ impl NexusRuntime {
             };
             let result = match result {
                 Some(Ok(value)) if !activity::limit_reached() => Ok(value),
-                Some(Err(error)) if !activity::limit_reached() && !token.is_cancelled() => Err(error),
+                Some(Err(error)) if !activity::limit_reached() && !token.is_cancelled() => {
+                    Err(error)
+                }
                 _ => on_stop(),
             };
             match &result {
@@ -2605,10 +2736,14 @@ impl NexusRuntime {
                 Err(err) => activity::finish(Status::Error, Some(&err.to_string())),
             }
             result
-        }).await
+        })
+        .await
     }
 
-    async fn chat_interactive(&self, mut input: ChatInput) -> Result<ChatOutput, crate::NexusError> {
+    async fn chat_interactive(
+        &self,
+        mut input: ChatInput,
+    ) -> Result<ChatOutput, crate::NexusError> {
         let turn_started = std::time::Instant::now();
         let fence = self.stop_controller.fence();
         let cfg = crate::config::Config::load(self.paths().clone())?;
@@ -2711,8 +2846,9 @@ impl NexusRuntime {
             let strip_exif = cfg.config.generative.strip_exif_on_upload;
             for (idx, upload) in input.reference_uploads.iter().enumerate() {
                 let raw = super::artifact_service::decode_base64_payload(&upload.data_base64)?;
-                let sanitized =
-                    super::image_sanitizer::validate_and_sanitize_image(&raw, max_bytes, strip_exif)?;
+                let sanitized = super::image_sanitizer::validate_and_sanitize_image(
+                    &raw, max_bytes, strip_exif,
+                )?;
                 let stored =
                     self.persist_user_attachment_bytes(&upload.filename, &sanitized, idx)?;
                 persisted_user_attachments.push(stored.summary);
@@ -2723,15 +2859,23 @@ impl NexusRuntime {
         {
             // A host may send only the new prompt. Preserve the preceding stopped
             // answer in provider context even if it was absent from the client history.
-            let previous = self.db.lock().unwrap_or_else(|e| e.into_inner())
+            let previous = self
+                .db
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
                 .latest_stopped_chat_message(&input.conversation_id)?;
             if let Some(previous) = previous
-                && let Some(index) = input.messages.iter().rposition(|message| message.role == Role::User)
+                && let Some(index) = input
+                    .messages
+                    .iter()
+                    .rposition(|message| message.role == Role::User)
                 && !input.messages[..index].last().is_some_and(|message| {
                     message.role == Role::Assistant && message.content == previous.content
                 })
             {
-                input.messages.insert(index, ChatMessage::assistant(previous.content));
+                input
+                    .messages
+                    .insert(index, ChatMessage::assistant(previous.content));
                 if index == 0
                     && let Some(prompt) = previous.metadata["sourcePrompt"].as_str()
                 {
@@ -3523,15 +3667,26 @@ impl NexusRuntime {
         );
         let mut messages =
             build_framed_messages(Some(&system_prompt), &brain_ctx, &input.messages, None);
-        if use_builtins && cfg.config.chat.enable_coding_tools && !input.temporary
+        if use_builtins
+            && cfg.config.chat.enable_coding_tools
+            && !input.temporary
             && let Some(index) = messages.iter().rposition(|entry| entry.role == Role::User)
         {
-            let latest = self.db.lock().unwrap_or_else(|e| e.into_inner())
-                .latest_chat_command_output(&input.conversation_id, router.is_local_only(input.local_only))?;
+            let latest = self
+                .db
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .latest_chat_command_output(
+                    &input.conversation_id,
+                    router.is_local_only(input.local_only),
+                )?;
             if let Some(output) = latest {
-                messages.insert(index, ChatMessage::user(
-                    crate::domain::prompt_boundary::wrap_untrusted_tool_output(&output.to_string()),
-                ));
+                messages.insert(
+                    index,
+                    ChatMessage::user(crate::domain::prompt_boundary::wrap_untrusted_tool_output(
+                        &output.to_string(),
+                    )),
+                );
             }
         }
         if !recent.is_empty()
@@ -3617,41 +3772,43 @@ impl NexusRuntime {
                 scoped_project: active_project.cloned(),
                 stop_controller: Some(&self.stop_controller),
             };
-            let resp = Box::pin(router.chat_with_builtins_and_images_in_generation(
-                AgenticChatRequest {
-                    agent_id: Some(GENERAL_CHAT_AGENT_ID.to_string()),
-                    run_id: Some(run_id.clone()),
-                    project_name: active_project
-                        .map(|p| crate::redact::redact(&p.name).into_owned()),
-                    project_id: active_project
-                        .map(|p| p.id.clone())
-                        .or_else(|| input.project_id.clone()),
-                    tier,
-                    model: input.model.clone().filter(|m| !m.trim().is_empty()),
-                    temperature: None,
-                    messages,
-                    mcp_servers: live_mcp_servers_for_general_chat(
-                        &cfg.config,
-                        &self.google_auth,
+            let resp = Box::pin(
+                router.chat_with_builtins_and_images_in_generation(
+                    AgenticChatRequest {
+                        agent_id: Some(GENERAL_CHAT_AGENT_ID.to_string()),
+                        run_id: Some(run_id.clone()),
+                        project_name: active_project
+                            .map(|p| crate::redact::redact(&p.name).into_owned()),
+                        project_id: active_project
+                            .map(|p| p.id.clone())
+                            .or_else(|| input.project_id.clone()),
+                        tier,
+                        model: input.model.clone().filter(|m| !m.trim().is_empty()),
+                        temperature: None,
+                        messages,
+                        mcp_servers: live_mcp_servers_for_general_chat(
+                            &cfg.config,
+                            &self.google_auth,
+                            local_only,
+                        ),
+                        tool_permissions: BTreeMap::new(),
+                        enable_builtin_tools: true,
+                        builtin_tool_policies: cfg.config.chat.builtin_tool_policies.clone(),
+                        temporary: input.temporary,
+                        max_tool_calls: max_calls,
+                        execution_budget_usd: None,
+                        background: false,
                         local_only,
-                    ),
-                    tool_permissions: BTreeMap::new(),
-                    enable_builtin_tools: true,
-                    builtin_tool_policies: cfg.config.chat.builtin_tool_policies.clone(),
-                    temporary: input.temporary,
-                    max_tool_calls: max_calls,
-                    execution_budget_usd: None,
-                    background: false,
-                    local_only,
-                },
-                &mcp,
-                Some(&builtin_ctx),
-                attached_images,
-                allow_fallback,
-                None,
-                &StopSignal::from_fence(&fence),
-                fence.generation,
-            ))
+                    },
+                    &mcp,
+                    Some(&builtin_ctx),
+                    attached_images,
+                    allow_fallback,
+                    None,
+                    &StopSignal::from_fence(&fence),
+                    fence.generation,
+                ),
+            )
             .await?;
             self.stop_controller.check_generation(fence.generation)?;
 
@@ -3923,9 +4080,7 @@ impl NexusRuntime {
             img.model, enhanced.model
         );
 
-        if persist_chat
-            && let Some(conv_id) = input.conversation_id.as_deref()
-        {
+        if persist_chat && let Some(conv_id) = input.conversation_id.as_deref() {
             let assistant_meta = json!({
                 "sourcePrompt": input.prompt,
                 "agent": agent_label,
@@ -4144,11 +4299,7 @@ impl NexusRuntime {
                         mcp_servers: agent.meta.mcp_servers.clone(),
                         tool_permissions: agent.meta.tool_permissions.clone(),
                         enable_builtin_tools: loaded_cfg.config.chat.enable_builtin_tools,
-                        builtin_tool_policies: loaded_cfg
-                            .config
-                            .chat
-                            .builtin_tool_policies
-                            .clone(),
+                        builtin_tool_policies: loaded_cfg.config.chat.builtin_tool_policies.clone(),
                         temporary: input.temporary,
                         max_tool_calls: agent.meta.max_tool_calls.unwrap_or(8),
                         execution_budget_usd: agent.meta.execution_budget_usd,
@@ -4459,7 +4610,10 @@ pub(crate) fn is_explicit_attached_image_edit_intent(
     if decision.user_intent == Some(super::UserIntent::EditExistingVisualAsset) {
         return true;
     }
-    if ATTACHED_IMAGE_EDIT_THAI_CUES.iter().any(|cue| prompt.contains(cue)) {
+    if ATTACHED_IMAGE_EDIT_THAI_CUES
+        .iter()
+        .any(|cue| prompt.contains(cue))
+    {
         return true;
     }
     let lower = prompt.trim().to_ascii_lowercase();
@@ -4640,7 +4794,9 @@ impl NexusRuntime {
 
         let run_id = format!("vision-{:032x}", rand::random::<u128>());
         let target_key = image_scope_target(&destination, &base_url);
-        let scope = if policy == ToolPermission::Ask && cfg.config.governance.autonomy_level.allows_scopes() {
+        let scope = if policy == ToolPermission::Ask
+            && cfg.config.governance.autonomy_level.allows_scopes()
+        {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
             evaluate_scoped_approval(
                 &db,
@@ -4757,7 +4913,10 @@ impl NexusRuntime {
                     "approval_required",
                     GENERAL_CHAT_AGENT_ID,
                     "Cloud Image Transfer Approval Required",
-                    &format!("{} attached image(s) awaiting approval for {destination}", preview.len()),
+                    &format!(
+                        "{} attached image(s) awaiting approval for {destination}",
+                        preview.len()
+                    ),
                     "requested",
                 );
                 rec
@@ -4877,11 +5036,15 @@ impl NexusRuntime {
         let mut images = Vec::with_capacity(pending.images.len());
         for img_ref in &pending.images {
             let path = std::path::Path::new(&img_ref.staged_path);
-            let raw = safe_fs::read_bounded(&assets_root, path, max_bytes)
-                .map_err(|_| "A staged attached image is missing or outside the assets directory.")?;
+            let raw = safe_fs::read_bounded(&assets_root, path, max_bytes).map_err(
+                |_| "A staged attached image is missing or outside the assets directory.",
+            )?;
             let sanitized = validate_and_sanitize_image(&raw, max_bytes, strip_exif)?;
             if sanitized.sha256 != img_ref.sha256 {
-                return Err("The approved image bytes or EXIF settings changed. Submit a new request.".into());
+                return Err(
+                    "The approved image bytes or EXIF settings changed. Submit a new request."
+                        .into(),
+                );
             }
             images.push(ReferenceImageInput {
                 bytes: sanitized.bytes,
@@ -4898,7 +5061,10 @@ impl NexusRuntime {
             }
         }
         let active_project = if let Some(pid) = pending.project_id.as_deref() {
-            self.db.lock().unwrap_or_else(|e| e.into_inner()).get_project(pid)?
+            self.db
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_project(pid)?
         } else {
             None
         };
@@ -5088,7 +5254,9 @@ mod tests {
         assert_eq!(rt.db.lock().unwrap().chat_thread_count().unwrap(), 0);
         assert_eq!(rt.db.lock().unwrap().chat_message_count().unwrap(), 0);
         assert_eq!(
-            rt.resolve_active_chat_session_at(1_790_000_000).unwrap().status,
+            rt.resolve_active_chat_session_at(1_790_000_000)
+                .unwrap()
+                .status,
             ActiveSessionStatus::Empty
         );
 
@@ -5160,11 +5328,16 @@ mod tests {
         assert!(expired.thread.is_none());
         assert!(expired.messages.is_empty());
         assert_eq!(
-            expired.expired_previous_thread.as_ref().map(|t| t.id.as_str()),
+            expired
+                .expired_previous_thread
+                .as_ref()
+                .map(|t| t.id.as_str()),
             Some("saved-1")
         );
 
-        let listed = rt.list_chat_threads(Some("bills".into()), None, None).unwrap();
+        let listed = rt
+            .list_chat_threads(Some("bills".into()), None, None)
+            .unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, "saved-1");
 
@@ -5236,8 +5409,14 @@ mod tests {
     #[test]
     fn explicit_attached_image_edit_intent_separates_vision_from_editing() {
         let general = RoutingDecision::fallback("default");
-        assert!(!is_explicit_attached_image_edit_intent("มีนะใน genai", &general));
-        assert!(!is_explicit_attached_image_edit_intent("ดูรูปนี้หน่อย", &general));
+        assert!(!is_explicit_attached_image_edit_intent(
+            "มีนะใน genai",
+            &general
+        ));
+        assert!(!is_explicit_attached_image_edit_intent(
+            "ดูรูปนี้หน่อย",
+            &general
+        ));
         assert!(!is_explicit_attached_image_edit_intent(
             "What folders are shown in this screenshot?",
             &general
@@ -5340,11 +5519,7 @@ mod tests {
         let reqs = server.received_requests().await.unwrap();
         assert_eq!(reqs.len(), 1);
         let body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
-        let user_content = body["messages"]
-            .as_array()
-            .unwrap()
-            .last()
-            .unwrap()["content"]
+        let user_content = body["messages"].as_array().unwrap().last().unwrap()["content"]
             .as_array()
             .unwrap();
         assert_eq!(user_content[0]["type"], "text");
@@ -5358,7 +5533,8 @@ mod tests {
         server.reset().await;
 
         // 2. Explicit edit prompt ("เปลี่ยนพื้นหลังภาพนี้เป็นสีดำ") DOES route to image editing.
-        let edited_b64 = base64::engine::general_purpose::STANDARD.encode(minimal_png(32, 32, false));
+        let edited_b64 =
+            base64::engine::general_purpose::STANDARD.encode(minimal_png(32, 32, false));
         Mock::given(method("POST"))
             .and(path("/chat/completions"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -5544,7 +5720,121 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resuming_vision_cloud_image_transfer_emits_analyzing_image_and_streams_deltas_without_generating_image() {
+    async fn canceling_resume_persists_streamed_partial_to_stopped_message() {
+        use crate::config::NexusPaths;
+        use crate::storage::chat_repo::NewChatMessage;
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (chunks_sent_tx, chunks_sent_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: keep-alive\r\n\r\n")
+                .await;
+            let _ = socket
+                .write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\" first\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\" second\"}}]}\n\n")
+                .await;
+            let _ = socket.flush().await;
+            let _ = chunks_sent_tx.send(());
+            // Keep the provider stream open until the test cancels the request.
+            std::future::pending::<()>().await;
+        });
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = NexusPaths::from_root(dir.path());
+        paths.ensure_dirs().unwrap();
+        std::fs::write(
+            paths.config_file(),
+            json!({
+                "providers": { "openai": { "apiKey": "sk-test-resume-key", "baseUrl": endpoint },
+                    "ollama": { "enabled": false, "baseUrl": "http://127.0.0.1:9" } },
+                "models": { "primary": "openai/gpt-6-luna" },
+                "privacy": { "localOnlyRequests": false }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let events = Arc::new(RecordingEvents::default());
+        let rt = Arc::new(NexusRuntime::at(paths, events.clone()).unwrap());
+        let thread_id = "resume-cancel-persist-thread";
+        let original = "original stopped response";
+        let stopped = {
+            let db = rt.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.append_chat_message(&NewChatMessage {
+                thread_id,
+                role: "assistant",
+                content: original,
+                metadata: &json!({ "sourcePrompt": "continue", "model": "openai/gpt-6-luna", "completionStatus": "stopped" }),
+                agent_id: None,
+                model_id: Some("openai/gpt-6-luna"),
+                title_hint: Some("resume test"),
+                project_id: None,
+                now: now_unix(),
+            }).unwrap()
+        };
+        let stopped_id = stopped.id.clone();
+        let request_id = "resume-cancel-request";
+        let runtime = rt.clone();
+        let resume = tokio::spawn(async move {
+            runtime
+                .resume_chat_message(
+                    ChatInput {
+                        conversation_id: thread_id.into(),
+                        continue_from_message_id: Some(stopped.id),
+                        ..Default::default()
+                    },
+                    Some(request_id.into()),
+                )
+                .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), chunks_sent_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if events.deltas.lock().unwrap().len() >= 2 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("runtime should emit both provider chunks before cancellation");
+        rt.stop_chat(request_id.into(), thread_id.into());
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), resume)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.completion_status, Some(CompletionStatus::Stopped));
+        assert!(
+            result.content.len() > original.len(),
+            "result should include streamed continuation: {:?}",
+            result.content
+        );
+        assert!(result.content.starts_with(original));
+        assert!(result.content.contains("first"));
+        assert!(result.content.contains("second"));
+        let detail = rt.get_chat_thread(thread_id.into()).unwrap().unwrap();
+        let row = detail.messages.last().unwrap();
+        assert_eq!(row.id, stopped_id);
+        assert!(
+            row.content.len() > original.len(),
+            "SQLite row should include streamed continuation: {:?}",
+            row.content
+        );
+        assert!(row.content.contains("first") && row.content.contains("second"));
+        assert_eq!(row.metadata["completionStatus"], "stopped");
+    }
+
+    #[tokio::test]
+    async fn resuming_vision_cloud_image_transfer_emits_analyzing_image_and_streams_deltas_without_generating_image()
+     {
         use crate::config::NexusPaths;
         use crate::services::activity::{Kind, Status};
         use crate::services::image_sanitizer::tests::minimal_png;
@@ -5637,16 +5927,12 @@ mod tests {
         let expected_req_id = format!("approval-{}", approval.id);
         let steps = events.steps.lock().unwrap().clone();
         assert!(
-            steps
-                .iter()
-                .all(|s| s.request_id() == expected_req_id
-                    && s.thread_id() == "vision-resume-stream-thread"),
+            steps.iter().all(|s| s.request_id() == expected_req_id
+                && s.thread_id() == "vision-resume-stream-thread"),
             "expected all resumed steps to carry request_id `{expected_req_id}` and thread_id: {steps:?}"
         );
         assert!(
-            steps
-                .iter()
-                .all(|s| s.kind() != Kind::GeneratingImage),
+            steps.iter().all(|s| s.kind() != Kind::GeneratingImage),
             "vision_analysis resume must never emit GeneratingImage: {steps:?}"
         );
         assert!(
@@ -5664,14 +5950,17 @@ mod tests {
             "expected Analyzing image step with model detail: {steps:?}"
         );
         assert!(
-            steps.iter().any(|s| {
-                s.label() == "Writing response" && s.kind() == Kind::Responding
-            }),
+            steps
+                .iter()
+                .any(|s| { s.label() == "Writing response" && s.kind() == Kind::Responding }),
             "expected Writing response step: {steps:?}"
         );
 
         let deltas = events.deltas.lock().unwrap().clone();
-        assert!(!deltas.is_empty(), "expected streamed chat:stream_delta events");
+        assert!(
+            !deltas.is_empty(),
+            "expected streamed chat:stream_delta events"
+        );
         assert!(
             deltas
                 .iter()
@@ -5749,7 +6038,8 @@ mod tests {
         events.steps.lock().unwrap().clear();
         events.deltas.lock().unwrap().clear();
 
-        let edited_b64 = base64::engine::general_purpose::STANDARD.encode(minimal_png(32, 32, false));
+        let edited_b64 =
+            base64::engine::general_purpose::STANDARD.encode(minimal_png(32, 32, false));
         Mock::given(method("POST"))
             .and(path("/chat/completions"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -5778,10 +6068,8 @@ mod tests {
         let expected_req_id = format!("approval-{}", approval.id);
         let steps = events.steps.lock().unwrap().clone();
         assert!(
-            steps
-                .iter()
-                .all(|s| s.request_id() == expected_req_id
-                    && s.thread_id() == "image-edit-resume-thread"),
+            steps.iter().all(|s| s.request_id() == expected_req_id
+                && s.thread_id() == "image-edit-resume-thread"),
             "expected all resumed steps to carry request_id `{expected_req_id}` and thread_id: {steps:?}"
         );
         assert!(
@@ -5887,10 +6175,8 @@ mod tests {
             .join("attachments")
             .canonicalize()
             .unwrap();
-        for (att, (expected_mime, expected_w, expected_h, expected_prefix)) in out
-            .user_attachments
-            .iter()
-            .zip([
+        for (att, (expected_mime, expected_w, expected_h, expected_prefix)) in
+            out.user_attachments.iter().zip([
                 ("image/png", 64, 48, "data:image/png;base64,"),
                 ("image/jpeg", 320, 240, "data:image/jpeg;base64,"),
             ])
@@ -6167,7 +6453,10 @@ mod tests {
         let attachments_dir = paths.artifacts_dir().join("attachments");
         assert!(
             !attachments_dir.exists()
-                || std::fs::read_dir(&attachments_dir).unwrap().next().is_none(),
+                || std::fs::read_dir(&attachments_dir)
+                    .unwrap()
+                    .next()
+                    .is_none(),
             "temporary chat must not persist attachment files"
         );
     }

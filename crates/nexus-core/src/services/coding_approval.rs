@@ -77,7 +77,12 @@ impl NexusRuntime {
         // Fail closed on config load errors. A queued action never carries forward permission.
         let config = Config::load(self.paths().clone())?;
         use crate::config::ToolPermission;
-        if config.config.governance.builtin_policy(tool, ToolPermission::Allow) == ToolPermission::Deny {
+        if config
+            .config
+            .governance
+            .builtin_policy(tool, ToolPermission::Allow)
+            == ToolPermission::Deny
+        {
             return Err("Current governance policy denies this coding action.".into());
         }
         if scoped_project {
@@ -155,7 +160,11 @@ impl NexusRuntime {
     ) -> Result<(String, Value)> {
         let run = format!("coding-{}", claim.record.id);
         crate::orchestrator::worktree::WorktreeManager::check_coding_filters(&write.root).await?;
-        self.check_coding_policy(coding::PROJECT_WRITE, claim.stop_generation, write.scoped_project)?;
+        self.check_coding_policy(
+            coding::PROJECT_WRITE,
+            claim.stop_generation,
+            write.scoped_project,
+        )?;
         let manager = self.start_worktree(config, project, &run).await?;
         let result = async {
             // Revalidate the original target as well as the fresh checkout.
@@ -164,7 +173,11 @@ impl NexusRuntime {
                 write.verify_project(&db)?;
             }
             write.apply(&manager.path, || {
-                self.check_coding_policy(coding::PROJECT_WRITE, claim.stop_generation, write.scoped_project)?;
+                self.check_coding_policy(
+                    coding::PROJECT_WRITE,
+                    claim.stop_generation,
+                    write.scoped_project,
+                )?;
                 Ok(())
             })?;
             let mut diff = manager.inspect_coding_diff(&write.relative).await?;
@@ -179,7 +192,11 @@ impl NexusRuntime {
                 .ok_or("Missing coding diff.")?
                 .into();
             diff.truncated = preview["truncated"] == true;
-            self.check_coding_policy(coding::PROJECT_WRITE, claim.stop_generation, write.scoped_project)?;
+            self.check_coding_policy(
+                coding::PROJECT_WRITE,
+                claim.stop_generation,
+                write.scoped_project,
+            )?;
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(crate::approvals::queue_worktree_review(
                 &db,

@@ -29,7 +29,15 @@ pub fn should_ignore_brain_path(path: &Path) -> bool {
         return true;
     }
     let lower = file_name.to_ascii_lowercase();
-    for suffix in [".tmp", ".swp", ".swo", ".swx", ".bak", ".part", ".crdownload"] {
+    for suffix in [
+        ".tmp",
+        ".swp",
+        ".swo",
+        ".swx",
+        ".bak",
+        ".part",
+        ".crdownload",
+    ] {
         if lower.ends_with(suffix) {
             return true;
         }

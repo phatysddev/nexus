@@ -55,7 +55,12 @@ pub fn update_external_adapter_config(
 ) -> Result<ExternalAdapterConfig, String> {
     state
         .0
-        .update_external_adapter_config(adapter, executable_path, extra_args, graceful_shutdown_secs)
+        .update_external_adapter_config(
+            adapter,
+            executable_path,
+            extra_args,
+            graceful_shutdown_secs,
+        )
         .map_err(ipc_error)
 }
 
@@ -67,7 +72,9 @@ pub fn open_run_log(
 ) -> Result<String, String> {
     let target = state.0.get_run_log_path(&run_id).map_err(ipc_error)?;
     let path_str = target.to_string_lossy().into_owned();
-    app.opener().open_path(&path_str, None::<&str>).map_err(err_str)?;
+    app.opener()
+        .open_path(&path_str, None::<&str>)
+        .map_err(err_str)?;
     Ok(path_str)
 }
 
@@ -97,7 +104,9 @@ pub async fn update_runtime_settings(
 }
 
 #[tauri::command]
-pub async fn get_sandbox_status(state: State<'_, AppState>) -> Result<SandboxStatusResponse, String> {
+pub async fn get_sandbox_status(
+    state: State<'_, AppState>,
+) -> Result<SandboxStatusResponse, String> {
     state.0.get_sandbox_status().await.map_err(ipc_error)
 }
 

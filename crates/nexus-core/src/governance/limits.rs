@@ -98,10 +98,10 @@ impl EmergencyStopController {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         guard.retain(|w| w.strong_count() > 0);
-        if !guard
-            .iter()
-            .any(|w| w.upgrade().is_some_and(|existing| Arc::ptr_eq(&existing, registry)))
-        {
+        if !guard.iter().any(|w| {
+            w.upgrade()
+                .is_some_and(|existing| Arc::ptr_eq(&existing, registry))
+        }) {
             guard.push(Arc::downgrade(registry));
         }
     }
@@ -303,7 +303,10 @@ pub struct StopSignal {
 }
 impl StopSignal {
     pub(crate) fn from_fence(fence: &StopFence) -> Self {
-        Self { cancellation: Some(fence.token.clone()), ..Default::default() }
+        Self {
+            cancellation: Some(fence.token.clone()),
+            ..Default::default()
+        }
     }
 
     pub fn stop(&self) {
@@ -311,7 +314,10 @@ impl StopSignal {
     }
     pub fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
-            || self.cancellation.as_ref().is_some_and(CancellationToken::is_cancelled)
+            || self
+                .cancellation
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
     }
 }
 /// Opt-in deadline for new callers. Legacy runs have no wall-clock cutoff.
@@ -377,7 +383,11 @@ mod tests {
         assert!(!terminate_pid(0));
         assert!(!terminate_pid(1));
         assert!(!terminate_pid(self_pid));
-        let other = if self_pid == 999_999 { 999_998 } else { 999_999 };
+        let other = if self_pid == 999_999 {
+            999_998
+        } else {
+            999_999
+        };
         assert!(is_safe_target_pid(other, self_pid));
     }
 

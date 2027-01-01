@@ -12,7 +12,8 @@ pub(crate) enum ImageTargetResolution {
 }
 
 pub(crate) fn is_thai_text(text: &str) -> bool {
-    text.chars().any(|ch| ('\u{0e01}'..='\u{0e5b}').contains(&ch))
+    text.chars()
+        .any(|ch| ('\u{0e01}'..='\u{0e5b}').contains(&ch))
 }
 
 pub(crate) fn edit_picker_prompt(user_prompt: &str, has_candidates: bool) -> &'static str {
@@ -37,7 +38,10 @@ pub(crate) fn eligible_edit_candidates(
             children_by_parent.entry(parent_id).or_default().push(item);
         }
     }
-    let present_ids: BTreeSet<&str> = recent.iter().map(|item| item.artifact_id.as_str()).collect();
+    let present_ids: BTreeSet<&str> = recent
+        .iter()
+        .map(|item| item.artifact_id.as_str())
+        .collect();
     let superseded: BTreeSet<&str> = children_by_parent
         .into_iter()
         .filter_map(|(parent_id, children)| {
@@ -98,7 +102,10 @@ pub(crate) fn resolve_edit_image_target_with_llm_hint(
             }
             if has_conflicting_recency_or_ordinal(user_prompt, len) {
                 return ImageTargetResolution::Ambiguous(
-                    eligible.iter().map(|item| item.artifact_id.clone()).collect(),
+                    eligible
+                        .iter()
+                        .map(|item| item.artifact_id.clone())
+                        .collect(),
                 );
             }
             match match_subject_outcome(user_prompt, &eligible) {
@@ -114,7 +121,10 @@ pub(crate) fn resolve_edit_image_target_with_llm_hint(
                 }
                 SubjectMatchOutcome::Competing | SubjectMatchOutcome::None => {
                     ImageTargetResolution::Ambiguous(
-                        eligible.iter().map(|item| item.artifact_id.clone()).collect(),
+                        eligible
+                            .iter()
+                            .map(|item| item.artifact_id.clone())
+                            .collect(),
                     )
                 }
             }
@@ -183,14 +193,7 @@ fn matched_ordinal_indices(prompt: &str, len: usize) -> BTreeSet<usize> {
         hits.insert(0);
     }
 
-    let first_thai = [
-        "รูปแรก",
-        "ภาพแรก",
-        "อันแรก",
-        "รูปที่หนึ่ง",
-        "ภาพที่หนึ่ง",
-        "อันที่หนึ่ง",
-    ];
+    let first_thai = ["รูปแรก", "ภาพแรก", "อันแรก", "รูปที่หนึ่ง", "ภาพที่หนึ่ง", "อันที่หนึ่ง"];
     let first_en = [
         "first image",
         "first picture",
@@ -212,13 +215,7 @@ fn matched_ordinal_indices(prompt: &str, len: usize) -> BTreeSet<usize> {
     }
 
     if len >= 2 {
-        let second_thai = [
-            "รูปที่สอง",
-            "ภาพที่สอง",
-            "อันที่สอง",
-            "รูปสอง",
-            "ภาพสอง",
-        ];
+        let second_thai = ["รูปที่สอง", "ภาพที่สอง", "อันที่สอง", "รูปสอง", "ภาพสอง"];
         let second_en = [
             "second image",
             "second picture",
@@ -415,21 +412,8 @@ const EN_STOPWORDS: &[&str] = &[
 ];
 
 const EN_COLOR_LIGHTING_MODIFIERS: &[&str] = &[
-    "gold",
-    "golden",
-    "red",
-    "blue",
-    "green",
-    "black",
-    "white",
-    "yellow",
-    "pink",
-    "purple",
-    "orange",
-    "gray",
-    "grey",
-    "mint",
-    "silver",
+    "gold", "golden", "red", "blue", "green", "black", "white", "yellow", "pink", "purple",
+    "orange", "gray", "grey", "mint", "silver",
 ];
 
 fn is_thai_word_char(ch: char) -> bool {
@@ -520,7 +504,10 @@ fn normalize_corpus(text: &str) -> NormalizedCorpus {
         if ch.is_ascii_alphanumeric() {
             flush_non_ascii(&mut cur_non_ascii, &mut non_ascii_chunks);
             cur_ascii.push(ch);
-        } else if !ch.is_whitespace() && !ch.is_ascii() && (ch.is_alphabetic() || is_thai_word_char(ch)) {
+        } else if !ch.is_whitespace()
+            && !ch.is_ascii()
+            && (ch.is_alphabetic() || is_thai_word_char(ch))
+        {
             flush_ascii(&mut cur_ascii, &mut ascii_words);
             cur_non_ascii.push(ch);
         } else {
@@ -564,7 +551,10 @@ enum SubjectMatchOutcome {
     None,
 }
 
-fn evaluate_corpus_matches(query: &NormalizedCorpus, corpora: &[NormalizedCorpus]) -> SubjectMatchOutcome {
+fn evaluate_corpus_matches(
+    query: &NormalizedCorpus,
+    corpora: &[NormalizedCorpus],
+) -> SubjectMatchOutcome {
     let mut matched_candidates = BTreeSet::new();
 
     for word in &query.ascii_words {
@@ -583,13 +573,13 @@ fn evaluate_corpus_matches(query: &NormalizedCorpus, corpora: &[NormalizedCorpus
         for (idx, corpus) in corpora.iter().enumerate() {
             let shared = maximal_shared_substrings(chunk, &corpus.non_ascii_chunks);
             let has_exclusive = shared.iter().any(|sub| {
-                corpora
-                    .iter()
-                    .enumerate()
-                    .all(|(other_idx, other)| {
-                        other_idx == idx
-                            || !other.non_ascii_chunks.iter().any(|c| c.contains(sub.as_str()))
-                    })
+                corpora.iter().enumerate().all(|(other_idx, other)| {
+                    other_idx == idx
+                        || !other
+                            .non_ascii_chunks
+                            .iter()
+                            .any(|c| c.contains(sub.as_str()))
+                })
             });
             if has_exclusive {
                 matched_candidates.insert(idx);
@@ -670,7 +660,10 @@ mod tests {
             artifact("art-compass", None, 2, &["วาดไอคอนเข็มทิศมินิมอล"]),
         ];
         let eligible = eligible_edit_candidates(&recent);
-        let ids: Vec<&str> = eligible.iter().map(|item| item.artifact_id.as_str()).collect();
+        let ids: Vec<&str> = eligible
+            .iter()
+            .map(|item| item.artifact_id.as_str())
+            .collect();
         assert_eq!(ids, vec!["art-hourglass", "art-compass-mint"]);
     }
 
@@ -701,7 +694,10 @@ mod tests {
 
         assert_eq!(
             resolve_edit_image_target("เปลี่ยนสีไอคอนเป็นสีทอง", &recent, None),
-            ImageTargetResolution::Ambiguous(vec!["art-hourglass".into(), "art-compass-mint".into()])
+            ImageTargetResolution::Ambiguous(vec![
+                "art-hourglass".into(),
+                "art-compass-mint".into()
+            ])
         );
         assert_eq!(
             resolve_edit_image_target("เปลี่ยนเข็มทิศเป็นสีทอง", &recent, None),
@@ -725,7 +721,10 @@ mod tests {
         );
         assert_eq!(
             resolve_edit_image_target("เปลี่ยนรูปแรกและรูปล่าสุดเป็นสีทอง", &recent, None),
-            ImageTargetResolution::Ambiguous(vec!["art-hourglass".into(), "art-compass-mint".into()])
+            ImageTargetResolution::Ambiguous(vec![
+                "art-hourglass".into(),
+                "art-compass-mint".into()
+            ])
         );
         assert_eq!(
             resolve_edit_image_target("เปลี่ยนสีไอคอนเป็นสีทอง", &recent, Some("art-compass-mint")),
@@ -774,11 +773,7 @@ mod tests {
 
         // Spaceless Thai prompt uniquely matches hourglass (NO picker).
         assert_eq!(
-            resolve_edit_image_target(
-                "แก้รูปนาฬิกาทรายให้ทรายข้างในเรืองแสงสีฟ้า",
-                &recent,
-                None
-            ),
+            resolve_edit_image_target("แก้รูปนาฬิกาทรายให้ทรายข้างในเรืองแสงสีฟ้า", &recent, None),
             ImageTargetResolution::Resolved("art-hourglass".into())
         );
 

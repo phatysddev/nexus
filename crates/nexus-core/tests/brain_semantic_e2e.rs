@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nexus_core::NexusRuntime;
-use nexus_core::config::{EmbeddingProvider, MemoryConfig, NexusConfig, NexusPaths, ProviderConfig};
+use nexus_core::config::{
+    EmbeddingProvider, MemoryConfig, NexusConfig, NexusPaths, ProviderConfig,
+};
 use nexus_core::db::Database;
 use nexus_core::domain::brain::{BrainMatchMode, BrainScope};
 use nexus_core::domain::project::{SaveProjectInput, WorkspaceAccess};
@@ -84,7 +86,11 @@ Primary colours: deep indigo, warm gold, moss green.
     assert_eq!(chunks.len(), 3);
     assert_eq!(chunks[0].heading, "Game Art Bible");
     assert_eq!(chunks[1].heading, "Game Art Bible > Visual Style");
-    assert!(chunks[1].content.contains("# not a heading inside code fence"));
+    assert!(
+        chunks[1]
+            .content
+            .contains("# not a heading inside code fence")
+    );
     assert_eq!(chunks[2].heading, "Game Art Bible > Palette");
 
     // Oversized section splitting with overlap and Unicode safety.
@@ -93,7 +99,11 @@ Primary colours: deep indigo, warm gold, moss green.
         "สวัสดีครับ NEXUS Semantic Brain ทดสอบการแบ่งข้อความภาษาไทย ".repeat(12)
     );
     let split = chunk_markdown(&long, 120, 30);
-    assert!(split.len() >= 3, "expected multiple chunks, got {}", split.len());
+    assert!(
+        split.len() >= 3,
+        "expected multiple chunks, got {}",
+        split.len()
+    );
     for c in &split {
         assert_eq!(c.heading, "Thai Notes");
         assert!(!c.content.is_empty());
@@ -131,7 +141,10 @@ async fn incremental_sync_skips_unchanged_cleans_deleted_and_rebuilds_on_dim_mis
         )
         .unwrap();
     brain
-        .write("personal/rust-notes.md", "# Rust\nMemory safety and zero-cost abstractions.")
+        .write(
+            "personal/rust-notes.md",
+            "# Rust\nMemory safety and zero-cost abstractions.",
+        )
         .unwrap();
 
     let server = MockServer::start().await;
@@ -182,12 +195,18 @@ async fn incremental_sync_skips_unchanged_cleans_deleted_and_rebuilds_on_dim_mis
         .await;
 
     brain
-        .write("personal/new-doc.md", "# Updated\nNew 4D embedding vector doc.")
+        .write(
+            "personal/new-doc.md",
+            "# Updated\nNew 4D embedding vector doc.",
+        )
         .unwrap();
     let r4 = sync_brain_index(&brain, &db, &router, &cfg, false)
         .await
         .unwrap();
-    assert!(r4.vector_rebuilt, "expected dimension mismatch to rebuild vec0");
+    assert!(
+        r4.vector_rebuilt,
+        "expected dimension mismatch to rebuild vec0"
+    );
     assert_eq!(r4.status.embedding_dim, Some(4));
     assert_eq!(r4.status.indexed_files, 3);
     assert_eq!(r4.status.vector_chunks, r4.status.indexed_chunks);
@@ -405,7 +424,11 @@ async fn cloud_embedding_records_api_usage_for_budget_tracking() {
     let status = guard.budget_status("openai", &cfg.budget).unwrap();
     assert!(status.spent_usd > 0.0, "expected embedding spend logged");
     let recent = guard.recent_usage(5).unwrap();
-    assert!(recent.iter().any(|r| r.kind == "embedding" && r.provider == "openai"));
+    assert!(
+        recent
+            .iter()
+            .any(|r| r.kind == "embedding" && r.provider == "openai")
+    );
 }
 
 #[tokio::test]
@@ -465,15 +488,30 @@ async fn gemini_embedding_logs_usage_while_cloud_model_usage_false_blocks_and_ma
     {
         let guard = db.lock().unwrap();
         let status = guard.budget_status("gemini", &cfg.budget).unwrap();
-        assert!(status.spent_usd > 0.0, "expected Gemini embedding spend logged");
+        assert!(
+            status.spent_usd > 0.0,
+            "expected Gemini embedding spend logged"
+        );
         let recent = guard.recent_usage(5).unwrap();
-        assert!(recent.iter().any(|r| r.kind == "embedding" && r.provider == "gemini"));
+        assert!(
+            recent
+                .iter()
+                .any(|r| r.kind == "embedding" && r.provider == "gemini")
+        );
     }
 
     // maxContextTokens caps returned chunks to fit within budget (only 1 of the ~160-token chunks fits).
-    let capped_hits = search_brain(&db, &router, &cfg, "NEXUS architecture", None, Some(5), false)
-        .await
-        .unwrap();
+    let capped_hits = search_brain(
+        &db,
+        &router,
+        &cfg,
+        "NEXUS architecture",
+        None,
+        Some(5),
+        false,
+    )
+    .await
+    .unwrap();
     assert_eq!(capped_hits.len(), 1);
 
     // When cloudModelUsage == false, zero cloud embedding requests are permitted.
@@ -517,10 +555,18 @@ async fn notify_watcher_updates_index_on_create_modify_and_delete_while_ignoring
     let brain = Brain::new(&brain_root);
     brain.ensure_defaults().unwrap();
 
-    assert!(should_ignore_brain_path(brain_root.join(".DS_Store").as_path()));
-    assert!(should_ignore_brain_path(brain_root.join("note.md.swp").as_path()));
-    assert!(should_ignore_brain_path(brain_root.join("draft.tmp").as_path()));
-    assert!(!should_ignore_brain_path(brain_root.join("personal/note.md").as_path()));
+    assert!(should_ignore_brain_path(
+        brain_root.join(".DS_Store").as_path()
+    ));
+    assert!(should_ignore_brain_path(
+        brain_root.join("note.md.swp").as_path()
+    ));
+    assert!(should_ignore_brain_path(
+        brain_root.join("draft.tmp").as_path()
+    ));
+    assert!(!should_ignore_brain_path(
+        brain_root.join("personal/note.md").as_path()
+    ));
 
     let cfg = NexusConfig {
         memory: MemoryConfig {
@@ -697,7 +743,8 @@ async fn chat_and_planner_retrieve_targeted_memories_and_respect_temporary_mode(
             path: None,
             scope: Some("personal".into()),
             filename: Some("thai-coffee.md".into()),
-            content: "NEXUS-BRAIN-E2E-01: ชอบดื่มกาแฟคั่วกลางแบบอเมริกาโน่เย็นไม่ใส่น้ำตาล ปกติดื่มตอน 9 โมงเช้า".into(),
+            content: "NEXUS-BRAIN-E2E-01: ชอบดื่มกาแฟคั่วกลางแบบอเมริกาโน่เย็นไม่ใส่น้ำตาล ปกติดื่มตอน 9 โมงเช้า"
+                .into(),
         })
         .unwrap();
     let thai_hits = runtime
@@ -709,7 +756,9 @@ async fn chat_and_planner_retrieve_targeted_memories_and_respect_temporary_mode(
         .await
         .unwrap();
     assert!(
-        thai_hits.iter().any(|hit| hit.file_path == "personal/thai-coffee.md"),
+        thai_hits
+            .iter()
+            .any(|hit| hit.file_path == "personal/thai-coffee.md"),
         "incrementally saved Thai note was not immediately searchable: {thai_hits:?}"
     );
 
@@ -783,7 +832,9 @@ async fn thai_brain_keyword_trigram_and_zero_overlap_semantic_hybrid_search() {
     let fts_dir = TempDir::new().unwrap();
     let fts_brain = Brain::new(fts_dir.path().join("brain"));
     fts_brain.write("personal/coffee.md", note_body).unwrap();
-    fts_brain.write("personal/hardware.md", unrelated_body).unwrap();
+    fts_brain
+        .write("personal/hardware.md", unrelated_body)
+        .unwrap();
 
     let mut fts_cfg = NexusConfig::default();
     fts_cfg.privacy.local_only_requests = true;
@@ -826,7 +877,11 @@ async fn thai_brain_keyword_trigram_and_zero_overlap_semantic_hybrid_search() {
         let hits = search_brain(&fts_db, &fts_router, &fts_cfg, q, None, Some(5), true)
             .await
             .unwrap();
-        assert_eq!(hits.len(), 1, "expected Thai FTS hit for `{q}`, got {hits:?}");
+        assert_eq!(
+            hits.len(),
+            1,
+            "expected Thai FTS hit for `{q}`, got {hits:?}"
+        );
         let expected_path = if q == "คีย์บอร์ดสวิตช์" {
             "personal/hardware.md"
         } else {
@@ -871,7 +926,9 @@ async fn thai_brain_keyword_trigram_and_zero_overlap_semantic_hybrid_search() {
     let vec_dir = TempDir::new().unwrap();
     let vec_brain = Brain::new(vec_dir.path().join("brain"));
     vec_brain.write("personal/coffee.md", note_body).unwrap();
-    vec_brain.write("personal/hardware.md", unrelated_body).unwrap();
+    vec_brain
+        .write("personal/hardware.md", unrelated_body)
+        .unwrap();
 
     // Mock embeddings returning ~0.35 cosine for a zero-overlap Thai semantic query vs coffee
     // (above calibrated MIN_VECTOR_COSINE_SIM=0.28, below old 0.42), and ~0.0 cosine for hardware.
@@ -883,9 +940,11 @@ async fn thai_brain_keyword_trigram_and_zero_overlap_semantic_hybrid_search() {
             let input = body["input"].as_str().unwrap_or("");
             let vec = if input.contains("กาแฟ") || input.contains("NEXUS-BRAIN-E2E-01") {
                 vec![1.0, 0.0, 0.0]
-            } else if input.contains("คีย์บอร์ด") || input.contains("NEXUS-BRAIN-E2E-02") {
+            } else if input.contains("คีย์บอร์ด") || input.contains("NEXUS-BRAIN-E2E-02")
+            {
                 vec![0.0, 0.0, 1.0]
-            } else if input.contains("เครื่องดื่มที่ชอบ") || input.contains("รสนิยมที่เหมาะสม") {
+            } else if input.contains("เครื่องดื่มที่ชอบ") || input.contains("รสนิยมที่เหมาะสม")
+            {
                 // cosine = 0.35 with [1, 0, 0]
                 vec![0.35, 0.936_749_7, 0.0]
             } else {

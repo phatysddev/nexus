@@ -240,7 +240,11 @@ pub struct BrainSearchHitWithContent {
 
 pub fn estimate_tokens(text: &str) -> usize {
     let chars = text.chars().count();
-    if chars == 0 { 0 } else { chars.div_ceil(4).max(1) }
+    if chars == 0 {
+        0
+    } else {
+        chars.div_ceil(4).max(1)
+    }
 }
 
 pub fn sha256_hex(content: &str) -> String {
@@ -392,15 +396,14 @@ pub fn chunk_markdown(
     let mut current_lines: Vec<&str> = Vec::new();
     let mut active_fence: Option<&'static str> = None;
 
-    let flush_section =
-        |heading: &str, lines: &mut Vec<&str>, out: &mut Vec<(String, String)>| {
-            let body = lines.join("\n");
-            let trimmed = body.trim();
-            if !trimmed.is_empty() {
-                out.push((heading.to_string(), trimmed.to_string()));
-            }
-            lines.clear();
-        };
+    let flush_section = |heading: &str, lines: &mut Vec<&str>, out: &mut Vec<(String, String)>| {
+        let body = lines.join("\n");
+        let trimmed = body.trim();
+        if !trimmed.is_empty() {
+            out.push((heading.to_string(), trimmed.to_string()));
+        }
+        lines.clear();
+    };
 
     for line in content.lines() {
         if let Some(marker) = fence_marker(line) {
@@ -834,7 +837,16 @@ pub(crate) async fn sync_brain_index_with_privacy(
     watcher_running: bool,
     local_only: bool,
 ) -> Result<BrainIndexSyncReport, NexusError> {
-    sync_brain_index_inner(brain, db, router, config, watcher_running, false, local_only).await
+    sync_brain_index_inner(
+        brain,
+        db,
+        router,
+        config,
+        watcher_running,
+        false,
+        local_only,
+    )
+    .await
 }
 
 /// Drops derived vector state and performs a full clean re-index of all brain files.
@@ -1154,7 +1166,9 @@ async fn sync_brain_index_inner(
 
         let vec_active = observed_dim.is_some() && table_exists(&tx, "brain_chunks_vec")?;
 
-        let remove_file_rows = |tx: &rusqlite::Transaction<'_>, path: &str| -> Result<(), DbError> {
+        let remove_file_rows = |tx: &rusqlite::Transaction<'_>,
+                                path: &str|
+         -> Result<(), DbError> {
             if table_exists(tx, "brain_chunks_vec")? {
                 let mut id_stmt = tx.prepare("SELECT id FROM brain_chunks WHERE file_path = ?1")?;
                 let ids: Vec<i64> = id_stmt
@@ -1267,7 +1281,10 @@ struct ChunkRow {
     token_estimate: usize,
 }
 
-fn fetch_chunk_rows(conn: &rusqlite::Connection, ids: &[i64]) -> Result<HashMap<i64, ChunkRow>, DbError> {
+fn fetch_chunk_rows(
+    conn: &rusqlite::Connection,
+    ids: &[i64],
+) -> Result<HashMap<i64, ChunkRow>, DbError> {
     let mut map = HashMap::new();
     let mut stmt = conn.prepare(
         "SELECT id, file_path, scope, heading, content, token_estimate FROM brain_chunks WHERE id = ?1",
@@ -1368,7 +1385,9 @@ pub async fn search_brain_with_contents(
         let conn = guard.conn();
         let has_vec = table_exists(conn, "brain_chunks_vec")?
             && conn
-                .query_row("SELECT EXISTS(SELECT 1 FROM brain_chunks_vec)", [], |r| r.get(0))
+                .query_row("SELECT EXISTS(SELECT 1 FROM brain_chunks_vec)", [], |r| {
+                    r.get(0)
+                })
                 .map_err(DbError::from)?;
         let dim = read_meta(conn, "embedding_dim")?.and_then(|d| d.parse::<usize>().ok());
         let model = read_meta(conn, "embedding_model")?.filter(|s| !s.is_empty());

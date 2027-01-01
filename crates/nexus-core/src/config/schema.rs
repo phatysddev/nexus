@@ -1223,7 +1223,8 @@ impl BudgetConfig {
             .clamp(self.downgrade_at_percent, 100);
         self.downgrade_threshold = f64::from(self.downgrade_at_percent) / 100.0;
         self.pause_threshold = f64::from(self.pause_background_at_percent) / 100.0;
-        self.monthly_usd.retain(|_, cap| cap.is_finite() && *cap > 0.0);
+        self.monthly_usd
+            .retain(|_, cap| cap.is_finite() && *cap > 0.0);
         for cap in self.monthly_usd.values_mut() {
             *cap = cap.clamp(0.01, 100_000.0);
         }

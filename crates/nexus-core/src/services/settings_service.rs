@@ -494,17 +494,13 @@ impl NexusRuntime {
             let mut budget = cfg.config.budget.clone();
             if let Some(value) = input.downgrade_threshold {
                 if !value.is_finite() || !(0.01..=0.99).contains(&value) {
-                    return Err(
-                        "Downgrade threshold must be between 1 and 99 percent".into(),
-                    );
+                    return Err("Downgrade threshold must be between 1 and 99 percent".into());
                 }
                 budget.downgrade_at_percent = (value * 100.0).round() as u8;
             }
             if let Some(value) = input.pause_threshold {
                 if !value.is_finite() || !(0.01..=1.0).contains(&value) {
-                    return Err(
-                        "Pause threshold must be between 1 and 100 percent".into(),
-                    );
+                    return Err("Pause threshold must be between 1 and 100 percent".into());
                 }
                 budget.pause_background_at_percent = (value * 100.0).round() as u8;
             }
@@ -774,7 +770,9 @@ mod tests {
     struct Events;
     impl EventEmitter for Events {
         fn emit(&self, _: RuntimeEvent<'_>) {}
-        fn notify(&self, _: &str, _: &str) -> Result<(), String> { Ok(()) }
+        fn notify(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
     }
 
     #[tokio::test]
@@ -908,15 +906,23 @@ mod tests {
         let paths = NexusPaths::from_root(dir.path());
         let runtime = NexusRuntime::at(paths.clone(), Arc::new(Events)).unwrap();
         let secret = "sk-test-12345678901234567890";
-        runtime.configure_provider(ConfigureProviderInput {
-            provider: "openai".into(), api_key: Some(secret.into()),
-            models: Some(vec!["new-model".into()]), monthly_budget_usd: Some(23.0),
-            ..Default::default()
-        }).unwrap();
-        runtime.update_privacy_routing_flags(UpdatePrivacyRoutingInput {
-            downgrade_threshold: Some(0.6), pause_threshold: Some(0.8),
-            local_only_requests: Some(true), ..Default::default()
-        }).unwrap();
+        runtime
+            .configure_provider(ConfigureProviderInput {
+                provider: "openai".into(),
+                api_key: Some(secret.into()),
+                models: Some(vec!["new-model".into()]),
+                monthly_budget_usd: Some(23.0),
+                ..Default::default()
+            })
+            .unwrap();
+        runtime
+            .update_privacy_routing_flags(UpdatePrivacyRoutingInput {
+                downgrade_threshold: Some(0.6),
+                pause_threshold: Some(0.8),
+                local_only_requests: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
         let config = std::fs::read_to_string(paths.config_file()).unwrap();
         let auth = std::fs::read_to_string(paths.auth_file()).unwrap();
         assert!(!config.contains(secret));
@@ -925,14 +931,45 @@ mod tests {
         let status = runtime.get_providers_status().unwrap();
         assert_eq!(status.budget.downgrade_threshold, 0.6);
         assert_eq!(status.budget.pause_threshold, 0.8);
-        #[cfg(unix)] {
+        #[cfg(unix)]
+        {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(paths.auth_file()).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(paths.auth_file())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
         }
-        assert!(!runtime.test_provider_connection("openai".into()).await.unwrap().ok);
-        assert!(runtime.list_provider_models("openai".into(), true).await.is_err());
-        assert!(runtime.configure_provider(ConfigureProviderInput { provider: "ollama".into(), base_url: Some("http://example.com".into()), ..Default::default() }).is_err());
+        assert!(
+            !runtime
+                .test_provider_connection("openai".into())
+                .await
+                .unwrap()
+                .ok
+        );
+        assert!(
+            runtime
+                .list_provider_models("openai".into(), true)
+                .await
+                .is_err()
+        );
+        assert!(
+            runtime
+                .configure_provider(ConfigureProviderInput {
+                    provider: "ollama".into(),
+                    base_url: Some("http://example.com".into()),
+                    ..Default::default()
+                })
+                .is_err()
+        );
         runtime.clear_provider_api_key("openai".into()).unwrap();
-        assert!(!std::fs::read_to_string(paths.auth_file()).unwrap().contains(secret));
+        assert!(
+            !std::fs::read_to_string(paths.auth_file())
+                .unwrap()
+                .contains(secret)
+        );
     }
 }

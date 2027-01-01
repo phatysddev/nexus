@@ -108,7 +108,11 @@ fn resolve_full_access_program(program: &str) -> Result<PathBuf, NexusError> {
             #[cfg(windows)]
             let candidate = {
                 let p = dir.join(program);
-                if p.is_file() { p } else { dir.join(format!("{program}.exe")) }
+                if p.is_file() {
+                    p
+                } else {
+                    dir.join(format!("{program}.exe"))
+                }
             };
             #[cfg(not(windows))]
             let candidate = dir.join(program);
@@ -147,15 +151,19 @@ fn arg_references_blocked_secret(cwd: &Path, arg: &str, auth_file: &Path) -> boo
     }
     if arg.contains("..") {
         let candidate = Path::new(arg);
-        if candidate.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        if candidate
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
             let joined = if candidate.is_absolute() {
                 candidate.to_path_buf()
             } else {
                 cwd.join(candidate)
             };
-            if let (Ok(canon_cwd), Ok(canon_target)) =
-                (cwd.canonicalize(), safe_fs::canonicalize_allow_missing(&joined))
-                && !canon_target.starts_with(&canon_cwd)
+            if let (Ok(canon_cwd), Ok(canon_target)) = (
+                cwd.canonicalize(),
+                safe_fs::canonicalize_allow_missing(&joined),
+            ) && !canon_target.starts_with(&canon_cwd)
             {
                 return true;
             }
@@ -196,7 +204,9 @@ pub(super) fn prepare_full_access(
                 .args
                 .iter()
                 .find(|a| !a.starts_with('-'))
-                .is_some_and(|sub| GIT_NETWORK_SUBCOMMANDS.contains(&sub.to_ascii_lowercase().as_str()))
+                .is_some_and(|sub| {
+                    GIT_NETWORK_SUBCOMMANDS.contains(&sub.to_ascii_lowercase().as_str())
+                })
         {
             return Err(NexusError::LocalOnlyPolicyBlocked(
                 "Network git subcommand blocked by Local-only privacy mode.".into(),
@@ -205,10 +215,12 @@ pub(super) fn prepare_full_access(
     }
     if !(1..=60).contains(&args.timeout_secs)
         || args.args.len() > 64
-        || args
-            .args
-            .iter()
-            .any(|arg| arg.len() > 2048 || arg.chars().any(|c| c == '\0' || (c.is_control() && c != '\n' && c != '\t')))
+        || args.args.iter().any(|arg| {
+            arg.len() > 2048
+                || arg
+                    .chars()
+                    .any(|c| c == '\0' || (c.is_control() && c != '\n' && c != '\t'))
+        })
     {
         return Err(
             "Invalid command arguments or timeout. Use a timeout from 1 to 60 seconds.".into(),

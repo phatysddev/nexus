@@ -21,7 +21,8 @@ fn parse_string_vec(raw: &str) -> Vec<String> {
     serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
 }
 
-const TASK_COLUMNS: &str = "id, title, project_id, goal_prompt, assigned_agent_id, participating_agents,
+const TASK_COLUMNS: &str =
+    "id, title, project_id, goal_prompt, assigned_agent_id, participating_agents,
     status, priority, scheduled_at, started_at, completed_at,
     output_artifact_path, approval_id, summary, created_at, updated_at,
     sprint_id, due_date, assignee_type, assignee_id, acceptance_status, position";
@@ -374,7 +375,11 @@ impl Database {
                 })
                 .collect();
             let trimmed = slug.trim_matches('-');
-            let base = if trimmed.is_empty() { "sprint" } else { trimmed };
+            let base = if trimmed.is_empty() {
+                "sprint"
+            } else {
+                trimmed
+            };
             format!("{base}-{now}")
         });
         let status = input.status.unwrap_or(SprintStatus::Planned);
@@ -443,10 +448,7 @@ impl Database {
             .map(|l| redact(l).into_owned())
             .collect();
         let logs_json = serde_json::to_string(&redacted_logs).unwrap_or_else(|_| "[]".into());
-        let clean_warning = run
-            .parse_warning
-            .as_deref()
-            .map(|w| redact(w).into_owned());
+        let clean_warning = run.parse_warning.as_deref().map(|w| redact(w).into_owned());
         self.conn.execute(
             "INSERT INTO task_runs (
                 id, task_id, agent_id, adapter, status, focus_area,
@@ -496,12 +498,10 @@ impl Database {
 
     /// Reconciles any `task_runs` and `tasks` left `in_progress` after an abrupt crash/restart.
     pub fn recover_orphaned_runs(&self, now: i64) -> Result<(usize, usize)> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, log_lines FROM task_runs WHERE status = 'in_progress'",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, log_lines FROM task_runs WHERE status = 'in_progress'")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut stale_runs = Vec::new();
         for row in rows {
             stale_runs.push(row?);
@@ -539,12 +539,10 @@ impl Database {
 
     /// Reconciles any `task_runs` still `in_progress` during `emergency_stop_all()`.
     pub fn cancel_in_progress_runs_for_emergency_stop(&self, now: i64) -> Result<usize> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, log_lines FROM task_runs WHERE status = 'in_progress'",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, log_lines FROM task_runs WHERE status = 'in_progress'")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut active_runs = Vec::new();
         for row in rows {
             active_runs.push(row?);
@@ -659,7 +657,12 @@ mod tests {
         assert_eq!(updated.status, TaskStatus::AwaitingApproval);
         assert_eq!(db.active_tasks_count().unwrap(), 0);
 
-        let other = db.upsert_task(&TaskRecord { id: "task-002".into(), ..task }).unwrap();
+        let other = db
+            .upsert_task(&TaskRecord {
+                id: "task-002".into(),
+                ..task
+            })
+            .unwrap();
         assert!(db.delete_task("task-001").unwrap());
         assert!(db.get_task("task-001").unwrap().is_none());
         assert!(db.list_task_runs("task-001").unwrap().is_empty());
@@ -748,14 +751,19 @@ mod tests {
 
         let task = db.get_task("task-orphan").unwrap().unwrap();
         assert_eq!(task.status, TaskStatus::Failed);
-        assert_eq!(task.summary.as_deref(), Some("Interrupted by runtime restart"));
+        assert_eq!(
+            task.summary.as_deref(),
+            Some("Interrupted by runtime restart")
+        );
 
         let run_list = db.list_task_runs("task-orphan").unwrap();
         assert_eq!(run_list[0].status, TaskStatus::Failed);
-        assert!(run_list[0]
-            .log_lines
-            .iter()
-            .any(|l| l == "Interrupted by runtime restart"));
+        assert!(
+            run_list[0]
+                .log_lines
+                .iter()
+                .any(|l| l == "Interrupted by runtime restart")
+        );
     }
 
     #[test]

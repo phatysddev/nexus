@@ -320,11 +320,10 @@ impl Router {
                 status: 400,
                 body: ref err_body,
                 ..
-            }) if body.get("reasoning_effort").is_none()
-                && {
-                    let lower = err_body.to_ascii_lowercase();
-                    lower.contains("reasoning_effort") && lower.contains("none")
-                } =>
+            }) if body.get("reasoning_effort").is_none() && {
+                let lower = err_body.to_ascii_lowercase();
+                lower.contains("reasoning_effort") && lower.contains("none")
+            } =>
             {
                 body["reasoning_effort"] = json!("none");
                 self.tool_response(model, url, &[self.openai_auth()?], &body)
@@ -482,7 +481,10 @@ impl Router {
             .as_array()
             .ok_or_else(|| Self::invalid(model, "missing data[0].embedding"))?;
         if arr.is_empty() {
-            return Err(Self::invalid(model, "empty embedding vector in OpenAI response"));
+            return Err(Self::invalid(
+                model,
+                "empty embedding vector in OpenAI response",
+            ));
         }
         let vec = arr
             .iter()
@@ -769,7 +771,10 @@ mod tests {
         assert_eq!(built[1]["content"], "first");
         let parts = built[3]["content"].as_array().unwrap();
         assert_eq!(parts.len(), 2);
-        assert_eq!(parts[0], json!({ "type": "text", "text": "check screenshot" }));
+        assert_eq!(
+            parts[0],
+            json!({ "type": "text", "text": "check screenshot" })
+        );
         assert_eq!(parts[1]["type"], "image_url");
         let url = parts[1]["image_url"]["url"].as_str().unwrap();
         assert!(url.starts_with("data:image/png;base64,"));

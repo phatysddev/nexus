@@ -253,8 +253,8 @@ impl NexusRuntime {
         let Some(events_val) = res.structured.as_ref().and_then(|s| s.get("events")) else {
             return Vec::new();
         };
-        let mut events =
-            serde_json::from_value::<Vec<CalendarEventView>>(events_val.clone()).unwrap_or_default();
+        let mut events = serde_json::from_value::<Vec<CalendarEventView>>(events_val.clone())
+            .unwrap_or_default();
         if is_mock {
             for ev in &mut events {
                 ev.is_mock = true;
@@ -301,22 +301,30 @@ impl NexusRuntime {
             let scheduled_jobs = list_scheduled_job_views(&db, &cfg.config, &agents)?;
             let recent = recent_activity(&db, 12)?;
             let active_tasks = db.active_tasks_count()?;
-            (tasks_today, pending_items, scheduled_jobs, recent, active_tasks)
+            (
+                tasks_today,
+                pending_items,
+                scheduled_jobs,
+                recent,
+                active_tasks,
+            )
         };
 
         let pending_approvals = pending_items.len();
         let mut recent = recent;
         for act in &mut recent {
             if act.status == "pending" || act.status == "awaiting_approval" {
-                let has_live_match = pending_items
-                    .iter()
-                    .any(|p| p.agent_id == act.agent_id);
+                let has_live_match = pending_items.iter().any(|p| p.agent_id == act.agent_id);
                 if pending_approvals == 0 || (act.kind == "approval_required" && !has_live_match) {
                     act.status = "requested".into();
                 }
             }
         }
-        let agents_working = agents.iter().filter(|a| a.is_enabled()).count().max(active_tasks);
+        let agents_working = agents
+            .iter()
+            .filter(|a| a.is_enabled())
+            .count()
+            .max(active_tasks);
         let upcoming_events = self.fetch_upcoming_calendar_events().await;
 
         Ok(OverviewSummary {

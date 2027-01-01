@@ -399,11 +399,12 @@ async fn probe_text(
                     })
                 }
             };
-            let first = send_json_post(http, url.clone(), &headers, &build_body(use_completion_cap))
-                .await;
+            let first =
+                send_json_post(http, url.clone(), &headers, &build_body(use_completion_cap)).await;
             match first {
                 Ok((code, body)) if is_token_param_error(code, &body) => {
-                    match send_json_post(http, url, &headers, &build_body(!use_completion_cap)).await
+                    match send_json_post(http, url, &headers, &build_body(!use_completion_cap))
+                        .await
                     {
                         Ok(res) => res,
                         Err(msg) => {
@@ -701,7 +702,11 @@ async fn probe_embedding(
             .map(Vec::len),
         "ollama" => v["embedding"]
             .as_array()
-            .or_else(|| v["embeddings"].as_array().and_then(|e| e.first()?.as_array()))
+            .or_else(|| {
+                v["embeddings"]
+                    .as_array()
+                    .and_then(|e| e.first()?.as_array())
+            })
             .map(Vec::len),
         _ => None,
     };
@@ -763,7 +768,9 @@ async fn probe_image_metadata(
 
     let url = append_model_segment_url(base_url, model_id)?;
     let req = match provider {
-        "openai" => http.get(url).header("authorization", format!("Bearer {key}")),
+        "openai" => http
+            .get(url)
+            .header("authorization", format!("Bearer {key}")),
         "gemini" => http.get(url).header("x-goog-api-key", key),
         _ => return Err(NexusError::from("Unsupported provider")),
     };
@@ -866,10 +873,9 @@ mod tests {
         // 1. OpenAI text ping with max_completion_tokens -> max_tokens 400 fallback
         Mock::given(method("POST"))
             .and(path("/chat/completions"))
-            .respond_with(
-                ResponseTemplate::new(400)
-                    .set_body_json(json!({"error": {"message": "Unsupported parameter: 'max_completion_tokens'"}})),
-            )
+            .respond_with(ResponseTemplate::new(400).set_body_json(
+                json!({"error": {"message": "Unsupported parameter: 'max_completion_tokens'"}}),
+            ))
             .up_to_n_times(1)
             .mount(&server)
             .await;
@@ -968,8 +974,16 @@ mod tests {
         // Verify SQLite api_usage recorded ONLY text + embedding (2 rows, not image)
         let usage_rows = db.lock().unwrap().recent_usage(10).unwrap();
         assert_eq!(usage_rows.len(), 2);
-        assert!(usage_rows.iter().any(|r| r.kind == "embedding" && r.input_tokens == 3));
-        assert!(usage_rows.iter().any(|r| r.kind == "ping" && r.input_tokens == 5 && r.output_tokens == 2));
+        assert!(
+            usage_rows
+                .iter()
+                .any(|r| r.kind == "embedding" && r.input_tokens == 3)
+        );
+        assert!(
+            usage_rows
+                .iter()
+                .any(|r| r.kind == "ping" && r.input_tokens == 5 && r.output_tokens == 2)
+        );
 
         // 4. Error redaction hides leaked secret keys
         server.reset().await;
@@ -1008,9 +1022,24 @@ mod tests {
         let server = MockServer::start().await;
         let dir = tempfile::TempDir::new().unwrap();
         let db = mem_db();
-        let cfg = make_cfg(&dir, "openai", server.uri(), Some("sk-test-1234567890"), false);
+        let cfg = make_cfg(
+            &dir,
+            "openai",
+            server.uri(),
+            Some("sk-test-1234567890"),
+            false,
+        );
 
-        for bad_id in ["", "   ", "../secret", "a/b", "gpt\n4o", "gpt 4o", "foo%2fbar", "foo%2ebar"] {
+        for bad_id in [
+            "",
+            "   ",
+            "../secret",
+            "a/b",
+            "gpt\n4o",
+            "gpt 4o",
+            "foo%2fbar",
+            "foo%2ebar",
+        ] {
             let err = ping_provider_model(
                 &cfg,
                 &db,
@@ -1043,7 +1072,13 @@ mod tests {
 
         let dir = tempfile::TempDir::new().unwrap();
         let db = mem_db();
-        let cloud_cfg = make_cfg(&dir, "openai", cloud_server.uri(), Some("sk-test-1234567890"), true);
+        let cloud_cfg = make_cfg(
+            &dir,
+            "openai",
+            cloud_server.uri(),
+            Some("sk-test-1234567890"),
+            true,
+        );
 
         let err = ping_provider_model(
             &cloud_cfg,
@@ -1114,7 +1149,13 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let db = mem_db();
         let http = test_http();
-        let cfg = make_cfg(&dir, "gemini", server.uri(), Some("AIzaTestKey123456"), false);
+        let cfg = make_cfg(
+            &dir,
+            "gemini",
+            server.uri(),
+            Some("AIzaTestKey123456"),
+            false,
+        );
 
         Mock::given(method("POST"))
             .and(path("/decisions"))
@@ -1161,7 +1202,13 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let db = mem_db();
         let http = test_http();
-        let cfg = make_cfg(&dir, "openai", server.uri(), Some("sk-proj-TestLuna123456"), false);
+        let cfg = make_cfg(
+            &dir,
+            "openai",
+            server.uri(),
+            Some("sk-proj-TestLuna123456"),
+            false,
+        );
 
         Mock::given(method("POST"))
             .and(path("/decisions"))

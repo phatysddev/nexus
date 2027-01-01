@@ -10,7 +10,10 @@ pub fn list_tasks(state: State<'_, AppState>) -> Result<Vec<TaskRecord>, String>
 }
 
 #[tauri::command]
-pub fn create_task(state: State<'_, AppState>, input: CreateTaskInput) -> Result<TaskRecord, String> {
+pub fn create_task(
+    state: State<'_, AppState>,
+    input: CreateTaskInput,
+) -> Result<TaskRecord, String> {
     state.0.create_task(input).map_err(ipc_error)
 }
 

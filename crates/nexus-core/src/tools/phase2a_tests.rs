@@ -54,13 +54,16 @@ impl EventEmitter for IndexEvents {
                 self.brain_reports.lock().unwrap().push(report.clone());
             }
             RuntimeEvent::ChatToolProgress(evt) => {
-                self.tool_progress.lock().unwrap().push(RecordedToolProgress {
-                    thread_id: evt.thread_id.to_string(),
-                    phase: evt.phase.to_string(),
-                    tool_name: evt.tool_name.to_string(),
-                    model: evt.model.to_string(),
-                    count: evt.count,
-                });
+                self.tool_progress
+                    .lock()
+                    .unwrap()
+                    .push(RecordedToolProgress {
+                        thread_id: evt.thread_id.to_string(),
+                        phase: evt.phase.to_string(),
+                        tool_name: evt.tool_name.to_string(),
+                        model: evt.model.to_string(),
+                        count: evt.count,
+                    });
             }
             _ => {}
         }
@@ -112,7 +115,11 @@ fn setup_runtime_with_events(
     cfg.memory.semantic_search_enabled = true;
     cfg.memory.embedding_provider = crate::config::EmbeddingProvider::Openai;
 
-    std::fs::write(paths.config_file(), serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+    std::fs::write(
+        paths.config_file(),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
     let rt = NexusRuntime::at(paths, events).unwrap();
     (dir, rt)
 }
@@ -206,7 +213,12 @@ async fn phase2a_schemas_append_deterministically_and_respect_deny() {
     let tail: Vec<&str> = specs[12..16].iter().map(|s| s.name).collect();
     assert_eq!(
         tail,
-        vec!["brain_write", "tasks_update", "image_generate", "image_edit"]
+        vec![
+            "brain_write",
+            "tasks_update",
+            "image_generate",
+            "image_edit"
+        ]
     );
 
     // Default policies: brain_write/tasks_update/image_edit = ask, image_generate = allow.
@@ -246,10 +258,10 @@ async fn phase2a_schemas_append_deterministically_and_respect_deny() {
 
     // Verify transferPrivateReferenceImages = deny blocks image_edit even without explicit override.
     let mut denied_cfg = cfg.config.clone();
-    denied_cfg
-        .governance
-        .action_matrix
-        .insert("transferPrivateReferenceImages".into(), ToolPermission::Deny);
+    denied_cfg.governance.action_matrix.insert(
+        "transferPrivateReferenceImages".into(),
+        ToolPermission::Deny,
+    );
     assert_eq!(
         effective_builtin_permission_with_config(
             find_builtin_tool("image_edit").unwrap(),
@@ -373,7 +385,11 @@ async fn brain_write_validates_redacts_indexes_approves_and_blocks_temporary_cha
     .await
     .unwrap();
     assert!(found.payload["count"].as_u64().unwrap() >= 1);
-    assert!(found.brain_sources.contains(&"personal/notes/phase2a.md".to_string()));
+    assert!(
+        found
+            .brain_sources
+            .contains(&"personal/notes/phase2a.md".to_string())
+    );
 
     // 2. Duplicate create fails cleanly suggesting append or overwrite.
     let dup = execute_builtin_tool(
@@ -393,7 +409,12 @@ async fn brain_write_validates_redacts_indexes_approves_and_blocks_temporary_cha
     )
     .await
     .unwrap();
-    assert!(rt.brain.read("personal/notes/phase2a.md").unwrap().contains("AppendedLineBeta"));
+    assert!(
+        rt.brain
+            .read("personal/notes/phase2a.md")
+            .unwrap()
+            .contains("AppendedLineBeta")
+    );
     execute_builtin_tool(
         &ctx,
         "brain_write",
@@ -423,9 +444,13 @@ async fn brain_write_validates_redacts_indexes_approves_and_blocks_temporary_cha
     }
     let huge = "a".repeat(32 * 1024 + 1);
     assert!(
-        execute_builtin_tool(&ctx, "brain_write", &json!({ "path": "big.md", "content": huge }))
-            .await
-            .is_err()
+        execute_builtin_tool(
+            &ctx,
+            "brain_write",
+            &json!({ "path": "big.md", "content": huge })
+        )
+        .await
+        .is_err()
     );
 
     // 5. Reject symlink escape inside brain/.
@@ -710,10 +735,15 @@ async fn image_generate_checks_config_local_only_saves_metadata_and_caps_per_tur
     )
     .await
     .unwrap_err();
-    assert!(unset_err.to_string().contains("Settings → Models & Providers"));
+    assert!(
+        unset_err
+            .to_string()
+            .contains("Settings → Models & Providers")
+    );
 
     // 2. Local-only blocks BEFORE any HTTP request (enhancer or image gen).
-    let (_dir_local, rt_local) = setup_runtime(&server, Some("openai/gpt-image-2.5-sunburst"), true);
+    let (_dir_local, rt_local) =
+        setup_runtime(&server, Some("openai/gpt-image-2.5-sunburst"), true);
     let cfg_local = crate::config::Config::load(rt_local.paths().clone()).unwrap();
     let r_local = rt_local.router();
     let m_local = rt_local.mcp();
@@ -805,7 +835,10 @@ async fn image_generate_checks_config_local_only_saves_metadata_and_caps_per_tur
     assert!(out.artifact_id.is_some());
     assert!(out.image_data_url.is_some());
     assert_eq!(out.exif_stripped, Some(false));
-    assert_eq!(out.image_model.as_deref(), Some("openai/gpt-image-2.5-sunburst"));
+    assert_eq!(
+        out.image_model.as_deref(),
+        Some("openai/gpt-image-2.5-sunburst")
+    );
     assert!(
         out.tool_calls
             .iter()
@@ -1032,7 +1065,13 @@ async fn image_edit_rejects_cross_thread_strips_exif_pauses_and_preserves_lineag
     assert!(msg_meta["artifactId"].as_str().is_some());
 
     let new_art_id = msg_meta["artifactId"].as_str().unwrap();
-    let art_row = rt.db.lock().unwrap().get_artifact(new_art_id).unwrap().unwrap();
+    let art_row = rt
+        .db
+        .lock()
+        .unwrap()
+        .get_artifact(new_art_id)
+        .unwrap()
+        .unwrap();
     assert_eq!(art_row.parent_artifact_id.as_deref(), Some("art-thread-a"));
     assert_eq!(art_row.edited_from.as_deref(), Some("seed-a.png"));
 
@@ -1327,7 +1366,9 @@ async fn general_chat_multi_image_ambiguity_blocks_router_and_direct_llm_tool_gu
     // 1. Thread with 1 image + edit prompt -> auto-selects without picker.
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
-        .and(wiremock::matchers::body_partial_json(json!({ "model": "mock-decision" })))
+        .and(wiremock::matchers::body_partial_json(
+            json!({ "model": "mock-decision" }),
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "choices": [{
                 "message": {
@@ -1359,7 +1400,11 @@ async fn general_chat_multi_image_ambiguity_blocks_router_and_direct_llm_tool_gu
     assert!(single.edit_source_choices.is_empty());
     assert_eq!(single.pending_approvals.len(), 1);
     assert_eq!(
-        single.routing_decision.unwrap().target_artifact_id.as_deref(),
+        single
+            .routing_decision
+            .unwrap()
+            .target_artifact_id
+            .as_deref(),
         Some("art-compass")
     );
     server.reset().await;
@@ -1396,7 +1441,9 @@ async fn general_chat_multi_image_ambiguity_blocks_router_and_direct_llm_tool_gu
     // 2a. Router path: ambiguous prompt + decision model guessing art-hourglass -> MUST return picker.
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
-        .and(wiremock::matchers::body_partial_json(json!({ "model": "mock-decision" })))
+        .and(wiremock::matchers::body_partial_json(
+            json!({ "model": "mock-decision" }),
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "choices": [{
                 "message": {
@@ -1435,7 +1482,9 @@ async fn general_chat_multi_image_ambiguity_blocks_router_and_direct_llm_tool_gu
     // 2b. Direct LLM tool call path: LLM guesses target_artifact_id=art-hourglass -> MUST return picker.
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
-        .and(wiremock::matchers::body_partial_json(json!({ "model": "mock-decision" })))
+        .and(wiremock::matchers::body_partial_json(
+            json!({ "model": "mock-decision" }),
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "choices": [{
                 "message": {
@@ -1498,7 +1547,9 @@ async fn general_chat_multi_image_ambiguity_blocks_router_and_direct_llm_tool_gu
     // 3a. Explicit subject match ("เข็มทิศ") auto-selects compass-mint without picker.
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
-        .and(wiremock::matchers::body_partial_json(json!({ "model": "mock-decision" })))
+        .and(wiremock::matchers::body_partial_json(
+            json!({ "model": "mock-decision" }),
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "choices": [{
                 "message": {
@@ -1529,7 +1580,11 @@ async fn general_chat_multi_image_ambiguity_blocks_router_and_direct_llm_tool_gu
     assert!(by_subject.edit_source_choices.is_empty());
     assert_eq!(by_subject.pending_approvals.len(), 1);
     assert_eq!(
-        by_subject.routing_decision.unwrap().target_artifact_id.as_deref(),
+        by_subject
+            .routing_decision
+            .unwrap()
+            .target_artifact_id
+            .as_deref(),
         Some("art-compass-mint")
     );
     server.reset().await;
@@ -1537,7 +1592,9 @@ async fn general_chat_multi_image_ambiguity_blocks_router_and_direct_llm_tool_gu
     // 3b. Explicit recency ("รูปล่าสุด") auto-selects hourglass without picker.
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
-        .and(wiremock::matchers::body_partial_json(json!({ "model": "mock-decision" })))
+        .and(wiremock::matchers::body_partial_json(
+            json!({ "model": "mock-decision" }),
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "choices": [{
                 "message": {
@@ -1568,7 +1625,11 @@ async fn general_chat_multi_image_ambiguity_blocks_router_and_direct_llm_tool_gu
     assert!(by_recency.edit_source_choices.is_empty());
     assert_eq!(by_recency.pending_approvals.len(), 1);
     assert_eq!(
-        by_recency.routing_decision.unwrap().target_artifact_id.as_deref(),
+        by_recency
+            .routing_decision
+            .unwrap()
+            .target_artifact_id
+            .as_deref(),
         Some("art-hourglass")
     );
     server.reset().await;
@@ -1586,9 +1647,16 @@ async fn general_chat_multi_image_ambiguity_blocks_router_and_direct_llm_tool_gu
         .unwrap();
     assert!(explicit.edit_source_choices.is_empty());
     assert_eq!(explicit.pending_approvals.len(), 1);
-    assert_eq!(explicit.pending_approvals[0].server_id, "cloud_image_transfer");
     assert_eq!(
-        explicit.routing_decision.unwrap().target_artifact_id.as_deref(),
+        explicit.pending_approvals[0].server_id,
+        "cloud_image_transfer"
+    );
+    assert_eq!(
+        explicit
+            .routing_decision
+            .unwrap()
+            .target_artifact_id
+            .as_deref(),
         Some("art-compass-mint")
     );
     assert!(server.received_requests().await.unwrap().is_empty());
@@ -1605,7 +1673,10 @@ async fn general_chat_multi_image_ambiguity_blocks_router_and_direct_llm_tool_gu
             })
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("unavailable"), "expected unavailable for {bad}, got {err}");
+        assert!(
+            err.to_string().contains("unavailable"),
+            "expected unavailable for {bad}, got {err}"
+        );
     }
 }
 
@@ -1796,11 +1867,14 @@ async fn fallback_synthesizes_after_tool_without_repeating_it() {
     let dir = TempDir::new().unwrap();
     let paths = NexusPaths::from_root(dir.path());
     let mut cfg = NexusConfig::default();
-    cfg.providers.insert("openai".into(), ProviderConfig {
-        base_url: Some(server.uri()),
-        api_key: Some("fixture".into()),
-        ..Default::default()
-    });
+    cfg.providers.insert(
+        "openai".into(),
+        ProviderConfig {
+            base_url: Some(server.uri()),
+            api_key: Some("fixture".into()),
+            ..Default::default()
+        },
+    );
     cfg.models.primary = Some("openai/gpt-4o-mini".into());
     cfg.models.fallback = Some("openai/gpt-4o".into());
     cfg.chat.enable_builtin_tools = true;
@@ -1811,18 +1885,29 @@ async fn fallback_synthesizes_after_tool_without_repeating_it() {
         "index":0,"id":"a","function":{"name":"builtin__time_now","arguments":"{}"}
     }]}}]});
     let reply = json!({"choices":[{"delta":{"content":"Fallback answer."}}]});
-    let sse = |v: Value| ResponseTemplate::new(200).insert_header("content-type","text/event-stream")
-        .set_body_string(format!("data: {v}\n\ndata: [DONE]\n\n"));
+    let sse = |v: Value| {
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "text/event-stream")
+            .set_body_string(format!("data: {v}\n\ndata: [DONE]\n\n"))
+    };
     for response in [sse(call), ResponseTemplate::new(503), sse(reply)] {
-        Mock::given(method("POST")).and(path("/chat/completions"))
-            .respond_with(response).up_to_n_times(1).expect(1).mount(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(response)
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
     }
-    let out = rt.chat(ChatInput {
-        conversation_id: "fallback".into(),
-        auto_route: Some(false),
-        messages: vec![ChatMessage::user("hello")],
-        ..Default::default()
-    }).await.unwrap();
+    let out = rt
+        .chat(ChatInput {
+            conversation_id: "fallback".into(),
+            auto_route: Some(false),
+            messages: vec![ChatMessage::user("hello")],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     assert!(out.fell_back);
     assert_eq!(out.content, "Fallback answer.");
     assert_eq!(out.tool_calls.len(), 1);
@@ -1831,7 +1916,11 @@ async fn fallback_synthesizes_after_tool_without_repeating_it() {
     assert_eq!(body["model"], "gpt-4o");
     assert!(body.get("tools").is_none());
     assert!(body["messages"].to_string().contains("builtin__time_now"));
-    assert!(out.steps.iter().any(|step|json!(step)["label"]=="Switching to fallback model"));
+    assert!(
+        out.steps
+            .iter()
+            .any(|step| json!(step)["label"] == "Switching to fallback model")
+    );
 }
 
 fn compass_call(args: Value) -> ResponseTemplate {

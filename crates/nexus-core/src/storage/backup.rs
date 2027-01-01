@@ -449,8 +449,15 @@ pub fn export_personal_data(
             .unwrap_or_else(|_| "[]".into()),
     )
     .into_owned();
-    let audit_json = export_audit_log(db, &AuditLogQuery { limit: Some(10_000), ..Default::default() }, "json")
-        .map_err(|e| e.to_string())?;
+    let audit_json = export_audit_log(
+        db,
+        &AuditLogQuery {
+            limit: Some(10_000),
+            ..Default::default()
+        },
+        "json",
+    )
+    .map_err(|e| e.to_string())?;
 
     for (name, body) in [
         ("projects.json", projects_json),
@@ -501,7 +508,11 @@ mod tests {
             fs::set_permissions(paths.auth_file(), fs::Permissions::from_mode(0o600)).unwrap();
         }
         fs::write(paths.brain_dir().join("profile.md"), "# Original Profile").unwrap();
-        fs::write(paths.agents_dir().join("helper.md"), "---\nname: helper\n---\nPrompt").unwrap();
+        fs::write(
+            paths.agents_dir().join("helper.md"),
+            "---\nname: helper\n---\nPrompt",
+        )
+        .unwrap();
         fs::write(paths.root().join("cache/tmp.bin"), vec![0u8; 64]).unwrap();
         fs::write(paths.root().join("worktrees/wt-1/scratch.txt"), "skip").unwrap();
 
@@ -591,7 +602,11 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(paths.auth_file()).unwrap().permissions().mode() & 0o777;
+            let mode = fs::metadata(paths.auth_file())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
             assert_eq!(mode, 0o600);
         }
 
@@ -639,7 +654,9 @@ mod tests {
     fn prune_old_backups_keeps_only_retention_count() {
         let dir = TempDir::new().unwrap();
         for idx in 1..=7 {
-            let p = dir.path().join(format!("nexus-backup-2026120{idx}-00000{idx}-1000{idx}.zip"));
+            let p = dir.path().join(format!(
+                "nexus-backup-2026120{idx}-00000{idx}-1000{idx}.zip"
+            ));
             fs::write(p, b"zip").unwrap();
         }
         let removed = prune_old_backups(dir.path(), 3).unwrap();
@@ -686,13 +703,22 @@ mod tests {
         };
 
         let cfg_text = read_entry("config.jsonc");
-        assert!(!cfg_text.contains("sk-proj-secretInConfig123456"), "{cfg_text}");
+        assert!(
+            !cfg_text.contains("sk-proj-secretInConfig123456"),
+            "{cfg_text}"
+        );
         assert!(cfg_text.contains("[REDACTED]"), "{cfg_text}");
 
         let note_text = read_entry("brain/notes.md");
         assert!(!note_text.contains("superSecretNoteVal"), "{note_text}");
-        assert!(!note_text.contains("AIzaSyEmbeddedNoteKey123456789"), "{note_text}");
-        assert!(note_text.contains("MY_API_SECRET=[REDACTED]"), "{note_text}");
+        assert!(
+            !note_text.contains("AIzaSyEmbeddedNoteKey123456789"),
+            "{note_text}"
+        );
+        assert!(
+            note_text.contains("MY_API_SECRET=[REDACTED]"),
+            "{note_text}"
+        );
 
         let agent_text = read_entry("agents/helper.md");
         assert!(!agent_text.contains("tok.agent.secret999"), "{agent_text}");

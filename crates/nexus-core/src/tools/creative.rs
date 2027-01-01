@@ -19,11 +19,9 @@ use crate::services::artifact_service::{
     IMAGE_TRANSFER_SERVER, IMAGE_TRANSFER_TOOL, ImageTransferArgs, ImageTransferPurpose,
     image_scope_target,
 };
-use crate::services::chat_service::{
-    ChatToolProgressEvent, GENERAL_CHAT_AGENT_ID, short_prompt,
-};
-use crate::services::image_target::{ImageTargetResolution, resolve_edit_image_target};
+use crate::services::chat_service::{ChatToolProgressEvent, GENERAL_CHAT_AGENT_ID, short_prompt};
 use crate::services::image_sanitizer::{sha256_hex, validate_and_sanitize_image};
+use crate::services::image_target::{ImageTargetResolution, resolve_edit_image_target};
 use crate::services::raster_prompt::{
     IMAGE_PROMPT_FORMAT, enhancement_request, select_raster_prompt,
 };
@@ -275,10 +273,11 @@ fn metadata_references_artifact(meta: &Value, target_id: &str) -> bool {
     if meta["artifactId"].as_str() == Some(target_id) {
         return true;
     }
-    if meta["variants"]
-        .as_array()
-        .is_some_and(|items| items.iter().any(|v| v["artifactId"].as_str() == Some(target_id)))
-    {
+    if meta["variants"].as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|v| v["artifactId"].as_str() == Some(target_id))
+    }) {
         return true;
     }
     false
@@ -546,21 +545,24 @@ pub(super) async fn exec_image_edit(
     let destination = model.to_string();
 
     let user_prompt = ctx.user_prompt.unwrap_or(raw_prompt);
-    let (source_id, source_file_path) =
-        match resolve_thread_target_artifact(ctx, explicit_target, user_prompt)? {
-            ResolvedEditTarget::Selected { id, file_path } => (id, file_path),
-            ResolvedEditTarget::Ambiguous(choices) => {
-                return Ok(BuiltinToolOutput {
-                    payload: json!({
-                        "error": "ambiguous_target",
-                        "message": "Multiple images exist in this thread; user must select which image to edit.",
-                    }),
-                    summary: "Needs image selection".into(),
-                    edit_source_choices: choices,
-                    ..Default::default()
-                });
-            }
-        };
+    let (source_id, source_file_path) = match resolve_thread_target_artifact(
+        ctx,
+        explicit_target,
+        user_prompt,
+    )? {
+        ResolvedEditTarget::Selected { id, file_path } => (id, file_path),
+        ResolvedEditTarget::Ambiguous(choices) => {
+            return Ok(BuiltinToolOutput {
+                payload: json!({
+                    "error": "ambiguous_target",
+                    "message": "Multiple images exist in this thread; user must select which image to edit.",
+                }),
+                summary: "Needs image selection".into(),
+                edit_source_choices: choices,
+                ..Default::default()
+            });
+        }
+    };
     let source_path = Path::new(&source_file_path);
     let source_name = source_path
         .file_name()
@@ -601,28 +603,36 @@ pub(super) async fn exec_image_edit(
         ));
     }
 
-    let run_id = format!("edit-{}-{:016x}", crate::storage::sqlite::now_unix(), rand::random::<u64>());
+    let run_id = format!(
+        "edit-{}-{:016x}",
+        crate::storage::sqlite::now_unix(),
+        rand::random::<u64>()
+    );
     let mut scoped_use = None;
     if effective_policy == ToolPermission::Ask {
         let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-        scoped_use = if ctx.mcp.autonomy.allows_scopes() { crate::governance::scoped::evaluate_scoped_approval(
-            &db,
-            crate::governance::scoped::ScopedEvalRequest {
-                agent_id: GENERAL_CHAT_AGENT_ID,
-                project_id: None,
-                server_id: IMAGE_TRANSFER_SERVER,
-                tool_name: IMAGE_TRANSFER_TOOL,
-                action_label: IMAGE_TRANSFER_ACTION,
-                destination: &destination,
-                risk_level: RiskLevel::Medium,
-                effective_policy,
-                local_only: false,
-                is_cloud_action: true,
-                run_id: Some(&run_id),
-            },
-            &image_scope_target(&destination, &base_url),
-        )
-        .map_err(|e| BuiltinToolError::Message(redact(&e.to_string()).into_owned()))? } else { None };
+        scoped_use = if ctx.mcp.autonomy.allows_scopes() {
+            crate::governance::scoped::evaluate_scoped_approval(
+                &db,
+                crate::governance::scoped::ScopedEvalRequest {
+                    agent_id: GENERAL_CHAT_AGENT_ID,
+                    project_id: None,
+                    server_id: IMAGE_TRANSFER_SERVER,
+                    tool_name: IMAGE_TRANSFER_TOOL,
+                    action_label: IMAGE_TRANSFER_ACTION,
+                    destination: &destination,
+                    risk_level: RiskLevel::Medium,
+                    effective_policy,
+                    local_only: false,
+                    is_cloud_action: true,
+                    run_id: Some(&run_id),
+                },
+                &image_scope_target(&destination, &base_url),
+            )
+            .map_err(|e| BuiltinToolError::Message(redact(&e.to_string()).into_owned()))?
+        } else {
+            None
+        };
         drop(db);
 
         if scoped_use.is_none() {

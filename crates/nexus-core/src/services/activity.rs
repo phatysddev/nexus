@@ -309,6 +309,11 @@ pub(super) fn limit_reached() -> bool {
 pub(super) fn stopped_chat() -> Option<(super::chat_service::ChatCapture, super::ChatOutput)> {
     TURN.try_with(|turn| {
         let mut turn = turn.borrow_mut();
+        // A streaming redactor can hold back a short suffix until it knows the
+        // suffix is not the start of a secret. Flush it on cancellation too,
+        // before the partial response is handed to the chat persistence path.
+        let tail = turn.filter.finish();
+        turn.send(&tail);
         let capture = turn.capture.take()?;
         if turn.safe_output.trim().is_empty() && capture.target.is_none() && !turn.limit_reached {
             return None;
@@ -448,7 +453,14 @@ pub fn step_done(kind: Kind, label: &str, detail: Option<&str>, tool: Option<&st
     update(|s| s.step_done(kind, label, detail, tool));
 }
 pub fn analyzing_image(model: &str) {
-    update(|s| s.begin_with_detail(Kind::Thinking, "Analyzing image", Some(model), Some("vision_analysis")));
+    update(|s| {
+        s.begin_with_detail(
+            Kind::Thinking,
+            "Analyzing image",
+            Some(model),
+            Some("vision_analysis"),
+        )
+    });
 }
 pub fn snapshot() -> Vec<ChatActivityStepEvent> {
     TURN.try_with(|turn| turn.borrow().steps.clone())
@@ -656,7 +668,10 @@ mod tests {
                 assert_eq!(request["max_tokens"], 8192);
                 let stopped = out.unwrap();
                 assert_eq!(stopped.completion_status, Some(CompletionStatus::Stopped));
-                assert_eq!(stopped.content, "partial ");
+                assert_eq!(stopped.content, "partial [REDACTED]");
+                // The stop path flushes the redactor's buffered suffix as a second delta.
+                // Consume its notification before using the same Notify for the next run.
+                events.1.notified().await;
                 let id = stopped.message_id.unwrap();
                 let saved = rt.get_chat_thread("t".into()).unwrap();
                 if temporary {
@@ -665,7 +680,7 @@ mod tests {
                     let thread = saved.unwrap();
                     assert_eq!(thread.messages.len(), 2);
                     assert_eq!(thread.messages[1].id, id);
-                    assert_eq!(thread.messages[1].content, "partial ");
+                    assert_eq!(thread.messages[1].content, "partial [REDACTED]");
                     assert_eq!(thread.messages[1].metadata["completionStatus"], "stopped");
                     assert_eq!(thread.messages[1].metadata["model"], "openai/gpt-4o-mini");
                     assert_eq!(thread.messages[1].metadata["sourcePrompt"], "hello");
@@ -676,10 +691,15 @@ mod tests {
                             .is_empty()
                     );
                     let last_activity = crate::storage::sqlite::now_unix() - 30;
-                    rt.db.lock().unwrap().conn().execute(
-                        "UPDATE chat_threads SET last_activity_at = ?1 WHERE id = 't'",
-                        [last_activity],
-                    ).unwrap();
+                    rt.db
+                        .lock()
+                        .unwrap()
+                        .conn()
+                        .execute(
+                            "UPDATE chat_threads SET last_activity_at = ?1 WHERE id = 't'",
+                            [last_activity],
+                        )
+                        .unwrap();
                     rt.save_chat_thread_draft("t".into(), Some("unsent follow-up".into()))
                         .unwrap();
                     let resumed = rt
@@ -694,7 +714,9 @@ mod tests {
                 let mut resume = chat_input(temporary);
                 resume.continue_from_message_id = Some(id.clone());
                 if temporary {
-                    resume.messages.push(ChatMessage::assistant("partial "));
+                    resume
+                        .messages
+                        .push(ChatMessage::assistant("partial [REDACTED]"));
                 } else {
                     resume.messages.clear();
                 }
@@ -709,13 +731,14 @@ mod tests {
                 );
                 let stopped_again = out.unwrap();
                 assert_eq!(stopped_again.message_id.as_deref(), Some(id.as_str()));
-                assert_eq!(stopped_again.content, "partial more ");
-                assert_eq!(stopped_again.completion_status, Some(CompletionStatus::Stopped));
-                let context = request["messages"].as_array().unwrap();
-                assert!(
-                    context.iter().any(|message| message["role"] == "assistant"
-                        && message["content"] == "partial ")
+                assert_eq!(stopped_again.content, "partial [REDACTED]more ");
+                assert_eq!(
+                    stopped_again.completion_status,
+                    Some(CompletionStatus::Stopped)
                 );
+                let context = request["messages"].as_array().unwrap();
+                assert!(context.iter().any(|message| message["role"] == "assistant"
+                    && message["content"] == "partial [REDACTED]"));
                 assert!(
                     context.last().unwrap()["content"]
                         .as_str()
@@ -725,7 +748,9 @@ mod tests {
                 let mut resume = chat_input(temporary);
                 resume.continue_from_message_id = Some(id.clone());
                 if temporary {
-                    resume.messages.push(ChatMessage::assistant(&stopped_again.content));
+                    resume
+                        .messages
+                        .push(ChatMessage::assistant(&stopped_again.content));
                 } else {
                     resume.messages.clear();
                 }
@@ -735,7 +760,7 @@ mod tests {
                 );
                 let completed = out.unwrap();
                 assert_eq!(completed.message_id.as_deref(), Some(id.as_str()));
-                assert_eq!(completed.content, "partial more continued.");
+                assert_eq!(completed.content, "partial [REDACTED]more continued.");
                 assert_eq!(
                     completed.completion_status,
                     Some(CompletionStatus::Completed)

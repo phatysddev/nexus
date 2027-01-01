@@ -452,7 +452,9 @@ impl Router {
                 provider: initial.provider,
             });
         }
-        if level == BudgetLevel::Exhausted && self.budget().on_limit_reached == BudgetLimitAction::Warn {
+        if level == BudgetLevel::Exhausted
+            && self.budget().on_limit_reached == BudgetLimitAction::Warn
+        {
             tracing::warn!(
                 provider = %crate::redact::redact(&initial.provider),
                 "monthly budget limit reached; continuing per warn policy"
@@ -790,7 +792,13 @@ impl Router {
                         }
                     };
                     let out = self
-                        .chat_stream_once_with_policy(&fb, &req.messages, &[], local_only, &mut forward)
+                        .chat_stream_once_with_policy(
+                            &fb,
+                            &req.messages,
+                            &[],
+                            local_only,
+                            &mut forward,
+                        )
                         .await?;
                     (fb, Tier::Fallback, out)
                 } else {
@@ -976,7 +984,8 @@ impl Router {
         }
         if model.provider == "gemini" && super::gemini::is_gemini_decision_model(&model.model) {
             Some(DecisionApiKind::Gemini)
-        } else if model.provider == "openai" && super::openai::is_openai_decision_model(&model.model)
+        } else if model.provider == "openai"
+            && super::openai::is_openai_decision_model(&model.model)
         {
             Some(DecisionApiKind::OpenAi)
         } else {
@@ -994,7 +1003,10 @@ impl Router {
     ) -> Result<(Value, String), RouterError> {
         let (model, is_local) = self.resolve_decision_model(settings, local_only)?;
         if is_local {
-            return Err(Self::invalid(&model, "Cloud Decisions API blocked in local-only mode"));
+            return Err(Self::invalid(
+                &model,
+                "Cloud Decisions API blocked in local-only mode",
+            ));
         }
         let (response, usage) = if model.provider == "gemini"
             && super::gemini::is_gemini_decision_model(&model.model)
@@ -1660,7 +1672,11 @@ pub(crate) async fn discover_cloud_models(
         Some(&mut catalog),
     )
     .await;
-    if result.ok { catalog } else { Err(result.message.into()) }
+    if result.ok {
+        catalog
+    } else {
+        Err(result.message.into())
+    }
 }
 
 #[cfg(test)]
@@ -1900,9 +1916,15 @@ async fn read_cloud_catalog(
             .ok_or("Provider returned an invalid model catalog")?;
         models.extend(entries.iter().filter_map(|entry| {
             if gemini {
-                if let Some(methods) = entry.get("supportedGenerationMethods").and_then(Value::as_array) {
+                if let Some(methods) = entry
+                    .get("supportedGenerationMethods")
+                    .and_then(Value::as_array)
+                {
                     let supported = methods.iter().filter_map(Value::as_str).any(|method| {
-                        matches!(method, "generateContent" | "embedContent" | "createDecision")
+                        matches!(
+                            method,
+                            "generateContent" | "embedContent" | "createDecision"
+                        )
                     });
                     if !supported {
                         return None;
@@ -2399,7 +2421,10 @@ mod tests {
             .chat(ChatRequest::new(Tier::Primary, msgs()))
             .await
             .unwrap();
-        assert_eq!((r.tier, r.model.as_str()), (Tier::Primary, "openai/gpt-6.1-terra"));
+        assert_eq!(
+            (r.tier, r.model.as_str()),
+            (Tier::Primary, "openai/gpt-6.1-terra")
+        );
 
         // 2. DowngradeTriage downgrades to triage when fallback is also exhausted
         let mut f2 = fixture().await;
@@ -2415,7 +2440,10 @@ mod tests {
             .chat(ChatRequest::new(Tier::Primary, msgs()))
             .await
             .unwrap();
-        assert_eq!((r2.tier, r2.model.as_str()), (Tier::Triage, "openai/gpt-6-luna"));
+        assert_eq!(
+            (r2.tier, r2.model.as_str()),
+            (Tier::Triage, "openai/gpt-6-luna")
+        );
 
         // 3. Disabled Budget Guard skips enforcement even under BlockCloud
         let mut f3 = fixture().await;
@@ -2431,7 +2459,10 @@ mod tests {
             .chat(ChatRequest::new(Tier::Planning, msgs()))
             .await
             .unwrap();
-        assert_eq!((r3.tier, r3.model.as_str()), (Tier::Planning, "openai/gpt-6.2-sol"));
+        assert_eq!(
+            (r3.tier, r3.model.as_str()),
+            (Tier::Planning, "openai/gpt-6.2-sol")
+        );
 
         // 4. Unset monthly cap (None) skips enforcement even when enabled + BlockCloud
         let mut f4 = fixture().await;
@@ -2446,7 +2477,10 @@ mod tests {
             .chat(ChatRequest::new(Tier::Planning, msgs()))
             .await
             .unwrap();
-        assert_eq!((r4.tier, r4.model.as_str()), (Tier::Planning, "openai/gpt-6.2-sol"));
+        assert_eq!(
+            (r4.tier, r4.model.as_str()),
+            (Tier::Planning, "openai/gpt-6.2-sol")
+        );
     }
 
     #[tokio::test]
@@ -3174,8 +3208,8 @@ mod tests {
             srv.mode = Some(crate::config::McpServerMode::Mock);
             srv.synthetic = true;
         }
-        let mcp = McpManager::from_config(&cfg)
-            .for_agent(Some(crate::config::AutonomyLevel::Autonomous));
+        let mcp =
+            McpManager::from_config(&cfg).for_agent(Some(crate::config::AutonomyLevel::Autonomous));
         let req = AgenticChatRequest {
             agent_id: Some("my-subscription".into()),
             run_id: Some("Run #0421".into()),
@@ -3460,7 +3494,11 @@ mod tests {
         );
         let mut auth = crate::config::AuthStore::default();
         auth.set_api_key("gemini", "AIzaTestSyncKey12345");
-        let cfg = Config { paths, config, auth };
+        let cfg = Config {
+            paths,
+            config,
+            auth,
+        };
 
         Mock::given(method("GET"))
             .and(path("/models"))

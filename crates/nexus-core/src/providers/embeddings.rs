@@ -394,14 +394,7 @@ impl Router {
                 }
                 let cost_usd = if record_usage {
                     self.db()
-                        .record_usage(
-                            &model_id,
-                            "embedding",
-                            "embedding",
-                            input_tokens,
-                            0,
-                            0,
-                        )?
+                        .record_usage(&model_id, "embedding", "embedding", input_tokens, 0, 0)?
                         .cost_usd
                 } else {
                     0.0
@@ -422,14 +415,7 @@ impl Router {
                 }
                 let cost_usd = if record_usage {
                     self.db()
-                        .record_usage(
-                            &model_id,
-                            "embedding",
-                            "embedding",
-                            input_tokens,
-                            0,
-                            0,
-                        )?
+                        .record_usage(&model_id, "embedding", "embedding", input_tokens, 0, 0)?
                         .cost_usd
                 } else {
                     0.0

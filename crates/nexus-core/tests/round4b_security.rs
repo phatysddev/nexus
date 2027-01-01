@@ -143,7 +143,10 @@ fn s21_tauri_csp_is_restrictive_and_capabilities_are_split_by_window() {
     let csp = conf["app"]["security"]["csp"]
         .as_str()
         .expect("production CSP must be a non-null string");
-    assert!(!csp.contains("unsafe-eval"), "CSP must not allow unsafe-eval");
+    assert!(
+        !csp.contains("unsafe-eval"),
+        "CSP must not allow unsafe-eval"
+    );
     assert!(csp.contains("default-src 'self'"));
     assert!(csp.contains("script-src 'self'"));
     assert!(!csp.contains("script-src 'self' 'unsafe-inline'"));
@@ -170,7 +173,14 @@ fn s21_tauri_csp_is_restrictive_and_capabilities_are_split_by_window() {
         .iter()
         .filter_map(serde_json::Value::as_str)
         .collect();
-    for forbidden in ["updater", "process", "opener", "dialog", "notification", "global-shortcut"] {
+    for forbidden in [
+        "updater",
+        "process",
+        "opener",
+        "dialog",
+        "notification",
+        "global-shortcut",
+    ] {
         assert!(
             qb_perms.iter().all(|p| !p.contains(forbidden)),
             "quickbar capability must not grant `{forbidden}` permission: {qb_perms:?}"

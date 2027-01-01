@@ -96,7 +96,9 @@ fn check_xdg_config_dir(paths: &NexusPaths) -> DiagnosticCheck {
             label: "XDG Config Directory".into(),
             status: DiagnosticStatus::Fail,
             detail: format!("Config path is not a directory: {}", root.display()),
-            remediation_hint: Some("Move or remove the conflicting file at the config path.".into()),
+            remediation_hint: Some(
+                "Move or remove the conflicting file at the config path.".into(),
+            ),
             os_settings_target: None,
         };
     }
@@ -207,7 +209,10 @@ fn check_auth_json(paths: &NexusPaths) -> DiagnosticCheck {
                 label: "auth.json Permissions & Format".into(),
                 status: DiagnosticStatus::Fail,
                 detail: format!("Unable to read {}: {err}", auth_path.display()),
-                remediation_hint: Some(format!("Check read permissions on {}", auth_path.display())),
+                remediation_hint: Some(format!(
+                    "Check read permissions on {}",
+                    auth_path.display()
+                )),
                 os_settings_target: None,
             };
         }
@@ -222,7 +227,9 @@ fn check_auth_json(paths: &NexusPaths) -> DiagnosticCheck {
             label: "auth.json Permissions & Format".into(),
             status: DiagnosticStatus::Fail,
             detail: format!("Invalid JSON in {}: {err}", auth_path.display()),
-            remediation_hint: Some("Repair JSON formatting in auth.json or re-save keys in Settings.".into()),
+            remediation_hint: Some(
+                "Repair JSON formatting in auth.json or re-save keys in Settings.".into(),
+            ),
             os_settings_target: None,
         };
     }
@@ -256,7 +263,10 @@ fn check_auth_json(paths: &NexusPaths) -> DiagnosticCheck {
                     category: "security".into(),
                     label: "auth.json Permissions & Format".into(),
                     status: DiagnosticStatus::Pass,
-                    detail: format!("Valid JSON with strict 0600 permissions at {}", auth_path.display()),
+                    detail: format!(
+                        "Valid JSON with strict 0600 permissions at {}",
+                        auth_path.display()
+                    ),
                     remediation_hint: None,
                     os_settings_target: None,
                 }
@@ -266,7 +276,10 @@ fn check_auth_json(paths: &NexusPaths) -> DiagnosticCheck {
                 category: "security".into(),
                 label: "auth.json Permissions & Format".into(),
                 status: DiagnosticStatus::Warn,
-                detail: format!("Could not inspect permissions for {}: {err}", auth_path.display()),
+                detail: format!(
+                    "Could not inspect permissions for {}: {err}",
+                    auth_path.display()
+                ),
                 remediation_hint: Some(format!("Run `chmod 600 {}`", auth_path.display())),
                 os_settings_target: None,
             },
@@ -328,7 +341,9 @@ fn check_sqlite_vec(paths: &NexusPaths) -> DiagnosticCheck {
             label: "SQLite & sqlite-vec Extension".into(),
             status: DiagnosticStatus::Fail,
             detail: format!("Failed to open {}: {err}", db_path.display()),
-            remediation_hint: Some("Verify filesystem permissions and disk space for nexus.db.".into()),
+            remediation_hint: Some(
+                "Verify filesystem permissions and disk space for nexus.db.".into(),
+            ),
             os_settings_target: None,
         },
     }
@@ -376,7 +391,8 @@ async fn check_git_cli() -> DiagnosticCheck {
             status: DiagnosticStatus::Warn,
             detail: format!("git executable not found: {err}"),
             remediation_hint: Some(
-                "Install Git (`xcode-select --install` on macOS, `apt install git` on Ubuntu).".into(),
+                "Install Git (`xcode-select --install` on macOS, `apt install git` on Ubuntu)."
+                    .into(),
             ),
             os_settings_target: None,
         },
@@ -483,7 +499,10 @@ async fn check_ollama_endpoint(cfg: Option<&NexusConfig>) -> DiagnosticCheck {
     }
 }
 
-async fn check_local_bridge(cfg: Option<&NexusConfig>, bridge_addr: Option<&str>) -> DiagnosticCheck {
+async fn check_local_bridge(
+    cfg: Option<&NexusConfig>,
+    bridge_addr: Option<&str>,
+) -> DiagnosticCheck {
     if let Some(addr) = bridge_addr {
         return DiagnosticCheck {
             id: "local_bridge".into(),
@@ -621,7 +640,9 @@ async fn check_external_adapters(cfg: Option<&NexusConfig>) -> DiagnosticCheck {
 
 async fn check_container_sandbox(cfg: Option<&NexusConfig>) -> DiagnosticCheck {
     let sandbox_cfg = cfg.map(|c| &c.runtime.sandbox);
-    let engine = sandbox_cfg.map(|s| s.engine).unwrap_or(ContainerEngine::Docker);
+    let engine = sandbox_cfg
+        .map(|s| s.engine)
+        .unwrap_or(ContainerEngine::Docker);
     let enabled = sandbox_cfg.is_some_and(|s| s.enabled);
     let probe = detect_container_engine(engine).await;
 

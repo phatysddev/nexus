@@ -15,9 +15,7 @@ use nexus_core::mcp::StartGoogleOAuthInput;
 use nexus_core::orchestrator::worktree::Strategy;
 use nexus_core::providers::router::ChatMessage;
 use nexus_core::services::doctor::{DiagnosticStatus, run_core_diagnostics};
-use nexus_core::services::{
-    ChatInput, GenerateVariantsInput, SearchBrainInput,
-};
+use nexus_core::services::{ChatInput, GenerateVariantsInput, SearchBrainInput};
 use serde_json::{Value, json};
 
 use crate::cli::{
@@ -47,30 +45,43 @@ pub async fn dispatch(
         Command::Agents(args) => match args.command {
             AgentsCommand::List => run_agents_list(runtime, as_json),
             AgentsCommand::Reindex { local_only } => {
-                let report = runtime.reindex_agents(local_only).await.map_err(|e| e.to_string())?;
+                let report = runtime
+                    .reindex_agents(local_only)
+                    .await
+                    .map_err(|e| e.to_string())?;
                 if as_json {
                     print_json(&json!(report))
                 } else {
-                    print_redacted(&format!("{} documents changed; {} vectors added", report.documents_changed, report.vectors_added));
+                    print_redacted(&format!(
+                        "{} documents changed; {} vectors added",
+                        report.documents_changed, report.vectors_added
+                    ));
                     Ok(())
                 }
             }
             AgentsCommand::Route { prompt, local_only } => {
-                let decision = runtime.preview_agent_route(&prompt, local_only).await.map_err(|e| e.to_string())?;
+                let decision = runtime
+                    .preview_agent_route(&prompt, local_only)
+                    .await
+                    .map_err(|e| e.to_string())?;
                 if as_json {
                     print_json(&json!(decision))
                 } else {
                     for candidate in &decision.candidates {
-                        print_redacted(&format!("RAG {}: {:.2}", candidate.agent_id, candidate.retrieval_score));
+                        print_redacted(&format!(
+                            "RAG {}: {:.2}",
+                            candidate.agent_id, candidate.retrieval_score
+                        ));
                     }
                     let mut scores = Vec::new();
                     if let Some(score) = decision.general_chat_score {
                         scores.push(format!("general_chat: {score:.2}"));
                     }
                     scores.extend(
-                        decision.scores.iter().map(|entry| {
-                            format!("{}: {:.2}", entry.agent_id, entry.score)
-                        }),
+                        decision
+                            .scores
+                            .iter()
+                            .map(|entry| format!("{}: {:.2}", entry.agent_id, entry.score)),
                     );
                     let intent = json!(decision.user_intent);
                     if let Some(intent) = intent.as_str() {
@@ -78,7 +89,10 @@ pub async fn dispatch(
                     }
                     let outcome = format!(
                         "→ {} · {}",
-                        decision.selected_agent_id.as_deref().unwrap_or("general_chat"),
+                        decision
+                            .selected_agent_id
+                            .as_deref()
+                            .unwrap_or("general_chat"),
                         decision.reason
                     );
                     if scores.is_empty() {
@@ -94,7 +108,7 @@ pub async fn dispatch(
         Command::Approvals(args) => match args.command {
             ApprovalsCommand::List { status, origin } => {
                 run_approvals_list(runtime, status, origin, as_json)
-            },
+            }
             ApprovalsCommand::Show { id } => run_approvals_show(runtime, id, as_json),
             ApprovalsCommand::Approve {
                 id,
@@ -222,7 +236,11 @@ async fn run_status(runtime: &NexusRuntime, as_json: bool) -> Result<(), String>
     print_redacted(&format!("Config Path: {}", providers.config_path));
     print_redacted(&format!(
         "Runtime: {} (active tasks: {}, local-only: {})",
-        if rt_status.running { "healthy" } else { "stopped" },
+        if rt_status.running {
+            "healthy"
+        } else {
+            "stopped"
+        },
         rt_status.active_tasks,
         providers.privacy.is_local_only_enforced()
     ));
@@ -246,7 +264,10 @@ async fn run_status(runtime: &NexusRuntime, as_json: bool) -> Result<(), String>
                 .as_deref()
                 .map(|s| format!("via {s}"))
                 .unwrap_or_else(|| "no key".to_string());
-            print_redacted(&format!("  - {} ({}): {} [{}]", p.label, p.id, p.status, key_info));
+            print_redacted(&format!(
+                "  - {} ({}): {} [{}]",
+                p.label, p.id, p.status, key_info
+            ));
         }
     }
 
@@ -352,8 +373,15 @@ async fn run_chat(runtime: &NexusRuntime, args: ChatArgs, as_json: bool) -> Resu
     }
 
     print_redacted(&res.content);
-    if let Some(path) = res.agent_run.as_ref().and_then(|run| run.artifact_path.as_deref())
-        .or_else(|| res.goal_result.as_ref().and_then(|run| run.artifact_path.as_deref()))
+    if let Some(path) = res
+        .agent_run
+        .as_ref()
+        .and_then(|run| run.artifact_path.as_deref())
+        .or_else(|| {
+            res.goal_result
+                .as_ref()
+                .and_then(|run| run.artifact_path.as_deref())
+        })
     {
         print_redacted(&format!("[artifact] {path}"));
     }
@@ -362,11 +390,25 @@ async fn run_chat(runtime: &NexusRuntime, args: ChatArgs, as_json: bool) -> Resu
             print_redacted(&format!("[artifact] {}", variant.file_path));
         }
     }
-    let approvals = res.agent_run.iter().flat_map(|run| &run.pending_approvals)
-        .chain(res.variants_run.iter().flat_map(|run| &run.pending_approvals))
-        .chain(res.goal_result.iter().filter_map(|run| run.pending_approval.as_ref()));
+    let approvals = res
+        .agent_run
+        .iter()
+        .flat_map(|run| &run.pending_approvals)
+        .chain(
+            res.variants_run
+                .iter()
+                .flat_map(|run| &run.pending_approvals),
+        )
+        .chain(
+            res.goal_result
+                .iter()
+                .filter_map(|run| run.pending_approval.as_ref()),
+        );
     for approval in approvals {
-        print_redacted(&format!("[approval #{}] {} → {}", approval.id, approval.action_label, approval.destination));
+        print_redacted(&format!(
+            "[approval #{}] {} → {}",
+            approval.id, approval.action_label, approval.destination
+        ));
     }
     if !res.model.is_empty() {
         print_redacted(&format!(
@@ -511,11 +553,7 @@ async fn run_agents_detect(
             };
             print_redacted(&format!(
                 "      executable_ok={} latency={}ms grace={}s extra_args=[{}] auth_detail={}",
-                r.executable_ok,
-                r.latency_ms,
-                r.graceful_shutdown_secs,
-                extra,
-                r.auth_detail
+                r.executable_ok, r.latency_ms, r.graceful_shutdown_secs, extra, r.auth_detail
             ));
             if let Some(hint) = &r.remediation_hint {
                 print_redacted(&format!("      hint: {hint}"));
@@ -670,11 +708,7 @@ async fn run_approvals_approve(
     Ok(())
 }
 
-async fn run_approvals_deny(
-    runtime: &NexusRuntime,
-    id: i64,
-    as_json: bool,
-) -> Result<(), String> {
+async fn run_approvals_deny(runtime: &NexusRuntime, id: i64, as_json: bool) -> Result<(), String> {
     let res = runtime
         .resolve_approval_with_strategy(id, "deny".to_string(), None)
         .await
@@ -759,7 +793,9 @@ async fn run_auth_google(
 }
 
 fn run_auth_status(runtime: &NexusRuntime, as_json: bool) -> Result<(), String> {
-    let status = runtime.get_google_auth_status().map_err(|e| e.to_string())?;
+    let status = runtime
+        .get_google_auth_status()
+        .map_err(|e| e.to_string())?;
     let servers: Vec<_> = runtime
         .list_mcp_servers()
         .map_err(|e| e.to_string())?
@@ -830,8 +866,14 @@ async fn run_serve(
     as_json: bool,
 ) -> Result<(), String> {
     let tls = match (
-        args.tls_cert.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-        args.tls_key.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        args.tls_cert
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        args.tls_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
     ) {
         (Some(cert), Some(key)) => Some(RemoteTlsConfig {
             cert_path: std::path::PathBuf::from(cert),
@@ -889,8 +931,8 @@ async fn run_serve(
         (tok, "flag", None)
     } else {
         let tok = generate_remote_token();
-        let saved = write_remote_token_file(runtime.paths().root(), &tok)
-            .map_err(|e| e.to_string())?;
+        let saved =
+            write_remote_token_file(runtime.paths().root(), &tok).map_err(|e| e.to_string())?;
         (tok, "generated_file", Some(saved.display().to_string()))
     };
 
@@ -1144,7 +1186,9 @@ fn run_audit_export(
         .map_err(|e| e.to_string())?;
     std::fs::write(&out, &payload).map_err(|e| format!("failed writing {out}: {e}"))?;
     if as_json {
-        return print_json(&json!({ "ok": true, "format": format, "out": out, "bytes": payload.len() }));
+        return print_json(
+            &json!({ "ok": true, "format": format, "out": out, "bytes": payload.len() }),
+        );
     }
     print_redacted(&format!("Exported redacted audit log ({format}) to {out}"));
     Ok(())
@@ -1244,10 +1288,7 @@ async fn run_backup_restore(
     }
     print_redacted(&format!(
         "Restored {} item(s) from {}. Safety snapshot saved to {}. auth.json preserved={}.",
-        res.files_restored,
-        res.archive_path,
-        res.safety_snapshot_path,
-        res.preserved_auth_json
+        res.files_restored, res.archive_path, res.safety_snapshot_path, res.preserved_auth_json
     ));
     Ok(())
 }

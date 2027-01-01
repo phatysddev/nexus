@@ -11,9 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::chat_service::{
-    ChatInput, RecentArtifactSummary, strip_variant_data_urls,
-};
+use super::chat_service::{ChatInput, RecentArtifactSummary, strip_variant_data_urls};
 use super::image_sanitizer::{resolve_safe_asset_path, sha256_hex, validate_and_sanitize_image};
 use super::{ChatOutput, NexusRuntime, RoutingDecision};
 use crate::config::{Config, ToolPermission, resolve_model_id};
@@ -243,7 +241,11 @@ pub(super) fn private_transfer_policy(config: &Config, agent: Option<&Agent>) ->
         .action_matrix
         .get("transferPrivateReferenceImages")
         .copied();
-    let level = config.config.governance.autonomy_level.for_agent(agent.and_then(|a| a.meta.autonomy));
+    let level = config
+        .config
+        .governance
+        .autonomy_level
+        .for_agent(agent.and_then(|a| a.meta.autonomy));
     let agent = agent.and_then(|agent| agent.meta.reference_transfer_policy);
     if global == Some(ToolPermission::Deny) || agent == Some(ToolPermission::Deny) {
         ToolPermission::Deny
@@ -445,7 +447,10 @@ impl NexusRuntime {
         let assets_dir = cfg.paths.assets_dir();
         if let Ok(path) = resolve_safe_asset_path(&assets_dir, &removed.relative_path)
             && let Ok(assets_root) = assets_dir.canonicalize()
-            && safe_fs::check(&assets_root, &path).ok().flatten().is_some_and(|m| m.is_file())
+            && safe_fs::check(&assets_root, &path)
+                .ok()
+                .flatten()
+                .is_some_and(|m| m.is_file())
         {
             let _ = safe_fs::remove(&assets_root, &path);
         }
@@ -626,7 +631,8 @@ impl NexusRuntime {
         persist_chat: bool,
         edit: Option<&ConversationalEdit>,
     ) -> Result<GenerateVariantsOutput, crate::NexusError> {
-        self.stop_controller.check_generation(stop_fence.generation)?;
+        self.stop_controller
+            .check_generation(stop_fence.generation)?;
         let prompt_trimmed = input.prompt.trim().to_string();
         if prompt_trimmed.is_empty() {
             return Err("Prompt cannot be empty.".into());
@@ -642,7 +648,12 @@ impl NexusRuntime {
             ));
         }
 
-        let agent = if let Some(name) = input.agent_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let agent = if let Some(name) = input
+            .agent_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let (reg, _) = AgentRegistry::load_dir(&cfg.paths.agents_dir())?;
             Some(reg.get(name)?.clone())
         } else {
@@ -767,24 +778,32 @@ impl NexusRuntime {
             }
             if policy == ToolPermission::Ask && authorization.is_none() {
                 let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-                let level = cfg.config.governance.autonomy_level.for_agent(agent.as_ref().and_then(|a| a.meta.autonomy));
-                scoped_use = if level.allows_scopes() { crate::governance::scoped::evaluate_scoped_approval(
-                    &db,
-                    crate::governance::scoped::ScopedEvalRequest {
-                        agent_id: &agent_name,
-                        project_id,
-                        server_id: IMAGE_TRANSFER_SERVER,
-                        tool_name: IMAGE_TRANSFER_TOOL,
-                        action_label: IMAGE_TRANSFER_ACTION,
-                        destination: &destination,
-                        risk_level: RiskLevel::Medium,
-                        effective_policy: policy,
-                        local_only,
-                        is_cloud_action: true,
-                        run_id: Some(&run_id),
-                    },
-                    &image_scope_target(&destination, &base_url),
-                )? } else { None };
+                let level = cfg
+                    .config
+                    .governance
+                    .autonomy_level
+                    .for_agent(agent.as_ref().and_then(|a| a.meta.autonomy));
+                scoped_use = if level.allows_scopes() {
+                    crate::governance::scoped::evaluate_scoped_approval(
+                        &db,
+                        crate::governance::scoped::ScopedEvalRequest {
+                            agent_id: &agent_name,
+                            project_id,
+                            server_id: IMAGE_TRANSFER_SERVER,
+                            tool_name: IMAGE_TRANSFER_TOOL,
+                            action_label: IMAGE_TRANSFER_ACTION,
+                            destination: &destination,
+                            risk_level: RiskLevel::Medium,
+                            effective_policy: policy,
+                            local_only,
+                            is_cloud_action: true,
+                            run_id: Some(&run_id),
+                        },
+                        &image_scope_target(&destination, &base_url),
+                    )?
+                } else {
+                    None
+                };
                 drop(db);
                 if scoped_use.is_none() {
                     let rec = self.create_image_transfer_approval(
@@ -994,7 +1013,8 @@ impl NexusRuntime {
         } else {
             router.generate_image_variants(request).await?
         };
-        self.stop_controller.check_generation(stop_fence.generation)?;
+        self.stop_controller
+            .check_generation(stop_fence.generation)?;
 
         let subdir = agent
             .as_ref()
@@ -1240,8 +1260,13 @@ impl NexusRuntime {
     fn resolve_variant_sources(
         &self,
         input: &mut GenerateVariantsInput,
-    ) -> Result<(Vec<RecentArtifactSummary>, std::collections::BTreeSet<String>), crate::NexusError>
-    {
+    ) -> Result<
+        (
+            Vec<RecentArtifactSummary>,
+            std::collections::BTreeSet<String>,
+        ),
+        crate::NexusError,
+    > {
         let root = self.artifacts_dir();
         let canonical_root = root.canonicalize().ok();
         let is_artifact_path = |path: &str| {
@@ -1982,19 +2007,21 @@ impl NexusRuntime {
             .iter()
             .filter_map(|step| serde_json::to_value(step).ok())
             .collect();
-        let delivery = delivery.or_else(|| {
-            inspected.as_ref().map(|response| {
-                let mut delivery = ApprovalDelivery::new(&approval, response.content.clone());
-                delivery.model = Some(redact(&response.model).into_owned());
-                delivery.execution_cost_usd = Some(response.cost_usd);
-                delivery
+        let delivery = delivery
+            .or_else(|| {
+                inspected.as_ref().map(|response| {
+                    let mut delivery = ApprovalDelivery::new(&approval, response.content.clone());
+                    delivery.model = Some(redact(&response.model).into_owned());
+                    delivery.execution_cost_usd = Some(response.cost_usd);
+                    delivery
+                })
             })
-        }).map(|mut delivery| {
-            if !serialized_steps.is_empty() {
-                delivery.steps = serialized_steps;
-            }
-            delivery
-        });
+            .map(|mut delivery| {
+                if !serialized_steps.is_empty() {
+                    delivery.steps = serialized_steps;
+                }
+                delivery
+            });
         let execution_outcome = match generated {
             Some(mut generated) => {
                 generated.prompt_used = redact(&generated.prompt_used).into_owned();
@@ -2286,7 +2313,10 @@ mod tests {
             })
             .await
             .unwrap_err();
-        assert!(matches!(err, crate::NexusError::LocalOnlyPolicyBlocked(_)), "{err:?}");
+        assert!(
+            matches!(err, crate::NexusError::LocalOnlyPolicyBlocked(_)),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]
@@ -2337,7 +2367,10 @@ mod tests {
         assert!(paused.variants.is_empty());
         assert_eq!(paused.pending_approvals.len(), 1);
         let approval_id = paused.pending_approvals[0].id;
-        assert_eq!(paused.pending_approvals[0].server_id, "cloud_image_transfer");
+        assert_eq!(
+            paused.pending_approvals[0].server_id,
+            "cloud_image_transfer"
+        );
         assert!(paused.exif_stripped);
 
         // 2. Approving executes /images/edits once and writes SQLite artifact lineage.

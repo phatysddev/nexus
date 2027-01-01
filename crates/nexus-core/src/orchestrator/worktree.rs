@@ -54,13 +54,20 @@ fn command(dir: &Path) -> Command {
     // Never run ambient filters (e.g. Git LFS installed on a hosted runner).
     // Repository-specific filters are still rejected by check_coding_filters.
     c.env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
         .env("GIT_TERMINAL_PROMPT", "0")
         .kill_on_drop(true)
         .current_dir(dir)
         .args([
             "-c",
-            if cfg!(windows) { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" },
+            if cfg!(windows) {
+                "core.hooksPath=NUL"
+            } else {
+                "core.hooksPath=/dev/null"
+            },
             "-c",
             "commit.gpgSign=false",
             "-c",
@@ -98,7 +105,12 @@ impl WorktreeManager {
     /// grant execution of commands from the repository or user's Git config.
     pub(crate) async fn check_coding_filters(repo: &Path) -> Result<()> {
         let config = command(repo)
-            .args(["config", "--name-only", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$"])
+            .args([
+                "config",
+                "--name-only",
+                "--get-regexp",
+                r"^filter\..*\.(clean|smudge|process)$",
+            ])
             .output()
             .await?;
         match config.status.code() {
@@ -108,11 +120,32 @@ impl WorktreeManager {
         }
     }
 
-    pub(crate) async fn verify_coding_blob(&self, diff: &Diff, path: &Path, bytes: &[u8]) -> Result<()> {
+    pub(crate) async fn verify_coding_blob(
+        &self,
+        diff: &Diff,
+        path: &Path,
+        bytes: &[u8],
+    ) -> Result<()> {
         let path = string(path)?.replace(std::path::MAIN_SEPARATOR, "/");
-        let names = git(&self.repo, &["diff", "--no-renames", "--name-only", "-z", &self.base, &diff.tree]).await?;
+        let names = git(
+            &self.repo,
+            &[
+                "diff",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                &self.base,
+                &diff.tree,
+            ],
+        )
+        .await?;
         if names.strip_suffix(&[0]) != Some(path.as_bytes())
-            || git(&self.path, &["cat-file", "--filters", &format!("{}:{path}", diff.tree)]).await? != bytes
+            || git(
+                &self.path,
+                &["cat-file", "--filters", &format!("{}:{path}", diff.tree)],
+            )
+            .await?
+                != bytes
         {
             return Err("Git did not stage the exact approved file bytes.".into());
         }
@@ -225,8 +258,13 @@ impl WorktreeManager {
         self.validate().await?;
         Self::check_coding_filters(&self.path).await?;
         let path = string(path)?.replace(std::path::MAIN_SEPARATOR, "/");
-        git(&self.path, &["--literal-pathspecs", "add", "--force", "--", &path]).await?;
-        self.inspect_tree(value(&self.path, &["write-tree"]).await?).await
+        git(
+            &self.path,
+            &["--literal-pathspecs", "add", "--force", "--", &path],
+        )
+        .await?;
+        self.inspect_tree(value(&self.path, &["write-tree"]).await?)
+            .await
     }
     async fn inspect_tree(&self, tree: String) -> Result<Diff> {
         let stats = git(

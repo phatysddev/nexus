@@ -40,7 +40,11 @@ fn init_git_repo(root: &Path) {
             .current_dir(root)
             .output()
             .unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     };
     run(&["init", "-q"]);
     run(&["add", "README.md"]);
@@ -59,7 +63,11 @@ fn setup(server: Option<&MockServer>) -> (TempDir, NexusRuntime, Project, Projec
     let dir = TempDir::new().unwrap();
     let paths = NexusPaths::from_root(dir.path().join("config"));
     fs::create_dir_all(paths.root()).unwrap();
-    fs::write(paths.auth_file(), r#"{"openai":{"apiKey":"sk-secret-auth-file"}}"#).unwrap();
+    fs::write(
+        paths.auth_file(),
+        r#"{"openai":{"apiKey":"sk-secret-auth-file"}}"#,
+    )
+    .unwrap();
 
     let mut cfg = NexusConfig::default();
     cfg.chat.auto_routing.enabled = false;
@@ -147,11 +155,17 @@ async fn project_scoped_read_search_git_default_and_reject_other_project() {
         .await
         .unwrap();
     assert_eq!(read_out.payload["projectId"], "alpha");
-    assert!(read_out.payload["content"].as_str().unwrap().contains("# Hello"));
+    assert!(
+        read_out.payload["content"]
+            .as_str()
+            .unwrap()
+            .contains("# Hello")
+    );
 
-    let search_out = execute_builtin_tool(&ctx, "project_search_files", &json!({ "query": "Hello" }))
-        .await
-        .unwrap();
+    let search_out =
+        execute_builtin_tool(&ctx, "project_search_files", &json!({ "query": "Hello" }))
+            .await
+            .unwrap();
     assert_eq!(search_out.payload["projectId"], "alpha");
     assert!(search_out.payload["matchCount"].as_u64().unwrap() >= 1);
 
@@ -162,12 +176,24 @@ async fn project_scoped_read_search_git_default_and_reject_other_project() {
 
     // Targeting Beta is strictly rejected.
     for (tool, args) in [
-        ("project_read_file", json!({ "project_id": proj_b.id, "path": "secret_b.txt" })),
-        ("project_search_files", json!({ "project_id": proj_b.id, "query": "other" })),
-        ("git_status_diff", json!({ "project_id": proj_b.id, "mode": "status" })),
+        (
+            "project_read_file",
+            json!({ "project_id": proj_b.id, "path": "secret_b.txt" }),
+        ),
+        (
+            "project_search_files",
+            json!({ "project_id": proj_b.id, "query": "other" }),
+        ),
+        (
+            "git_status_diff",
+            json!({ "project_id": proj_b.id, "mode": "status" }),
+        ),
     ] {
         let err = execute_builtin_tool(&ctx, tool, &args).await.unwrap_err();
-        assert_eq!(err.to_string(), "This chat is scoped to project 'Alpha' only");
+        assert_eq!(
+            err.to_string(),
+            "This chat is scoped to project 'Alpha' only"
+        );
     }
 
     // Coding tools also reject Beta.
@@ -180,7 +206,10 @@ async fn project_scoped_read_search_git_default_and_reject_other_project() {
         "general-chat",
     )
     .unwrap_err();
-    assert_eq!(write_err.to_string(), "This chat is scoped to project 'Alpha' only");
+    assert_eq!(
+        write_err.to_string(),
+        "This chat is scoped to project 'Alpha' only"
+    );
 }
 
 #[tokio::test]
@@ -236,12 +265,18 @@ async fn project_scoped_chat_ask_queues_inline_approval_even_when_global_coding_
         .unwrap();
 
     assert_eq!(out.pending_approvals.len(), 2);
-    assert!(out.pending_approvals.iter().all(|a| a.origin == ApprovalOrigin::ChatInline));
+    assert!(
+        out.pending_approvals
+            .iter()
+            .all(|a| a.origin == ApprovalOrigin::ChatInline)
+    );
     assert!(!Path::new(&proj_a.root_path).join("hello.txt").exists());
     assert!(!Path::new(&proj_b.root_path).join("bad.txt").exists());
 
     // Thread is stored strictly under Alpha.
-    let alpha_threads = rt.list_chat_threads(None, None, Some(proj_a.id.clone())).unwrap();
+    let alpha_threads = rt
+        .list_chat_threads(None, None, Some(proj_a.id.clone()))
+        .unwrap();
     assert_eq!(alpha_threads.len(), 1);
     assert!(rt.list_chat_threads(None, None, None).unwrap().is_empty());
 
@@ -249,7 +284,8 @@ async fn project_scoped_chat_ask_queues_inline_approval_even_when_global_coding_
     assert!(out.tool_calls.iter().any(|t| {
         t.tool_name == PROJECT_WRITE
             && t.status == "denied"
-            && t.summary.contains("This chat is scoped to project 'Alpha' only")
+            && t.summary
+                .contains("This chat is scoped to project 'Alpha' only")
     }));
 
     // Approving the write executes cleanly even though global chat.enable_coding_tools is false.
@@ -271,12 +307,16 @@ async fn project_scoped_chat_ask_queues_inline_approval_even_when_global_coding_
 }
 
 #[tokio::test]
-async fn project_scoped_auto_workspace_executes_safe_ops_and_blocks_secrets_and_dangerous_commands() {
+async fn project_scoped_auto_workspace_executes_safe_ops_and_blocks_secrets_and_dangerous_commands()
+{
     let (_dir, rt, proj_a, _) = setup(None);
     let auto_proj = rt
         .update_project_permission(proj_a.id.clone(), ProjectPermissionMode::AutoWorkspace)
         .unwrap();
-    assert_eq!(auto_proj.permission_mode, ProjectPermissionMode::AutoWorkspace);
+    assert_eq!(
+        auto_proj.permission_mode,
+        ProjectPermissionMode::AutoWorkspace
+    );
 
     // Safe write succeeds directly and logs audit_log.
     let (_, write_out) = coding::execute_write_direct(

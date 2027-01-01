@@ -113,9 +113,16 @@ mod tests {
     }
 
     fn queue(db: &Database, origin: ApprovalOrigin, label: Option<&str>, generation: u64) -> i64 {
-        queue_mcp_approval_in_generation(db, input(origin, label), sheet_args(), None, false, generation)
-            .unwrap()
-            .id
+        queue_mcp_approval_in_generation(
+            db,
+            input(origin, label),
+            sheet_args(),
+            None,
+            false,
+            generation,
+        )
+        .unwrap()
+        .id
     }
 
     #[test]
@@ -202,7 +209,12 @@ mod tests {
         let stop = EmergencyStopController::new();
         let id = scope(ApprovalContext::autonomous("Scheduled job"), async {
             let guard = db.lock().unwrap();
-            let id = queue(&guard, ApprovalOrigin::Autonomous, None, stop.current_generation());
+            let id = queue(
+                &guard,
+                ApprovalOrigin::Autonomous,
+                None,
+                stop.current_generation(),
+            );
             let record = get_approval(&guard, id).unwrap().unwrap();
             assert_eq!(record.origin, ApprovalOrigin::Autonomous);
             assert_eq!(record.source_label.as_deref(), Some("Scheduled job"));
@@ -233,13 +245,22 @@ mod tests {
         assert_eq!(res.approval.status, ApprovalStatus::ApprovedOnce);
         assert_eq!(res.approval.origin, ApprovalOrigin::Autonomous);
         // Executed from the stored execution args, not the redacted preview.
-        assert_eq!(res.tool_result.unwrap().structured.unwrap()["updatedRows"], 1);
+        assert_eq!(
+            res.tool_result.unwrap().structured.unwrap()["updatedRows"],
+            1
+        );
 
         let guard = db.lock().unwrap();
         assert_eq!(pending_autonomous_count(&guard).unwrap(), 0);
         let logs = recent_audit_logs(&guard, 10).unwrap();
-        assert!(logs.iter().any(|l| l.approval_id == Some(id) && l.outcome == "executed"));
-        assert!(logs.iter().all(|l| !l.detail.contains("AIzaSySecretOrigin")));
+        assert!(
+            logs.iter()
+                .any(|l| l.approval_id == Some(id) && l.outcome == "executed")
+        );
+        assert!(
+            logs.iter()
+                .all(|l| !l.detail.contains("AIzaSySecretOrigin"))
+        );
     }
 
     #[tokio::test]
@@ -249,7 +270,12 @@ mod tests {
         let generation = stop.current_generation();
         let auto_id = {
             let guard = db.lock().unwrap();
-            queue(&guard, ApprovalOrigin::Autonomous, Some("Background task"), generation)
+            queue(
+                &guard,
+                ApprovalOrigin::Autonomous,
+                Some("Background task"),
+                generation,
+            )
         };
         let chat_id = scope(ApprovalContext::chat_inline(), async {
             let guard = db.lock().unwrap();

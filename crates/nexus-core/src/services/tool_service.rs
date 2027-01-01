@@ -140,8 +140,10 @@ impl NexusRuntime {
         match res {
             Ok(status) => {
                 self.google_auth.mark_reauth_cleared();
-                let promoted =
-                    promote_mock_google_servers(&self.config.paths.config_file(), &status.granted_scopes);
+                let promoted = promote_mock_google_servers(
+                    &self.config.paths.config_file(),
+                    &status.granted_scopes,
+                );
                 for err in promoted.errors {
                     self.push_runtime_log(
                         "WARN",
@@ -328,7 +330,8 @@ impl NexusRuntime {
                 if crate::tools::coding::is_coding_tool(&approval.tool_name) {
                     self.resolve_coding_approval(id, parsed).await
                 } else {
-                    self.resolve_builtin_approval(id, parsed, scoped_config.as_ref()).await
+                    self.resolve_builtin_approval(id, parsed, scoped_config.as_ref())
+                        .await
                 }
             } else {
                 let (agents, _) = AgentRegistry::load_dir(&self.config.paths.agents_dir())?;
@@ -393,7 +396,10 @@ impl NexusRuntime {
         {
             let mut details = serde_json::json!({ "executed": res.executed });
             if res.approval.tool_name == crate::tools::coding::SHELL_RUN
-                && let Some(output) = res.tool_result.as_ref().and_then(|result| result.structured.as_ref())
+                && let Some(output) = res
+                    .tool_result
+                    .as_ref()
+                    .and_then(|result| result.structured.as_ref())
             {
                 details["exitCode"] = output["exitCode"].clone();
                 details["durationMs"] = output["durationMs"].clone();
@@ -735,14 +741,18 @@ impl NexusRuntime {
 
         let cfg = crate::config::Config::load(self.paths().clone())?;
         let tool_name = claimed.record.tool_name.clone();
-        if cfg.config.governance.builtin_policy(&tool_name, ToolPermission::Allow) == ToolPermission::Deny
-            || cfg
+        if cfg
             .config
-            .chat
-            .builtin_tool_policies
-            .get(&tool_name)
-            .copied()
-            == Some(ToolPermission::Deny)
+            .governance
+            .builtin_policy(&tool_name, ToolPermission::Allow)
+            == ToolPermission::Deny
+            || cfg
+                .config
+                .chat
+                .builtin_tool_policies
+                .get(&tool_name)
+                .copied()
+                == Some(ToolPermission::Deny)
         {
             let approval = {
                 let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -802,21 +812,21 @@ impl NexusRuntime {
                         .as_deref()
                         .map(|p| redact(p).into_owned());
                     delivery.execution_cost_usd = Some(img.cost_usd);
-                    delivery.edited_from = img
-                        .edited_from
-                        .as_deref()
-                        .map(|n| redact(n).into_owned());
-                    delivery.artifacts.push(crate::domain::approval::ApprovalArtifact {
-                        artifact_id: img.artifact_id,
-                        parent_artifact_id: img.parent_artifact_id,
-                        variant_index: 0,
-                        file_path: img.artifact_path,
-                        width: None,
-                        height: None,
-                        exif_stripped: img.exif_stripped,
-                        cost_usd: img.cost_usd,
-                        image_data_url: None,
-                    });
+                    delivery.edited_from =
+                        img.edited_from.as_deref().map(|n| redact(n).into_owned());
+                    delivery
+                        .artifacts
+                        .push(crate::domain::approval::ApprovalArtifact {
+                            artifact_id: img.artifact_id,
+                            parent_artifact_id: img.parent_artifact_id,
+                            variant_index: 0,
+                            file_path: img.artifact_path,
+                            width: None,
+                            height: None,
+                            exif_stripped: img.exif_stripped,
+                            cost_usd: img.cost_usd,
+                            image_data_url: None,
+                        });
                 }
                 Ok(ApprovalResolutionResult {
                     approval,
@@ -1189,7 +1199,10 @@ mod tests {
         assert_eq!(after["gmail"].effective_mode(), McpServerMode::LiveNative);
         assert_eq!(after["google-sheets"].effective_mode(), McpServerMode::Mock);
         assert_eq!(after["google-drive"].effective_mode(), McpServerMode::Stdio);
-        assert_eq!(after["google-calendar"].effective_mode(), McpServerMode::Mock);
+        assert_eq!(
+            after["google-calendar"].effective_mode(),
+            McpServerMode::Mock
+        );
         assert!(!after["google-calendar"].enabled);
     }
 }

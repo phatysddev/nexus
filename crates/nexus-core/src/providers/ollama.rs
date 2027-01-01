@@ -531,7 +531,9 @@ mod tests {
         // 1. Non-streaming chat via Router::chat
         Mock::given(method("POST"))
             .and(path("/api/chat"))
-            .and(body_partial_json(json!({ "model": "llama3.2", "stream": false })))
+            .and(body_partial_json(
+                json!({ "model": "llama3.2", "stream": false }),
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "message": { "role": "assistant", "content": "local reply" },
                 "prompt_eval_count": 42,
@@ -621,7 +623,9 @@ mod tests {
         // 4. Embeddings
         Mock::given(method("POST"))
             .and(path("/api/embeddings"))
-            .and(body_partial_json(json!({ "model": "nomic-embed-text", "prompt": "nexus brain" })))
+            .and(body_partial_json(
+                json!({ "model": "nomic-embed-text", "prompt": "nexus brain" }),
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "embedding": [0.125, -0.5, 0.75]
             })))
@@ -630,7 +634,10 @@ mod tests {
             .await;
 
         let embed_model = ModelRef::parse("ollama/nomic-embed-text").unwrap();
-        let vec = router.ollama_embed(&embed_model, "nexus brain").await.unwrap();
+        let vec = router
+            .ollama_embed(&embed_model, "nexus brain")
+            .await
+            .unwrap();
         assert_eq!(vec, vec![0.125, -0.5, 0.75]);
     }
 

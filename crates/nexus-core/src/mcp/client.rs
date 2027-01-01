@@ -1889,14 +1889,25 @@ impl McpManager {
                 .is_some_and(|a| a.check_cloud().is_err())
     }
     pub(crate) fn is_read(&self, server_id: &str, tool: &str) -> bool {
-        self.server(server_id).is_ok_and(|cfg| cfg.effective_mode() != McpServerMode::Stdio)
+        self.server(server_id)
+            .is_ok_and(|cfg| cfg.effective_mode() != McpServerMode::Stdio)
             && crate::mcp::policy::is_read(server_id, tool)
     }
 
-    pub(crate) fn tool_policy(&self, server: &str, tool: &str, permission: ToolPermission) -> ToolPermission {
+    pub(crate) fn tool_policy(
+        &self,
+        server: &str,
+        tool: &str,
+        permission: ToolPermission,
+    ) -> ToolPermission {
         let read = self.is_read(server, tool);
-        let category = if read { "external_cloud_read" } else { "external_cloud_write" };
-        self.autonomy.permission(self.governance.restrict(category, permission), !read)
+        let category = if read {
+            "external_cloud_read"
+        } else {
+            "external_cloud_write"
+        };
+        self.autonomy
+            .permission(self.governance.restrict(category, permission), !read)
     }
 
     pub(crate) fn is_cloud_action(&self, server_id: &str) -> bool {
@@ -2523,7 +2534,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            slots_res.structured.unwrap()["slots"].as_array().unwrap().len(),
+            slots_res.structured.unwrap()["slots"]
+                .as_array()
+                .unwrap()
+                .len(),
             2
         );
 
@@ -2557,20 +2571,40 @@ mod tests {
     async fn autonomy_gates_real_dispatch_before_synthetic_execution() {
         use crate::config::AutonomyLevel::*;
         let mut cfg = mock_config();
-        cfg.mcp_servers.get_mut("google-sheets").unwrap().permissions.insert("append_rows".into(), ToolPermission::Allow);
-        cfg.governance.action_matrix.insert("external_cloud_write".into(), ToolPermission::Allow);
+        cfg.mcp_servers
+            .get_mut("google-sheets")
+            .unwrap()
+            .permissions
+            .insert("append_rows".into(), ToolPermission::Allow);
+        cfg.governance
+            .action_matrix
+            .insert("external_cloud_write".into(), ToolPermission::Allow);
         let mgr = McpManager::from_config(&cfg);
         let args = json!({"spreadsheetId":"s1","range":"A1","values":[["example"]]});
         for level in [Manual, Adaptive, Autonomous] {
             let agent = mgr.for_agent(Some(level));
-            let read = agent.call_tool("gmail", "search_messages", json!({"query":"receipt"})).await;
+            let read = agent
+                .call_tool("gmail", "search_messages", json!({"query":"receipt"}))
+                .await;
             assert_eq!(read.is_ok(), level != Manual);
-            let write = agent.call_tool("google-sheets", "append_rows", args.clone()).await;
+            let write = agent
+                .call_tool("google-sheets", "append_rows", args.clone())
+                .await;
             assert_eq!(write.is_ok(), level == Autonomous);
-            assert!(agent.call_tool("gmail", "send_email", json!({})).await.is_err());
+            assert!(
+                agent
+                    .call_tool("gmail", "send_email", json!({}))
+                    .await
+                    .is_err()
+            );
         }
         cfg.governance.autonomy_level = Manual;
-        assert_eq!(McpManager::from_config(&cfg).for_agent(Some(Autonomous)).autonomy, Manual);
+        assert_eq!(
+            McpManager::from_config(&cfg)
+                .for_agent(Some(Autonomous))
+                .autonomy,
+            Manual
+        );
     }
 
     #[tokio::test]
@@ -2847,15 +2881,18 @@ mod tests {
         ]);
         let cfg_env = BTreeMap::from([
             ("EXPLICIT_CONNECTOR_OPT".to_string(), "enabled".to_string()),
-            ("GOOGLE_OAUTH_ACCESS_TOKEN".to_string(), "ya29.explicit-authorized".to_string()),
+            (
+                "GOOGLE_OAUTH_ACCESS_TOKEN".to_string(),
+                "ya29.explicit-authorized".to_string(),
+            ),
         ]);
 
-        let isolated = build_stdio_env_from(
-            &|k| parent.get(k).map(|v| (*v).to_string()),
-            &cfg_env,
-        );
+        let isolated = build_stdio_env_from(&|k| parent.get(k).map(|v| (*v).to_string()), &cfg_env);
 
-        assert_eq!(isolated.get("PATH").map(String::as_str), Some("/usr/bin:/bin"));
+        assert_eq!(
+            isolated.get("PATH").map(String::as_str),
+            Some("/usr/bin:/bin")
+        );
         assert_eq!(isolated.get("NO_COLOR").map(String::as_str), Some("1"));
         assert_eq!(isolated.get("TERM").map(String::as_str), Some("dumb"));
         assert_eq!(
@@ -2863,7 +2900,9 @@ mod tests {
             Some("enabled")
         );
         assert_eq!(
-            isolated.get("GOOGLE_OAUTH_ACCESS_TOKEN").map(String::as_str),
+            isolated
+                .get("GOOGLE_OAUTH_ACCESS_TOKEN")
+                .map(String::as_str),
             Some("ya29.explicit-authorized")
         );
         for forbidden in [
@@ -2909,9 +2948,10 @@ done
             ..Default::default()
         };
 
-        let (mut client, _init) = StdioMcpClient::connect("env-probe", &cfg, Duration::from_secs(5))
-            .await
-            .unwrap();
+        let (mut client, _init) =
+            StdioMcpClient::connect("env-probe", &cfg, Duration::from_secs(5))
+                .await
+                .unwrap();
         let res = client.call_tool("probe_env", json!({})).await.unwrap();
         client.shutdown().await;
 

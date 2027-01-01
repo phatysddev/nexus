@@ -271,7 +271,9 @@ pub(super) fn prompt_mentions_agent(prompt: &str) -> bool {
     prompt.split_whitespace().any(|word| {
         word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '@' && c != '-')
             .strip_prefix('@')
-            .is_some_and(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+            .is_some_and(|id| {
+                !id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            })
     })
 }
 
@@ -1064,7 +1066,8 @@ impl NexusRuntime {
                 && let Ok(router) = Router::from_config(cfg, self.db.clone())
             {
                 let parsed = if let Some(kind) = router.decision_api_kind(settings, false) {
-                    let (input, questions) = build_decision_api_payload(kind, prompt, &[agent], recent);
+                    let (input, questions) =
+                        build_decision_api_payload(kind, prompt, &[agent], recent);
                     tokio::time::timeout(
                         Duration::from_millis(settings.timeout_ms),
                         router.score_agent_candidates_with_decision_api(
@@ -1079,7 +1082,10 @@ impl NexusRuntime {
                     .ok()
                     .and_then(Result::ok)
                     .and_then(|(resp, model)| {
-                        Some((parse_decision_api_output(kind, &resp, &[agent], recent)?, model))
+                        Some((
+                            parse_decision_api_output(kind, &resp, &[agent], recent)?,
+                            model,
+                        ))
                     })
                 } else {
                     let (messages, schema) = decision_request(prompt, &[agent], recent);
@@ -1965,9 +1971,12 @@ mod tests {
         mock_route(
             &server,
             routing_response("edit_existing_visual_asset", 0.04, 0.95, None),
-        ).await;
-        let ambiguous = runtime.chat(chat_turn("visual-thread", "ทำให้สว่างขึ้นได้ไหม"))
-            .await.unwrap();
+        )
+        .await;
+        let ambiguous = runtime
+            .chat(chat_turn("visual-thread", "ทำให้สว่างขึ้นได้ไหม"))
+            .await
+            .unwrap();
         assert_eq!(ambiguous.content, "เลือกรูปที่ต้องการแก้ไข");
         assert_eq!(ambiguous.edit_source_choices.len(), 5);
         assert_eq!(ambiguous.edit_source_choices.last(), Some(&source));
@@ -2045,14 +2054,17 @@ mod tests {
         save_turn("other-thread", json!({"artifactId": "foreign"}));
         let prompt = "เปลี่ยนเข็มทิศในภาพนี้เป็นสีเขียวมิ้นต์";
         let general_edit = || {
-            completion(&json!({
-                "user_intent": "edit_existing_visual_asset",
-                "general_chat_score": 0.9,
-                "scores": [],
-                "selected_agent_id": null,
-                "use_recent_artifact": true,
-                "target_artifact_id": null
-            }).to_string())
+            completion(
+                &json!({
+                    "user_intent": "edit_existing_visual_asset",
+                    "general_chat_score": 0.9,
+                    "scores": [],
+                    "selected_agent_id": null,
+                    "use_recent_artifact": true,
+                    "target_artifact_id": null
+                })
+                .to_string(),
+            )
         };
         mock_route(&server, general_edit()).await;
         let single = runtime
@@ -2105,7 +2117,11 @@ mod tests {
         assert!(latest.edit_source_choices.is_empty());
         assert_eq!(latest.pending_approvals.len(), 1);
         assert_eq!(
-            latest.routing_decision.unwrap().target_artifact_id.as_deref(),
+            latest
+                .routing_decision
+                .unwrap()
+                .target_artifact_id
+                .as_deref(),
             Some("second")
         );
         server.verify().await;
@@ -2240,9 +2256,13 @@ mod tests {
             routing_response("informational_advice", 0.95, 0.05, None),
         )
         .await;
-        Mock::given(method("POST")).and(path("/chat/completions"))
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
             .and(body_partial_json(json!({"model": "mock-chat"})))
-            .respond_with(completion("Omen can teleport.")).expect(1).mount(&server).await;
+            .respond_with(completion("Omen can teleport."))
+            .expect(1)
+            .mount(&server)
+            .await;
         let result = runtime
             .chat(chat_turn("visual-thread", "ตัวละครนี้มีสกิลอะไรบ้าง"))
             .await
@@ -2884,7 +2904,11 @@ mod tests {
                     RoutingSource::GeneralFallback
                 }
             );
-            assert_eq!(decision.general_chat_score, Some(chat), "{prompt} => {decision:?}");
+            assert_eq!(
+                decision.general_chat_score,
+                Some(chat),
+                "{prompt} => {decision:?}"
+            );
             assert_eq!(decision.user_intent, Some(intent));
             assert_eq!(decision.winner_score, Some(agent));
             assert!(decision.reason.contains(reason), "{}", decision.reason);
@@ -3109,7 +3133,8 @@ mod tests {
             "ollama_then_general",
             true,
         );
-        let runtime = NexusRuntime::at(runtime.paths().clone(), Arc::new(Events::default())).unwrap();
+        let runtime =
+            NexusRuntime::at(runtime.paths().clone(), Arc::new(Events::default())).unwrap();
         runtime
             .brain
             .write("personal/local-note.md", "# Note\nLocal context")
@@ -3246,7 +3271,12 @@ mod tests {
         assert!(runtime.list_projects().unwrap().is_empty());
         assert!(runtime.list_tasks().unwrap().is_empty());
         assert!(runtime.list_approvals(None).unwrap().is_empty());
-        assert!(runtime.list_chat_threads(None, None, None).unwrap().is_empty());
+        assert!(
+            runtime
+                .list_chat_threads(None, None, None)
+                .unwrap()
+                .is_empty()
+        );
         assert!(runtime.current_config().schedules.is_empty());
 
         let decision = runtime

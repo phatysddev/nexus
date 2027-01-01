@@ -10,8 +10,8 @@ use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{
-    ContainerEngine, DEFAULT_GRACEFUL_SHUTDOWN_SECS, DEFAULT_MAX_LOG_BYTES_PER_RUN,
-    SandboxConfig, SandboxNetworkMode,
+    ContainerEngine, DEFAULT_GRACEFUL_SHUTDOWN_SECS, DEFAULT_MAX_LOG_BYTES_PER_RUN, SandboxConfig,
+    SandboxNetworkMode,
 };
 use crate::domain::project::WorkspaceAccess;
 use crate::redact::{REDACTED, StreamingRedactor, redact, sanitize_stream_line};
@@ -111,8 +111,13 @@ pub async fn detect_container_engine(engine: ContainerEngine) -> ContainerEngine
             daemon_responsive: false,
             version: None,
             binary_path: Some(binary_str),
-            message: format!("Failed to probe {bin_name} daemon: {}", redact(&err.to_string())),
-            remediation_hint: Some(format!("Verify `{bin_name} info` runs cleanly in a terminal.")),
+            message: format!(
+                "Failed to probe {bin_name} daemon: {}",
+                redact(&err.to_string())
+            ),
+            remediation_hint: Some(format!(
+                "Verify `{bin_name} info` runs cleanly in a terminal."
+            )),
         },
         Err(_) => ContainerEngineStatus {
             engine,
@@ -412,7 +417,10 @@ impl ContainerSandboxRunner {
         }
 
         args.push("-v".into());
-        args.push(format!("{}:/workspace:{mount_mode}", canonical_ws.display()));
+        args.push(format!(
+            "{}:/workspace:{mount_mode}",
+            canonical_ws.display()
+        ));
         args.push("-w".into());
         args.push("/workspace".into());
 
@@ -610,10 +618,7 @@ fn validate_sandbox_workspace(
     if raw.as_os_str().is_empty() {
         return Err(OrchestratorError::InvalidWorkspace(raw.to_path_buf()));
     }
-    if raw
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
-    {
+    if raw.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(OrchestratorError::PathTraversalDenied {
             path: raw.display().to_string(),
             root: allowed_root
@@ -663,9 +668,8 @@ fn format_cpu_limit(cpus: f32) -> String {
 }
 
 fn sanitize_container_env(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    let mut out = WorkspaceIsolation::sanitized_env(
-        env.iter().map(|(k, v)| (k.clone(), v.clone())),
-    );
+    let mut out =
+        WorkspaceIsolation::sanitized_env(env.iter().map(|(k, v)| (k.clone(), v.clone())));
     out.retain(|_, v| !redact(v).contains(REDACTED));
     out.insert("TERM".into(), "dumb".into());
     out.insert("NO_COLOR".into(), "1".into());

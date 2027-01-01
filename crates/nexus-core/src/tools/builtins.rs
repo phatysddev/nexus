@@ -29,8 +29,8 @@ use crate::storage::brain_store::Brain;
 use crate::storage::sqlite::{Database, now_unix};
 
 use super::project_fs::{
-    check_project_path, is_secret_or_blocked_path, read_project_file_bounded,
-    resolve_project_root, search_project_files, validate_relative_path,
+    check_project_path, is_secret_or_blocked_path, read_project_file_bounded, resolve_project_root,
+    search_project_files, validate_relative_path,
 };
 
 pub const BUILTIN_SERVER_ID: &str = "builtin";
@@ -499,7 +499,10 @@ pub fn effective_builtin_permission(
     let scoped = overrides.get(&scoped_key);
     let bare = overrides.get(spec.name);
     if super::coding::is_coding_tool(spec.name)
-        && scoped.into_iter().chain(bare).any(|policy| *policy != ToolPermission::Ask)
+        && scoped
+            .into_iter()
+            .chain(bare)
+            .any(|policy| *policy != ToolPermission::Ask)
     {
         return ToolPermission::Deny;
     }
@@ -584,7 +587,8 @@ pub async fn execute_builtin_tool(
             super::coding::TEMPORARY_BLOCK
         } else {
             "Coding tools execute only through Approve once."
-        }.into());
+        }
+        .into());
     }
     match tool_name {
         "time_now" => Ok(exec_time_now()),
@@ -737,7 +741,10 @@ async fn exec_brain_search(
     })
 }
 
-fn exec_brain_read(ctx: &BuiltinToolContext<'_>, args: &Value) -> Result<BuiltinToolOutput, String> {
+fn exec_brain_read(
+    ctx: &BuiltinToolContext<'_>,
+    args: &Value,
+) -> Result<BuiltinToolOutput, String> {
     let rel = arg_str(args, "path").ok_or("missing required argument `path`")?;
     let raw = ctx
         .brain
@@ -764,7 +771,10 @@ fn exec_brain_read(ctx: &BuiltinToolContext<'_>, args: &Value) -> Result<Builtin
     })
 }
 
-fn exec_tasks_list(ctx: &BuiltinToolContext<'_>, args: &Value) -> Result<BuiltinToolOutput, String> {
+fn exec_tasks_list(
+    ctx: &BuiltinToolContext<'_>,
+    args: &Value,
+) -> Result<BuiltinToolOutput, String> {
     let status = arg_str(args, "status");
     let project_id = arg_str(args, "project_id");
     let limit = arg_usize(args, "limit").unwrap_or(15).clamp(1, 30);
@@ -1189,7 +1199,8 @@ fn exec_project_read_file(
         let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
         resolve_project_root(&db, &project_id)?
     };
-    let payload = read_project_file_bounded(&canonical_root, &project_id, rel, start_line, end_line)?;
+    let payload =
+        read_project_file_bounded(&canonical_root, &project_id, rel, start_line, end_line)?;
     let truncated = payload["truncated"].as_bool().unwrap_or(false);
     let rel = redact(rel);
     Ok(BuiltinToolOutput {
@@ -1217,7 +1228,13 @@ fn exec_project_search_files(
         let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
         resolve_project_root(&db, &project_id)?
     };
-    let payload = search_project_files(&canonical_root, &project_id, query, path_prefix, max_results)?;
+    let payload = search_project_files(
+        &canonical_root,
+        &project_id,
+        query,
+        path_prefix,
+        max_results,
+    )?;
     let count = payload["matchCount"].as_u64().unwrap_or(0) as usize;
     Ok(BuiltinToolOutput {
         payload,
@@ -1392,10 +1409,7 @@ async fn exec_brain_write(
         );
     }
     let raw_path = arg_str(args, "path").ok_or("missing required argument `path`")?;
-    if raw_path.contains('\0')
-        || raw_path.contains(['\\', ':'])
-        || raw_path.starts_with('/')
-    {
+    if raw_path.contains('\0') || raw_path.contains(['\\', ':']) || raw_path.starts_with('/') {
         return Err("invalid brain path: must be a relative `.md` path inside brain/".into());
     }
     let raw_content = args
@@ -1512,8 +1526,8 @@ async fn exec_brain_write(
         score: 1.0,
     };
 
-    let vector_indexed =
-        report.status.indexed_chunks > 0 && report.status.vector_chunks >= report.status.indexed_chunks;
+    let vector_indexed = report.status.indexed_chunks > 0
+        && report.status.vector_chunks >= report.status.indexed_chunks;
     let mut payload = json!({
         "path": rel_path,
         "mode": mode,

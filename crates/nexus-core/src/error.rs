@@ -50,9 +50,7 @@ impl From<crate::router::RouterError> for NexusError {
                 Self::LocalOnlyPolicyBlocked(msg)
             }
             crate::router::RouterError::BudgetExhausted { provider } => {
-                Self::BudgetLimitExceeded(format!(
-                    "Monthly budget limit reached for `{provider}`"
-                ))
+                Self::BudgetLimitExceeded(format!("Monthly budget limit reached for `{provider}`"))
             }
             other => Self::Router(other),
         }

@@ -99,7 +99,9 @@ async fn run_one_subtask(
         synthetic,
     } = ctx;
     let run_id = format!("{task_id}-run-{}", run_idx + 1);
-    let run_log_path = run_logs_dir.as_ref().map(|dir| dir.join(format!("{run_id}.log")));
+    let run_log_path = run_logs_dir
+        .as_ref()
+        .map(|dir| dir.join(format!("{run_id}.log")));
     let run_log_path_str = run_log_path.as_ref().map(|p| p.display().to_string());
     let started_at = now_unix();
     let mut log_lines = Vec::new();

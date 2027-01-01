@@ -5,9 +5,7 @@ use url::{Host, Url};
 /// (`127.0.0.0/8`, `::1`, or `localhost` resolving solely to loopback addresses).
 pub fn is_loopback_bind_host(host: &str) -> bool {
     let trimmed = host.trim();
-    if trimmed.is_empty()
-        || trimmed.contains(['\\', '/', '@', '\n', '\r', '\t', ' '])
-    {
+    if trimmed.is_empty() || trimmed.contains(['\\', '/', '@', '\n', '\r', '\t', ' ']) {
         return false;
     }
     let unbracketed = trimmed
@@ -19,8 +17,7 @@ pub fn is_loopback_bind_host(host: &str) -> bool {
     }
     if unbracketed.eq_ignore_ascii_case("localhost") {
         return ("localhost", 80).to_socket_addrs().is_ok_and(|mut ips| {
-            ips.next().is_some_and(|a| a.ip().is_loopback())
-                && ips.all(|a| a.ip().is_loopback())
+            ips.next().is_some_and(|a| a.ip().is_loopback()) && ips.all(|a| a.ip().is_loopback())
         });
     }
     false

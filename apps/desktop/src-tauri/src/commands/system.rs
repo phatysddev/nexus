@@ -140,7 +140,11 @@ pub fn create_backup(
     dest_path: Option<String>,
     selection_token: Option<String>,
 ) -> Result<BackupResult, String> {
-    let dest = match dest_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let dest = match dest_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(raw) => {
             let allowed = [state.0.backups_dir(), state.0.exports_dir()];
             Some(crate::fs_auth::authorize_path(
@@ -214,7 +218,11 @@ pub fn export_personal_data(
     dest_path: Option<String>,
     selection_token: Option<String>,
 ) -> Result<ExportPersonalDataResult, String> {
-    let verified_dest = match dest_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let verified_dest = match dest_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(raw) => {
             let allowed = [state.0.backups_dir(), state.0.exports_dir()];
             Some(
@@ -246,11 +254,10 @@ pub async fn pick_open_file(
     if kind == crate::fs_auth::SelectionKind::Save {
         return Err("invalid file selection kind for open dialog".into());
     }
-    let picked = tauri::async_runtime::spawn_blocking(move || {
-        crate::fs_auth::pick_open_file_blocking(kind)
-    })
-    .await
-    .map_err(err_str)??;
+    let picked =
+        tauri::async_runtime::spawn_blocking(move || crate::fs_auth::pick_open_file_blocking(kind))
+            .await
+            .map_err(err_str)??;
     match picked {
         Some(path) => auth.issue(path, kind).map(Some),
         None => Ok(None),
@@ -538,7 +545,9 @@ pub async fn run_system_doctor(
             detail: if registered {
                 format!("Global Quick Bar shortcut `{shortcut}` registered")
             } else {
-                format!("Shortcut `{shortcut}` is not active; check macOS Accessibility permissions")
+                format!(
+                    "Shortcut `{shortcut}` is not active; check macOS Accessibility permissions"
+                )
             },
             remediation_hint: (!registered).then(|| {
                 "Allow NEXUS in System Settings > Privacy & Security > Accessibility.".into()

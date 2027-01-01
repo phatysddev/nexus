@@ -1099,15 +1099,18 @@ mod tests {
             .unwrap()
             .and_utc()
             .timestamp();
-        db.insert_usage(&usage(before_cycle, "openai", 15.0)).unwrap();
-        db.insert_usage(&usage(inside_cycle, "openai", 5.0)).unwrap();
+        db.insert_usage(&usage(before_cycle, "openai", 15.0))
+            .unwrap();
+        db.insert_usage(&usage(inside_cycle, "openai", 5.0))
+            .unwrap();
         let s = db.budget_status_at("openai", &cfg, now_ts).unwrap();
         assert!((s.spent_usd - 5.0).abs() < 1e-9);
         assert_eq!(s.cap_usd, Some(20.0));
         assert_eq!(s.level, BudgetLevel::Normal);
 
         // When disabled, even 100%+ spend stays Normal.
-        db.insert_usage(&usage(inside_cycle, "openai", 25.0)).unwrap();
+        db.insert_usage(&usage(inside_cycle, "openai", 25.0))
+            .unwrap();
         cfg.enabled = false;
         let disabled = db.budget_status_at("openai", &cfg, now_ts).unwrap();
         assert_eq!(disabled.level, BudgetLevel::Normal);
@@ -1293,7 +1296,10 @@ mod tests {
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(hits, 1, "expected trigram `{trigram}` to match backfilled Thai chunk");
+            assert_eq!(
+                hits, 1,
+                "expected trigram `{trigram}` to match backfilled Thai chunk"
+            );
         }
     }
 }

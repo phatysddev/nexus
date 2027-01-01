@@ -1230,8 +1230,11 @@ pub(crate) fn update_chat_tools_in_file(
     }
     existing_chat.builtin_tool_policies = default_builtin_tool_policies();
     for (name, perm) in builtin_tool_policies {
-        if crate::tools::find_builtin_tool(name.strip_prefix("builtin:").unwrap_or(name)).is_some() {
-            existing_chat.builtin_tool_policies.insert(name.clone(), *perm);
+        if crate::tools::find_builtin_tool(name.strip_prefix("builtin:").unwrap_or(name)).is_some()
+        {
+            existing_chat
+                .builtin_tool_policies
+                .insert(name.clone(), *perm);
         }
     }
     let chat = serde_json::to_value(existing_chat).map_err(|e| ConfigError::Serialize {
@@ -2022,10 +2025,7 @@ mod tests {
             cfg.config.providers["anthropic"].base_url.as_deref(),
             Some(DEFAULT_ANTHROPIC_BASE_URL)
         );
-        assert_eq!(
-            cfg.config.providers["anthropic"].monthly_budget_usd,
-            None
-        );
+        assert_eq!(cfg.config.providers["anthropic"].monthly_budget_usd, None);
         assert_eq!(
             cfg.config.providers["ollama"].base_url.as_deref(),
             Some(DEFAULT_OLLAMA_BASE_URL)
@@ -2154,7 +2154,8 @@ mod tests {
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", root_schema_path.display()));
         let expected = config_schema_json().unwrap();
         assert_eq!(
-            on_disk.replace("\r\n", "\n"), expected,
+            on_disk.replace("\r\n", "\n"),
+            expected,
             "repo-root schema.json is out of sync with NexusConfig"
         );
 
@@ -2732,9 +2733,19 @@ mod tests {
     fn default_budgets_are_capped_and_legacy_numeric_caps_load_cleanly() {
         let def = NexusConfig::default();
         assert_eq!(def.budget.monthly_usd["gemini"], 10.0);
-        let custom = parse_config(r#"{"providers":{"openai":{"monthlyBudgetUsd":7}}}"#, Path::new("config.jsonc"), &env_from(&[])).unwrap();
+        let custom = parse_config(
+            r#"{"providers":{"openai":{"monthlyBudgetUsd":7}}}"#,
+            Path::new("config.jsonc"),
+            &env_from(&[]),
+        )
+        .unwrap();
         assert_eq!(custom.budget.monthly_usd["openai"], 7.0);
-        let unlimited = parse_config(r#"{"budget":{"monthlyUsd":{}}}"#, Path::new("config.jsonc"), &env_from(&[])).unwrap();
+        let unlimited = parse_config(
+            r#"{"budget":{"monthlyUsd":{}}}"#,
+            Path::new("config.jsonc"),
+            &env_from(&[]),
+        )
+        .unwrap();
         assert!(unlimited.budget.monthly_usd.is_empty());
         assert_eq!(def.providers["openai"].monthly_budget_usd, None);
         assert_eq!(def.providers["gemini"].monthly_budget_usd, None);
@@ -2743,7 +2754,10 @@ mod tests {
         assert_eq!(def.budget.billing_cycle_day, 1);
         assert_eq!(def.budget.downgrade_at_percent, 75);
         assert_eq!(def.budget.pause_background_at_percent, 90);
-        assert_eq!(def.budget.on_limit_reached, BudgetLimitAction::DowngradeTriage);
+        assert_eq!(
+            def.budget.on_limit_reached,
+            BudgetLimitAction::DowngradeTriage
+        );
 
         let (_d, paths) = setup(
             Some(
@@ -2764,7 +2778,10 @@ mod tests {
 
     #[test]
     fn saving_provider_budgets_updates_config_without_touching_auth_json() {
-        let (_d, paths) = setup(Some(&default_config_jsonc()), Some(r#"{"openai":{"key":"sk-keep-me-123456"}}"#));
+        let (_d, paths) = setup(
+            Some(&default_config_jsonc()),
+            Some(r#"{"openai":{"key":"sk-keep-me-123456"}}"#),
+        );
         let auth_before = fs::read_to_string(paths.auth_file()).unwrap();
 
         update_provider_in_file_with_env(

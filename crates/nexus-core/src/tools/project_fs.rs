@@ -45,21 +45,20 @@ pub fn is_secret_or_blocked_path(rel_path: &Path) -> bool {
         let segment = segment.to_string_lossy().to_ascii_lowercase();
         let name = segment.trim_end_matches(['.', ' ']);
         if matches!(
-                name,
-                ".git"
-                    | ".ssh"
-                    | ".aws"
-                    | ".gnupg"
-                    | ".env"
-                    | "auth.json"
-                    | "bridge.json"
-                    | "remote-token"
-                    | ".netrc"
-                    | ".npmrc"
-                    | ".pypirc"
-                    | "service-account.json"
-            )
-            || name.starts_with(".env.")
+            name,
+            ".git"
+                | ".ssh"
+                | ".aws"
+                | ".gnupg"
+                | ".env"
+                | "auth.json"
+                | "bridge.json"
+                | "remote-token"
+                | ".netrc"
+                | ".npmrc"
+                | ".pypirc"
+                | "service-account.json"
+        ) || name.starts_with(".env.")
             || name.ends_with(".env")
             || ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"]
                 .iter()
@@ -87,7 +86,12 @@ pub fn resolve_project_root(db: &Database, project_id: &str) -> Result<(Project,
     }
     let project = db
         .get_project(pid)
-        .map_err(|e| format!("failed to look up project `{pid}`: {}", redact(&e.to_string())))?
+        .map_err(|e| {
+            format!(
+                "failed to look up project `{pid}`: {}",
+                redact(&e.to_string())
+            )
+        })?
         .ok_or_else(|| format!("project `{pid}` is not registered in NEXUS"))?;
     let root = PathBuf::from(&project.root_path);
     if !root.is_dir() {
@@ -95,9 +99,12 @@ pub fn resolve_project_root(db: &Database, project_id: &str) -> Result<(Project,
             "registered root directory for project `{pid}` does not exist"
         ));
     }
-    let canonical = root
-        .canonicalize()
-        .map_err(|e| format!("cannot canonicalize project root: {}", redact(&e.to_string())))?;
+    let canonical = root.canonicalize().map_err(|e| {
+        format!(
+            "cannot canonicalize project root: {}",
+            redact(&e.to_string())
+        )
+    })?;
     Ok((project, canonical))
 }
 
@@ -136,7 +143,10 @@ pub(crate) fn validate_relative_path(raw: &str) -> Result<PathBuf, String> {
 
 /// Validates and resolves `rel` strictly inside `canonical_root`, blocking traversal,
 /// symlinks, and secret-denylisted files.
-pub fn resolve_project_file(canonical_root: &Path, rel: &str) -> Result<(PathBuf, PathBuf), String> {
+pub fn resolve_project_file(
+    canonical_root: &Path,
+    rel: &str,
+) -> Result<(PathBuf, PathBuf), String> {
     let clean_rel = validate_relative_path(rel)?;
     let candidate = canonical_root.join(&clean_rel);
     if is_secret_or_blocked_path(&clean_rel) {
@@ -146,7 +156,10 @@ pub fn resolve_project_file(canonical_root: &Path, rel: &str) -> Result<(PathBuf
         .map_err(|_| "access denied: unsafe or sensitive project path".to_string())?
         .ok_or_else(|| "project file not found".to_string())?;
     if !meta.is_file() {
-        return Err(format!("path is not a regular file: `{}`", clean_rel.display()));
+        return Err(format!(
+            "path is not a regular file: `{}`",
+            clean_rel.display()
+        ));
     }
     Ok((clean_rel, candidate))
 }
@@ -192,8 +205,14 @@ pub fn read_project_file_bounded(
     end_line: Option<usize>,
 ) -> Result<Value, String> {
     let (clean_rel, resolved) = resolve_project_file(canonical_root, rel)?;
-    let bytes = safe_fs::read_bounded(canonical_root, &resolved, MAX_PROJECT_FILE_BYTES)
-        .map_err(|e| format!("failed to read `{}`: {}", clean_rel.display(), redact(&e.to_string())))?;
+    let bytes =
+        safe_fs::read_bounded(canonical_root, &resolved, MAX_PROJECT_FILE_BYTES).map_err(|e| {
+            format!(
+                "failed to read `{}`: {}",
+                clean_rel.display(),
+                redact(&e.to_string())
+            )
+        })?;
     if bytes.contains(&0) {
         return Err(format!("binary file rejected: `{}`", clean_rel.display()));
     }
@@ -236,7 +255,8 @@ pub fn read_project_file_bounded(
     }
 
     let redacted = redact(&body);
-    let (bounded, byte_truncated) = truncate_utf8_bytes(redacted.as_ref(), MAX_PROJECT_OUTPUT_BYTES);
+    let (bounded, byte_truncated) =
+        truncate_utf8_bytes(redacted.as_ref(), MAX_PROJECT_OUTPUT_BYTES);
     lines_truncated |= byte_truncated;
 
     Ok(json!({

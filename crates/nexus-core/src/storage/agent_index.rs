@@ -276,7 +276,9 @@ pub(crate) async fn retrieve_candidate_agents(
         .split_whitespace()
         .filter(|tok| {
             let len = tok.chars().count();
-            let has_thai = tok.chars().any(|ch| ('\u{0e00}'..='\u{0e7f}').contains(&ch));
+            let has_thai = tok
+                .chars()
+                .any(|ch| ('\u{0e00}'..='\u{0e7f}').contains(&ch));
             (has_thai && len >= 2) || len >= 4
         })
         .take(64)
@@ -340,11 +342,14 @@ pub(crate) async fn retrieve_candidate_agents(
             // FTS alone must only pass when backed by a substantive lexical or vector match
             // or a genuine FTS hit across non-trivial tokens.
             let fused_rank = fused * (61.0 / 3.0);
-            let base_signal = lexical.max(vector * 0.85).max(if has_fts && (has_lexical || has_vector) {
-                0.30
-            } else {
-                0.0
-            });
+            let base_signal =
+                lexical
+                    .max(vector * 0.85)
+                    .max(if has_fts && (has_lexical || has_vector) {
+                        0.30
+                    } else {
+                        0.0
+                    });
             let confidence = (base_signal * (0.85 + 0.15 * fused_rank) - penalty).clamp(0.0, 1.0);
             let retrieval_score = if has_lexical || has_vector {
                 (fused_rank - penalty).max(0.0)
@@ -446,7 +451,9 @@ fn lexical_score(query: &str, doc: &RoutingDocument) -> (f32, f32) {
             if term.is_empty() {
                 continue;
             }
-            let is_thai_term = term.chars().any(|ch| ('\u{0e00}'..='\u{0e7f}').contains(&ch));
+            let is_thai_term = term
+                .chars()
+                .any(|ch| ('\u{0e00}'..='\u{0e7f}').contains(&ch));
             let term_tokens: Vec<&str> = term.split_whitespace().collect();
             let fuzzy = if is_thai_term {
                 let grams = trigrams(&term);

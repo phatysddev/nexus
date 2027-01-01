@@ -311,9 +311,18 @@ impl Default for Pricing {
             ("openai/gpt-6-luna".into(), p(0.10, 0.05, 0.40, 0.0)),
             ("openai/gpt-6.1-terra".into(), p(1.25, 0.625, 5.00, 0.0)),
             ("openai/gpt-6.2-sol".into(), p(5.00, 2.50, 20.00, 0.0)),
-            ("openai/text-embedding-3-small".into(), p(0.02, 0.02, 0.0, 0.0)),
-            ("openai/text-embedding-3-large".into(), p(0.13, 0.13, 0.0, 0.0)),
-            ("openai/text-embedding-ada-002".into(), p(0.10, 0.10, 0.0, 0.0)),
+            (
+                "openai/text-embedding-3-small".into(),
+                p(0.02, 0.02, 0.0, 0.0),
+            ),
+            (
+                "openai/text-embedding-3-large".into(),
+                p(0.13, 0.13, 0.0, 0.0),
+            ),
+            (
+                "openai/text-embedding-ada-002".into(),
+                p(0.10, 0.10, 0.0, 0.0),
+            ),
             (
                 "openai/gpt-image-2.5-sunburst".into(),
                 p(0.0, 0.0, 0.0, 0.04),
@@ -335,17 +344,38 @@ impl Default for Pricing {
             ("gemini/gemini-3.8-flash".into(), p(0.30, 0.075, 2.50, 0.0)),
             ("gemini/gemini-decision-1".into(), p(0.10, 0.10, 0.0, 0.0)),
             ("gemini/gemini-decision-2".into(), p(0.10, 0.10, 0.0, 0.0)),
-            ("gemini/text-embedding-004".into(), p(0.025, 0.025, 0.0, 0.0)),
-            ("gemini/gemini-embedding-001".into(), p(0.15, 0.15, 0.0, 0.0)),
+            (
+                "gemini/text-embedding-004".into(),
+                p(0.025, 0.025, 0.0, 0.0),
+            ),
+            (
+                "gemini/gemini-embedding-001".into(),
+                p(0.15, 0.15, 0.0, 0.0),
+            ),
             (
                 "gemini/gemini-2.5-flash-image".into(),
                 p(0.0, 0.0, 0.0, 0.039),
             ),
-            ("anthropic/claude-sonnet-4-20250514".into(), p(3.00, 0.30, 15.00, 0.0)),
-            ("anthropic/claude-3-7-sonnet-latest".into(), p(3.00, 0.30, 15.00, 0.0)),
-            ("anthropic/claude-3-5-sonnet-latest".into(), p(3.00, 0.30, 15.00, 0.0)),
-            ("anthropic/claude-3-5-haiku-latest".into(), p(0.80, 0.08, 4.00, 0.0)),
-            ("anthropic/claude-opus-4-20250514".into(), p(15.00, 1.50, 75.00, 0.0)),
+            (
+                "anthropic/claude-sonnet-4-20250514".into(),
+                p(3.00, 0.30, 15.00, 0.0),
+            ),
+            (
+                "anthropic/claude-3-7-sonnet-latest".into(),
+                p(3.00, 0.30, 15.00, 0.0),
+            ),
+            (
+                "anthropic/claude-3-5-sonnet-latest".into(),
+                p(3.00, 0.30, 15.00, 0.0),
+            ),
+            (
+                "anthropic/claude-3-5-haiku-latest".into(),
+                p(0.80, 0.08, 4.00, 0.0),
+            ),
+            (
+                "anthropic/claude-opus-4-20250514".into(),
+                p(15.00, 1.50, 75.00, 0.0),
+            ),
         ]);
         Self {
             prices,

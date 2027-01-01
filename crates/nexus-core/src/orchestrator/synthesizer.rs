@@ -221,7 +221,10 @@ fn parse_markdown_bullets(text: &str, agent_id: &str) -> Vec<AuditFinding> {
         if cleaned.is_empty() {
             continue;
         }
-        let (finding_part, rec_part) = match cleaned.split_once(" — ").or_else(|| cleaned.split_once(" -> ")) {
+        let (finding_part, rec_part) = match cleaned
+            .split_once(" — ")
+            .or_else(|| cleaned.split_once(" -> "))
+        {
             Some((f, r)) => (f.trim(), r.trim()),
             None => (cleaned, "Review and remediate finding."),
         };
@@ -582,7 +585,8 @@ mod tests {
         assert!(res_table.warning.is_some());
         assert_eq!(res_table.findings.len(), 1);
 
-        let md_bullets = "Audit complete:\n- **[High]** Missing CSRF protection — Enforce anti-CSRF token";
+        let md_bullets =
+            "Audit complete:\n- **[High]** Missing CSRF protection — Enforce anti-CSRF token";
         let res_bullets = extract_structured_findings(md_bullets, "codex");
         assert_eq!(res_bullets.strategy, "markdown_bullets");
         assert!(res_bullets.warning.is_some());

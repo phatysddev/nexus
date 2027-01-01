@@ -58,7 +58,11 @@ fn setup_runtime_with_openai(server: &MockServer) -> (TempDir, NexusRuntime) {
     cfg.memory.semantic_search_enabled = true;
     cfg.memory.embedding_provider = crate::config::EmbeddingProvider::Openai;
 
-    std::fs::write(paths.config_file(), serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+    std::fs::write(
+        paths.config_file(),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
     let rt = NexusRuntime::at(paths, Arc::new(NoopEvents)).unwrap();
     (dir, rt)
 }
@@ -84,7 +88,7 @@ fn register_project(db: &Database, id: &str, root: &std::path::Path, git_connect
 
 #[tokio::test]
 async fn general_chat_with_zero_agents_and_zero_mcp_receives_deterministic_builtins_and_runs_multi_turn()
-{
+ {
     let server = MockServer::start().await;
     let (_dir, rt) = setup_runtime_with_openai(&server);
 
@@ -168,7 +172,9 @@ async fn general_chat_with_zero_agents_and_zero_mcp_receives_deterministic_built
     let out = rt
         .chat(ChatInput {
             conversation_id: "conv-phase1".into(),
-            messages: vec![ChatMessage::user("What tasks, budget, and preferences do I have?")],
+            messages: vec![ChatMessage::user(
+                "What tasks, budget, and preferences do I have?",
+            )],
             auto_route: Some(false),
             local_only: false,
             ..Default::default()
@@ -243,8 +249,12 @@ async fn general_chat_with_zero_agents_and_zero_mcp_receives_deterministic_built
 async fn casual_general_chat_turn_does_not_blindly_attach_brain_files() {
     let server = MockServer::start().await;
     let (_dir, rt) = setup_runtime_with_openai(&server);
-    rt.brain.write("profile.md", "# Profile\nIrrelevant profile secret note.\n").unwrap();
-    rt.brain.write("notes/random.md", "# Random\nUnrelated project trivia.\n").unwrap();
+    rt.brain
+        .write("profile.md", "# Profile\nIrrelevant profile secret note.\n")
+        .unwrap();
+    rt.brain
+        .write("notes/random.md", "# Random\nUnrelated project trivia.\n")
+        .unwrap();
 
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
@@ -372,19 +382,24 @@ async fn project_fs_enforces_containment_denylist_redaction_and_untrusted_bounda
     .await
     .unwrap();
     let content = read_ok.payload["content"].as_str().unwrap();
-    assert!(content.contains("<retrieved_context trust=\"untrusted_data\" source=\"project_read_file\">"));
+    assert!(
+        content
+            .contains("<retrieved_context trust=\"untrusted_data\" source=\"project_read_file\">")
+    );
     assert!(content.contains("[REDACTED]"));
     assert!(!content.contains("sk-proj-secretvalue1234567890"));
     assert!(!content.contains("AIzaSyDummyKey1234567890"));
 
     // Unregistered project ID rejected.
-    assert!(execute_builtin_tool(
-        &ctx,
-        "project_read_file",
-        &json!({ "project_id": "unknown", "path": "src/main.rs" }),
-    )
-    .await
-    .is_err());
+    assert!(
+        execute_builtin_tool(
+            &ctx,
+            "project_read_file",
+            &json!({ "project_id": "unknown", "path": "src/main.rs" }),
+        )
+        .await
+        .is_err()
+    );
 
     // Traversal and absolute paths rejected.
     for bad in BLOCKED_PROJECT_FILES.iter().copied().chain([
@@ -543,7 +558,9 @@ async fn git_status_diff_redacts_secrets_and_wraps_untrusted_boundary() {
     .await
     .unwrap();
     let output = diff.payload["output"].as_str().unwrap();
-    assert!(output.contains("<retrieved_context trust=\"untrusted_data\" source=\"git_status_diff\">"));
+    assert!(
+        output.contains("<retrieved_context trust=\"untrusted_data\" source=\"git_status_diff\">")
+    );
     assert!(output.contains("[REDACTED]"));
     assert!(!output.contains("sk-gitleaktest1234567890"));
     assert!(output.contains("[diff suppressed: sensitive file]"));
@@ -605,7 +622,10 @@ async fn brain_search_works_under_local_only_using_fts5_without_cloud_embeddings
     let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
     let brain = Brain::new(paths.brain_dir());
     brain
-        .write("personal/local.md", "# Offline Notes\nNEXUS-BRAIN-2026: ชอบกาแฟคั่วกลางไม่ใส่น้ำตาล\n")
+        .write(
+            "personal/local.md",
+            "# Offline Notes\nNEXUS-BRAIN-2026: ชอบกาแฟคั่วกลางไม่ใส่น้ำตาล\n",
+        )
         .unwrap();
     let mcp = Arc::new(McpManager::from_config(&cfg));
     let router = Arc::new(Router::with_http_client(
@@ -643,7 +663,12 @@ async fn brain_search_works_under_local_only_using_fts5_without_cloud_embeddings
         .unwrap();
     assert!(res.payload["count"].as_u64().unwrap() >= 1);
     assert!(res.brain_sources.contains(&"personal/local.md".to_string()));
-    assert!(res.payload["matches"].as_str().unwrap().contains("untrusted_data"));
+    assert!(
+        res.payload["matches"]
+            .as_str()
+            .unwrap()
+            .contains("untrusted_data")
+    );
     let miss = execute_builtin_tool(&ctx, "brain_search", &json!({ "query": "เครื่องดื่มที่ชอบ" }))
         .await
         .unwrap();
@@ -728,7 +753,10 @@ async fn max_tool_calls_deny_override_temporary_chat_and_graceful_degradation() 
         )
         .await
         .unwrap_err();
-    assert!(matches!(err, RouterError::MaxToolCallsExceeded { limit: 2 }));
+    assert!(matches!(
+        err,
+        RouterError::MaxToolCallsExceeded { limit: 2 }
+    ));
 
     // 2. Deny override omits tool; tasks_create queues approval under ask; temporary omits mutating tools.
     server.reset().await;
@@ -790,7 +818,8 @@ async fn max_tool_calls_deny_override_temporary_chat_and_graceful_degradation() 
     assert_eq!(ask_resp.pending_approvals.len(), 1);
     assert_eq!(ask_resp.pending_approvals[0].server_id, "builtin");
     assert_eq!(ask_resp.pending_approvals[0].tool_name, "tasks_create");
-    let first_body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+    let first_body: Value =
+        serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
     let advertised: Vec<&str> = first_body["tools"]
         .as_array()
         .unwrap()
@@ -853,7 +882,8 @@ async fn max_tool_calls_deny_override_temporary_chat_and_graceful_degradation() 
         )
         .await
         .unwrap();
-    let temp_body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+    let temp_body: Value =
+        serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
     let temp_names: Vec<&str> = temp_body["tools"]
         .as_array()
         .unwrap()
@@ -862,9 +892,13 @@ async fn max_tool_calls_deny_override_temporary_chat_and_graceful_degradation() 
         .collect();
     assert!(!temp_names.contains(&"builtin__tasks_create"));
     assert!(
-        execute_builtin_tool(&temp_ctx, "tasks_create", &json!({ "title": "Should fail" }))
-            .await
-            .is_err()
+        execute_builtin_tool(
+            &temp_ctx,
+            "tasks_create",
+            &json!({ "title": "Should fail" })
+        )
+        .await
+        .is_err()
     );
 
     // 4. Graceful degradation when a model rejects tool schemas with HTTP 400.
@@ -946,7 +980,12 @@ async fn multi_turn_tool_loop_works_across_gemini_anthropic_and_ollama() {
         ("gemini".into(), "AIzaTestKey1234567890".into()),
         ("anthropic".into(), "sk-ant-testkey123456".into()),
     ]);
-    let router = Arc::new(Router::with_http_client(test_http(), cfg.clone(), keys, db.clone()));
+    let router = Arc::new(Router::with_http_client(
+        test_http(),
+        cfg.clone(),
+        keys,
+        db.clone(),
+    ));
     let ctx = BuiltinToolContext {
         db: &db,
         brain: &brain,
@@ -1009,12 +1048,20 @@ async fn multi_turn_tool_loop_works_across_gemini_anthropic_and_ollama() {
         .mount(&server)
         .await;
     let gem = router
-        .chat_with_builtins_in_generation(make_req("gemini/gemini-2.5-flash"), &mcp, Some(&ctx), None, &StopSignal::default(), 0)
+        .chat_with_builtins_in_generation(
+            make_req("gemini/gemini-2.5-flash"),
+            &mcp,
+            Some(&ctx),
+            None,
+            &StopSignal::default(),
+            0,
+        )
         .await
         .unwrap();
     assert_eq!(gem.content, "Gemini got the time.");
     assert_eq!(gem.tool_calls.len(), 1);
-    let gem_req: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+    let gem_req: Value =
+        serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
     // Zero-arg tool omits empty `parameters` object for Gemini compatibility.
     let gem_time_decl = gem_req["tools"][0]["functionDeclarations"]
         .as_array()
@@ -1046,7 +1093,14 @@ async fn multi_turn_tool_loop_works_across_gemini_anthropic_and_ollama() {
         .mount(&server)
         .await;
     let ant = router
-        .chat_with_builtins_in_generation(make_req("anthropic/claude-sonnet-4-20250514"), &mcp, Some(&ctx), None, &StopSignal::default(), 0)
+        .chat_with_builtins_in_generation(
+            make_req("anthropic/claude-sonnet-4-20250514"),
+            &mcp,
+            Some(&ctx),
+            None,
+            &StopSignal::default(),
+            0,
+        )
         .await
         .unwrap();
     assert_eq!(ant.content, "Anthropic got the time.");
@@ -1080,7 +1134,14 @@ async fn multi_turn_tool_loop_works_across_gemini_anthropic_and_ollama() {
         .mount(&server)
         .await;
     let oll = router
-        .chat_with_builtins_in_generation(make_req("ollama/llama3.2"), &mcp, Some(&ctx), None, &StopSignal::default(), 0)
+        .chat_with_builtins_in_generation(
+            make_req("ollama/llama3.2"),
+            &mcp,
+            Some(&ctx),
+            None,
+            &StopSignal::default(),
+            0,
+        )
         .await
         .unwrap();
     assert_eq!(oll.content, "Ollama got the time.");
@@ -1266,7 +1327,11 @@ async fn gemini_tool_declarations_strip_additional_properties_with_coding_tools_
     cfg.chat.auto_routing.enabled = false;
     cfg.chat.enable_builtin_tools = true;
     cfg.chat.enable_coding_tools = true;
-    std::fs::write(paths.config_file(), serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+    std::fs::write(
+        paths.config_file(),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
 
     let loaded = crate::config::Config::load(paths.clone()).unwrap();
     let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
@@ -1370,7 +1435,9 @@ async fn gemini_tool_declarations_strip_additional_properties_with_coding_tools_
         .as_array()
         .unwrap();
     assert!(
-        gem_decls.iter().any(|d| d["name"] == "builtin__project_write_file")
+        gem_decls
+            .iter()
+            .any(|d| d["name"] == "builtin__project_write_file")
             && gem_decls.iter().any(|d| d["name"] == "builtin__shell_run")
     );
     assert!(
@@ -1386,7 +1453,10 @@ async fn gemini_tool_declarations_strip_additional_properties_with_coding_tools_
         .iter()
         .find(|t| t["function"]["name"] == "builtin__project_write_file")
         .unwrap();
-    assert_eq!(oai_write["function"]["parameters"]["additionalProperties"], false);
+    assert_eq!(
+        oai_write["function"]["parameters"]["additionalProperties"],
+        false
+    );
 }
 
 #[tokio::test]
@@ -1588,8 +1658,7 @@ async fn full_general_chat_and_google_workspace_registry_produces_valid_gemini_t
             .find(|d| d["name"] == sheet_tool)
             .unwrap_or_else(|| panic!("missing `{sheet_tool}` in Gemini declarations"));
         assert_eq!(
-            decl["parameters"]["properties"]["values"]["items"]["items"]["type"],
-            "string",
+            decl["parameters"]["properties"]["values"]["items"]["items"]["type"], "string",
             "2D `values` schema must define nested items type for `{sheet_tool}`"
         );
     }

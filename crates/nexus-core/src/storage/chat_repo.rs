@@ -14,11 +14,16 @@ use crate::domain::chat::{
 use crate::redact::redact;
 
 pub(crate) fn pending_approvals(metadata: &Value) -> Option<&[Value]> {
-    metadata.get("pendingApprovals")?.as_array().map(Vec::as_slice)
+    metadata
+        .get("pendingApprovals")?
+        .as_array()
+        .map(Vec::as_slice)
 }
 
 pub(crate) fn pending_approval_ids(approvals: &[Value]) -> impl Iterator<Item = i64> + '_ {
-    approvals.iter().filter_map(|approval| approval.get("id")?.as_i64())
+    approvals
+        .iter()
+        .filter_map(|approval| approval.get("id")?.as_i64())
 }
 
 pub(crate) const CHAT_SESSIONS_SCHEMA: &str = r#"
@@ -218,7 +223,8 @@ fn map_thread_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatThreadSummary
 fn map_message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PersistedChatMessage> {
     let id: i64 = row.get(0)?;
     let metadata_raw: String = row.get(4)?;
-    let metadata = serde_json::from_str::<Value>(&metadata_raw).unwrap_or_else(|_| Value::Object(Default::default()));
+    let metadata = serde_json::from_str::<Value>(&metadata_raw)
+        .unwrap_or_else(|_| Value::Object(Default::default()));
     Ok(PersistedChatMessage {
         id: id.to_string(),
         thread_id: row.get(1)?,
@@ -550,10 +556,7 @@ impl Database {
             .filter(|s| !s.is_empty())
             .map(|s| redact(s).into_owned());
 
-        let project_id = msg
-            .project_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let project_id = msg.project_id.map(str::trim).filter(|s| !s.is_empty());
 
         tx.execute(
             "INSERT OR IGNORE INTO chat_threads
@@ -786,8 +789,10 @@ impl Database {
         thread_id: &str,
         local_only: bool,
     ) -> Result<Option<Value>> {
-        let raw: Option<String> = self.conn.query_row(
-            "SELECT json_extract(d.delivery_json, '$.structuredOutput')
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT json_extract(d.delivery_json, '$.structuredOutput')
              FROM approval_deliveries d
              JOIN approvals a ON a.id = d.approval_id
              JOIN chat_approval_messages link ON link.approval_id = a.id
@@ -796,11 +801,15 @@ impl Database {
                AND a.tool_name = 'shell_run' AND a.status = 'approved_once'
                AND (?2 OR json_extract(d.delivery_json, '$.structuredOutput.localOnly') = 0)
              ORDER BY a.resolved_at DESC, a.id DESC LIMIT 1",
-            rusqlite::params![thread_id, local_only],
-            |row| row.get(0),
-        ).optional()?.flatten();
-        raw.map(|json| serde_json::from_str(&json)
-            .map_err(|_| super::sqlite::DbError::InvalidApprovalDelivery)).transpose()
+                rusqlite::params![thread_id, local_only],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        raw.map(|json| {
+            serde_json::from_str(&json).map_err(|_| super::sqlite::DbError::InvalidApprovalDelivery)
+        })
+        .transpose()
     }
 
     pub(crate) fn approval_delivery(&self, id: i64) -> Result<Option<ApprovalDelivery>> {
@@ -916,7 +925,8 @@ impl Database {
                      ORDER BY last_activity_at DESC, updated_at DESC, rowid DESC
                      LIMIT ?3",
                 )?;
-                let rows = stmt.query_map(params![pid, pattern, effective_limit], map_thread_row)?;
+                let rows =
+                    stmt.query_map(params![pid, pattern, effective_limit], map_thread_row)?;
                 Ok(rows.collect::<std::result::Result<_, _>>()?)
             }
             (Some(pid), None) => {
@@ -1114,7 +1124,10 @@ mod tests {
         assert!(expired.thread.is_none());
         assert!(expired.messages.is_empty());
         assert_eq!(
-            expired.expired_previous_thread.as_ref().map(|t| t.id.as_str()),
+            expired
+                .expired_previous_thread
+                .as_ref()
+                .map(|t| t.id.as_str()),
             Some("t-1")
         );
         // Old thread remains intact in History.
@@ -1169,12 +1182,17 @@ mod tests {
         .unwrap();
 
         let all = db.list_chat_threads(None, None, None).unwrap();
-        assert_eq!(all.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["t-b", "t-a"]);
+        assert_eq!(
+            all.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["t-b", "t-a"]
+        );
 
         // Literal % and _ must not act as wildcards.
         let filtered_pct = db.list_chat_threads(Some("100%_"), None, None).unwrap();
         assert!(filtered_pct.is_empty());
-        let filtered_exact = db.list_chat_threads(Some("100% of billing_"), None, None).unwrap();
+        let filtered_exact = db
+            .list_chat_threads(Some("100% of billing_"), None, None)
+            .unwrap();
         assert_eq!(filtered_exact.len(), 1);
         assert_eq!(filtered_exact[0].id, "t-a");
 
@@ -1304,7 +1322,10 @@ mod tests {
 
         let global_threads = db.list_chat_threads(None, None, None).unwrap();
         assert_eq!(
-            global_threads.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            global_threads
+                .iter()
+                .map(|t| t.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["global-1"]
         );
 
@@ -1313,7 +1334,11 @@ mod tests {
             a_threads.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
             vec!["proj-a-2", "proj-a-1"]
         );
-        assert!(a_threads.iter().all(|t| t.project_id.as_deref() == Some("proj-a")));
+        assert!(
+            a_threads
+                .iter()
+                .all(|t| t.project_id.as_deref() == Some("proj-a"))
+        );
 
         let a_filtered = db
             .list_chat_threads(Some("two"), None, Some("proj-a"))

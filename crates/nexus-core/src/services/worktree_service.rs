@@ -179,13 +179,22 @@ impl NexusRuntime {
                 );
                 return Err(err);
             }
-            if item.run_id.strip_prefix("coding-").is_some_and(|id| id.parse::<i64>().is_ok()) {
+            if item
+                .run_id
+                .strip_prefix("coding-")
+                .is_some_and(|id| id.parse::<i64>().is_ok())
+            {
                 self.check_coding_policy(crate::tools::coding::PROJECT_WRITE, expected_gen, false)?;
                 WorktreeManager::check_coding_filters(&r.manager.path).await?;
                 let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-                let (project, root) = crate::tools::project_fs::resolve_project_root(&db, &r.project_id)?;
-                if root != r.manager.repo || project.default_access != crate::domain::project::WorkspaceAccess::Worktree {
-                    return Err("Project root or access changed. Request a new coding approval.".into());
+                let (project, root) =
+                    crate::tools::project_fs::resolve_project_root(&db, &r.project_id)?;
+                if root != r.manager.repo
+                    || project.default_access != crate::domain::project::WorkspaceAccess::Worktree
+                {
+                    return Err(
+                        "Project root or access changed. Request a new coding approval.".into(),
+                    );
                 }
                 if strategy == Some(Strategy::ApplyPatch) {
                     coding_review_fence(&db, id)?.check(&root)?;

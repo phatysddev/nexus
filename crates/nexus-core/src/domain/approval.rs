@@ -243,7 +243,10 @@ impl ApprovalDelivery {
             destination: crate::redact::redact(&approval.destination).into_owned(),
             summary_text: crate::redact::redact(&summary_text).into_owned(),
             structured_output: None,
-            error: approval.execution_error.as_deref().map(|error| crate::redact::redact(error).into_owned()),
+            error: approval
+                .execution_error
+                .as_deref()
+                .map(|error| crate::redact::redact(error).into_owned()),
             artifacts: Vec::new(),
             edited_from: None,
             enhanced_prompt: None,

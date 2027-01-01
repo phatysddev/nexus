@@ -306,8 +306,10 @@ fn ensure_not_auth_file(target: &Path, auth_file: Option<&Path>) -> Result<(), N
             return Err("Access denied: auth.json cannot be accessed by project tools.".into());
         }
         if let Some(auth_dir) = auth.parent()
-            && let (Ok(canon_auth_dir), Ok(canon_target)) =
-                (auth_dir.canonicalize(), safe_fs::canonicalize_allow_missing(target))
+            && let (Ok(canon_auth_dir), Ok(canon_target)) = (
+                auth_dir.canonicalize(),
+                safe_fs::canonicalize_allow_missing(target),
+            )
             && canon_target.starts_with(&canon_auth_dir)
             && target
                 .file_name()
@@ -319,7 +321,9 @@ fn ensure_not_auth_file(target: &Path, auth_file: Option<&Path>) -> Result<(), N
                     )
                 })
         {
-            return Err("Access denied: NEXUS credential files cannot be accessed by project tools.".into());
+            return Err(
+                "Access denied: NEXUS credential files cannot be accessed by project tools.".into(),
+            );
         }
     }
     Ok(())
@@ -489,7 +493,9 @@ pub(crate) fn check_scoped_not_denied(config: &ChatConfig, tool: &str) -> Result
     let denied = config.builtin_tool_policies.get(&scoped_key) == Some(&ToolPermission::Deny)
         || config.builtin_tool_policies.get(tool) == Some(&ToolPermission::Deny);
     if denied {
-        return Err("This coding tool is denied by current policy. Update it in Local Tools.".into());
+        return Err(
+            "This coding tool is denied by current policy. Update it in Local Tools.".into(),
+        );
     }
     Ok(())
 }
@@ -686,7 +692,9 @@ pub(crate) async fn execute_command_direct(
                 command::prepare_full_access(&guard, args, run_id, local_only, auth_file)?
             }
             ProjectPermissionMode::Ask => {
-                return Err("Ask permission mode requires approval before running commands.".into());
+                return Err(
+                    "Ask permission mode requires approval before running commands.".into(),
+                );
             }
         }
     };

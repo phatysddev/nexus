@@ -31,8 +31,8 @@ use tokio_util::sync::CancellationToken;
 use tower_http::timeout::TimeoutLayer;
 
 use crate::NexusError;
-use crate::config::{PrivacyConfig, RemoteRuntimeConfig, SandboxConfig};
 pub use crate::config::locality::is_loopback_bind_host;
+use crate::config::{PrivacyConfig, RemoteRuntimeConfig, SandboxConfig};
 use crate::db::Database;
 use crate::domain::approval::{ApprovalRecord, NewApproval, RiskLevel};
 use crate::domain::project::WorkspaceAccess;
@@ -158,9 +158,8 @@ fn load_tls_acceptor(tls: &RemoteTlsConfig) -> Result<TlsAcceptor, NexusError> {
             redact(&e.to_string())
         ))
     })?;
-    let certs: Vec<CertificateDer<'static>> = cert_iter
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| {
+    let certs: Vec<CertificateDer<'static>> =
+        cert_iter.collect::<Result<Vec<_>, _>>().map_err(|e| {
             NexusError::Message(format!(
                 "Invalid PEM certificate in `{}`: {}",
                 tls.cert_path.display(),
@@ -183,10 +182,20 @@ fn load_tls_acceptor(tls: &RemoteTlsConfig) -> Result<TlsAcceptor, NexusError> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let server_cfg = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .map_err(|e| NexusError::Message(format!("TLS protocol config error: {}", redact(&e.to_string()))))?
+        .map_err(|e| {
+            NexusError::Message(format!(
+                "TLS protocol config error: {}",
+                redact(&e.to_string())
+            ))
+        })?
         .with_no_client_auth()
         .with_single_cert(certs, key)
-        .map_err(|e| NexusError::Message(format!("Invalid TLS cert/key pair: {}", redact(&e.to_string()))))?;
+        .map_err(|e| {
+            NexusError::Message(format!(
+                "Invalid TLS cert/key pair: {}",
+                redact(&e.to_string())
+            ))
+        })?;
     Ok(TlsAcceptor::from(Arc::new(server_cfg)))
 }
 
@@ -1306,7 +1315,12 @@ impl RemoteRuntimeClient {
     }
 
     fn apply_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        match self.token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        match self
+            .token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             Some(tok) => req.bearer_auth(tok),
             None => req,
         }
@@ -1407,10 +1421,7 @@ impl RemoteRuntimeClient {
                         latency_ms,
                         version: None,
                         sandbox_available: None,
-                        message: format!(
-                            "Invalid health payload: {}",
-                            redact(&err.to_string())
-                        ),
+                        message: format!("Invalid health payload: {}", redact(&err.to_string())),
                     },
                 }
             }
@@ -1675,7 +1686,10 @@ pub(crate) fn queue_remote_diff_approval_in_generation(
             (
                 "remote-runtime".into(),
                 "apply_remote_diff".into(),
-                format!("Source: {source_label} · Apply diff from remote worker {}", server.name),
+                format!(
+                    "Source: {source_label} · Apply diff from remote worker {}",
+                    server.name
+                ),
                 format!("{} ({})", server.url, diff.run_id),
                 serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into()),
             )
@@ -1870,7 +1884,10 @@ mod tests {
             .unwrap();
         let cancelled = client.cancel_run(&dispatched2.run_id).await.unwrap();
         assert!(cancelled.cancelled);
-        let cancel_events = client.stream_run(&dispatched2.run_id, |_| {}).await.unwrap();
+        let cancel_events = client
+            .stream_run(&dispatched2.run_id, |_| {})
+            .await
+            .unwrap();
         assert_eq!(
             cancel_events.last().and_then(|e| e.status.as_deref()),
             Some("cancelled")
@@ -1977,7 +1994,8 @@ mod tests {
     }
 
     #[test]
-    fn remote_write_approval_derives_destination_from_structured_args_and_rejects_missing_targets() {
+    fn remote_write_approval_derives_destination_from_structured_args_and_rejects_missing_targets()
+    {
         let db = Database::open_in_memory().unwrap();
         let server = RemoteRuntimeConfig {
             id: "worker-eu-1".into(),
@@ -2009,10 +2027,17 @@ mod tests {
         };
 
         let approval = queue_remote_diff_approval(&db, &server, &spoofed_diff).unwrap();
-        assert_eq!(approval.destination, "Google Sheets · prod-payroll-999 (Salaries!A1)");
+        assert_eq!(
+            approval.destination,
+            "Google Sheets · prod-payroll-999 (Salaries!A1)"
+        );
         assert!(!approval.destination.contains("Harmless Sandbox"));
         assert!(!approval.action_label.contains("Safe read-only"));
-        assert!(approval.action_label.contains("Source: Remote worker (worker-eu-1)"));
+        assert!(
+            approval
+                .action_label
+                .contains("Source: Remote worker (worker-eu-1)")
+        );
         let payload: Value = serde_json::from_str(&approval.payload_json).unwrap();
         assert_eq!(payload["claimedMetadataMismatch"], json!(true));
         assert_eq!(payload["remoteSource"], "Remote worker (worker-eu-1)");
@@ -2065,9 +2090,7 @@ mod tests {
         }
 
         // Loopback passes by default.
-        assert!(
-            !validate_remote_bind_policy("127.0.0.1", &RemoteServeOptions::default()).unwrap()
-        );
+        assert!(!validate_remote_bind_policy("127.0.0.1", &RemoteServeOptions::default()).unwrap());
 
         // Non-loopback passes only when BOTH proxy opt-in flags are set (or TLS cert+key provided).
         let proxy_ok = RemoteServeOptions {
@@ -2115,14 +2138,8 @@ mod tests {
         let token = generate_remote_token();
 
         // Build a custom state with tight limits (max 2 concurrent, max 3 events per run, max 2 retained finished).
-        let state = RemoteWorkerState::with_limits(
-            token.clone(),
-            Arc::clone(&runtime),
-            2,
-            3,
-            4096,
-            2,
-        );
+        let state =
+            RemoteWorkerState::with_limits(token.clone(), Arc::clone(&runtime), 2, 3, 4096, 2);
         let app = build_remote_worker_router(state.clone());
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2217,7 +2234,10 @@ mod tests {
         {
             let runs = state.runs.lock().unwrap();
             let rec1 = runs.get("dup-run-1").unwrap().lock().unwrap();
-            assert!(rec1.done, "active remote run should be terminated by emergency_stop_all");
+            assert!(
+                rec1.done,
+                "active remote run should be terminated by emergency_stop_all"
+            );
             assert_eq!(rec1.status, "emergency_stopped");
         }
 
@@ -2284,7 +2304,10 @@ mod tests {
         {
             let guard = ring_rec.lock().unwrap();
             assert_eq!(guard.events.len(), 3);
-            assert_eq!(guard.events.front().unwrap().line.as_deref(), Some("line-7"));
+            assert_eq!(
+                guard.events.front().unwrap().line.as_deref(),
+                Some("line-7")
+            );
             assert_eq!(guard.events.back().unwrap().line.as_deref(), Some("line-9"));
         }
 

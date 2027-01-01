@@ -101,7 +101,9 @@ fn row_to_structured_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditLog
         id: row.get(0)?,
         timestamp: timestamp_opt.unwrap_or_else(|| unix_seconds_rfc3339(ts)),
         actor: actor_opt.unwrap_or_else(|| {
-            if agent_id == "owner" || agent_id == "scheduler" || agent_id.starts_with("scoped_rule:")
+            if agent_id == "owner"
+                || agent_id == "scheduler"
+                || agent_id.starts_with("scoped_rule:")
             {
                 agent_id
             } else {
@@ -195,11 +197,11 @@ pub fn query_audit_log(db: &Database, query: &AuditLogQuery) -> Result<AuditLogP
     let (where_sql, binds) = build_where_clauses(query);
 
     let count_sql = format!("SELECT COUNT(*) FROM audit_log {where_sql}");
-    let total: i64 = db.conn().query_row(
-        &count_sql,
-        rusqlite::params_from_iter(binds.iter()),
-        |r| r.get(0),
-    )?;
+    let total: i64 =
+        db.conn()
+            .query_row(&count_sql, rusqlite::params_from_iter(binds.iter()), |r| {
+                r.get(0)
+            })?;
 
     let mut page_binds = binds;
     page_binds.push(Value::Integer(limit as i64));
@@ -267,11 +269,7 @@ fn csv_escape(field: &str) -> String {
 
 /// Exports filtered audit log entries as JSON or CSV, re-redacting the entire payload
 /// as defense-in-depth before returning.
-pub fn export_audit_log(
-    db: &Database,
-    query: &AuditLogQuery,
-    format: &str,
-) -> Result<String> {
+pub fn export_audit_log(db: &Database, query: &AuditLogQuery, format: &str) -> Result<String> {
     let mut export_query = query.clone();
     export_query.limit = Some(query.limit.unwrap_or(500).clamp(1, 10_000));
     export_query.offset = Some(query.offset.unwrap_or(0));
