@@ -691,6 +691,28 @@ async fn chat_and_planner_retrieve_targeted_memories_and_respect_temporary_mode(
     assert!(!hits.is_empty());
     assert_eq!(hits[0].file_path, "personal/stack.md");
 
+    // Newly saved Thai notes must be searchable without a manual re-index.
+    runtime
+        .save_memory(nexus_core::services::SaveMemoryInput {
+            path: None,
+            scope: Some("personal".into()),
+            filename: Some("thai-coffee.md".into()),
+            content: "NEXUS-BRAIN-E2E-01: ชอบดื่มกาแฟคั่วกลางแบบอเมริกาโน่เย็นไม่ใส่น้ำตาล ปกติดื่มตอน 9 โมงเช้า".into(),
+        })
+        .unwrap();
+    let thai_hits = runtime
+        .search_brain(SearchBrainInput {
+            query: "กาแฟ".into(),
+            scopes: Some(vec![BrainScope::Personal]),
+            top_k: Some(3),
+        })
+        .await
+        .unwrap();
+    assert!(
+        thai_hits.iter().any(|hit| hit.file_path == "personal/thai-coffee.md"),
+        "incrementally saved Thai note was not immediately searchable: {thai_hits:?}"
+    );
+
     // Chat in temporary mode: pulls targeted citation, writes zero messages/memories.
     let out = runtime
         .chat(ChatInput {
@@ -754,8 +776,8 @@ async fn chat_and_planner_retrieve_targeted_memories_and_respect_temporary_mode(
 
 #[tokio::test]
 async fn thai_brain_keyword_trigram_and_zero_overlap_semantic_hybrid_search() {
-    let note_body = "# Preferences\n\nNEXUS-BRAIN-2026: ชอบกาแฟคั่วกลางไม่ใส่น้ำตาล\n";
-    let unrelated_body = "# Hardware\n\nMechanical keyboard with tactile brown switches.\n";
+    let note_body = "# Preferences\n\nNEXUS-BRAIN-E2E-01: ชอบดื่มกาแฟคั่วกลางแบบอเมริกาโน่เย็นไม่ใส่น้ำตาล ปกติดื่มตอน 9 โมงเช้า\n";
+    let unrelated_body = "# Hardware\n\nNEXUS-BRAIN-E2E-02: MacBook Pro with a คีย์บอร์ดสวิตช์ tactile เสียงเบา for late-night work.\n";
 
     // --- 1. Pure FTS / Local-only mode (no embeddings) ---
     let fts_dir = TempDir::new().unwrap();
@@ -794,12 +816,23 @@ async fn thai_brain_keyword_trigram_and_zero_overlap_semantic_hybrid_search() {
         fts_report.status
     );
 
-    for q in ["กาแฟ", "ฉันชอบกาแฟแบบไหน", "NEXUS-BRAIN-2026 กาแฟ"] {
+    for q in [
+        "กาแฟ",
+        "ฉันชอบกาแฟแบบไหน",
+        "อเมริกาโน่เย็น",
+        "คีย์บอร์ดสวิตช์",
+        "NEXUS-BRAIN-E2E-01 กาแฟ",
+    ] {
         let hits = search_brain(&fts_db, &fts_router, &fts_cfg, q, None, Some(5), true)
             .await
             .unwrap();
         assert_eq!(hits.len(), 1, "expected Thai FTS hit for `{q}`, got {hits:?}");
-        assert_eq!(hits[0].file_path, "personal/coffee.md");
+        let expected_path = if q == "คีย์บอร์ดสวิตช์" {
+            "personal/hardware.md"
+        } else {
+            "personal/coffee.md"
+        };
+        assert_eq!(hits[0].file_path, expected_path);
         assert_eq!(hits[0].match_mode, BrainMatchMode::Keyword);
     }
 
@@ -817,12 +850,12 @@ async fn thai_brain_keyword_trigram_and_zero_overlap_semantic_hybrid_search() {
     .unwrap();
     assert!(bad_id.is_empty(), "{bad_id:?}");
 
-    // Zero FTS overlap query in pure FTS mode returns 0 hits.
+    // A genuinely zero-overlap query in pure FTS mode returns 0 hits.
     let zero_fts = search_brain(
         &fts_db,
         &fts_router,
         &fts_cfg,
-        "เครื่องดื่มที่ชอบ",
+        "รสนิยมที่เหมาะสม",
         None,
         Some(5),
         true,
@@ -840,7 +873,7 @@ async fn thai_brain_keyword_trigram_and_zero_overlap_semantic_hybrid_search() {
     vec_brain.write("personal/coffee.md", note_body).unwrap();
     vec_brain.write("personal/hardware.md", unrelated_body).unwrap();
 
-    // Mock embeddings returning ~0.35 cosine for "เครื่องดื่มที่ชอบ" vs the coffee note
+    // Mock embeddings returning ~0.35 cosine for a zero-overlap Thai semantic query vs coffee
     // (above calibrated MIN_VECTOR_COSINE_SIM=0.28, below old 0.42), and ~0.0 cosine for hardware.
     let embed_server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -848,13 +881,15 @@ async fn thai_brain_keyword_trigram_and_zero_overlap_semantic_hybrid_search() {
         .respond_with(|req: &wiremock::Request| {
             let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
             let input = body["input"].as_str().unwrap_or("");
-            let vec = if input.contains("กาแฟ") || input.contains("NEXUS-BRAIN-2026") {
+            let vec = if input.contains("กาแฟ") || input.contains("NEXUS-BRAIN-E2E-01") {
                 vec![1.0, 0.0, 0.0]
-            } else if input.contains("เครื่องดื่มที่ชอบ") {
+            } else if input.contains("คีย์บอร์ด") || input.contains("NEXUS-BRAIN-E2E-02") {
+                vec![0.0, 0.0, 1.0]
+            } else if input.contains("เครื่องดื่มที่ชอบ") || input.contains("รสนิยมที่เหมาะสม") {
                 // cosine = 0.35 with [1, 0, 0]
                 vec![0.35, 0.936_749_7, 0.0]
             } else {
-                vec![0.0, 0.0, 1.0]
+                vec![0.0, 1.0, 0.0]
             };
             ResponseTemplate::new(200).set_body_json(json!({
                 "data": [{ "embedding": vec }],
@@ -893,12 +928,28 @@ async fn thai_brain_keyword_trigram_and_zero_overlap_semantic_hybrid_search() {
     assert_eq!(report.status.vector_chunks, report.status.indexed_chunks);
     assert!(report.status.fallback_reason.is_none());
 
-    // Zero-FTS-overlap semantic query must return Vector hit at ~0.35 cosine.
-    let semantic_hits = search_brain(
+    // The exact Thai phrase shares `ดื่ม` with this fixture, so lexical evidence is valid.
+    let phrase_hits = search_brain(
         &vec_db,
         &vec_router,
         &vec_cfg,
         "เครื่องดื่มที่ชอบ",
+        Some(&[BrainScope::Personal]),
+        Some(5),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(phrase_hits.len(), 1, "{phrase_hits:?}");
+    assert_eq!(phrase_hits[0].file_path, "personal/coffee.md");
+    assert_eq!(phrase_hits[0].match_mode, BrainMatchMode::Hybrid);
+
+    // A genuinely zero-FTS-overlap semantic query must return Vector at ~0.35 cosine.
+    let semantic_hits = search_brain(
+        &vec_db,
+        &vec_router,
+        &vec_cfg,
+        "รสนิยมที่เหมาะสม",
         Some(&[BrainScope::Personal]),
         Some(5),
         false,
@@ -913,6 +964,19 @@ async fn thai_brain_keyword_trigram_and_zero_overlap_semantic_hybrid_search() {
         "expected ~0.35 cosine score, got {:?}",
         semantic_hits[0]
     );
+
+    let greeting_hits = search_brain(
+        &vec_db,
+        &vec_router,
+        &vec_cfg,
+        "สวัสดี",
+        Some(&[BrainScope::Personal]),
+        Some(5),
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(greeting_hits.is_empty(), "{greeting_hits:?}");
 
     // Hybrid query returns Hybrid hit across both default and personal scope.
     for scope in [None, Some([BrainScope::Personal].as_slice())] {

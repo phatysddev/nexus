@@ -201,6 +201,7 @@ interface Commands {
   update_budget_guard_config: Command<ProvidersStatus, { input: UpdateBudgetGuardInput }>;
   stop_chat: Command<void, { requestId: string; threadId: string }>;
   chat: Command<ChatOutput, { input: ChatInput; requestId?: string }>;
+  resume_chat_message: Command<ChatOutput, { input: ChatInput; requestId: string }>;
   resolve_active_chat_session: Command<
     ActiveSessionResolution,
     { projectId?: string | null }
@@ -544,6 +545,10 @@ export async function updateBudgetGuardConfig(
 
 export async function sendChat(params: ChatInput, requestId?: string): Promise<ChatOutput> {
   return invoke("chat", { input: params, requestId });
+}
+
+export async function resumeChatMessage(params: ChatInput, requestId: string): Promise<ChatOutput> {
+  return invoke("resume_chat_message", { input: params, requestId });
 }
 
 export function stopChat(requestId: string, threadId: string) {

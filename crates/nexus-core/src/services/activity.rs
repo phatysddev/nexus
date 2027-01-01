@@ -705,7 +705,7 @@ mod tests {
                 let (request, (), out) = tokio::join!(
                     serve_sse(&listener, "more ", false),
                     stop_again,
-                    rt.chat_request(resume, Some("again".into())),
+                    rt.resume_chat_message(resume, Some("again".into())),
                 );
                 let stopped_again = out.unwrap();
                 assert_eq!(stopped_again.message_id.as_deref(), Some(id.as_str()));
@@ -731,7 +731,7 @@ mod tests {
                 }
                 let (_, out) = tokio::join!(
                     serve_sse(&listener, "continued.", true),
-                    rt.chat_request(resume, Some("next".into())),
+                    rt.resume_chat_message(resume, Some("next".into())),
                 );
                 let completed = out.unwrap();
                 assert_eq!(completed.message_id.as_deref(), Some(id.as_str()));
@@ -754,6 +754,11 @@ mod tests {
                     let db = rt.db.lock().unwrap();
                     assert_eq!(db.chat_thread_count().unwrap(), 0);
                     assert_eq!(db.chat_message_count().unwrap(), 0);
+                    let usage_rows: i64 = db
+                        .conn()
+                        .query_row("SELECT COUNT(*) FROM api_usage", [], |row| row.get(0))
+                        .unwrap();
+                    assert_eq!(usage_rows, 0);
                 } else {
                     let thread = rt.get_chat_thread("t".into()).unwrap().unwrap();
                     assert_eq!(thread.messages.len(), 2);

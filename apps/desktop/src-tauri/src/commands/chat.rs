@@ -76,6 +76,19 @@ pub async fn chat(
         .await
         .map_err(ipc_error)
 }
+
+#[tauri::command]
+pub async fn resume_chat_message(
+    state: State<'_, AppState>,
+    input: ChatInput,
+    request_id: String,
+) -> Result<ChatOutput, String> {
+    state
+        .0
+        .resume_chat_message(input, Some(request_id))
+        .await
+        .map_err(ipc_error)
+}
 #[tauri::command]
 pub async fn run_generative_agent(
     state: State<'_, AppState>,

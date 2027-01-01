@@ -2,7 +2,7 @@ import { useLiveChat } from "./useLiveChat";
 import { useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { redactSecrets } from "../../../lib/redact";
 import type { ChatOutput, GenerateVariantsOutput, UserMessageAttachment } from "../../../types";
-import { generateAssetVariants, isTauriRuntime, sendChat } from "../api";
+import { generateAssetVariants, isTauriRuntime, resumeChatMessage, sendChat } from "../api";
 import { newId, type AttachedImage, type ChatRunActivity, type UiMessage, type UiUserAttachment } from "../chat";
 import { safeAttachmentBasename, toSafeAttachmentPreviewSrc } from "../components/imageShowcaseUtils";
 
@@ -354,7 +354,7 @@ export function useChatRequests({
   async function resume() {
     if (!resumableMessage || requestInFlight.current || !isTauriRuntime() || attachedImages.length) return;
     await runTurn(resumableMessage.sourcePrompt ?? "", "reply", undefined, async (id) =>
-      chatResponse(await sendChat({
+      chatResponse(await resumeChatMessage({
         conversationId,
         continueFromMessageId: resumableMessage.id,
         messages: temporaryChat ? messages.map(({ role, content }) => ({ role, content })) : [],

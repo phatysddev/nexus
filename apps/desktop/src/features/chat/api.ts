@@ -14,6 +14,7 @@ export {
   pickSavePath,
   resolveActiveChatSession,
   resolveApproval,
+  resumeChatMessage,
   revealArtifact,
   saveArtifactAs,
   saveChatThreadDraft,

@@ -2519,6 +2519,20 @@ impl NexusRuntime {
         .await
     }
 
+    /// Continue a stopped assistant response through the same cancellable request lifecycle as
+    /// a regular chat turn. Keeping this as an explicit entry point makes the request ID used by
+    /// the desktop Stop command unambiguous for resumed streams.
+    pub async fn resume_chat_message(
+        &self,
+        input: ChatInput,
+        request: Option<String>,
+    ) -> Result<ChatOutput, crate::NexusError> {
+        if input.continue_from_message_id.is_none() {
+            return Err("A resumed chat request must identify the stopped message".into());
+        }
+        self.chat_request(input, request).await
+    }
+
     pub async fn chat_variants(
         &self,
         input: GenerateVariantsInput,

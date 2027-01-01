@@ -143,7 +143,7 @@ export function Composer({
           <button type="button" onClick={sending ? model.stop : canResume ? () => void model.resume() : () => void submitPrompt(draft)}
             disabled={!sending && !canSend && !canResume}
             title={canResume ? "Continue from stopped response" : undefined}
-            aria-label={sending ? "Stop" : canResume ? "Continue response" : "Send message"}
+            aria-label={sending ? "Stop generating" : canResume ? "Continue response" : "Send message"}
             className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-all duration-150 ease-tactile disabled:cursor-not-allowed ${sending || canSend || canResume ? "bg-mint text-mint-text shadow-[0_0_12px_var(--accent-mint-glow)] hover:brightness-105 active:scale-95" : "border border-border-subtle bg-surface-recessed text-muted"}`}>
             {sending ? <Square size={13} fill="currentColor" strokeWidth={1.75} /> : canResume ? <Play size={15} strokeWidth={1.75} /> : <ArrowUp className="h-4 w-4" strokeWidth={1.75} />}
           </button>
